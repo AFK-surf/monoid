@@ -1,5 +1,5 @@
 {"step":"drive-big 105609"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28787","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794864648}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/02-drive_download_many/downloads","MBUI_PLACES_BAR":"1","MBUI_DEVICES":"1","MBUI_STATION_ROWS":"1","MBUI_HAVE_SAME":"1","MBUI_OUTLINE":"1","MBUI_CONNECT_ROWS":"1","MBUI_KEEP_CHAT":"1","MBUI_CHAT_ROW":"1","MBUI_CHATS_WINDOW":"1","MBUI_MARKS_ONE":"1","MBUI_PROFILE_ROWS":"1","MBUI_HOME_SAME":"1","MBUI_SWITCH_AHEAD":"1","MBUI_STATION_UPDATES":"1","MBUI_STATION_MOVE":"1","MBUI_TERMINALS":"1","MBUI_SWR_VIEWS":"1","MBUI_OPEN_WHOLE":"1","MBUI_PAGE_PICTURES":"1","MBUI_START_PAGE":"1"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794864648}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/02-drive_download_many/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"desktop","userAgent":"Macintosh; Mac OS X"}},"w":1794864363361.355}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794864363362.702}
@@ -61,9 +61,9 @@
 {"out":{"id":5,"unsubscribe":true},"w":1794864363493.163}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794864363493.181}
 {"step":"timeout 90000","w":1794864363493.188}
-{"step":"#env MBUI_WIN=1280x800","w":1794864363493.192}
+{"step":"#env INVAR_WIN=1280x800","w":1794864363493.192}
 {"step":"#before drive-big 105609","w":1794864363493.195}
-{"step":"#env MBUI_OPEN_PAGE=files","w":1794864363493.197}
+{"step":"#env STILLFAIL_OPEN_PAGE=files","w":1794864363493.197}
 {"step":"wait 449","w":1794864363493.2}
 {"in":{"id":14,"value":{"tabs":[{"id":"dda0a988a5d0","panes":[{"station":"01M7K40WN8AC40FXKK46D3ZR31/118532ed8132029534738e92bcb41572964a8fc6bfe57f9bd4c07d0211e25d44","root":"/test-station/home","path":""}],"front":0}],"current":"dda0a988a5d0","front":{"station":"01M7K40WN8AC40FXKK46D3ZR31/118532ed8132029534738e92bcb41572964a8fc6bfe57f9bd4c07d0211e25d44","root":"/test-station/home","path":""}}},"w":1794864363493.705}
 {"in":{"id":2,"delta":[{"path":["filesTabs","01M7K40WN8AC40FXKK46D3ZR31"],"set":"{\"tabs\":[{\"id\":\"dda0a988a5d0\",\"panes\":[{\"station\":\"01M7K40WN8AC40FXKK46D3ZR31/118532ed8132029534738e92bcb41572964a8fc6bfe57f9bd4c07d0211e25d44\",\"root\":\"/test-station/home\",\"path\":\"\"}],\"front\":0}],\"current\":\"dda0a988a5d0\"}"}]},"w":1794864363493.746}

@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
 
-use crate::{Handle, Shell, stats_json, tally};
+use crate::{Shell, stats_json, tally};
 
 /// `complete(ctx, id, json, json_len, error, error_len, bytes, bytes_len, has_bytes)`: an operation's answer, its JSON
 /// (when it succeeded) or its error, and its bytes if it has any. Called on any thread.
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn sf_shell_call_sync(shell: *const Shell, op: *const c_ch
     ptr
 }
 
-/// What the shells have been asked so far (`{calls: {op: [started, unanswered]}, handles: {kind: n}, sqls}`), as JSON
+/// What the shells have been asked so far (`{calls: {op: [started, unanswered]}, handles: {kind: n}}`), as JSON
 /// to be let go with `sf_free`.
 ///
 /// # Safety
@@ -133,19 +133,9 @@ pub unsafe extern "C" fn sf_shell_set_say(shell: *const Shell, say: Say, ctx: *m
     *shell.inner.say.lock().unwrap() = Some((say, Ctx(ctx)));
 }
 
-/// Where the core's host counts the app's messages waiting for the core (`word`, counted up as one comes and down as
-/// it is taken; the Pion core's `mb_core_queued`, Hermes's engine's own): a statement under a budget that gives way
-/// (`yield`) is interrupted while it is above 0. NULL: none (such a budget then never gives way).
-///
-/// # Safety
-/// `shell` from `sf_shell_start`; `word`, when not NULL, an aligned 64-bit integer read atomically from any thread,
-/// alive until `sf_shell_stop`.
+/// Kept for callers of the original ABI. The native SQLite driver reads the waiting word itself.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sf_shell_set_waiting(shell: *const Shell, word: *const i64) {
-    // SAFETY: made by `sf_shell_start`.
-    let shell = unsafe { &*shell };
-    shell.inner.waiting.set(word.cast::<std::sync::atomic::AtomicI64>());
-}
+pub extern "C" fn sf_shell_set_waiting(_shell: *const Shell, _word: *const i64) {}
 
 /// Where a tapped remote screen's records are offered before they are said to the app (`Media`): `media` with `ctx`,
 /// from any of the shell's threads, until `sf_shell_stop`.
@@ -188,10 +178,7 @@ pub unsafe extern "C" fn sf_shell_screen_ack_wait(shell: *const Shell, call: u64
 }
 
 pub(crate) fn screen_ack(shell: &Shell, call: u64, ts: f64, wait_us: u32) -> u8 {
-    let halves = shell.inner.handles.lock().unwrap().values().find_map(|h| match h {
-        Handle::IStream(halves) if halves.tap.lock().unwrap().as_ref().is_some_and(|t| t.call == call) => Some(halves.clone()),
-        _ => None,
-    });
+    let halves = shell.inner.handles.lock().unwrap().tapped(call);
     let Some(halves) = halves else { return 0 };
     let ts_u64 = ts.max(0.0).floor() as u64;
     if let Some(target) = halves.ack_dgram.lock().unwrap().as_ref() {
@@ -241,26 +228,10 @@ pub unsafe extern "C" fn sf_shell_screen_input(shell: *const Shell, call: u64, j
 
 pub(crate) fn screen_input(shell: &Shell, call: u64, json: &[u8]) -> u8 {
     let Some(input) = serde_json::from_slice(json).ok().as_ref().and_then(crate::istream::checked_input) else { return 0 };
-    let halves = shell.inner.handles.lock().unwrap().values().find_map(|h| match h {
-        Handle::IStream(halves) if halves.tap.lock().unwrap().as_ref().is_some_and(|t| t.call == call) => Some(halves.clone()),
-        _ => None,
-    });
-    let Some(halves) = halves else { return 0 };
-    let line = {
-        let mut lines = shell.inner.inputs.lock().unwrap();
-        // (those of views gone let go)
-        lines.retain(|_, l| l.halves_alive());
-        match lines.get(&call).filter(|l| l.is_of(&halves)) {
-            Some(l) => l.clone(),
-            None => {
-                let l = std::sync::Arc::new(crate::istream::InputLine::new(&halves));
-                lines.insert(call, l.clone());
-                l
-            }
-        }
-    };
+    let line = shell.inner.handles.lock().unwrap().input(call);
+    let Some(line) = line else { return 0 };
     tally("tap.inputs");
-    line.send(input, shell.runtime.handle());
+    line.send(call, input, shell.runtime.handle());
     1
 }
 
@@ -275,41 +246,4 @@ pub unsafe extern "C" fn sf_shell_stop(shell: *mut Shell) {
         let shell = unsafe { Box::from_raw(shell) };
         shell.runtime.shutdown_background();
     }
-}
-
-/// The viewer's time zone at `at_ms` (minutes east of UTC), from the C library, which on Android follows the system's
-/// zone setting and its DST rules (as the Rust core had them).
-#[cfg(not(windows))]
-#[unsafe(no_mangle)]
-pub extern "C" fn sf_utc_offset_min(at_ms: f64) -> i32 {
-    let at = (at_ms / 1000.0).floor() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the call; localtime_r is the thread-safe variant.
-    if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
-        return 0;
-    }
-    (tm.tm_gmtoff / 60) as i32
-}
-
-/// The same on Windows (the mbui app's core), whose C library has neither localtime_r nor tm_gmtoff: the local time the
-/// CRT makes of `at_ms` (the system's zone and its DST rules, or $TZ when set), read back as if it were UTC, less
-/// `at_ms`. 0 where the CRT has no local time (before 1970).
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-pub extern "C" fn sf_utc_offset_min(at_ms: f64) -> i32 {
-    unsafe extern "C" {
-        fn _localtime64_s(tm: *mut libc::tm, time: *const i64) -> i32;
-        fn _mkgmtime64(tm: *mut libc::tm) -> i64;
-    }
-    let at = (at_ms / 1000.0).floor() as i64;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: both pointers are valid for the calls.
-    if unsafe { _localtime64_s(&mut tm, &at) } != 0 {
-        return 0;
-    }
-    let local_as_utc = unsafe { _mkgmtime64(&mut tm) };
-    if local_as_utc == -1 {
-        return 0;
-    }
-    ((local_as_utc - at) / 60) as i32
 }

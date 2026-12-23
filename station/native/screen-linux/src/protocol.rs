@@ -15,7 +15,6 @@ pub const IN_BOUNDS: u8 = 8;
 pub const OUT_INFO: u8 = 1;
 pub const OUT_CONFIG: u8 = 2;
 pub const OUT_FRAME: u8 = 3;
-#[allow(dead_code)]
 pub const OUT_EVENT: u8 = 4;
 pub const OUT_CURSOR: u8 = 6;
 pub const OUT_REGION: u8 = 7;
@@ -23,21 +22,25 @@ pub const OUT_CURSOR_IMAGE: u8 = 11;
 
 pub const MAX_IN_MESSAGE: usize = 4 * 1024 * 1024;
 
-/// Thread-safe writer for outbound protocol messages on stdout.
+/// Thread-safe writer for outbound protocol messages on stdout (or a test sink).
 #[derive(Clone)]
-pub struct Out(Arc<Mutex<std::io::Stdout>>);
+pub struct Out(Arc<Mutex<Box<dyn Write + Send>>>);
 
 impl Out {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(std::io::stdout())))
+        Self(Arc::new(Mutex::new(Box::new(std::io::stdout()))))
+    }
+
+    #[cfg(test)]
+    pub fn from_writer(writer: Box<dyn Write + Send>) -> Self {
+        Self(Arc::new(Mutex::new(writer)))
     }
 
     pub fn send(&self, kind: u8, payload: &[u8]) {
         let mut head = [0u8; 5];
         head[0] = kind;
         head[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-        let out = self.0.lock().unwrap();
-        let mut out = out.lock();
+        let mut out = self.0.lock().unwrap();
         let _ = out
             .write_all(&head)
             .and_then(|_| out.write_all(payload))

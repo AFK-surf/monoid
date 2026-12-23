@@ -44,7 +44,7 @@ pub fn score(req : sdk::SchedRequest) -> Array[sdk::ScoreDelta] {
 }
 
 pub fn plugin() -> sdk::Plugin {
-  sdk::Plugin::new().with_sched(sdk::SchedPlugin::{ filter: Some(filter), score: Some(score) })
+  sdk::Plugin::new().with_sched(sdk::SchedPlugin::{ decide: None, filter: Some(filter), score: Some(score) })
 }
 
 pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {

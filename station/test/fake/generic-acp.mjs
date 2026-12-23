@@ -11,6 +11,13 @@ let tools = [];
 const reply = (id, result) => emit({ id, result });
 const error = (id, code, message) => emit({ id, error: { code, message } });
 const update = (body) => emit({ method: "session/update", params: { sessionId, update: body } });
+const qoderConfig = (model) => [
+  { id: "model", category: "model", currentValue: model, options: [
+    { group: "Models", options: [{ value: "same-model", name: "Qwen4-Max" }, { value: "dfmodel", name: "DeepSeek-Flash" }] },
+  ] },
+  { id: "reasoning_effort", category: "thought_level", currentValue: model === "dfmodel" ? "high" : "xhigh",
+    options: (model === "dfmodel" ? ["high", "max", "none"] : ["xhigh", "low"]).map((value) => ({ value })) },
+];
 let active;
 let to;
 record({ started: name, leaked: process.env.GENERIC_ACP_AMBIENT ?? null, initial: process.env.ACP_TEST_INITIAL ?? null });
@@ -61,11 +68,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
     });
   } else if (method === "session/new") {
-    if (mode === "reject-system" && params.systemPrompt) error(id, -32602, "systemPrompt unsupported");
+    if (catalog === "qoder") {
+      const args = process.argv.slice(7);
+      if (args[0] !== "--acp" || (args.length !== 1 && (args[1] !== "--model" || args[2] !== "dfmodel"))) {
+        error(id, -32602, "unexpected Qoder arguments");
+      } else reply(id, { sessionId, configOptions: qoderConfig(args[2] ?? "same-model") });
+    } else if (mode === "reject-system" && params.systemPrompt) error(id, -32602, "systemPrompt unsupported");
     else {
       tools = params.mcpServers;
       reply(id, { sessionId, ...(catalog === "named" ? { models: { currentModelId: "same-model", availableModelIds: ["same-model"] } } : {}) });
     }
+  } else if (catalog === "qoder" && method === "session/set_config_option") {
+    reply(id, params.configId === "model" ? { configOptions: qoderConfig(params.value) } : {});
   } else if (method === "session/resume" || method === "session/load") {
     if (params.sessionId !== sessionId) error(id, -32602, "unknown session");
     else if (resume === "auth") error(id, -32601, "MCP permission denied");

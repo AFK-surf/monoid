@@ -17,6 +17,7 @@ export type S3TargetConfig = {
   accessKeyId: string;
   secretAccessKey: string;
   encryptionKey: string;
+  includeAttachments?: boolean;
   includeTranscripts?: boolean;
 };
 
@@ -31,10 +32,13 @@ export type NormalizedS3Target = {
   accessKeyId: string;
   secretAccessKey: string;
   encryptionKey: string;
+  includeAttachments?: boolean;
   includeTranscripts: boolean;
 };
 
 export type BackupConfig = {
+  includeAttachments?: boolean;
+  includeTranscripts?: boolean;
   stations?: "auto" | string[];
   acceptOthers?: boolean;
   s3?: S3TargetConfig[];
@@ -46,6 +50,8 @@ export type BackupConfig = {
 };
 
 export type NormalizedBackupConfig = {
+  includeAttachments?: boolean;
+  includeTranscripts?: boolean;
   mode: "auto" | "manual";
   stations: string[];
   acceptOthers: boolean;
@@ -80,6 +86,7 @@ export type S3TargetView = {
   forcePathStyle: boolean;
   accessKeyMask: string;
   keyFingerprint: string;
+  includeAttachments?: boolean;
   includeTranscripts: boolean;
   to: number;
   at: number | null;
@@ -88,11 +95,15 @@ export type S3TargetView = {
 };
 
 export type BackupView = {
+  includeAttachments?: boolean;
+  includeTranscripts?: boolean;
+  canCompact?: boolean;
   mode: "auto" | "manual";
   stations: string[];
   acceptOthers: boolean;
   peers: BackupPeerView[];
   s3: S3TargetView[];
+  s3Version?: string;
   /// The most backup uploads take of the uplink, in megabits a second (0: no limit).
   uploadMbps: number;
   /// Days archived before a conversation held by a cloud archive leaves the disk (0: never).
@@ -107,7 +118,7 @@ export const DEFAULT_REGION = "auto";
 /// What backups take of the uplink unless set: a first copy of many GB must not fill a home line (replica/pace.ts).
 export const DEFAULT_UPLOAD_MBPS = 8;
 /// Days an archived conversation stays on the disk once a cloud archive holds it, unless set ("没有在云端归档的，不删").
-export const DEFAULT_EVICT_ARCHIVED_AFTER_DAYS = 15;
+export const DEFAULT_EVICT_ARCHIVED_AFTER_DAYS = 7;
 /// The most `evictArchivedAfterDays` may be (ten years).
 export const MAX_EVICT_ARCHIVED_AFTER_DAYS = 3650;
 
@@ -179,14 +190,17 @@ export function normalizeS3Target(raw: unknown, index: number): NormalizedS3Targ
   if (raw.includeTranscripts !== undefined && typeof raw.includeTranscripts !== "boolean") {
     throw new Error(`backup.s3[${index}].includeTranscripts must be a boolean`);
   }
+  if (raw.includeAttachments !== undefined && typeof raw.includeAttachments !== "boolean") throw new Error(`backup.s3[${index}].includeAttachments must be a boolean`);
+  const includeAttachments = raw.includeAttachments !== false;
   const includeTranscripts = raw.includeTranscripts !== false;
-  return { id, name, endpoint, region, bucket, prefix, forcePathStyle, accessKeyId, secretAccessKey, encryptionKey, includeTranscripts };
+  return { id, name, endpoint, region, bucket, prefix, forcePathStyle, accessKeyId, secretAccessKey, encryptionKey, includeAttachments, includeTranscripts };
 }
 
 /// Validates `config.json`'s `backup` section (accounts/check.ts).
 export function checkBackupConfig(raw: unknown): void {
   if (raw === undefined || raw === null) return;
   if (!isObject(raw)) throw new Error("backup must be an object");
+  checkContent(raw);
   if (raw.stations !== undefined && raw.stations !== null && raw.stations !== "auto") {
     if (!Array.isArray(raw.stations) || raw.stations.some((s) => typeof s !== "string" || !STATION.test(s))) {
       throw new Error("backup.stations must be \"auto\" or an array of station ids");
@@ -215,7 +229,7 @@ export function checkBackupConfig(raw: unknown): void {
 /// Reads and normalizes `backup` from a raw config object (tolerating absent or partial fields safely).
 export function readBackupConfig(rawConfig: unknown): NormalizedBackupConfig {
   const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : null;
-  if (b === null) return { mode: "auto", stations: [], acceptOthers: true, s3: [], uploadMbps: DEFAULT_UPLOAD_MBPS, evictArchivedAfterDays: DEFAULT_EVICT_ARCHIVED_AFTER_DAYS };
+  if (b === null) return { includeAttachments: true, includeTranscripts: false, mode: "auto", stations: [], acceptOthers: true, s3: [], uploadMbps: DEFAULT_UPLOAD_MBPS, evictArchivedAfterDays: DEFAULT_EVICT_ARCHIVED_AFTER_DAYS };
   const isManual = Array.isArray(b.stations);
   const stations = isManual
     ? [...new Set((b.stations as unknown[]).filter((s): s is string => typeof s === "string" && STATION.test(s)))]
@@ -238,7 +252,13 @@ export function readBackupConfig(rawConfig: unknown): NormalizedBackupConfig {
   }
   const uploadMbps = isMbps(b.uploadMbps) ? b.uploadMbps : DEFAULT_UPLOAD_MBPS;
   const evictArchivedAfterDays = isEvictDays(b.evictArchivedAfterDays) ? b.evictArchivedAfterDays : DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
-  return { mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, uploadMbps, evictArchivedAfterDays };
+  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, uploadMbps, evictArchivedAfterDays };
+}
+
+function checkContent(raw: Record<string, unknown>): void {
+  for (const key of ["includeAttachments", "includeTranscripts"]) {
+    if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new Error(`backup.${key} must be a boolean`);
+  }
 }
 
 /// Applies a `PUT /copies/settings` payload onto the existing backup config.
@@ -249,6 +269,7 @@ export function applyBackupUpdate(
   input: unknown,
 ): { backup: BackupConfig; generatedKeys: Record<string, string> } {
   if (!isObject(input)) throw new Error("request body must be an object");
+  checkContent(input);
   const cur = readBackupConfig(existingRawConfig);
   const existingS3 = new Map(cur.s3.map((t) => [t.id, t]));
 
@@ -331,7 +352,8 @@ export function applyBackupUpdate(
           accessKeyId,
           secretAccessKey,
           encryptionKey,
-          includeTranscripts: item.includeTranscripts,
+          includeAttachments: item.includeAttachments === undefined ? prev?.includeAttachments : item.includeAttachments,
+          includeTranscripts: item.includeTranscripts === undefined ? prev?.includeTranscripts : item.includeTranscripts,
         },
         i,
       );
@@ -341,13 +363,26 @@ export function applyBackupUpdate(
   }
 
   const backup: BackupConfig = {
+    ...((input.includeAttachments ?? cur.includeAttachments) === false ? { includeAttachments: false } : {}),
+    ...((input.includeTranscripts ?? cur.includeTranscripts) === true ? { includeTranscripts: true } : {}),
     stations: mode === "manual" ? stations : "auto",
     acceptOthers,
-    s3,
+    s3: s3.map(({ includeAttachments, ...target }) => includeAttachments === false ? { ...target, includeAttachments } : target),
     ...(uploadMbps !== DEFAULT_UPLOAD_MBPS ? { uploadMbps } : {}),
     ...(evictArchivedAfterDays !== DEFAULT_EVICT_ARCHIVED_AFTER_DAYS ? { evictArchivedAfterDays } : {}),
   };
   return { backup, generatedKeys };
+}
+
+// Keep the order and field hashes in sync with the Pion station. Only the final hash goes to the client.
+export function s3ConfigVersion(targets: readonly NormalizedS3Target[]): string {
+  const h = (s: string) => createHash("sha256").update(s).digest("hex");
+  const scope = (t: NormalizedS3Target) => h([t.endpoint, t.bucket, t.prefix, t.encryptionKey].join("\n"));
+  const rows = targets.map(t => [
+    h(t.id), h(t.name), scope(t), h(t.region), t.forcePathStyle ? "1" : "0", t.includeTranscripts ? "1" : "0",
+    h(t.accessKeyId), h(t.secretAccessKey), ...(t.includeAttachments === false ? ["no-attachments"] : []),
+  ].join("\t") + "\n");
+  return h("s3-version:v1\n" + rows.join(""));
 }
 
 /// Builds the sanitized view for `overview.copies.backup` and `GET /copies/settings`.
@@ -357,12 +392,15 @@ export function buildBackupView(
   s3Status: (id: string) => S3TargetStatus,
 ): BackupView {
   return {
+    includeAttachments: config.includeAttachments !== false,
+    includeTranscripts: config.includeTranscripts === true,
     mode: config.mode,
     stations: config.mode === "manual" ? [...config.stations] : [],
     acceptOthers: config.acceptOthers,
     peers,
     uploadMbps: config.uploadMbps ?? DEFAULT_UPLOAD_MBPS,
     evictArchivedAfterDays: config.evictArchivedAfterDays ?? DEFAULT_EVICT_ARCHIVED_AFTER_DAYS,
+    s3Version: s3ConfigVersion(config.s3),
     s3: config.s3.map((t) => {
       const st = s3Status(t.id);
       return {
@@ -375,6 +413,7 @@ export function buildBackupView(
         forcePathStyle: t.forcePathStyle,
         accessKeyMask: maskValue(t.accessKeyId),
         keyFingerprint: keyFingerprint(t.encryptionKey),
+        includeAttachments: t.includeAttachments !== false,
         includeTranscripts: t.includeTranscripts,
         to: st.to,
         at: st.at,

@@ -8,8 +8,8 @@ part. A Markdown table on stdout; exit 1 on any difference, and on any read that
 Compared, every one of them read from codesign's own output on each side (a read exiting non-zero, or missing a field
 it must say, fails the part):
 - `codesign -dvvv` (stderr): Identifier, Format, the CodeDirectory's version, flags, special slots and location, Hash
-  type, Hash choices, every Authority in order, TeamIdentifier, Info.plist, Runtime, Timestamp, Sealed Resources,
-  Internal requirements count. Both must be AFK's Developer ID: team TEAM, leaf AUTHORITY.
+  type, Hash choices, every Authority in order, TeamIdentifier, Info.plist, Runtime, Sealed Resources, Internal
+  requirements count, and whether it has a Timestamp (not when: that differs by design). Both must be AFK's Developer ID: team TEAM, leaf AUTHORITY.
 - The certificate chain (`--extract-certificates`): three certificates, each one's SHA-256, leaf first, equal.
 - The designated requirement (`-d -r-`, stdout): one line, equal.
 - The entitlements (`-d --entitlements - --xml`, stdout): parsed, equal (none here, as shipped).
@@ -19,8 +19,9 @@ pages, codesign 16 KB), the signature's size and time.
 The Helper's seal (Contents/_CodeSignature/CodeResources): its rules and rules2, and every file it seals with all it
 says of it (a nested Mach-O's requirement compiled by csreq, as the two tools write its text differently), equal; their
 hashes are not, as Contents/Resources/stillfail-duo-hid is the one part signed differently: ad hoc in the beta
-(codesign leaves it so, flags 0x20002: adhoc, linker-signed), AFK's here (rcodesign signs it, flags 0x0: none), under the
-same identifier, by the chain the other parts carry, with no entitlements, each side verifying (--strict) as what it is. --control (the beta against a copy of itself, the
+(codesign leaves it so, flags 0x20002: adhoc, linker-signed), AFK's here (rcodesign signs it, flags 0x0: none,
+the hardened runtime said for the macOS programs alone), under the same identifier, by the chain the other parts carry,
+with no entitlements, each side verifying (--strict) as what it is. --control (the beta against a copy of itself, the
 workflow's check of this check) holds it to the beta's own: ad hoc on both sides.
 """
 import hashlib
@@ -39,7 +40,7 @@ PARTS = ['mesh/target/release/stillfail-station', 'station/stillfail-runner', 's
          'rescue/stillfail-rescue', 'station/stillfail-station-pion', 'station/stillfail-cli',
          f'{HELPER}/Contents/MacOS/agent-desktop', f'{HELPER}/Contents/MacOS/agent-desktop-macos-helper', HELPER]
 FIELDS = ('Identifier', 'Format', 'Hash type', 'Hash choices', 'Authority', 'TeamIdentifier', 'Info.plist', 'Runtime',
-          'Timestamp', 'Sealed Resources', 'Internal requirements count')
+          'Sealed Resources', 'Internal requirements count')
 
 
 class Unread(Exception):
@@ -65,6 +66,8 @@ def fields(path):
             if not cd:
                 raise Unread(f'a CodeDirectory line not as known: {line}')
             lines.append(f'CodeDirectory v={cd[1]} flags={cd[2]} special slots={cd[3]} location={cd[4]}')
+        elif line.startswith('Timestamp='):
+            lines.append('Timestamp=none' if line == 'Timestamp=none' else 'Timestamp=some')
         elif line.startswith(tuple(f'{f}=' for f in FIELDS)) or line.startswith('Sealed Resources '):
             lines.append(line)
     for must in ('Identifier=', 'Format=', 'CodeDirectory v=', 'Hash type=', 'TeamIdentifier='):

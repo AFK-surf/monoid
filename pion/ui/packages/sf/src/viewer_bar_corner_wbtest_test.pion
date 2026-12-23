@@ -6,7 +6,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// The bar across the top of a file opened over a wide window as nodes (viewer_bar_node): both its circular left back
+// The bar across the top of a file opened over a wide window as nodes (viewer_bar_node): both its circular back
 // button (36×36 -> 18pt circle, icon-only chevron) and its right tools pill (36pt high -> 18pt full capsule) keep full
 // capsule corners across macOS (16pt window corners, inset and non-inset), Windows 11 (8pt), and square windows (0pt),
 // standing clear of rounded window corners so `corner_faults` stays clean at rest and under hover.
@@ -14,7 +14,7 @@ import "view"
 ///|
 /// The bar's corner faults, its way back pointed at, in a window `corner` round; and whether its hover ground is drawn
 /// there then (what is held to the rule: no ground, nothing to hold).
-fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) {
+fn back_pointed_faults(corner : Double, inset : Bool) -> (Bool, Array[String]) {
   let ink : ViewerInk = ViewerInk::{
     ground: 0x222222FFL,
     ink: 0xFFFFFFFFL,
@@ -24,10 +24,16 @@ fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) {
     chosen: 0x2427E71FL,
   }
   let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, window_corner=corner, platform=0, corners_held=false, loc="src/controls/viewer_bar_corner_wbtest.mbt:18:11-18:112@ui")
+  t.set_window_inset(inset)
   ui::set_view_app(fn(root) { viewer_bar_test_node(root, ink, fn() { false }) })
   t.draw()
   if !(t.rect_of("整理发布清单") is Option::None) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:21: viewer_bar_node back button must be icon-only without visible text") }
   let (x, y, w, h) = t.get(.Button, label="整理发布清单").rect
+  if inset {
+    if (1280.0 - x - w - bar_end_in(1280.0)).abs() > 0.01 { panic("empty tools must leave close at the right edge") }
+  } else if (x - bar_start_in()).abs() > 0.01 {
+    panic("back must stay at the left edge")
+  }
   t.move_to(x + w / 2.0, y + h / 2.0)
   t.frame()
   t.frame()
@@ -37,18 +43,22 @@ fn back_pointed_faults(corner : Double) -> (Bool, Array[String]) {
 
 ///|
 test "the viewer's bar across the top: its way back pointed at, its hover ground drawn, in a window 16 round keeps the corner rule" {
-  let (lit, faults) = back_pointed_faults(16.0)
-  if !((lit, faults) == (true, [])) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:33: " + faults.join("\n")) }
+  for inset in [true, false] {
+    let (lit, faults) = back_pointed_faults(16.0, inset)
+    if !lit || faults != [] { panic("hover with inset=\{inset}: " + faults.join("\n")) }
+  }
 }
 
 ///|
 test "the viewer's bar across the top: its way back pointed at, its hover ground drawn, in a square window keeps the corner rule" {
-  let (lit, faults) = back_pointed_faults(0.0)
-  if !((lit, faults) == (true, [])) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:39: " + faults.join("\n")) }
+  for inset in [true, false] {
+    let (lit, faults) = back_pointed_faults(0.0, inset)
+    if !lit || faults != [] { panic("hover with inset=\{inset}: " + faults.join("\n")) }
+  }
 }
 
 ///|
-test "viewer_bar_node: circular left back button (36x36, r=18) and right tools pill (36pt, r=18) are full capsules across platforms with zero corner faults" {
+test "viewer_bar_node: circular back button (36x36, r=18) and right tools pill (36pt, r=18) are full capsules across platforms with zero corner faults" {
   let ink : ViewerInk = ViewerInk::{
     ground: 0xF7F7FAFFL,
     ink: 0x111111FFL,
@@ -75,14 +85,23 @@ test "viewer_bar_node: circular left back button (36x36, r=18) and right tools p
     let glass = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 })
     if !(glass.length() == 2) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:96: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset}: expected 2 bar pills (back, tools; title is frameless), got \{repr_array(collections::arr_map(glass, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4)]) }))}") }
     collections::arr_sort_by(glass, fn(a, b) { a.0.compare(b.0) })
-    let left_pill = glass[0]
-    let right_pill = glass[1]
-    if !((left_pill.2 - 36.0).abs() < 0.01 &&
-      (left_pill.3 - 36.0).abs() < 0.01 &&
-      (left_pill.4 - 18.0).abs() < 0.01) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:104: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset}: back button must be 36x36 circle (r=18), got \{repr_tuple([dmath::format_double_shortest(left_pill.0), dmath::format_double_shortest(left_pill.1), dmath::format_double_shortest(left_pill.2), dmath::format_double_shortest(left_pill.3), dmath::format_double_shortest(left_pill.4)])}") }
-    if !((right_pill.3 - 36.0).abs() < 0.01 && (right_pill.4 - 18.0).abs() < 0.01) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:110: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset}: tools pill must be 36pt full capsule (r=18), got \{repr_tuple([dmath::format_double_shortest(right_pill.0), dmath::format_double_shortest(right_pill.1), dmath::format_double_shortest(right_pill.2), dmath::format_double_shortest(right_pill.3), dmath::format_double_shortest(right_pill.4)])}") }
+    let mirrored = platform == 0 && inset
+    let back_pill = if mirrored { glass[1] } else { glass[0] }
+    let tools_pill = if mirrored { glass[0] } else { glass[1] }
+    if !((back_pill.2 - 36.0).abs() < 0.01 &&
+      (back_pill.3 - 36.0).abs() < 0.01 &&
+      (back_pill.4 - 18.0).abs() < 0.01) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:104: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset}: back button must be 36x36 circle (r=18), got \{repr_tuple([dmath::format_double_shortest(back_pill.0), dmath::format_double_shortest(back_pill.1), dmath::format_double_shortest(back_pill.2), dmath::format_double_shortest(back_pill.3), dmath::format_double_shortest(back_pill.4)])}") }
+    if !((tools_pill.3 - 36.0).abs() < 0.01 && (tools_pill.4 - 18.0).abs() < 0.01) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:110: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset}: tools pill must be 36pt full capsule (r=18), got \{repr_tuple([dmath::format_double_shortest(tools_pill.0), dmath::format_double_shortest(tools_pill.1), dmath::format_double_shortest(tools_pill.2), dmath::format_double_shortest(tools_pill.3), dmath::format_double_shortest(tools_pill.4)])}") }
     let (tx, _, _, _) = collections::opt_unwrap(t.rect_of("a.png"))
-    if !(tx > left_pill.0 + left_pill.2 && tx < left_pill.0 + left_pill.2 + 40.0) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:115: platform=\{platform}: frameless title must sit left-aligned beside back button, got tx=\{dmath::format_double_shortest(tx)} back_end=\{dmath::format_double_shortest(left_pill.0 + left_pill.2)}") }
+    let bx = t.get(.Button, label="整理发布清单").rect.0
+    if bx != back_pill.0 { panic("back key outside its glass") }
+    if mirrored {
+      if bx + back_pill.2 != 1280.0 - bar_end_in(1280.0) || tools_pill.0 + tools_pill.2 >= bx { panic("close must follow the tools at the right edge") }
+      if tx < 100.0 || tx > 110.0 { panic("title at \{tx}, expected just past the window buttons") }
+    } else if bx > 40.0 || tx <= bx + back_pill.2 || tx >= bx + back_pill.2 + 40.0 {
+      panic("expected title beside back at the left, got \{tx} and \{bx}")
+    }
+    if t.audit() != [] { panic("viewer bar audit on \{platform}") }
     let faults = t.corner_faults()
     if !(faults == []) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:120: platform=\{platform} corner=\{dmath::format_double_shortest(corner)} inset=\{inset} at rest:\n" + faults.join("\n")) }
     let lit_faults = t.lit_all_faults()
@@ -91,7 +110,7 @@ test "viewer_bar_node: circular left back button (36x36, r=18) and right tools p
 }
 
 ///|
-test "viewer_bar_node: counter-only mode says its counter frameless beside back button (no glass under what is pressed nowhere) with clean center and zero faults" {
+test "viewer_bar_node: counter-only mode says its counter frameless on the left (no glass under what is pressed nowhere) with clean center and zero faults" {
   let ink : ViewerInk = ViewerInk::{
     ground: 0xF7F7FAFFL,
     ink: 0x111111FFL,
@@ -115,13 +134,12 @@ test "viewer_bar_node: counter-only mode says its counter frameless beside back 
   let glass = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 })
   if !(glass.length() == 2) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:170: counter-only mode: back + tools pills only, the counter frameless, got \{repr_array(collections::arr_map(glass, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4)]) }))}") }
   collections::arr_sort_by(glass, fn(a, b) { a.0.compare(b.0) })
-  let back_pill = glass[0]
-  let tools_pill = glass[1]
   let (cx, _, cw, _) = collections::opt_unwrap(t.rect_of("5 / 5"))
-  if !(cx > back_pill.0 + back_pill.2 &&
-    cx < back_pill.0 + back_pill.2 + 40.0 &&
-    cx + cw < 400.0 &&
-    tools_pill.0 > 1000.0) { panic("assertion failed at viewer_bar_corner_wbtest.mbt:175: counter must sit compactly beside back button with center open: cx=\{dmath::format_double_shortest(cx)} cw=\{dmath::format_double_shortest(cw)}") }
+  let bx = t.get(.Button, label="整理发布清单").rect.0
+  if cx < 100.0 || cx > 110.0 || cx + cw >= 400.0 || glass[0].0 <= 1000.0 || glass[1].0 != bx {
+    panic("expected a left counter and tools before close, got counter at \{cx} and close at \{bx}")
+  }
+  if t.corner_faults() != [] || t.lit_all_faults() != [] { panic("counter bar corners") }
   if !(collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 }).length() == 0) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:183: counter-only mode emits zero scroll-edge scrims") }
   if !(t.audit() == []) { panic("assert_eq failed at viewer_bar_corner_wbtest.mbt:184") }
 }
@@ -295,4 +313,26 @@ fn viewer_bar_test_node(root : view::View, ink : ViewerInk, hidden : () -> Bool)
   let tips = TipLayer::new(fn() { Some(root) })
   viewer_bar_node(root, fn() { "整理发布清单" }, fn() { "a.png" }, fn() { "18 KB" }, fn() { "" }, hidden, fn(_) { 1.0 }, fn() { 0.0 }, fn() { 1280.0 }, fn() { ink }, fn(_, _) { }, fn() { }, tips, loc="src/controls/viewer_bar_corner_wbtest.mbt:424:3-438:4@ui")
   |> ignore
+}
+
+///|
+test "viewer_bar_node: the middle slot has room with or without a close button on the right" {
+  for back in ["", "Dismiss"] {
+    let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0, window_inset=true, window_corner=16.0)
+    ui::set_view_app(fn(root) {
+      let tips = TipLayer::new(fn() { Some(root) })
+      viewer_bar_node(root, fn() { back }, fn() { "" }, fn() { "" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { 1280.0 }, page_viewer_ink, fn(row, corner) {
+        tool_node(row, fn() { ToolSaid::{ icon: "copy", label: "Copy", on: false, disabled: false } }, page_viewer_ink, corner, fn() { }, tip=tips) |> ignore
+      }, fn() { }, tips, middle=fn(slot) {
+        slot.grow(.Is(1.0)).says(.Is(Some(view::said(view::Role::Text, label="Tabs")))) |> ignore
+      }) |> ignore
+    })
+    t.draw()
+    let (x, _, w, _) = t.get(.Text, label="Tabs").rect
+    let copy = t.get(.Button, label="Copy").rect
+    if x < 100.0 || w < 400.0 || x + w > copy.0 { panic("middle slot overlaps the tools or window buttons") }
+    if back == "" {
+      if t.all(.Button).length() != 1 { panic("standalone window must show only Copy") }
+    } else if t.get(.Button, label=back).rect.0 < copy.0 + copy.2 { panic("close must follow Copy") }
+  }
 }

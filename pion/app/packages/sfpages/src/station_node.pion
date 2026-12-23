@@ -166,17 +166,29 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) {
     if manager {
       let on = fn() { [("station", id())] }
-      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-        settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+      // (a restart asked of the station itself, by its address)
+      let at = fn() { [("station", settings::text(s(), "station"))] }
+      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+        match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+          Some(why) => Some(why)
+          Option::None =>
+          match settings::failed_of(core, ["station.restart"], at()) {
+            Some(why) => Some(why)
+            Option::None => station_serverless_failed(core, here(), id())
+          }
+        }
       }, tips=tips)
-      sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
-        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s)), from=.Node(m), along=.End)
+    }
+    // (none where it holds nothing: non-managers see batch switch/unlock when online & non-tasks)
+    a.show(fn() { station_menu_offers(core, here(), s(), manager=manager) }, fn(x) {
+      sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
+        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager), from=.Node(m), along=.End)
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> sf::menu_drag_button(count=fn() {
-        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s))).filter(fn(x) { x is Some(_) }).count()
+        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s), manager=manager)).filter(fn(x) { x is Some(_) }).count()
       })
       |> ignore
-    }
+    }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
   })
 }
 
@@ -264,7 +276,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   // (what its blocks are worked out of: the station as their keys read it, so a change of what no key reads runs none
   // of what reads them; and the blocks worked out once, told only as one comes, goes or moves)
   // (and the capabilities it advertises: its terminals' rows are keys of its overview's parts)
-  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "context", "features"])
+  let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "context", "features", "profileMode"])
   let blocks_now = signals::computed(fn(_) {
     let s = keyed
     // (being retired, or taking a retired one's chats in: 迁移 first, over its parts, whichever is shown; or something
@@ -301,7 +313,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let blocks = fn() { blocks_now.get() }
   // (what most parts read of it: all it says of itself, of its overview only the capabilities it advertises (its terminals),
   // whether it has a machine)
-  let top = station_narrowed(s, ["features"])
+  let top = station_narrowed(s, ["features", "profileMode"])
   let block = fn(b : view::View, key : String) {
     match key {
       "safeMode" =>
@@ -441,12 +453,18 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, s :
     collections::arr_iter(settings::devices_listed(core, here()))
     .any(fn(d) { settings::text(Some(d), "station") == id && settings::text(Some(d), "via") != "phone" })
   }
-  station_overview_keys_by(s, station_part_read(core, address, station_screens_ask(address)).value, terminals=terminals_to_show(core, address, s), has_devices=has_devices, workspaces=manager && (core.workspaces_on)())
+  // (what of it the workspace's org hid from the person: no part of it shown, nor its screens read where 远程 is hidden)
+  let ws = here().workspace
+  let hidden = collections::arr_filter(["remote", "profiles", "files"], fn(k) { !sfbase::workspace_feature_allowed(ws, k) })
+  // (no station said (its row gone, one taken out): no screens to read of it)
+  let screens = if address == "" || hidden.contains("remote") { Option::None } else { station_part_read(core, address, station_screens_ask(address)).value }
+  station_overview_keys_by(s, screens, terminals=terminals_to_show(core, address, s), has_devices=has_devices, workspaces=manager && (core.workspaces_on)(), hidden=hidden)
 }
 
 ///|
 /// The keys of its overview's parts (station_overview_keys'), its screens as `screens` says them (None: not answered).
-fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Json], terminals? : Bool, has_devices? : Bool, workspaces? : Bool) -> Array[String] {
+fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Json], terminals? : Bool, has_devices? : Bool, workspaces? : Bool, hidden? : Array[String]) -> Array[String] {
+  let hidden = match hidden { Some(x) => x, None => [] }
   let terminals = match terminals { Some(x) => x, None => false }
   let has_devices = match has_devices { Some(x) => x, None => false }
   let workspaces = match workspaces { Some(x) => x, None => false }
@@ -462,7 +480,7 @@ fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Jso
     out.push("resources")
   }
   match screens {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
+    v if !hidden.contains("remote") && (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
       let all = settings::items(v, "screens")
       let can_open = settings::flag(v, "browser") && settings::flag(v, "control")
       // (its terminals there too, while it is up: 打开终端 at least)
@@ -476,7 +494,10 @@ fn station_overview_keys_by(s : Option[codec::Json], screens : Option[codec::Jso
     }
     _ => ()
   }
-  if settings::field(o, "drive") is Some(codec::Json::Object(_)) {
+  if settings::station_console_only(s) && !hidden.contains("profiles") {
+    out.push("profiles")
+  }
+  if settings::field(o, "drive") is Some(codec::Json::Object(_)) && !hidden.contains("files") {
     out.push("drive")
   }
   // its devices while it is up (one is added there), or cached devices read-only while offline
@@ -597,6 +618,8 @@ fn station_block_asks(core : settings::Core, here : settings::Here, address : St
 /// What part `part` of station `address`'s page (`s` whole, as it is now) reads as it is first drawn (station_node's
 /// press asks it): each of its blocks' (station_block_asks), its overview's screens first, which say which blocks it has.
 fn station_part_asks(core : settings::Core, here : settings::Here, address : String, s : Option[codec::Json], manager : Bool, part : String) -> Array[(String, collections::OrderedMap[String, codec::Json])] {
+  // (no station said (one taken out, a row whose station is not known yet): nothing of a station to ask)
+  guard address != "" else { return [] }
   let keys = match part {
     "processes" => ["processes"]
     "settings" => station_settings_keys(s, manager)
@@ -644,6 +667,9 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
     return
   }
   let address = settings::text(signals::untracked(s), "station")
+  // (its name and mark the org's console's where its workspace's org owns it, as its row or the workspace's roster
+  // says now: read as they come, a page opened before the roster came never left renaming it)
+  let org = fn() { settings::text(s(), "managed") == "org" || settings::station_org_managed(core, here(), settings::text(s(), "id")) }
   let stopped = fn() { local_stopped_in(address, host.get()) }
   let online = fn() { settings::flag(s(), "online") }
   let dot = fn() { if online() { "online" } else { "offline" } }
@@ -679,7 +705,9 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
     Some((fn() { sf::t("android-settings.station.emoji") }, fn() {
       let now = signals::untracked(s)
       let workspace = signals::untracked(here)
-      if settings::flag(now, "online") {
+      if signals::untracked(org) {
+        sfbase::toast_later(sfbase::fill("web-pages.rigs.orgManaged", [("org", sfbase::workspace_org_name(workspace.workspace))]))
+      } else if settings::flag(now, "online") {
 
         // (its system's icon, shown where it has none, is none to the picker)
         let icon = if settings::flag(now, "osIcon") { "" } else { settings::text(now, "icon") }
@@ -694,7 +722,20 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
     }),)
   } else {
     Option::None
-  }, name, rename?=if manager { Some(fn() { station_rename(core, signals::untracked(here), signals::untracked(s)) }) } else { Option::None }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, lines=fn() {
+  }, name, rename?=if manager { Some(fn() { station_rename(core, signals::untracked(here), signals::untracked(s)) }) } else { Option::None }, renames=fn() { !org() }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, tags=fn(t) {
+    t.show(fn() { settings::station_console_only(s()) || settings::station_console_managed(s()) }, at_once=true, fn(row) {
+      sf::style_node(row, fn() { pf_tags() }, loc="src/sfpages/station_node.pion@stillfail")
+      row.pick(fn() { settings::station_console_only(s()) }, at_once=true, fn(k, is_co) {
+        if is_co {
+          let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleManaged") }, icon="shield-check", loc="src/sfpages/station_node.pion@stillfail")
+          sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleManagedTip") }, within=true) |> ignore
+        } else {
+          let pill = sf::pill_node(k, fn() { sf::t("web-pages.stations.consoleMachine") }, icon="server", loc="src/sfpages/station_node.pion@stillfail")
+          sf::tip_node(tips, pill, fn() { sf::t("web-pages.stations.consoleMachineTip") }, within=true) |> ignore
+        }
+      }, loc="src/sfpages/station_node.pion@stillfail")
+    }, loc="src/sfpages/station_node.pion@stillfail")
+  }, lines=fn() {
     match facts() {
       "" => []
       facts => [facts]
@@ -729,12 +770,18 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
         sf::button_node(e, fn() { sf::t("web-pages.localStation.start") }, fn() { local_start(core, signals::untracked(stopped)) }, tone=.Ghost, busy=working, disabled=working, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }
-      // tried again now (station_retry's: the core's `client.wake`, every station at once)
-      // tried again now (station_retry's: the core's `client.wake`, every station at once)
+      // tried again now (station_retry's: the core's `client.wake`, every station at once; a serverless one also asked
+      // to wake, which the core has the Hub do where it sleeps)
       2 => {
-        let trying = fn() { settings::flag(settings::field(s(), "link"), "retrying") || settings::is_doing(core, ["client.wake"], []) }
+        // (a serverless one busy while its wake is under way, as the core says it; any other while a retry is)
+        let trying = fn() {
+          settings::flag(settings::field(s(), "link"), "retrying") ||
+          settings::is_doing(core, ["client.wake"], [("asleep", asleep_of(core, here(), settings::text(s(), "id")))])
+        }
         sf::button_node(e, fn() { sf::t("common.retry") }, fn() {
-          settings::act(core, sf::t("common.retry"), "client.wake", settings::obj([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True), ("retry", codec::Json::True)]))
+          let where_ = signals::untracked(here)
+          let station = settings::text(signals::untracked(s), "id")
+          settings::act(core, sf::t("common.retry"), "client.wake", settings::obj(retry_params(core, where_, station)))
         }, tone=.Ghost, busy=trying, disabled=trying, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }
@@ -752,19 +799,30 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
   }, loc="src/sfpages/station_node.pion@stillfail")
   if manager {
     let on = fn() { [("station", id())] }
-    // (its mode changing too: asked of the station, then the cloud, a while in all)
-    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-      settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+    // (its mode changing too: asked of the station, then the cloud, a while in all; a restart asked of the station
+    // itself, by its address)
+    let at = fn() { [("station", settings::text(s(), "station"))] }
+    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+      match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+        Some(why) => Some(why)
+        Option::None =>
+        match settings::failed_of(core, ["station.restart"], at()) {
+          Some(why) => Some(why)
+          Option::None => station_serverless_failed(core, here(), id())
+        }
+      }
     }, tips=tips)
-    // its ⋯ (station_menu's), beside it
-    sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
-      sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(whole)), from=.Node(m), along=.End)
+  }
+  // its ⋯ (station_menu's), beside it; non-managers see batch switch/unlock when online & non-tasks
+  a.show(fn() { station_menu_offers(core, here(), whole(), manager=manager) }, fn(x) {
+    sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
+      sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(whole), manager=manager), from=.Node(m), along=.End)
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> sf::menu_drag_button(count=fn() {
-      collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(whole))).filter(fn(x) { x is Some(_) }).count()
+      collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(whole), manager=manager)).filter(fn(x) { x is Some(_) }).count()
     })
     |> ignore
-  }
+  }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
 }
 
 ///|
@@ -1187,7 +1245,7 @@ fn station_browser_row_node(row : view::View, core : settings::Core, here : () -
             let sr = signals::untracked(fn() { all_screens_read(core, address) })
             if sr.is_confirmed_known() &&
             collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") && settings::flag(Some(x), "closable") }) {
-              settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]))
+              settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]), then=fn(_) { sfbase::remote_space_evict_screen(address, id) })
             }
           }, busy=fn() { settings::is_doing(core, ["screen.close"], on) }, disabled=fn() { !all_screens_confirmed(core, address) }, loc="src/sfpages/station_node.pion@stillfail")
           |> ignore
@@ -1312,8 +1370,12 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
 /// its accounts beside it (station_profiles_panel), from the row (link_row_opens_node).
 fn station_profiles_node(b : view::View, core : settings::Core, here : () -> settings::Here, s : () -> Option[codec::Json]) -> Unit {
   let address = settings::text(signals::untracked(s), "station")
+  let console_only = fn() { settings::station_console_only(s()) }
   st_section_node(b, fn() { sf::t("android-misc.bar.place.profiles") }, fn(sec) {
     sf::group_node(sec, fn(g) {
+      g.show(at_once=true, console_only, fn(row) {
+        console_managed_row_node(row, st_row_glyph)
+      }, loc="src/sfpages/station_node.pion@stillfail")
       g.each(fn() { settings::items(s(), "profileGroups") }, fn(gr) { settings::text(Some(gr), "group") }, fn(row, gr) {
         let gv = fn() { Some(gr.get()) }
         let kind = settings::text(signals::untracked(gv), "group")
@@ -1460,7 +1522,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
   let screen_service = fn() { settings::field(settings::field(s(), "overview"), "screenService") }
   let auto_chats = fn() { settings::field(settings::field(s(), "overview"), "autoChats") }
   let has_search = fn() { search() is Some(codec::Json::Object(_)) && settings::text(search(), "files") == "spotlight" }
-  st_section_node(b, fn() { "运行设置" }, fn(sec) {
+  st_section_node(b, fn() { sf::t("web-pages.stations.page.runSettings") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.show(fn() { auto_chats() is Some(codec::Json::Object(_)) }, fn(ac) {
         st_switch_node(ac, core, address, fn() { sf::t("web-pages.stations.autoChats.label") }, fn() { settings::flag(auto_chats(), "enabled") }, fn() { sf::t("web-pages.stations.autoChats.line") }, "autoChats.save", "enabled", fn() { sf::t("web-pages.stations.autoChats.what") }, fn() { online() && settings::flag(auto_chats(), "canEdit") && manager })
@@ -1472,10 +1534,11 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
             station_env_open.put(address, now)
             env_open.set(now)
           }, note=fn() { station_env_summary(env_list()) }, folds=fn() { env_open.get() }, loc="src/sfpages/station_node.pion@stillfail")
-          gr.show(fn() { env_open.get() }, fn(ed) {
+          sf::fold_part_node(gr, fn() { env_open.get() }, fn(ed) {
             ed.pick(fn() { manager && online() }, fn(p, editable) {
               if editable {
-                station_env_editor_node(p, core, address, ui::Field::new())
+                p.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+                station_env_editor_node(p, core, address, ui::Field::new(), in_row=true)
               } else {
                 p.each(fn() { collections::arr_mapi(env_list(), fn(i, e) { (i, e) }) }, fn(x) { x.0 }, fn(row, x) {
                   said_row_node(row, fn() { settings::text(Some(x.get().1), "key") }, note=fn() { settings::text(Some(x.get().1), "value") })
@@ -1589,7 +1652,7 @@ fn login_tool_row_node(row : view::View, station : String, name : String, tool :
   let said = fn() {
     let chat = match settings::text(tool(), "chatTitle") {
       "" => ""
-      title => "「" + title + "」"
+      title => sf::t("core-views.quoted", args=[("text", title)])
     }
     settings::join(collections::arr_filter([settings::text(tool(), "summaryText"), chat], fn(w) { w != "" }), " · ")
   }
@@ -1615,7 +1678,7 @@ fn login_try_row_node(row : view::View, l : () -> Option[codec::Json]) -> Unit {
   }, value_bad=fn() { settings::text(l(), "state") == "failed" }, note=fn() {
     match settings::text(l(), "chatTitle") {
       "" => ""
-      title => "「" + title + "」"
+      title => sf::t("core-views.quoted", args=[("text", title)])
     }
   }, goes=false, lead=.LeadMade(fn(m) { sf::style_node(m, fn() { lg_no_mark() }, loc="src/sfpages/station_node.pion@stillfail") }), loc="src/sfpages/station_node.pion@stillfail")
 }
@@ -1726,7 +1789,7 @@ fn station_env_form(core : settings::Core, address : String) -> String {
     Some(f) => f
     Option::None => {
       env_forms_made.v += 1
-      let f = "mbui-env-" + env_forms_made.v.to_string()
+      let f = "env-form-" + env_forms_made.v.to_string()
       env_forms.set(address, f)
       settings::act(core, sf::t("web-pages.stations.agentEnvRead"), "agentEnv.form.open", settings::obj([("station", settings::str(address)), ("form", settings::str(f))]))
       f
@@ -1739,7 +1802,8 @@ fn station_env_form(core : settings::Core, address : String) -> String {
 /// draft every page of it shares, the latest edit kept while the core catches up), what is wrong under it (a line the
 /// core cannot take), 取消 while changed, 保存. What is typed told the core as it is typed; one typed while it saves,
 /// once it is done.
-fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field) -> Unit {
+fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field, in_row? : Bool) -> Unit {
+  let in_row = in_row.unwrap_or(false)
   let form = station_env_form(core, address)
   let d = fn() { station_part_read(core, address, station_env_form_ask(address, form)).value }
   let draft = match collections::ordered_map_get_mapkey(env_drafts, address) {
@@ -1819,7 +1883,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     // (first in its card, a block in its corners: `corner_inset` in, a row's corner, its words on the card's line:
     // @sf.card_block_out)
     e.box(fn(f) {
-      sf::style_node(f, fn() { sf::card_block_out(top=true) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(f, fn() { if in_row { ui::style(w=.Full) } else { sf::card_block_out(top=true) } }, loc="src/sfpages/station_node.pion@stillfail")
       sf::textarea_node(f, field_, rows=6, placeholder=env_placeholder, corner=sf::row_corner, edited=typed) |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
@@ -1848,7 +1912,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }, loc="src/sfpages/station_node.pion@stillfail")
     // (its buttons at its foot's end, reaching its foot corners: card_foot's at_end)
     e.box(fn(a) {
-      sf::style_node(a, fn() { st_env_foot().then(sf::foot_across(sf::button_height())) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(a, fn() { if in_row { st_env_foot() } else { st_env_foot().then(sf::foot_across(sf::button_height())) } }, loc="src/sfpages/station_node.pion@stillfail")
       a.show(fn() { settings::flag(d(), "dirty") }, fn(c) {
         sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
           signals::start_batch()
@@ -1947,9 +2011,9 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
               let shown : Array[String] = []
               if on() { shown.push(sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))])) }
               if agy() { shown.push(settings::runtime_label("agy")) }
-              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
+              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, sf::t("web-main.list.separator")) }
             }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
-            gr.show(fn() { afresh_open.get() }, fn(ed) {
+            sf::fold_part_node(gr, fn() { afresh_open.get() }, fn(ed) {
               // (Claude Code's switch is every runtime's but Antigravity CLI's, which has its own)
               sf::switch_row_node(ed, fn() { sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))]) }, on, fn(now) { set("afreshWhenCold", now) }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-claude@stillfail")
               sf::switch_row_node(ed, fn() { settings::runtime_label("agy") }, agy, fn(now) { set("agyColdAfterHour", now) }, note=fn() { sf::t("web-pages.stations.context.agyLine") }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-agy@stillfail")
@@ -1959,6 +2023,28 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
           sf::switch_row_node(p, fn() { sf::t("web-pages.stations.context.afresh") }, on, fn(now) { set("afreshWhenCold", now) }, note=note, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion@stillfail")
         }
       }, loc="src/sfpages/station_node.pion:afresh-pick@stillfail")
+      let after_compactions = fn() { settings::number(context(), "afreshAfterCompactions").to_int() }
+      let set_compactions = fn(n : Int) {
+        settings::act(core, sf::t("web-pages.stations.context.what"), "context.setAfresh", settings::obj([("station", settings::str(address)), ("afreshAfterCompactions", codec::Json::Number(n.to_double(), Option::None))]))
+      }
+      let compactions_val = fn() {
+        let n = after_compactions()
+        if n <= 0 { sf::t("web-pages.stations.context.afreshCompactionsOff") } else { sf::t("web-pages.stations.context.afreshCompactionsCount", args=[("n", n.to_string())]) }
+      }
+      g.show(fn() { settings::field(context(), "afreshAfterCompactions") is Some(_) }, fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.stations.context.afreshCompactions") }, fn() {
+          guard manager && !signals::untracked(busy) else { return }
+          let cur = signals::untracked(after_compactions)
+          let items : Array[Option[sf::MenuItem]] = []
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsOff"), fn() { set_compactions(0) }, chosen=cur <= 0)))
+          for n in [3, 5, 8, 10] {
+            items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsCount", args=[("n", n.to_string())]), fn() { set_compactions(n) }, chosen=cur == n)))
+          }
+          items.push(Option::None)
+          items.push(Some(sf::menu_item_of(sf::t("web-pages.stations.context.afreshCompactionsCustom"), fn() { station_compactions_custom(core, address, cur) })))
+          sf::menu(items, from=.Node(row))
+        }, value=compactions_val, note=fn() { sf::t("web-pages.stations.context.afreshCompactionsNote") }, goes=manager, busy=busy, loc="src/sfpages/station_node.pion:afresh-compactions@stillfail")
+      }, loc="src/sfpages/station_node.pion:afresh-compactions-box@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
 }
@@ -1981,6 +2067,13 @@ fn station_elevation_node(b : view::View, core : settings::Core, address : Strin
 /// Its advanced network controls (station_network's), folded until asked for: opened, a row of its card under the row
 /// that folds them, the congestion controller chosen for the next station start.
 fn station_network_node(b : view::View, core : settings::Core, address : String, network : () -> Option[codec::Json], manager : Bool) -> Unit {
+  let can_edit = fn() {
+    match settings::field(network(), "canEdit") {
+      Some(codec::Json::True) => true
+      Some(codec::Json::False) => false
+      _ => manager
+    }
+  }
   // (open as the settings keep it, by station: turned here, told there as well)
   let open = signals::signal(collections::ordered_map_get_mapkey(settings::station_network_open, address).unwrap_or(false))
   sf::group_node(b, fn(g) {
@@ -1989,12 +2082,12 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
       settings::station_network_open.set(address, now)
       open.set(now)
     }, folds=fn() { open.get() }, loc="src/sfpages/station_node.pion@stillfail")
-    g.show(fn() { open.get() }, fn(o) {
-      sf::setting_node(o, fn() { sf::t("web-pages.stations.network.algorithm") }, note=fn() { sf::t("web-pages.stations.network.note") }, in_card=true, fn(c) {
+    sf::fold_part_node(g, fn() { open.get() }, fn(o) {
+      sf::setting_node(o, fn() { sf::t("web-pages.stations.network.algorithm") }, note=fn() { if manager && !can_edit() { sf::t("web-pages.stations.network.orgManaged") } else { sf::t("web-pages.stations.network.note") } }, in_card=true, fn(c) {
         let busy = fn() { settings::is_doing(core, ["network.setCongestion"], [("station", address)]) }
         sf::select_node(c, fn() { settings::text(network(), "congestion") }, fn() { collections::arr_map(["cubic", "bbr"], fn(algorithm) { (algorithm, sf::t("web-pages.stations.network." + algorithm)) }) }, fn(algorithm) {
           settings::act(core, sf::t("web-pages.stations.network.what"), "network.setCongestion", settings::obj([("station", settings::str(address)), ("congestion", settings::str(algorithm))]), done=sf::t("web-pages.stations.network.saved"))
-        }, label=fn() { sf::t("web-pages.stations.network.algorithm") }, disabled=fn() { !manager || busy() }, whole=true, loc="src/sfpages/station_node.pion@stillfail")
+        }, label=fn() { sf::t("web-pages.stations.network.algorithm") }, disabled=fn() { !can_edit() || busy() }, whole=true, row_end=true, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
@@ -2173,16 +2266,31 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
 }
 
 ///|
-/// One piece of software (software_row's): its mark; its name and what is newer with updating it on its first line;
-/// its version (what more there is of it beside it, under the hand), what an update under way or done says, why it
-/// cannot be updated and the station's own
-/// switches (its channel, updating by itself, for its managers) under them, as wide as its words.
+/// Optical trailing outset for a software row's `⋯` (`icon_action_opens_node`): `icon_action_opens_node` centers
+/// the 20pt/16pt `more` glyph (whose dots span ~20/24 of the icon box) inside a 44pt (finger) / 32pt (pointer)
+/// square hit target, leaving ~13pt / ~9pt of blank room to the right of the rightmost dot. Pulling only the
+/// trailing margin into `item_row_node`'s 16pt (`text_in`) right padding aligns the visible `⋯` dots flush with
+/// sibling trailing actions (`安装`) while keeping the hit target inside `item_row_node`'s clip bounds.
+fn sw_more_end_outset() -> Double {
+  if sf::native_input() is .Finger { 13.0 } else { 9.0 }
+}
+
+///|
+/// One piece of software (software_row's): its mark; its name and version (hidden when not installed, dimmed in place)
+/// with an inline install action or a runtime's ⋯ at its first line's end; what is newer with updating it, what an
+/// update under way or done says, why it cannot be updated, and the station's own switches (its channel, updating by
+/// itself, for its managers) under them, as wide as its words.
 fn software_row_node(row : view::View, core : settings::Core, station : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, beta : () -> Bool, online : () -> Bool, tips : sf::TipLayer, supports_disable? : () -> Bool, disabled? : () -> Bool, active_token? : () -> Int) -> Unit {
   let supports_disable = match supports_disable { Some(x) => x, None => fn() { false } }
   let disabled = match disabled { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let own = id == "station"
+  let installed_c = signals::computed(fn(_) { settings::flag(v(), "installed") }, loc="src/sfpages/station_node.pion@stillfail")
+  let installed = fn() { installed_c.get() }
+  let inline_install = fn() {
+    !installed() && online() && manager && software_end(v()) == "install" && settings::flag(v(), "updatable")
+  }
   let switches = fn() {
     online() &&
     own &&
@@ -2190,15 +2298,15 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
     ((beta() && settings::has(v(), "channel")) || (settings::has(v(), "auto") && !settings::flag(v(), "overridden")) || software_earlier(v()).length() > 0)
   }
   // (not on a runtime not installed: nothing of it to offer, unless it was turned off before, so it can be turned back on)
-  let runtime_switch = fn() { online() && !own && manager && supports_disable() && (settings::flag(v(), "installed") || disabled()) }
+  let runtime_switch = fn() { online() && !own && manager && supports_disable() && (installed() || disabled()) }
   // (removing it from the machine: where it is installed and its station says it can be, as it was installed; a station
   // older than that says nothing of it and offers none)
-  let removable = fn() { online() && !own && manager && settings::flag(v(), "installed") && settings::flag(v(), "uninstallable") }
+  let removable = fn() { online() && !own && manager && installed() && settings::flag(v(), "uninstallable") }
   let switching = fn() {
     settings::is_doing(core, ["runtime.setEnabled"], [("station", station), ("runtime", id)]) ||
     settings::is_doing(core, ["software.uninstall"], [("station", station), ("id", id)])
   }
-  let call = fn(name : String, params : Array[(String, codec::Json)]) { software_call(core, station, name, params) }
+  let call = fn(name : String, params : Array[(String, codec::Json)]) { software_call(core, station, name, params, row_id=id) }
   let call_for_token = fn(token : Int) {
     fn(name : String, params : Array[(String, codec::Json)]) {
       let ok = match active_token {
@@ -2233,15 +2341,16 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
             sf::drawable_node(k, if dark { "stillfail_mark_dark" } else { "stillfail_mark" }, sw_glyph, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_node.pion@stillfail")
         } else {
-          sf::maker_mark_node(n, "", id, sw_glyph, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+          let mark = sf::maker_mark_node(n, "", id, sw_glyph, loc="src/sfpages/station_node.pion@stillfail")
+          mark.alpha(.By(fn() { if installed() { 1.0 } else { sw_uninstalled_mark_alpha } }), loc="src/sfpages/station_node.pion@stillfail") |> ignore
         }
-        // (its name and its version on one baseline, the version's words smaller)
+        // (its name and its version on one baseline, the version's words smaller; hidden and dimmed when not installed)
         n.box(fn(nv) {
           sf::style_node(nv, fn() { sw_name_version() }, loc="src/sfpages/station_node.pion@stillfail")
-          sf::words_node(nv, fn() { settings::text(v(), "name") }, fn() { sw_name }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+          sf::words_node(nv, fn() { settings::text(v(), "name") }, fn() { if installed() { sw_name } else { sw_name_uninstalled } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           nv.box(fn(vb) {
-            vb.points(.Is(true)) |> ignore
-            sf::words_node(vb, fn() { settings::text(v(), "shownText") }, fn() { sw_version }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+            vb.laid_nowhere(.By(fn() { !installed() }), loc="src/sfpages/station_node.pion@stillfail").points(.Is(true)) |> ignore
+            sf::words_node(vb, fn() { if installed() { settings::text(v(), "shownText") } else { "" } }, fn() { sw_version }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
             if settings::text(signals::untracked(v), "tipText") != "" {
               sf::tip_node(tips, vb, fn() { settings::text(v(), "tipText") }) |> ignore
             }
@@ -2259,46 +2368,74 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
         }, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
-      // (a runtime's ⋯: whether this station offers it, 停用 asked first as it stops the chats on it, 启用 once it is off;
-      // then 卸载, asked first too, as it removes it from the machine)
-      h.show(fn() { runtime_switch() || removable() }, fn(m) {
-        sf::style_node(m, fn() { sw_rest() }, loc="src/sfpages/station_node.pion@stillfail")
-        m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-        sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
-          let token = take_token()
-          let scoped_call = call_for_token(token)
-          let name = settings::text(signals::untracked(v), "name")
-          let switch_item = if !signals::untracked(runtime_switch) {
-            None
-          } else if signals::untracked(disabled) {
-            Some(sf::menu_item_of(sf::t("web-main.versions.runtimeEnable"), fn() { set_enabled_with(scoped_call, true) }))
-          } else {
-            Some(
-              sf::menu_item_of(sf::t("web-main.versions.runtimeDisable"), danger=true, fn() {
-                settings::confirm(sf::t("web-main.versions.runtimeDisableAsk"), sf::t("web-main.versions.runtimeDisableNote"), sf::t("web-main.versions.runtimeDisable"), fn() { set_enabled_with(scoped_call, false) }, facts=[(sf::t("common.confirmFact.runtime"), name)])
-              }),
-            )
-          }
-          let uninstall_item = if signals::untracked(removable) {
-            Some(
-              sf::menu_item_of(sf::t("web-main.versions.runtimeUninstall"), danger=true, fn() {
-                settings::confirm(sf::t("web-main.versions.runtimeUninstallAsk"), sf::t("web-main.versions.runtimeUninstallNote"), sf::t("web-main.versions.runtimeUninstall"), fn() { scoped_call("software.uninstall", [("id", settings::str(id))]) }, danger=true, facts=[(sf::t("common.confirmFact.runtime"), name)])
-              }),
-            )
-          } else {
-            None
-          }
-          sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
-        }, loc="src/sfpages/station_node.pion@stillfail")
-        |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
-        |> ignore
+      // (trailing actions: an uninstalled runtime's 安装, and/or a runtime's ⋯; grouped in one `sw_rest()` box when
+      // ⋯ is shown so `Between` keeps them right-aligned, and zero boxes when neither is shown)
+      h.pick(fn() { (inline_install(), runtime_switch() || removable()) }, contents=true, fn(slot, actions) {
+        let (can_install, has_more) = actions
+        if can_install && !has_more {
+          software_action_node(slot, fn() { sf::t("web-main.versions.install") }, fn() {
+            call("software.update", [("id", settings::str(id))])
+          }, busy, fn() {
+            settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+          })
+        } else if has_more {
+          slot.box(fn(m) {
+            sf::style_node(m, fn() { sw_rest() }, loc="src/sfpages/station_node.pion@stillfail")
+            if can_install {
+              software_action_node(m, fn() { sf::t("web-main.versions.install") }, fn() {
+                call("software.update", [("id", settings::str(id))])
+              }, busy, fn() {
+                settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+              })
+            }
+            m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
+            sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
+              let token = take_token()
+              let scoped_call = call_for_token(token)
+              let name = settings::text(signals::untracked(v), "name")
+              let switch_item = if !signals::untracked(runtime_switch) {
+                None
+              } else if signals::untracked(disabled) {
+                Some(sf::menu_item_of(sf::t("web-main.versions.runtimeEnable"), fn() { set_enabled_with(scoped_call, true) }))
+              } else {
+                Some(
+                  sf::menu_item_of(sf::t("web-main.versions.runtimeDisable"), danger=true, fn() {
+                    settings::confirm(sf::t("web-main.versions.runtimeDisableAsk"), sf::t("web-main.versions.runtimeDisableNote"), sf::t("web-main.versions.runtimeDisable"), fn() { set_enabled_with(scoped_call, false) }, facts=[(sf::t("common.confirmFact.runtime"), name)])
+                  }),
+                )
+              }
+              let uninstall_item = if signals::untracked(removable) {
+                Some(
+                  sf::menu_item_of(sf::t("web-main.versions.runtimeUninstall"), danger=true, fn() {
+                    settings::confirm(sf::t("web-main.versions.runtimeUninstallAsk"), sf::t("web-main.versions.runtimeUninstallNote"), sf::t("web-main.versions.runtimeUninstall"), fn() { scoped_call("software.uninstall", [("id", settings::str(id))]) }, danger=true, facts=[(sf::t("common.confirmFact.runtime"), name)])
+                  }),
+                )
+              } else {
+                None
+              }
+              sf::menu([switch_item, uninstall_item], from=.Node(at), along=.End)
+            }, loc="src/sfpages/station_node.pion@stillfail")
+            .margin(.Is((0.0, 0.0, -sw_more_end_outset(), 0.0)), loc="src/sfpages/station_node.pion@stillfail")
+            |> sf::menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
+            |> ignore
+          }, loc="src/sfpages/station_node.pion@stillfail")
+          |> ignore
+        }
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, fn(u) {
-      // what its update has to say and do, on its own line under its name: 有新版本 0.1.1300 and 更新, 安装, 重试…
-      u.pick(fn() { (software_end(v()), online()) }, fn(e, state) {
+      // what its update has to say and do, on its own line under its name: 有新版本 0.1.1300 and 更新, 重试…
+      // (安装 sits inline at the end of the first line above, so "install" maps to "" here)
+      u.pick(fn() {
+        let end = software_end(v())
+        (if end == "install" { "" } else { end }, online())
+      }, fn(e, state) {
         let (end, is_online) = state
         sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_node.pion@stillfail")
-        software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token)
+        software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token, doing=fn() {
+          settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+        }, cancelling=fn() {
+          settings::is_doing(core, ["software.cancel"], [("station", station), ("id", id)])
+        })
       }, loc="src/sfpages/station_node.pion@stillfail")
       // what it says of an update under way or done: a sentence, on a line of its own under its version, never beside
       // its name, which it would squeeze there on a narrow page
@@ -2319,8 +2456,20 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
           sf::words_node(w, fn() { software_override_auto_note(v()) }, fn() { sw_note }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/station_node.pion@stillfail")
       }
-      u.show(fn() { settings::text(v(), "state") == "failed" && settings::text(v(), "message") != "" }, fn(w) {
-        sf::words_node(w, fn() { settings::text(v(), "message") }, fn() { sw_note }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
+      let row_failed = fn() {
+        if settings::text(v(), "state") == "updating" {
+          ""
+        } else {
+          software_row_failed_get(station, id)
+        }
+      }
+      u.show(fn() { row_failed() != "" || (settings::text(v(), "state") == "failed" && settings::text(v(), "message") != "") }, fn(w) {
+        sf::words_node(w, fn() {
+          match row_failed() {
+            "" => settings::text(v(), "message")
+            why => why
+          }
+        }, fn() { if row_failed() != "" { su_failed_line } else { sw_note } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       // the station's own: which releases it takes, and whether it takes them by itself
       u.show(switches, fn(sw) {
@@ -2392,10 +2541,7 @@ fn software_auto_when(v : Option[codec::Json]) -> Array[String] {
 fn software_override_auto_note(v : Option[codec::Json]) -> String {
   let when = software_auto_when(v)
   if when.length() > 0 {
-    let sep = match sf::language() {
-      "zh" | "zh-TW" | "ja" => "、"
-      _ => ", "
-    }
+    let sep = sf::t("web-main.list.separator")
     sf::t("web-main.versions.autoWhen", args=[("conditions", when.join(sep))])
   } else if settings::flag(v, "autoHeld") {
     sf::t("web-main.versions.overrideHeld")
@@ -2446,51 +2592,64 @@ fn software_said(v : Option[codec::Json]) -> String {
 }
 
 ///|
-/// What software_end says is at its first line's end, made in `e`: its words, and the button that does it (where its
-/// managers may: updating it, or repairing it where that is what it needs; not again while that is under way).
-fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit) -> Unit {
+/// What software_end says belongs under the row's first line, made in `e`: its words, and the button that does it
+/// (where its managers may: updating, repairing, or retrying; 安装 is rendered inline on the first line instead).
+fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit, doing? : () -> Bool, cancelling? : () -> Bool) -> Unit {
   let take_token = match take_token { Some(x) => x, None => fn() { 0 } }
   let call_for_token = match call_for_token { Some(x) => x, None => fn(_) { call } }
+  let doing = match doing { Some(x) => x, None => fn() { false } }
+  let cancelling = match cancelling { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let button = fn(label : () -> String) {
     if manager && settings::flag(signals::untracked(v), "updatable") {
-      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id))]) }, busy)
+      software_action_node(e, label, fn() {
+        let row = signals::untracked(v)
+        if end == "restore" || (id == "station" && settings::flag(row, "overridden")) {
+          software_restore_ask(row, call_for_token(take_token()))
+        } else {
+          call("software.update", [("id", settings::str(id))])
+        }
+      }, busy, doing)
     }
   }
   let repair = fn(label : () -> String) {
     if manager && settings::flag(signals::untracked(v), "repairable") {
-      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)]) }, busy)
+      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)]) }, busy, doing)
     }
   }
   let words = fn(said : () -> String, look : ui::TextStyle) { sf::words_node(e, said, fn() { look }, loc="src/sfpages/station_node.pion@stillfail") |> ignore }
   match end {
+    // (how far, where its station says it; else that it goes on, a sweep: an install or update whose download is not
+    // measured, Homebrew's or an installer's of its own)
     "updating" => {
-      e.show(fn() { settings::field(v(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
+      e.box(fn(bar) {
         bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        sf::progress_node(bar, fn() { Some(settings::number(v(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
-          sf::theme().p.accent
-        }, loc="src/sfpages/station_node.pion@stillfail")
+        sf::progress_node(bar, fn() {
+          match settings::field(v(), "percent") {
+            Some(codec::Json::Number(_, _)) => Some(settings::number(v(), "percent") / 100.0)
+            _ => Option::None
+          }
+        }, fn() { ui::tree_theme().line }, fn() { sf::theme().p.accent }, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
+      |> ignore
+      if manager && id != "station" {
+        software_action_node(e, fn() { sf::t("common.cancel") }, fn() {
+          call("software.cancel", [("id", settings::str(id))])
+        }, cancelling, cancelling)
+      }
     }
     "failed" => {
       words(fn() { settings::text(v(), "failedText") }, sw_failed)
-      if settings::flag(signals::untracked(v), "repairable") {
+      if id != "station" && settings::flag(signals::untracked(v), "repairable") {
         repair(fn() { sf::t("common.retry") })
       } else {
         button(fn() { sf::t("common.retry") })
       }
     }
-    "restore" =>
-    if manager && settings::flag(signals::untracked(v), "updatable") {
-      software_action_node(e, fn() { sf::t("web-main.versions.restoreOfficial") }, fn() {
-        let token = take_token()
-        software_restore_ask(signals::untracked(v), call_for_token(token))
-      }, busy)
-    }
+    "restore" => button(fn() { sf::t("web-main.versions.restoreOfficial") })
     "repair" => repair(fn() { sf::t("web-main.versions.repairNpm") })
-    "install" => button(fn() { sf::t("web-main.versions.install") })
     "newer" => {
       words(fn() { sf::t("web-main.versions.newerIs", args=[("version", settings::text(v(), "latest"))]) }, sw_newer)
       button(fn() { sf::t("web-main.versions.update") })
@@ -2505,10 +2664,14 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
 
 ///|
 /// What a piece of software's line ends in to do (update, install, repair, try again, go back): words in the accent's
-/// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch.
-fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool) -> Unit {
+/// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch; a
+/// ring before its words while what it asked is on its way (`doing`), not pressed again while any of the station's
+/// software is (`busy`).
+fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool, doing : () -> Bool) -> Unit {
   // (no room of its own round its words, as checking again has: its words end where the switches under and beside it do)
   sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {
+    sf::style_node(k, fn() { sw_switch_line() }, loc="src/sfpages/station_node.pion@stillfail")
+    k.show(doing, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
     sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { sw_check_lit } else { sw_check_words } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_node.pion@stillfail")
   |> ignore

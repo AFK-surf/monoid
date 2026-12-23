@@ -1,0 +1,349 @@
+// Cloud archive eviction (station/src/replica/cloud-archive.ts `#prepareEvict`, `#commitEvict`, `#letGo`): what is slow
+// of letting a conversation go (its archive opened and verified, its files hashed) apart from writing it, so a round of
+// upkeep checks all it lets go first and then lets them go in one run, no ask answered between two (`upkeep`).
+
+import "sql_db"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+/// A file going with a conversation as it was hashed (`lstat`'s device, file, size and modification time): one changed
+/// or replaced since stays.
+struct CloudKeptFile {
+  path : String
+  dev : String
+  ino : String
+  size : String
+  mtime : String
+}
+
+/// A conversation checked to go (`prepare_evict_checked`), not yet let go: what `commit_evict` checks again and writes.
+struct PreparedEvict {
+  anchor : String
+  plan : station_store::CloudEvictPlan
+  going : Array[CloudKeptFile]
+  uploads : Array[CloudKeptFile]
+  real_data : String
+  target : station_replica::NormalizedS3Target
+  target_scope : String
+  /// Whether the catalog read the archive was verified under still holds (its local pin unchanged), all `commit_evict`
+  /// needs of the archive: the pin check alone, never the opened catalog, whose pages and leaves a round of up to
+  /// `CLOUD_EVICT_MOST` prepared conversations would otherwise keep until it commits.
+  check_read : () -> Result[Unit, String]
+}
+
+/// A regular file as `lstat` said it (`kind|size|exec|mtime_ms|dev|ino|mode|uid`); None: not a regular file, or one the
+/// system names no file of (`ino` 0, as some Windows volumes), which could never be told from another put in its place.
+fn ca_kept_of(path : String, raw : String) -> Result[Option[CloudKeptFile], String] {
+  let f = raw.split("|")
+  if f.length() < 6 { return Err("malformed lstat for " + path) }
+  if f[0] != "file" || f[5] == "0" { return Ok(None) }
+  Ok(Some(CloudKeptFile::{ path: path, dev: f[4], ino: f[5], size: f[1], mtime: f[3] }))
+}
+
+/// A regular file as it is now (None: gone, not a regular file, or no file named: `ca_kept_of`).
+fn ca_kept_file(path : String) -> Result[Option[CloudKeptFile], String] {
+  match station_sys::lstat_raw_err(path) {
+    Ok(raw) => ca_kept_of(path, raw)
+    Err(-2) => Ok(None)
+    Err(rc) => Err("lstat failed (" + rc.to_string() + ") for " + path)
+  }
+}
+
+/// Whether `now` is still the file `was` (one whose file the system does not name is never the same).
+fn ca_same_kept(was : CloudKeptFile, now : Option[CloudKeptFile]) -> Bool {
+  match now {
+    Some(n) => was.ino != "0" && n.dev == was.dev && n.ino == was.ino && n.size == was.size && n.mtime == was.mtime
+    None => false
+  }
+}
+
+/// Whether `f` is still the regular file it was hashed as.
+fn ca_same_file(f : CloudKeptFile) -> Bool {
+  match ca_kept_file(f.path) {
+    Ok(now) => ca_same_kept(f, now)
+    Err(_) => false
+  }
+}
+
+fn CloudArchive::usable_receipt(
+  self : CloudArchive,
+  db : sql_db::Db,
+  anchor : String,
+  conv : station_store::CloudConversation,
+) -> Result[Option[(station_store::CloudReceipt, station_replica::NormalizedS3Target)], String] {
+  let targets = self.targets(true)
+  let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
+  for r in receipts {
+    for t in targets {
+      if archive_matches(t,r.target_id,receipt_target_scope(db,r)?) && station_store::receipt_fresh(r, conv) {
+        return Ok(Some((r, t)))
+      }
+    }
+  }
+  Ok(None)
+}
+
+/// Whether conversation `anchor` is due to go (as a round reads it: `days` after it was archived, not brought back to be
+/// read within `CLOUD_BACK_KEEP_MS`, none of its sessions being restored), its receipt usable now.
+fn CloudArchive::due_receipt(
+  self : CloudArchive,
+  db : sql_db::Db,
+  anchor : String,
+  conv : station_store::CloudConversation,
+  now : Int64,
+  days : Int,
+) -> Result[Option[(station_store::CloudReceipt, station_replica::NormalizedS3Target)], String] {
+  if conv.blocked.is_some() || conv.wholly { return Ok(None) }
+  if now - conv.max_archived_at < days.to_int64() * CLOUD_DAY_MS { return Ok(None) }
+  for m in conv.members { if (self.cfg.restoring)(m.key) { return Ok(None) } }
+  let (r, t) = match self.usable_receipt(db, anchor, conv)? { Some(p) => p; None => return Ok(None) }
+  // Brought back to be read lately: it stays a while.
+  match r.touched_at {
+    Some(at) if now - at < CLOUD_BACK_KEEP_MS => return Ok(None)
+    _ => ()
+  }
+  Ok(Some((r, t)))
+}
+
+fn CloudArchive::prepare_evict_if_due(self : CloudArchive, db : sql_db::Db, anchor : String, now : Int64, days : Int) -> Result[Option[PreparedEvict], String] {
+  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
+  match self.due_receipt(db, anchor, conv, now, days)? {
+    Some((r, t)) => self.prepare_evict_checked(db, anchor, conv, r, t)
+    None => Ok(None)
+  }
+}
+
+/// A round's conversation checked to go still due as it is let go: read again from the store, the same receipt usable on
+/// the same target (a bringing back or a read since keeps it).
+fn CloudArchive::still_due(self : CloudArchive, db : sql_db::Db, prep : PreparedEvict, now : Int64, days : Int) -> Result[Bool, String] {
+  let conv = match station_store::cloud_conversation(db, prep.anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
+  match self.due_receipt(db, prep.anchor, conv, now, days)? {
+    // (the receipt it verified: another sealed on the same target since holds an archive not verified)
+    Some((r, t)) => Ok(prep.plan.receipt == Some((r.target_id, r.archive_id, r.manifest_sha256)) && t.id == prep.target.id)
+    None => Ok(false)
+  }
+}
+
+/// What is slow of letting conversation `anchor` go, read only: its archive opened and verified, its files found and each
+/// hashed against it (as it was found then). None: it may not go (an archive not found marks the receipt stale; a file it
+/// does not hold as it is, too, to be sealed again).
+fn CloudArchive::prepare_evict_checked(
+  self : CloudArchive,
+  db : sql_db::Db,
+  anchor : String,
+  conv : station_store::CloudConversation,
+  receipt : station_store::CloudReceipt,
+  target : station_replica::NormalizedS3Target,
+) -> Result[Option[PreparedEvict], String] {
+  if cloud_is_deleting(anchor) { return Ok(None) }
+  if catalog_sql(station_store::cmft_needs_local_evidence(db, anchor))? { return Ok(None) }
+  self.active_anchor = anchor
+  let res = self.prepare_evict_inner(db, anchor, conv, receipt, target)
+  self.active_anchor = ""
+  res
+}
+
+fn CloudArchive::prepare_evict_inner(
+  self : CloudArchive,
+  db : sql_db::Db,
+  anchor : String,
+  conv : station_store::CloudConversation,
+  receipt : station_store::CloudReceipt,
+  target : station_replica::NormalizedS3Target,
+) -> Result[Option[PreparedEvict], String] {
+  let snap_evicted_threads = match station_store::cloud_evicted_threads(db, conv.threads) { Ok(ts) => ts; Err(e) => return Err(e.message) }
+  let snap_evicted_sessions : Array[String] = []
+  for m in conv.members { if m.evicted_at.is_some() { snap_evicted_sessions.push(m.key) } }
+  let snap_max_touched = match station_store::cloud_max_touched_at(db, anchor) { Ok(t) => t; Err(e) => return Err(e.message) }
+  let result = fn() -> Result[CloudSource,String] {
+    let src = self.read_source(db,target,receipt,eviction=true)?
+    src.verify(self.cfg.yield_asks)?
+    Ok(src)
+  }()
+  let source = match result {
+    Ok(m) => m
+    Err(e) => {
+      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) {
+        let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
+      }
+      if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
+        (self.cfg.log_info)("Archive verification cancelled")
+      } else {
+        (self.cfg.log_warn)("Archive verification failed: "+e)
+      }
+      return Ok(None)
+    }
+  }
+  let manifest = source.manifest
+  let (real_data, files, sources) = self.exclusive_files(db, conv)?
+  let held : Map[String, String] = Map::new()
+  for tr in manifest.transcripts { held.set(tr.path, tr.sha256) }
+  let going : Array[CloudKeptFile] = []
+  for f in files {
+    let rel = match ca_relative_under(f.1, real_data) { Some(r) => r; None => continue }
+    match held.get(rel) {
+      Some(want) => {
+        // (gone or replaced as it was looked at: it stays, checked again next round)
+        let seen = match ca_kept_file(f.1)? { Some(k) => k; None => return Ok(None) }
+        let (sha, _) = ca_file_sha256(f.1)?
+        if sha == want { going.push(seen); continue }
+      }
+      None => ()
+    }
+    (self.cfg.log_warn)("cloud-archive: transcript mismatch for " + anchor + " (" + rel + "); marking receipt stale")
+    let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
+    return Ok(None)
+  }
+  let sent : Map[String, Bool] = Map::new()
+  for a in manifest.attachments { sent.set(a.session + "\n" + a.name + "\n" + a.sha256, true) }
+  let uploads : Array[CloudKeptFile] = []
+  for m in conv.members {
+    for file in ca_uploads_of(self.cfg.data, m.key, m.workspace, real_data)? {
+      let seen = match ca_kept_file(file)? { Some(k) => k; None => return Ok(None) }
+      let (sha, _) = ca_file_sha256(file)?
+      if !sent.contains(m.key + "\n" + ca_basename(file) + "\n" + sha) {
+        (self.cfg.log_warn)("cloud-archive: upload mismatch for " + anchor + " (" + file + "); marking receipt stale")
+        let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)
+        return Ok(None)
+      }
+      uploads.push(seen)
+    }
+  }
+  let fresh_targets : Array[String] = []
+  for r in (match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }) {
+    if r.target_id == receipt.target_id || station_store::receipt_fresh(r, conv) { fresh_targets.push(r.target_id) }
+  }
+  let member_keys : Array[String] = []
+  for m in conv.members { member_keys.push(m.key) }
+  let plan = station_store::CloudEvictPlan::{
+    anchor: anchor,
+    members: member_keys,
+    threads: conv.threads,
+    max_archived_at: conv.max_archived_at,
+    max_n: conv.max_n,
+    targets: fresh_targets,
+    evicted_threads: snap_evicted_threads,
+    evicted_sessions: snap_evicted_sessions,
+    max_touched_at: snap_max_touched,
+    transcripts: sources,
+    receipt: Some((receipt.target_id, receipt.archive_id, receipt.manifest_sha256)),
+  }
+  // (the read's pin check alone, captured apart from the catalog, which goes with `source` as this returns)
+  let check_read : () -> Result[Unit, String] = match source.catalog {
+    Some(c) => {
+      let f = match c.read {
+        Some(r) => r.check
+        None => fn() -> Result[Unit, String] { Ok(()) }
+      }
+      c.release_caches()
+      f
+    }
+    None => fn() -> Result[Unit, String] { Ok(()) }
+  }
+  Ok(Some(PreparedEvict::{
+    anchor: anchor,
+    plan: plan,
+    going: going,
+    uploads: uploads,
+    real_data: real_data,
+    target: target,
+    target_scope: station_replica::cloud_target_scope(target),
+    check_read: check_read,
+  }))
+}
+
+/// Lets a prepared conversation go in the store, no ask answered meanwhile (a round's evictions go in one run). False,
+/// nothing written: it is being deleted, one of its files changed since it was hashed, its target was removed
+/// or pointed elsewhere, its archive's read no longer holds, or the store finds it changed. `cooldown_at`: the round of
+/// upkeep letting it go (its time kept with the eviction); none for `evict_now`.
+fn CloudArchive::commit_evict(self : CloudArchive, db : sql_db::Db, prep : PreparedEvict, cooldown_at : Option[Int64] = None) -> Result[Bool, String] {
+  if cloud_is_deleting(prep.anchor) { return Ok(false) }
+  for f in prep.going {
+    if !ca_same_file(f) { (self.cfg.log_info)("cloud-archive: " + f.path + " changed as " + prep.anchor + " was let go; checked again next round"); return Ok(false) }
+  }
+  for f in prep.uploads {
+    if !ca_same_file(f) { (self.cfg.log_info)("cloud-archive: " + f.path + " changed as " + prep.anchor + " was let go; checked again next round"); return Ok(false) }
+  }
+  // Its target as it was checked, read under the lock `PUT /copies/settings` writes `config.json` under, with the
+  // eviction's transaction (config lock, then the store): a target removed or pointed elsewhere meanwhile holds none of
+  // it, and none is removed or given another key between this check and the eviction past its 409.
+  (self.cfg.config_held)(fn() -> Result[Bool, String] {
+    let mut still_same = false
+    for t in self.targets(true) {
+      if t.id == prep.target.id && station_replica::cloud_target_scope(t) == prep.target_scope && t.encryption_key == prep.target.encryption_key {
+        still_same = true
+      }
+    }
+    if !still_same || cloud_is_deleting(prep.anchor) { return Ok(false) }
+    (prep.check_read)()?
+    match station_store::cloud_evict(db, prep.plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
+      Ok(v) => Ok(v)
+      Err(e) => Err(e.message)
+    }
+  })
+}
+
+/// A conversation let go in the store (`commit_evict`): its files go from the disk, each only as it was hashed (one
+/// written again or replaced since is not what the archive holds, so it stays).
+fn CloudArchive::let_go(self : CloudArchive, prep : PreparedEvict) -> Unit {
+  let files : Array[CloudKeptFile] = []
+  for f in prep.going { files.push(f) }
+  for f in prep.uploads { files.push(f) }
+  for f in files {
+    // (the file itself, never one a link now put in its place, and under the data directory)
+    let real = match station_sys::realpath(f.path) { Some(r) => r; None => continue }
+    if real != f.path || !within(real, prep.real_data) { continue }
+    // Written again or replaced since it was let go: not what the archive holds, so it stays. Checked just before it is
+    // removed; no ask is answered meanwhile, so none of the station's own work on it comes between (no removal by
+    // descriptor: what another process does in the instant between stays the system's).
+    if !ca_same_file(f) {
+      (self.cfg.log_info)("cloud-archive: " + f.path + " of " + prep.anchor + " changed before it was removed; it stays")
+      continue
+    }
+    if !station_sys::unlink(real) { (self.cfg.log_warn)("cloud-archive: failed to unlink evicted " + f.path) }
+  }
+  (self.cfg.log_info)("cloud-archive: evicted " + prep.anchor + " (transcripts=" + prep.going.length().to_string() + ", uploads=" + prep.uploads.length().to_string() + ")")
+}
+
+fn CloudArchive::evict_now(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Bool, String] {
+  let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
+  if conv.blocked.is_some() || conv.wholly { return Ok(false) }
+  let (r, t) = match self.usable_receipt(db, anchor, conv)? { Some(p) => p; None => return Ok(false) }
+  let prep = match self.prepare_evict_checked(db, anchor, conv, r, t)? { Some(p) => p; None => return Ok(false) }
+  if !self.commit_evict(db, prep)? { return Ok(false) }
+  self.let_go(prep)
+  (self.cfg.on_evicted)(prep.plan.threads, prep.plan.members)
+  Ok(true)
+}
+
+/// A round's letting go (`upkeep`), after what it checked (`prepare_evict_if_due`): each still due and as it was checked
+/// let go in one run with no ask answered between two (no `yield_asks`), the copies told once of them all, then their
+/// files removed. How many went.
+fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared : Array[PreparedEvict], now : Int64, days : Int) -> Int {
+  let committed : Array[PreparedEvict] = []
+  let all_threads : Array[Int64] = []
+  let all_members : Array[String] = []
+  for prep in prepared {
+    // (a stop: those let go already are told and removed, the rest wait for the next round)
+    if self.is_stopping() { break }
+    let went = match self.still_due(db, prep, now, days) {
+      Ok(true) => self.commit_evict(db, prep, cooldown_at=Some(now))
+      Ok(false) => Ok(false)
+      Err(e) => Err(e)
+    }
+    match went {
+      Ok(true) => {
+        committed.push(prep)
+        for t in prep.plan.threads { all_threads.push(t) }
+        for m in prep.plan.members { all_members.push(m) }
+      }
+      Ok(false) => ()
+      Err(e) => (self.cfg.log_warn)("Archive eviction deferred: "+e)
+    }
+  }
+  if committed.length() == 0 { return 0 }
+  (self.cfg.on_evicted)(all_threads, all_members)
+  for prep in committed { self.let_go(prep) }
+  committed.length()
+}

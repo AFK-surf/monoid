@@ -2763,3 +2763,14 @@ test "全部密钥's row of what is hidden till it is unlocked: a closed eye whe
     if !(marks.length() >= 1 && (marks[0].x - eye.x).abs() <= 0.5) { panic("assertion failed at vault_wbtest.mbt:2848: \{at}: the eye not where the others' marks are") }
   }
 }
+
+test "trusted devices: settings-vault shows the dismissible reminder only for one device" {
+  let t = setting_tester(.Vault, 390.0, platform=2, mode="settings-vault-trusted")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第二台设备") is None { panic("missing reminder") }
+  t.click(.Button, label="知道了")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第二台设备") is Some(_) { panic("dismissed reminder") }
+  let many = setting_tester(.Vault, 390.0, platform=2, mode="settings-vault")
+  if many.find("添加第二台设备") is Some(_) { panic("multiple devices") }
+}

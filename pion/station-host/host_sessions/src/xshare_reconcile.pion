@@ -39,6 +39,7 @@ fn xs_changed(chat : String, from : String) -> base_codec::Json {
 fn XShares::audience(self : XShares, chat : String, share : station_store::ChatShare) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   for t in share.to {
+    if !self.world.allows(t.workspace) { continue }
     match self.state.chat_guest_stations(chat, t.workspace) {
       Some(g) => { for st in g.stations.keys { if st != self.world.station { out.push((t.workspace + "/" + st, t.workspace, st)) } } }
       None => ()
@@ -208,6 +209,7 @@ fn XShares::ask_hosts(self : XShares) -> Unit {
   }
   for key in hosts.keys {
     let (as_ws, host, workspace) = hosts.get(key).unwrap_or(("", "", ""))
+    if !self.world.allows(workspace) || !self.world.allows(as_ws) { continue }
     // (a workspace this station is out of, or this station itself, whose own shares are listed directly, asks nothing)
     if host == self.world.station || !self.world.member(as_ws) {
       if self.state.host_of(host, as_ws, Some(workspace), self.home()).is_some() { self.authorized.set(key, true) }
@@ -226,6 +228,7 @@ fn XShares::ask_hosts(self : XShares) -> Unit {
 
 // A host's list asked (once a run), then its roster told.
 fn XShares::list_host(self : XShares, key : String, as_ws : String, host : String, workspace : String) -> Unit {
+  if !self.world.allows(workspace) || !self.world.allows(as_ws) { return }
   self.authorized.set(key, true)
   if self.has_inflight_host(key) { self.again = true; return }
   if !self.listed.get(key).unwrap_or(false) {

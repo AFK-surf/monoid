@@ -1,0 +1,182 @@
+// The bounds of what is kept of usage groups (usage_groups_cache.pion): past an entry's most groups its newest days
+// stay (a day later, the oldest alone goes), and past the most groups every entry keeps together the oldest others
+// are let go of, never the one put.
+
+fn ugk_assert(cond : Bool, what : String) -> Unit {
+  if !cond { panic("usage_groups_cache_test: " + what) }
+}
+
+fn ugk_group(day : Int64, i : Int) -> KeptGroup {
+  KeptGroup::{
+    day: "d" + day.to_string(), session: "s" + i.to_string(), thread: 0L, person: "", profile: "", runtime: "claude",
+    model: "m", fast: false, calls: 1L, input: 1L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 1L,
+  }
+}
+
+/// Days `lo ..< hi`, day `d` with `rows(d)` groups.
+fn ugk_days(lo : Int64, hi : Int64, rows : (Int64) -> Int) -> Map[Int64, Array[KeptGroup]] {
+  let m : Map[Int64, Array[KeptGroup]] = Map::new()
+  let mut d = lo
+  while d < hi {
+    let arr : Array[KeptGroup] = []
+    for i in 0..<rows(d) { arr.push(ugk_group(d, i)) }
+    m.set(d, arr)
+    d = d + 1L
+  }
+  m
+}
+
+fn ugk_sorted(m : Map[Int64, Array[KeptGroup]]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for d in m.keys() { out.push(d) }
+  out.sort()
+  out
+}
+
+fn ugk_kept(rows : Int, today_rows : Int, seq : Int) -> UsageKept {
+  let today : Option[KeptToday] = if today_rows < 0 {
+    None
+  } else {
+    let done : Array[KeptGroup] = []
+    for i in 0..<today_rows { done.push(ugk_group(99L, i)) }
+    Some(KeptToday::{
+      day: 99L, done_q: 1L, done_calls: 0L, done_tokens: 0L, done_groups: done, done_slots: [], done_ids: Map::new(), done_quarters: Map::new(), done_sigs: Map::new(), done_quarter_rows: 0, cur_q: 1L, cur_calls: 0L,
+      cur_tokens: 0L, cur_valid: true, cur_groups: [ugk_group(99L, -1)],
+    })
+  }
+  let days = ugk_days(0L, 1L, fn(_d) { rows })
+  let sigs : Map[Int64, (Int64, Int64)] = Map::new()
+  sigs.set(0L, day_sig(days[0L]))
+  UsageKept::{
+    gen: 0, sess_gen: 0, sig: HistSig::{ tail_q0: 0L, calls: 0L, tokens: 0L, since: None }, days: days, day_sigs: sigs,
+    rows: rows, today: today, seq: seq,
+  }
+}
+
+fn ugk_total(m : Map[String, UsageKept]) -> Int {
+  let mut n = 0
+  for k in m.keys() { n = n + usage_kept_weight(m[k]) }
+  n
+}
+
+test "usage_groups_cache: within the bounds the days are kept as they are" {
+  let days = ugk_days(10L, 41L, fn(d) { (d % 3L).to_int() + 1 })
+  let (kept, rows) = trim_kept_days(days, 366, 100)
+  ugk_assert(kept.length() == 31 && rows == 62, "as they are: " + rows.to_string())
+  let (none, n0) = trim_kept_days(Map::new(), 366, 100)
+  ugk_assert(none.length() == 0 && n0 == 0, "none")
+}
+
+test "usage_groups_cache: past the most groups the newest days stay and a day later only the oldest goes" {
+  // 31 days of 10 groups: 300 kept of 310, the oldest day alone let go of.
+  let days = ugk_days(100L, 131L, fn(_d) { 10 })
+  let (kept, rows) = trim_kept_days(days, 366, 300)
+  let order = ugk_sorted(kept)
+  ugk_assert(kept.length() == 30 && rows == 300 && order[0] == 101L && order[29] == 130L, "the newest 30 days")
+  // A day later (day 131 read): the oldest kept goes, the rest stay.
+  kept.set(131L, ugk_days(131L, 132L, fn(_d) { 10 })[131L])
+  let (next, rows2) = trim_kept_days(kept, 366, 300)
+  let order2 = ugk_sorted(next)
+  ugk_assert(next.length() == 30 && rows2 == 300 && order2[0] == 102L && order2[29] == 131L, "the oldest alone goes")
+  // A suffix ends at the first day that does not fit: never a gap past it.
+  let uneven = ugk_days(0L, 5L, fn(d) { if d == 2L { 50 } else { 5 } })
+  let (u, ur) = trim_kept_days(uneven, 366, 30)
+  let uo = ugk_sorted(u)
+  ugk_assert(u.length() == 2 && ur == 10 && uo[0] == 3L && uo[1] == 4L, "days 3 and 4 alone")
+  // A newest day past the most alone: no day kept.
+  let (z, zr) = trim_kept_days(ugk_days(0L, 3L, fn(d) { if d == 2L { 31 } else { 1 } }), 366, 30)
+  ugk_assert(z.length() == 0 && zr == 0, "none past the most")
+}
+
+test "usage_groups_cache: past the most days the newest stay" {
+  let days = ugk_days(0L, 400L, fn(_d) { 1 })
+  let (kept, rows) = trim_kept_days(days, 366, 65536)
+  let order = ugk_sorted(kept)
+  ugk_assert(kept.length() == 366 && rows == 366 && order[0] == 34L && order[365] == 399L, "the newest 366 days")
+}
+
+test "usage_groups_cache: an entry's weight is its past days' and today's groups" {
+  ugk_assert(usage_kept_weight(ugk_kept(7, -1, 0)) == 7, "past days alone")
+  ugk_assert(usage_kept_weight(ugk_kept(7, 4, 0)) == 12, "with today's done and current")
+}
+
+test "usage_groups_cache: past the most groups kept in all the oldest others go, never the one put" {
+  let m : Map[String, UsageKept] = Map::new()
+  usage_kept_put_bounded(m, "a", ugk_kept(40, -1, 1), 16, 100)
+  usage_kept_put_bounded(m, "b", ugk_kept(30, -1, 2), 16, 100)
+  usage_kept_put_bounded(m, "c", ugk_kept(20, -1, 3), 16, 100)
+  ugk_assert(m.length() == 3 && ugk_total(m) == 90, "within the most")
+  // 90 + 25 > 100: the oldest (a) goes, b and c stay.
+  usage_kept_put_bounded(m, "d", ugk_kept(25, -1, 4), 16, 100)
+  ugk_assert(m.length() == 3 && !m.contains("a") && ugk_total(m) == 75, "the oldest let go of: " + ugk_total(m).to_string())
+  // Put again under its own key: its weight replaced, not added (75 - 30 + 50 = 95).
+  usage_kept_put_bounded(m, "b", ugk_kept(50, -1, 5), 16, 100)
+  ugk_assert(m.length() == 3 && ugk_total(m) == 95 && m["b"].rows == 50, "replaced: " + ugk_total(m).to_string())
+  // One alone past the most: every other goes, it stays.
+  usage_kept_put_bounded(m, "e", ugk_kept(99, 4, 6), 16, 100)
+  ugk_assert(m.length() == 1 && m.contains("e") && ugk_total(m) == 104, "kept alone, never itself")
+  usage_kept_put_bounded(m, "e", ugk_kept(120, -1, 7), 16, 100)
+  ugk_assert(m.length() == 1 && m["e"].rows == 120, "its own put again stands")
+}
+
+test "usage_groups_cache: past the most entries the oldest goes, a key put again takes no other's place" {
+  let m : Map[String, UsageKept] = Map::new()
+  for i in 0..<16 { usage_kept_put_bounded(m, "k" + i.to_string(), ugk_kept(1, -1, i), 16, 131072) }
+  ugk_assert(m.length() == 16, "16 kept")
+  usage_kept_put_bounded(m, "k3", ugk_kept(2, -1, 20), 16, 131072)
+  ugk_assert(m.length() == 16 && m.contains("k0"), "put again: none let go of")
+  usage_kept_put_bounded(m, "new", ugk_kept(1, -1, 21), 16, 131072)
+  ugk_assert(m.length() == 16 && !m.contains("k0") && m.contains("k1") && m.contains("new"), "the oldest let go of")
+  // Every bound at once within the defaults: one entry's most fits the total.
+  ugk_assert(USAGE_KEPT_MAX_ROWS + USAGE_KEPT_MAX_TODAY_ROWS <= USAGE_KEPT_MAX_TOTAL_ROWS, "one entry within the total")
+}
+
+test "usage_groups_cache: quarter deltas preserve zero rows and drop deleted groups" {
+  let slots = [KeptGroupSlot::{
+    day: "d", session: "s", thread: 0L, person: "", profile: "", runtime: "r", model: "m", fast: false,
+    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+  }]
+  let both = empty_quarter_rows()
+  add_quarter_row(both, slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
+  add_quarter_row(both, slots, 0, 6L, 5L, 4L, 3L, 2L, 1L)
+  let zero = empty_quarter_rows()
+  add_quarter_row(zero, slots, 0, 0L, 0L, 0L, 0L, 0L, 0L)
+  ugk_assert(slots[0].count == 3 && day_sig(slot_groups(slots)) == (7L, 35L), "two scopes")
+  subtract_quarter(both, slots)
+  let g = slot_groups(slots)
+  ugk_assert(g.length() == 1 && g[0].calls == 0L && g[0].input == 0L && g[0].cache_read == 0L && g[0].cache_write == 0L && g[0].cache_write_long == 0L && g[0].output == 0L, "zero row")
+  subtract_quarter(zero, slots)
+  ugk_assert(slot_groups(slots).length() == 0, "last row removed")
+  add_quarter_row(empty_quarter_rows(), slots, 0, 1L, 2L, 3L, 4L, 5L, 6L)
+  ugk_assert(slot_groups(slots)[0].output == 6L, "slot reused")
+}
+
+test "usage_groups_cache: rollback excludes the new current quarter and coalesced spans" {
+  let slots = [KeptGroupSlot::{
+    day: "d", session: "s", thread: 0L, person: "", profile: "", runtime: "r", model: "m", fast: false,
+    count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+  }]
+  let src : Map[Int64, QuarterRows] = Map::new()
+  let old : Map[Int64, (Int64, Int64)] = Map::new()
+  let sigs : Map[Int64, (Int64, Int64)] = Map::new()
+  for q in [1L, 2L, 3L, 4L] {
+    let r = empty_quarter_rows()
+    add_quarter_row(r, slots, 0, 1L, 0L, 0L, 0L, 0L, q)
+    src.set(q, r)
+    old.set(q, (1L, q))
+    if q < 4L { sigs.set(q, (1L, q)) }
+  }
+  let td = KeptToday::{
+    day: 0L, done_q: 5L, done_calls: 4L, done_tokens: 10L, done_groups: slot_groups(slots),
+    done_slots: slots, done_ids: Map::new(), done_quarters: src, done_sigs: old, done_quarter_rows: 4,
+    cur_q: 5L, cur_calls: 0L, cur_tokens: 0L, cur_valid: false, cur_groups: [],
+  }
+  let dst : Map[Int64, QuarterRows] = Map::new()
+  let next : Array[KeptGroupSlot] = []
+  copy_kept_quarters(td, [(2L, 3L)], next, Map::new(), dst, sigs)
+  ugk_assert(dst.length() == 2 && dst.contains(1L) && dst.contains(3L) && sigs.length() == 2, "half-open copy")
+  ugk_assert(next[0].count == 2 && next[0].output == 4L, "removed rollbacks and overlaps")
+  ugk_assert(slots[0].count == 4 && slots[0].output == 10L && old.length() == 4, "unchanged source")
+  let min = -9223372036854775807L - 1L
+  ugk_assert(usage_row_id(None, "a", "", "", "", "", false, min) == "1:a0:0:0:0:0-9223372036854775808", "minimum thread")
+}

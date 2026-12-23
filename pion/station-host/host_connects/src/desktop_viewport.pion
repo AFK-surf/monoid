@@ -9,11 +9,16 @@ struct DesktopViewport {
   mut last_bounds : String
   mut windows : Option[Array[base_codec::Json]]
   mut window : base_codec::Json
+  mut displays : Option[Array[base_codec::Json]]
+  mut display_id : Option[Int64]
   mut windows_changed : Bool
+  mut preview_request : Int64
+  mut previews_left : Int
+  mut previews : Array[String]
 }
 
 fn DesktopViewport::new() -> DesktopViewport {
-  DesktopViewport::{regions:false,region:base_codec::json_null(),asked_region:base_codec::json_null(),last_bounds:"",windows:None,window:base_codec::json_null(),windows_changed:false}
+  DesktopViewport::{regions:false,region:base_codec::json_null(),asked_region:base_codec::json_null(),last_bounds:"",windows:None,window:base_codec::json_null(),displays:None,display_id:None,windows_changed:false,preview_request:0L,previews_left:0,previews:[]}
 }
 
 fn screen_region(value : base_codec::Json) -> base_codec::Json {
@@ -73,13 +78,31 @@ fn screen_window_id(doc : base_codec::Json, field : String) -> Option[Int64] {
 fn screen_window_words(text : String) -> String { js_json::utf16_slice(text,0,200) }
 
 fn DesktopViewport::update_windows(self : DesktopViewport, doc : base_codec::Json) -> Unit {
+  if base_codec::json_get(doc,"displays") is Some(Arr(rows)) {
+    let displays : Array[base_codec::Json] = []
+    for row in rows {
+      if displays.length() == 16 { break }
+      let name = screen_window_words(tab_string(row,"name"))
+      if name != "" && screen_window_id(row,"id") is Some(id) {
+        displays.push(base_codec::json_obj([("id",base_codec::json_int64(id)),input_word("name",name)]))
+      }
+    }
+    self.displays = Some(displays)
+    self.windows_changed = true
+  }
+  if let Some(id) = screen_window_id(doc,"displayId") {
+    self.display_id = Some(id)
+    self.windows_changed = true
+  }
   if base_codec::json_get(doc,"windows") is Some(Arr(rows)) {
     let visible : Array[base_codec::Json] = []
     for row in rows {
       if visible.length() == 60 { break }
       if let Some(id) = screen_window_id(row,"id") {
-        visible.push(base_codec::json_obj([("id",base_codec::json_int64(id)),input_word("app",screen_window_words(tab_string(row,"app"))),
-          input_word("title",screen_window_words(tab_string(row,"title")))]))
+        let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_int64(id)),input_word("app",screen_window_words(tab_string(row,"app"))),
+          input_word("title",screen_window_words(tab_string(row,"title")))]
+        if let Some(display) = screen_window_id(row,"displayId") { fields.push(("displayId",base_codec::json_int64(display))) }
+        visible.push(base_codec::json_obj(fields))
       }
     }
     self.windows = Some(visible)
@@ -93,6 +116,30 @@ fn DesktopViewport::update_windows(self : DesktopViewport, doc : base_codec::Jso
 
 fn DesktopViewport::window_input(self : DesktopViewport, raw : String, write : (String) -> Result[Unit,String]) -> Result[Bool,String] {
   let doc = match base_codec::json_parse(raw) { Ok(value) => value; Err(_) => return Ok(false) }
+  if tab_string(doc,"t") == "previews" {
+    // A helper predating displays reads a channel 10 packet without a window id as a whole-screen pick.
+    if self.displays is None { return Ok(true) }
+    if let Some(request) = station_common::json_strict_int64_field(doc,"request") {
+      if request >= 0L && request < 2147483648L {
+        self.preview_request = request
+        self.previews_left = if request == 0L { 0 } else { 36 }
+        self.previews = []
+        write(screen_packet(10,base_codec::json_stringify(base_codec::json_obj([("previews",base_codec::json_int64(request))]))))?
+      }
+    }
+    return Ok(true)
+  }
+  if tab_string(doc,"t") == "display" {
+    if let Some(wanted) = screen_window_id(doc,"id") {
+      for display in self.displays.unwrap_or([]) {
+        if screen_window_id(display,"id") == Some(wanted) {
+          write(screen_packet(10,base_codec::json_stringify(base_codec::json_obj([("displayId",base_codec::json_int64(wanted))]))))?
+          break
+        }
+      }
+    }
+    return Ok(true)
+  }
   if tab_string(doc,"t") != "window" { return Ok(false) }
   let id = match base_codec::json_get(doc,"id") {
     None | Some(Null) => base_codec::json_null()
@@ -108,8 +155,18 @@ fn DesktopViewport::window_input(self : DesktopViewport, raw : String, write : (
   Ok(true)
 }
 
+// Keep one bounded batch apart from the recurring windows snapshot.
+fn DesktopViewport::preview(self : DesktopViewport, data : Bytes) -> Unit {
+  if self.previews_left == 0 || data.length() < 13 || data.length() > 9 + 24 * 1024 || screen_u32(data,0) != self.preview_request { return }
+  self.previews_left -= 1
+  self.previews.push(screen_packet(10,data.to_string()))
+}
+
 fn DesktopViewport::take_windows(self : DesktopViewport) -> String {
   if !self.windows_changed { return "" }
   self.windows_changed = false
-  screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("windows",base_codec::json_arr(self.windows.unwrap_or([]))),("window",self.window)])))
+  let fields : Array[(String,base_codec::Json)] = [("windows",base_codec::json_arr(self.windows.unwrap_or([]))),("window",self.window)]
+  if let Some(rows) = self.displays { fields.push(("displays",base_codec::json_arr(rows))) }
+  if let Some(id) = self.display_id { fields.push(("displayId",base_codec::json_int64(id))) }
+  screen_packet(3,base_codec::json_stringify(base_codec::json_obj(fields)))
 }

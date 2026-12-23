@@ -1,0 +1,127 @@
+// An archived chat's peek card (`chatPeek`) as its station's shared row names it: titled of what it names, never a new
+// chat, its last line in words and its time said, whether its station answered it or this device keeps it archived.
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn cpn_row(title_part : String) -> String {
+  "{\"id\":\"chat:c-arch1\",\"session\":\"chat:c-arch1\",\"thread\":77,\"title\":\"\",\"named\":" + title_part +
+  ",\"archived\":{\"at\":1700000000000,\"by\":\"manual\",\"alone\":false},\"lastActiveAt\":1700000000000," +
+  "\"agents\":[{\"key\":\"chat:c-arch1\",\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\",\"effort\":\"medium\"}]," +
+  "\"last\":{\"seq\":5,\"authorKind\":\"person\",\"author\":\"local\",\"text\":\"\",\"quotedOnly\":true,\"createdAt\":1700000000000}}"
+}
+
+/// The peek of `chat:c-arch1` its station answers with `row`.
+fn cpn_peek_answered(row : String) -> base_codec::Json {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let peek = "{\"topic\":\"chatPeek\",\"station\":\"" + addr + "\",\"session\":\"chat:c-arch1\"}"
+  let _ = ch_topic(core, 1, peek)
+  let _ = rt.run_ready()
+  let path = "/chats?archived=1&session=chat%3Ac-arch1"
+  ch_must(station.count("GET", path) == 1, "its station asked")
+  station.answer("GET", path, 200, "{\"rows\":[" + row + "]}")
+  let _ = rt.run_ready()
+  ch_topic(core, 2, peek)
+}
+
+fn cpn_ago(v : base_codec::Json) -> String {
+  let at = base_codec::json_get(present::cj_at(v, "time"), "lastActiveAt").unwrap_or(base_codec::json_null())
+  present::cj_string(at, "ago").unwrap_or("")
+}
+
+test "chat_peek_named_title: an archived chat its station answers is titled of what it names, its time and last line said" {
+  let named = "{\"thread\":{\"surface\":\"chat\",\"channel\":\"CHAT\",\"title\":\"Review W14-Q1: 异构只读审查 quic v0.3.7 (a4560168)\",\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"
+  let v = cpn_peek_answered(cpn_row(named))
+  let shown = base_codec::json_stringify(v)
+  ch_must(present::cj_string(v, "title") == Some("Review W14-Q1: 异构只读审查 quic v0.3.7 (a4560168)"), "titled of what it names: " + shown)
+  ch_must(present::cj_bool(v, "archived") == Some(true), "said archived: " + shown)
+  ch_must(cpn_ago(v).length() > 0, "its time said: " + shown)
+  let last = present::cj_at(v, "last")
+  ch_must(present::cj_string(last, "preview") == Some("引用了一条消息"), "its last line quoting only, in words: " + shown)
+}
+
+test "chat_peek_named_title: a Slack archived chat is titled of its first line, an own one never named a new chat" {
+  let slack = cpn_peek_answered(cpn_row("{\"thread\":{\"surface\":\"slack\",\"channel\":\"C1\"},\"firstText\":\"<@U1> fix bug\\nline2\",\"channelName\":\"dev\"}"))
+  ch_must(present::cj_string(slack, "title") == Some("fix bug"), "its first line: " + base_codec::json_stringify(slack))
+  let own = cpn_peek_answered(cpn_row("{\"thread\":{\"surface\":\"chat\",\"channel\":\"CHAT\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}"))
+  ch_must(present::cj_string(own, "title") == Some("新对话"), "never named: " + base_codec::json_stringify(own))
+}
+
+test "chat_peek_named_title: an archived chat this device keeps has its time said" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(addr), base_codec::json_str("k9"), base_codec::json_int(1), base_codec::json_num(1.0), base_codec::json_int(9),
+    base_codec::json_str("k9"), base_codec::json_null(), base_codec::json_int64(1000L), base_codec::json_null(), base_codec::json_int(0),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_str("{\"id\":\"k9\",\"session\":\"k9\",\"thread\":9,\"title\":\"Kept archived\",\"lastActiveAt\":900000,\"agents\":[{\"key\":\"k9\",\"runtime\":\"claude\"}]}"),
+    base_codec::json_null(), base_codec::json_int(0),
+  ])
+  let v = ch_topic(core, 1, "{\"topic\":\"chatPeek\",\"station\":\"" + addr + "\",\"session\":\"k9\"}")
+  let shown = base_codec::json_stringify(v)
+  ch_must(present::cj_string(v, "title") == Some("Kept archived") && present::cj_bool(v, "archived") == Some(true), "kept archived: " + shown)
+  ch_must(cpn_ago(v).length() > 0, "its time said: " + shown)
+}
+
+/// The peek of `session` its station's scoped list knows nothing of, read of `GET /sessions/<session>` (a station from
+/// before) answering `detail`.
+fn cpn_peek_legacy(session : String, detail : String) -> base_codec::Json {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let peek = "{\"topic\":\"chatPeek\",\"station\":\"" + addr + "\",\"session\":\"" + session + "\"}"
+  let _ = ch_topic(core, 1, peek)
+  let _ = rt.run_ready()
+  station.answer("GET", "/chats?archived=1&session=" + session, 200, "{\"rows\":[]}")
+  let _ = rt.run_ready()
+  let legacy = "/sessions/" + session + "?turns=0&jobs=now"
+  ch_must(station.count("GET", legacy) == 1, "its session read where its list knows nothing of it")
+  station.answer("GET", legacy, 200, detail)
+  let _ = rt.run_ready()
+  ch_topic(core, 2, peek)
+}
+
+test "chat_peek_named_title: an archived chat a station from before tells of by its session keeps the session's title" {
+  let v = cpn_peek_legacy("k-legacy", "{\"session\":{\"key\":\"k-legacy\",\"title\":\"保留\",\"runtime\":\"claude\",\"archivedAt\":1700000000000,\"lastActiveAt\":1700000000000},\"threads\":[{\"id\":31,\"surface\":\"chat\",\"channel\":\"CHAT\",\"title\":null,\"autoTitle\":null,\"createdAt\":1700000000000}]}")
+  let shown = base_codec::json_stringify(v)
+  ch_must(present::cj_string(v, "title") == Some("保留"), "the session's title, never a new chat: " + shown)
+  ch_must(present::cj_bool(v, "archived") == Some(true), "said archived: " + shown)
+  ch_must(cpn_ago(v).length() > 0, "its time said: " + shown)
+}
+
+test "chat_peek_named_title: an archived Slack chat a station from before tells of by its session is titled of its first line" {
+  let v = cpn_peek_legacy("k-legacy-slack", "{\"session\":{\"key\":\"k-legacy-slack\",\"title\":null,\"runtime\":\"claude\",\"archivedAt\":1700000000000},\"threads\":[{\"id\":32,\"surface\":\"slack\",\"channel\":\"C1\",\"firstText\":\"<@U1> legacy slack\\nmore\",\"createdAt\":1700000000000}]}")
+  ch_must(present::cj_string(v, "title") == Some("legacy slack"), "its first line: " + base_codec::json_stringify(v))
+}
+
+test "chat_peek_named_title: a peek its station answered is said again in the language changed to, nothing read again" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let station = ChStation::new()
+  let core = ch_core(rt, station, backing=Some(sim))
+  let addr = ch_st("st1")
+  let peek = "{\"topic\":\"chatPeek\",\"station\":\"" + addr + "\",\"session\":\"chat:c-arch1\"}"
+  let _ = ch_topic(core, 1, peek)
+  let _ = rt.run_ready()
+  let path = "/chats?archived=1&session=chat%3Ac-arch1"
+  station.answer("GET", path, 200, "{\"rows\":[" + cpn_row("{\"thread\":{\"surface\":\"chat\",\"channel\":\"CHAT\"},\"firstText\":null,\"channelName\":null}") + "]}")
+  let _ = rt.run_ready()
+  let zh = ch_topic(core, 2, peek)
+  ch_must(present::cj_string(zh, "title") == Some("新对话"), "never named, in Chinese: " + base_codec::json_stringify(zh))
+  core.set_row_language("en")
+  let _ = rt.run_ready()
+  let en = ch_topic(core, 3, peek)
+  ch_must(present::cj_string(en, "title") == Some("New chat"), "in English now: " + base_codec::json_stringify(en))
+  ch_must(present::cj_string(present::cj_at(en, "last"), "preview") == Some("Quoted a message"), "its last line in English too: " + base_codec::json_stringify(en))
+  ch_must(station.count("GET", path) == 1, "nothing read again")
+}

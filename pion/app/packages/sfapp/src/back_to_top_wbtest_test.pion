@@ -29,7 +29,8 @@ test "小屏 bar: the chats' tab tapped again, its list scrolled a little down: 
   let t = to_top_small()
   let top = t.list_offset()
   let first = t.visible().0
-  t.scroll_to(4)
+  // (the Arc list's fifth item, its headings' rows short, is not yet 100 down: its seventh is, still near)
+  t.scroll_to(6)
   t.frame()
   let away = t.list_offset()
   let (xs, y) = bar_places_at()

@@ -9,48 +9,94 @@
 // `changes` is emitted ONLY after commit succeeds.
 
 import "base_codec"
+import "job_runs"
 import "sessions_core"
 import "sql_db"
 
 /// Narrow SQLite adapter so production runs directly on `sql_db::Db` (`Db::tx_err`) while
 /// pure-Pion unit tests can deterministically inject failure/BUSY/commit-error scenarios.
+/// `run_session`/`all_session` write one session's turns alone (`sql_db::Db::run_outflow_session`): what is kept of the
+/// other chats' outflowChats answers stands.
 pub struct StoreDb {
+  pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
+  pub run_thread_entry : (String, Array[base_codec::Json], base_codec::Json) -> Result[Int, sql_db::SqlError]
+  pub run_session : (String, Array[base_codec::Json], String) -> Result[Int, sql_db::SqlError]
+  pub all_outflow_sessions : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
+  pub all_session : (String, Array[base_codec::Json], String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError]
 }
 
-pub fn StoreDb::from_db(db : sql_db::Db) -> StoreDb {
+/// A `StoreDb` whose session writes are its `run` and `all` (a test's).
+pub fn StoreDb::new(
+  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
+  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
+  tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
+) -> StoreDb {
   StoreDb::{
+    has_schemas: None,
+    all,
+    run,
+    run_thread_entry: fn(s : String, p : Array[base_codec::Json], _thread : base_codec::Json) -> Result[Int, sql_db::SqlError] { run(s, p) },
+    run_session: fn(s : String, p : Array[base_codec::Json], _k : String) -> Result[Int, sql_db::SqlError] { run(s, p) },
+    all_outflow_sessions: all,
+    all_session: fn(s : String, p : Array[base_codec::Json], _k : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { all(s, p) },
+    tx_err,
+  }
+}
+
+/// The adapter of one connection's statements (`tx_err` as given).
+fn store_db_of(
+  db : sql_db::Db,
+  tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
+) -> StoreDb {
+  StoreDb::{
+    has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       db.all(sql, params)
     },
     run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
       db.run(sql, params)
     },
-    tx_err: fn(
-      body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
-    ) -> Result[base_codec::Json, sql_db::SqlError] {
-      db.tx_err(
-        fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-          let scoped = StoreDb::{
-            all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-              tx_db.all(s, p)
-            },
-            run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
-              tx_db.run(s, p)
-            },
-            tx_err: fn(
-              _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
-            ) -> Result[base_codec::Json, sql_db::SqlError] {
-              Err(sql_db::sql_error(1, "nested tx_err not supported"))
-            },
-          }
-          body(scoped)
-        },
-        fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
-      )
+    run_thread_entry: fn(sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+      db.run_thread_entry_json(sql, params, thread)
     },
+    run_session: fn(sql : String, params : Array[base_codec::Json], k : String) -> Result[Int, sql_db::SqlError] {
+      db.run_outflow_session(sql, params, k)
+    },
+    all_outflow_sessions: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      db.all_outflow_sessions(sql, params)
+    },
+    all_session: fn(sql : String, params : Array[base_codec::Json], k : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      db.all_outflow_session(sql, params, k)
+    },
+    tx_err,
+  }
+}
+
+pub fn StoreDb::from_db(db : sql_db::Db) -> StoreDb {
+  store_db_of(db, fn(
+    body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
+  ) -> Result[base_codec::Json, sql_db::SqlError] {
+    db.tx_err(
+      fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
+        body(store_db_of(tx_db, fn(
+          _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
+        ) -> Result[base_codec::Json, sql_db::SqlError] {
+          Err(sql_db::sql_error(1, "nested tx_err not supported"))
+        }))
+      },
+      fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+    )
+  })
+}
+
+/// A write of the turns of the session `session` names alone (`StoreDb::run_session`) where it names one.
+fn turns_run(sdb : StoreDb, sql : String, params : Array[base_codec::Json], session : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+  match session {
+    base_codec::Json::Str(k) => (sdb.run_session)(sql, params, k)
+    _ => (sdb.run)(sql, params)
   }
 }
 
@@ -168,6 +214,84 @@ fn session_changed(key : String) -> base_codec::Json {
     ("type", sessions_core::jstr("session")),
     ("key", sessions_core::jstr(key)),
   ])
+}
+
+/// The job runs notices handed to a turn carried, bound to it as of when they were handed (`bindJobRuns`); never read,
+/// handed back (`unbindJobRuns`); or taken by a stop before any turn began (`stopJobRuns`): one transaction each, and
+/// what a person reads of their jobs told changed once it is kept.
+fn ActorsGen::job_runs_op(
+  self : ActorsGen,
+  sdb : StoreDb,
+  f : String,
+  args : Array[base_codec::Json],
+) -> Result[Option[base_codec::Json], sql_db::SqlError] {
+  let runs : Array[String] = []
+  match arg_at(args, 0) {
+    base_codec::Json::Arr(xs) => { for x in xs { match x { base_codec::Json::Str(r) if r != "" => runs.push(r); _ => () } } }
+    _ => ()
+  }
+  let turn = str_val(arg_at(args, 1))
+  let now_ms = self.gen.counters.now.to_int64()
+  // (bound as of when they were handed, where the actor says it)
+  let at = match arg_at(args, 2) { base_codec::Json::Num(n, _) => n.to_int64(); _ => now_ms }
+  let changed : Array[String] = []
+  match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+    let on = job_runs::RunsDb::new(tx.all, tx.run)
+    if f == "bindJobRuns" {
+      job_runs::job_runs_bind_turn(on, runs, turn, at)?
+    } else if f == "unbindJobRuns" {
+      for j in job_runs::job_runs_unbind(on, runs, turn)? { changed.push(j) }
+    } else {
+      for j in job_runs::job_runs_stopped(on, runs, "stopped", now_ms)? { changed.push(j) }
+    }
+    Ok(base_codec::json_null())
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  // (what a person reads of those jobs changed: told once it is kept)
+  if changed.length() > 0 {
+    self.changed_store(with_jobs_changed([], changed))
+  }
+  return Ok(Some(base_codec::json_null()))
+}
+
+/// `changes` with each of `jobs` told changed (store.ts `#jobChanged`: its runs said).
+fn with_jobs_changed(changes : Array[base_codec::Json], jobs : Array[String]) -> Array[base_codec::Json] {
+  for j in jobs {
+    changes.push(base_codec::json_obj([("type", sessions_core::jstr("job")), ("id", sessions_core::jstr(j))]))
+  }
+  changes
+}
+
+/// The job runs whose binding `said` says was owed (`endTurn`'s runs: `bind`, each `{id, at}` with when it was
+/// handed, or its id alone, as of `now_ms`).
+fn owed_of(said : base_codec::Json, now_ms : Int64) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  match sessions_core::jget(said, "bind") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(r) if r != "" => out.push((r, now_ms))
+          base_codec::Json::Obj(_) => {
+            let id = str_val(sessions_core::field_of(x, "id"))
+            let at = match sessions_core::field_of(x, "at") { base_codec::Json::Num(n, _) => n.to_int64(); _ => now_ms }
+            if id != "" { out.push((id, at)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn opt_str(v : base_codec::Json) -> Option[String] {
+  match v {
+    base_codec::Json::Str(s) => Some(s)
+    _ => None
+  }
 }
 
 fn arg_at(args : Array[base_codec::Json], i : Int) -> base_codec::Json {
@@ -365,22 +489,73 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "noteCompacted" {
-    match (sdb.run)(
-      "UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1",
-      [arg_at(args, 0)],
-    ) {
+    let at_val : Int64 = match arg_at(args, 1) {
+      base_codec::Json::Num(d, _) => d.to_int64()
+      _ => match now {
+        base_codec::Json::Num(d, _) => d.to_int64()
+        _ => 0L
+      }
+    }
+    let key_j = arg_at(args, 0)
+    let existing = match (sdb.all)("SELECT times FROM session_compactions WHERE session = ?1", [key_j]) {
+      Ok(rows) if rows.length() > 0 => builders_core::parse_compaction_times(col(rows[0], "times"))
+      _ => []
+    }
+    let updated = builders_core::append_compaction_time(existing, at_val)
+    match (sdb.run)("UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", [key_j]) {
       Ok(_) => ()
       Err(e) => return Err(e)
+    }
+    if updated.length() > 0 {
+      let encoded = builders_core::stringify_compaction_times(updated)
+      match (sdb.run)(
+        "INSERT INTO session_compactions (session, times) VALUES (?1, ?2) ON CONFLICT(session) DO UPDATE SET times = excluded.times",
+        [key_j, base_codec::json_str(encoded)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
     }
     self.changed_store([session_changed(key)])
     return Ok(Some(base_codec::json_null()))
   }
 
   if f == "setRuntimeSessionId" {
-    match (sdb.run)(
-      "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
-      [arg_at(args, 1), arg_at(args, 0)],
-    ) {
+    // (`readBack`, a third argument: none now as it goes on afresh, kept in `session_read_back` so a restart or a
+    // handover reads its work back too; any id written lets that go: store.ts `setRuntimeSessionId`. One transaction: a
+    // rotation whose read-back cannot be kept leaves the old context as it was, told nothing.)
+    let read_back = match arg_at(args, 1) {
+      base_codec::Json::Null => sessions_core::truthy(arg_at(args, 2))
+      _ => false
+    }
+    match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+      match (tx.run)(
+        "DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)",
+        [arg_at(args, 1), arg_at(args, 0)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match (tx.run)(
+        "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
+        [arg_at(args, 1), arg_at(args, 0)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match (tx.run)(
+        if read_back {
+          "INSERT OR IGNORE INTO session_read_back (session) SELECT key FROM sessions WHERE key = ?1"
+        } else {
+          "DELETE FROM session_read_back WHERE session = ?1"
+        },
+        [arg_at(args, 0)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      Ok(base_codec::json_null())
+    }) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -415,28 +590,51 @@ pub fn ActorsGen::local_store_with_db(
     } else {
       person
     }
-    match (sdb.run)(
-      sql,
-      [
-        arg_at(args, 0),
+    // (the turn and the job runs a turn before it took and left unsettled, saying no state, which this one goes on
+    // with: one transaction, so a busy store tried again never makes the turn twice)
+    match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
+      let _ = turns_run(
+        tx,
+        sql,
+        [
+          arg_at(args, 0),
+          arg_at(args, 1),
+          arg_at(args, 2),
+          now,
+          sessions_core::field_of(by, "profile"),
+          person_given,
+          thread,
+        ],
         arg_at(args, 1),
-        arg_at(args, 2),
-        now,
-        sessions_core::field_of(by, "profile"),
-        person_given,
-        thread,
-      ],
-    ) {
+      )?
+      let _ = job_runs::job_runs_inherit(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
+      Ok(base_codec::json_null())
+    }) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    self.changed_store([session_changed(str_val(arg_at(args, 1)))])
+    if !(arg_at(args, 4) is Bool(true)) {
+      self.changed_store([session_changed(str_val(arg_at(args, 1)))])
+    }
     return Ok(Some(base_codec::json_null()))
   }
 
+  // (the job runs notices carried: job_runs_op)
+  if f == "bindJobRuns" {
+    return self.job_runs_op(sdb, f, args)
+  }
+
+  if f == "unbindJobRuns" {
+    return self.job_runs_op(sdb, f, args)
+  }
+
+  if f == "stopJobRuns" {
+    return self.job_runs_op(sdb, f, args)
+  }
+
   if f == "setWaitFor" {
-    match (sdb.run)(
-      "UPDATE turns SET wait_for = ?, wait_watch = ? WHERE id = ?",
+    match (sdb.all_outflow_sessions)(
+      "UPDATE turns SET wait_for = ?, wait_watch = ? WHERE id = ? RETURNING session_key",
       [arg_at(args, 1), sql_flag(sessions_core::truthy(arg_at(args, 2))), arg_at(args, 0)],
     ) {
       Ok(_) => ()
@@ -456,8 +654,8 @@ pub fn ActorsGen::local_store_with_db(
       }
       _ => (base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
     }
-    match (sdb.run)(
-      "UPDATE turns SET about_thread = ?, about_n = ?, about_ts = ? WHERE id = ?",
+    match (sdb.all_outflow_sessions)(
+      "UPDATE turns SET about_thread = ?, about_n = ?, about_ts = ? WHERE id = ? RETURNING session_key",
       [t, n, ts, arg_at(args, 0)],
     ) {
       Ok(_) => ()
@@ -467,7 +665,7 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "setNeed" {
-    match (sdb.run)("UPDATE turns SET need = ? WHERE id = ?", [arg_at(args, 1), arg_at(args, 0)]) {
+    match (sdb.all_outflow_sessions)("UPDATE turns SET need = ? WHERE id = ? RETURNING session_key", [arg_at(args, 1), arg_at(args, 0)]) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -480,10 +678,9 @@ pub fn ActorsGen::local_store_with_db(
     let id = str_val(arg_at(args, 0))
     let left = self.waited.contains(id)
     let _ = self.waited.remove(id)
-    let rows = match (sdb.all)(
-      "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key",
-      [arg_at(args, 1), arg_at(args, 2), arg_at(args, 0)],
-    ) {
+    let declare_sql = "UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key"
+    let declare_params = [arg_at(args, 1), arg_at(args, 2), arg_at(args, 0)]
+    let rows = match (sdb.all_outflow_sessions)(declare_sql, declare_params) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
@@ -510,58 +707,93 @@ pub fn ActorsGen::local_store_with_db(
     let a2 = arg_at(args, 2)
     let a3 = arg_at(args, 3)
     let a4 = arg_at(args, 4)
+    let stop_key = opt_str(arg_at(args, 6))
+    let quiet = arg_at(args, 7) is Bool(true)
+    let settled : Array[String] = []
     let session_json = match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
-      match (tx.run)(
+      // (its runs the actor says of it first: a binding owed bound, those of notices it never read bound to none;
+      // `turn_runs_said`)
+      let said = arg_at(args, 5)
+      let on = job_runs::RunsDb::new(tx.all, tx.run)
+      for owed in owed_of(said, self.gen.counters.now.to_int64()) {
+        job_runs::job_runs_bind_turn(on, [owed.0], str_val(a0), owed.1)?
+      }
+      // (what came of the job runs it took, said as it ends: job_runs `job_runs_turn_ended`)
+      match job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(a0), str_val(a1), opt_str(a2), opt_str(a3), self.gen.counters.now.to_int64()) {
+        Ok(jobs) => { for j in jobs { settled.push(j) } }
+        Err(e) => return Err(e)
+      }
+      // (the turn's session read first, so its writes name it: `StoreDb::run_session`; neither moves it)
+      let of_turn = match (tx.all)("SELECT session_key FROM turns WHERE id = ?", [a0]) {
+        Ok(rows) => if rows.length() > 0 { col(rows[0], "session_key") } else { base_codec::json_null() }
+        Err(e) => return Err(e)
+      }
+      match turns_run(
+        tx,
         "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
         [now, a1, a2, a3, a4, a0],
+        of_turn,
       ) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match (tx.run)(
+      match turns_run(
+        tx,
         "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE id = ? AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
         [a0],
+        of_turn,
       ) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match (tx.all)("SELECT session_key FROM turns WHERE id = ?", [a0]) {
-        Ok(rows) => {
-          if rows.length() > 0 {
-            Ok(col(rows[0], "session_key"))
-          } else {
-            Ok(base_codec::json_null())
-          }
+      match stop_key {
+        Some(key) if key != "" => {
+          let _ = (tx.run)("UPDATE sessions SET running = 0, last_active_at = ?1 WHERE key = ?2", [now, base_codec::json_str(key)])?
         }
-        Err(e) => Err(e)
+        _ => ()
       }
+      Ok(of_turn)
     }) {
       Ok(v) => v
       Err(e) => return Err(e)
     }
-    match session_json {
-      base_codec::Json::Str(s) => self.changed_store([session_changed(s)])
-      _ => ()
+    let changes = match (session_json, stop_key) {
+      (Str(s), _) if !quiet => [session_changed(s)]
+      (_, Some(s)) if !quiet && s != "" => [session_changed(s)]
+      _ => []
+    }
+    if changes.length() > 0 || settled.length() > 0 {
+      self.changed_store(with_jobs_changed(changes, settled))
     }
     return Ok(Some(base_codec::json_null()))
   }
 
   if f == "endCutOff" {
     let a0 = arg_at(args, 0)
+    let cut : Array[String] = []
     let n_json = match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
-      let n = match (tx.run)(
+      let n = match turns_run(
+        tx,
         "UPDATE turns SET ended_at = ?2, outcome = 'aborted', detail = 'other: cut off by restart', declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END, wait_seconds = CASE WHEN declared = 'waiting' THEN NULL ELSE wait_seconds END WHERE session_key = ?1 AND ended_at IS NULL",
         [a0, now],
+        a0,
       ) {
         Ok(cnt) => cnt
         Err(e) => return Err(e)
       }
       if n > 0 {
-        match (tx.run)(
+        match turns_run(
+          tx,
           "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE session_key = ?1 AND ended_at = ?2 AND detail = 'other: cut off by restart' AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
           [a0, now],
+          a0,
         ) {
           Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        // (the job runs they took, failed with them)
+        match job_runs::job_runs_cut_off(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(a0), now, self.gen.counters.now.to_int64()) {
+          Ok(jobs) => { for j in jobs { cut.push(j) } }
           Err(e) => return Err(e)
         }
       }
@@ -572,15 +804,17 @@ pub fn ActorsGen::local_store_with_db(
     }
     let n = sessions_core::int_of(Some(n_json))
     if n > 0 {
-      self.changed_store([session_changed(key)])
+      self.changed_store(with_jobs_changed([session_changed(key)], cut))
     }
     return Ok(Some(sessions_core::jint(n)))
   }
 
   if f == "stopWait" {
-    let n = match (sdb.run)(
+    let n = match turns_run(
+      sdb,
       "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))",
       [arg_at(args, 0), sql_flag(sessions_core::truthy(arg_at(args, 1)))],
+      arg_at(args, 0),
     ) {
       Ok(cnt) => cnt
       Err(e) => return Err(e)
@@ -592,9 +826,11 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   if f == "forgetWait" {
-    let n = match (sdb.run)(
+    let n = match turns_run(
+      sdb,
       "UPDATE turns SET declared = NULL, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND declared = 'waiting' AND ended_at IS NOT NULL AND outcome <> 'completed'",
       [arg_at(args, 0)],
+      arg_at(args, 0),
     ) {
       Ok(cnt) => cnt
       Err(e) => return Err(e)
@@ -615,15 +851,16 @@ pub fn ActorsGen::local_store_with_db(
       let mut marked = 0
       for i in 0..<handed.length() {
         let m = handed[i]
-        let sql = if is_json_true(sessions_core::jget(m, "apart")) {
+        let apart = is_json_true(sessions_core::jget(m, "apart"))
+        let sql = if apart {
           "UPDATE letter_deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ? AND delivered_at IS NULL"
         } else {
           "UPDATE deliveries SET delivered_at = ? WHERE thread = ? AND n = ? AND session = ? AND delivered_at IS NULL"
         }
-        let cnt = match (tx.run)(
-          sql,
-          [now, sessions_core::field_of(m, "thread"), sessions_core::field_of(m, "n"), a0],
-        ) {
+        let thread = sessions_core::field_of(m, "thread")
+        let params = [now, thread, sessions_core::field_of(m, "n"), a0]
+        let result = if apart { (tx.run)(sql, params) } else { (tx.run_thread_entry)(sql, params, thread) }
+        let cnt = match result {
           Ok(c) => c
           Err(e) => return Err(e)
         }
@@ -685,12 +922,16 @@ pub fn ActorsGen::local_store_with_db(
     match (sdb.tx_err)(fn(tx : StoreDb) -> Result[base_codec::Json, sql_db::SqlError] {
       for i in 0..<handed.length() {
         let m = handed[i]
-        let sql = if is_json_true(sessions_core::jget(m, "apart")) {
+        let apart = is_json_true(sessions_core::jget(m, "apart"))
+        let sql = if apart {
           "UPDATE letter_deliveries SET delivered_at = NULL WHERE thread = ? AND n = ? AND session = ?"
         } else {
           "UPDATE deliveries SET delivered_at = NULL WHERE thread = ? AND n = ? AND session = ?"
         }
-        match (tx.run)(sql, [sessions_core::field_of(m, "thread"), sessions_core::field_of(m, "n"), a0]) {
+        let thread = sessions_core::field_of(m, "thread")
+        let params = [thread, sessions_core::field_of(m, "n"), a0]
+        let result = if apart { (tx.run)(sql, params) } else { (tx.run_thread_entry)(sql, params, thread) }
+        match result {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
@@ -780,4 +1021,101 @@ pub fn ActorsGen::local_store_with_db(
   }
 
   Ok(None)
+}
+
+/// Whether active turn `turn_id` of `key` declared `all_done` (without `about`, not legacy `final`,
+/// not `title`/`job`/`system:auto`/host-isolated) while no agent message was posted in its thread
+/// since the turn (or latest `input` turn for nudges/resumes) started.
+pub fn ActorsGen::unposted_all_done_turn(self : ActorsGen, key : String, turn_id : String) -> Bool {
+  let sdb = match self.store_db {
+    Some(d) => d
+    None => return false
+  }
+  let rows = match (sdb.all)(
+    "SELECT kind, declared, need, person, thread, started_at, about_ts FROM turns WHERE id = ?1 AND session_key = ?2 AND ended_at IS NULL LIMIT 1",
+    [sessions_core::jstr(turn_id), sessions_core::jstr(key)],
+  ) {
+    Ok(r) => r
+    Err(_) => return false
+  }
+  if rows.length() == 0 {
+    return false
+  }
+  let row = rows[0]
+  if str_val(col(row, "declared")) != "all_done" || str_val(col(row, "need")).trim() == "" {
+    return false
+  }
+  if str_val(col(row, "about_ts")) != "" {
+    return false
+  }
+  let kind = str_val(col(row, "kind"))
+  if kind == "title" || kind == "job" || kind == "compact" {
+    return false
+  }
+  if str_val(col(row, "person")) == AUTOMATED_PERSON {
+    return false
+  }
+  let thread = col(row, "thread")
+  match thread {
+    base_codec::Json::Null => return false
+    _ => ()
+  }
+  if key.starts_with("channel:") {
+    match (sdb.all)(
+      "SELECT outbound_mode FROM cloud_channel_sessions WHERE chat_key = ?1 LIMIT 1",
+      [sessions_core::jstr(key)],
+    ) {
+      Ok(cs) if cs.length() > 0 && str_val(col(cs[0], "outbound_mode")) == "mcp_only" => return false
+      _ => ()
+    }
+  }
+  let mut since = col(row, "started_at")
+  if kind != "input" && kind != "message" {
+    match (sdb.all)(
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      [sessions_core::jstr(key)],
+    ) {
+      Ok(prevs) => {
+        let mut seen_current = false
+        for i in 0..<prevs.length() {
+          let p = prevs[i]
+          if !seen_current {
+            if str_val(col(p, "id")) == turn_id {
+              seen_current = true
+            }
+            continue
+          }
+          if str_val(col(p, "declared")) != "" {
+            break
+          }
+          since = col(p, "started_at")
+          let pk = str_val(col(p, "kind"))
+          if pk == "input" || pk == "message" {
+            break
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  match since {
+    base_codec::Json::Null => return false
+    _ => ()
+  }
+  let replied = match (sdb.all)(
+    "SELECT 1 FROM entries INDEXED BY entries_agent_at WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND at >= ?2 AND author = ?3 LIMIT 1",
+    [thread, since, sessions_core::jstr(key)],
+  ) {
+    Ok(r) => r.length() > 0
+    Err(_) => {
+      match (sdb.all)(
+        "SELECT 1 FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND at >= ?2 AND author = ?3 ORDER BY n DESC LIMIT 1",
+        [thread, since, sessions_core::jstr(key)],
+      ) {
+        Ok(r2) => r2.length() > 0
+        Err(_) => false
+      }
+    }
+  }
+  !replied
 }

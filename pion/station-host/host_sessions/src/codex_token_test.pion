@@ -1,0 +1,256 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn ct_make_jwt(claims : base_codec::Json) -> String {
+  let hdr = base_codec::base64url_encode("{\"alg\":\"none\",\"typ\":\"JWT\"}".to_bytes())
+  let body = base_codec::base64url_encode(base_codec::json_stringify(claims).to_bytes())
+  hdr + "." + body + ".sig"
+}
+
+fn ct_temp_dir(w : World, label : String) -> String {
+  let suffix = station_sys::random_hex(6).unwrap_or(clock_now_ms(w).to_string())
+  let dir = station_sys::tmpdir() + "/stf-codex-token-" + label + "-" + suffix
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn ct_write_auth(dir : String, access : String, id_tok : String, refresh : String, account_id : String) -> Unit {
+  let _ = station_sys::mkdir_p(dir)
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("auth_mode", base_codec::json_str("chatgpt")),
+    ("tokens", base_codec::json_obj([
+      ("access_token", base_codec::json_str(access)),
+      ("id_token", base_codec::json_str(id_tok)),
+      ("refresh_token", base_codec::json_str(refresh)),
+      ("account_id", base_codec::json_str(account_id)),
+    ])),
+  ]))
+  match host_upkeep::write_private(dir + "/auth.json", raw) {
+    Ok(_) => ()
+    Err(e) => panic("write auth.json failed: " + e)
+  }
+}
+
+fn ct_str_arr(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(base_codec::json_str(x))
+  }
+  base_codec::json_arr(out)
+}
+
+fn ct_codex_profile(id : String, home : String, enabled : Bool, borrowed : Bool, workspaces : Option[Array[String]]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str("Codex Test")),
+    ("runtime", base_codec::json_str("codex")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("home", base_codec::json_str(home)),
+    ("enabled", base_codec::json_bool(enabled)),
+  ]
+  if borrowed {
+    let sh : Array[(String, base_codec::Json)] = [
+      ("borrowed", base_codec::json_bool(true)),
+      ("origin", base_codec::json_str("pool")),
+      ("host", base_codec::json_str("host-1")),
+    ]
+    match workspaces {
+      Some(ws) => sh.push(("workspaces", ct_str_arr(ws)))
+      None => ()
+    }
+    fs.push(("share", base_codec::json_obj(sh)))
+  } else {
+    match workspaces {
+      Some(ws) => fs.push(("workspaces", ct_str_arr(ws)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fs)
+}
+
+test "codex_token: admission checks fail closed and allow pool/console codex subscriptions" (_w : World) {
+  let ok_local = ct_codex_profile("cx1", "homes/cx1", true, false, Some(["ws-ok"]))
+  let ok_pool = ct_codex_profile("cx-pool", "homes/cx-pool", true, true, Some(["ws-ok"]))
+  let disabled = ct_codex_profile("cx-off", "homes/cx-off", false, false, None)
+  let claude_p = base_codec::json_obj([
+    ("id", base_codec::json_str("cc1")),
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+  let api_key_p = base_codec::json_obj([
+    ("id", base_codec::json_str("cx-key")),
+    ("runtime", base_codec::json_str("codex")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider"))])),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+
+  debug_assert(codex_token_admit(ok_local, true, "ws-ok", "ws-home") is Some((403, _)), "read-only viewer must get 403")
+  debug_assert(codex_token_admit(claude_p, false, "ws-ok", "ws-home") is Some((400, _)), "non-codex must get 400")
+  debug_assert(codex_token_admit(api_key_p, false, "ws-ok", "ws-home") is Some((400, _)), "api-key codex must get 400")
+  debug_assert(codex_token_admit(disabled, false, "ws-ok", "ws-home") is Some((409, _)), "disabled must get 409")
+  debug_assert(codex_token_admit(ok_local, false, "ws-denied", "ws-home") is Some((403, _)), "wrong workspace must get 403")
+  debug_assert(codex_token_admit(ok_pool, false, "ws-denied", "ws-home") is Some((403, _)), "borrowed wrong workspace must get 403")
+  debug_assert(codex_token_admit(ok_local, false, "ws-ok", "ws-home") is None, "allowed local codex subscription passes")
+  debug_assert(codex_token_admit(ok_pool, false, "ws-ok", "ws-home") is None, "allowed pool codex subscription passes")
+}
+
+test "codex_token: payload whitelist excludes refresh_token and id_token and extracts metadata" (w : World) {
+  station_sys::set_world(w)
+  let dir = ct_temp_dir(w, "whitelist")
+  let home = dir + "/homes/cx1"
+  let now_ms = clock_now_ms(w)
+  let exp_s = ((now_ms + 3600000L) / 1000L).to_int()
+  let access = ct_make_jwt(base_codec::json_obj([
+    ("exp", base_codec::json_int(exp_s)),
+    ("sub", base_codec::json_str("user-sub-1")),
+    ("email", base_codec::json_str("fallback@example.com")),
+  ]))
+  let id_tok = ct_make_jwt(base_codec::json_obj([
+    ("https://api.openai.com/profile", base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))])),
+    ("sub", base_codec::json_str("id-sub-ignored")),
+  ]))
+  ct_write_auth(home, access, id_tok, "SECRET_REFRESH_NEVER_EXPORT", "acct_123")
+  let prof = ct_codex_profile("cx1", "homes/cx1", true, false, None)
+  let (st, body) = codex_token_fetch(w, host_runtime::CancelToken::new(), dir, None, "cx1", prof, "ws-1", false, now_ms)
+  debug_assert(st == 200, "expected 200 fresh local token, got " + st.to_string() + ": " + body)
+  debug_assert(!body.contains("refresh_token") && !body.contains("SECRET_REFRESH_NEVER_EXPORT"), "must never contain refresh_token")
+  debug_assert(!body.contains("id_token") && !body.contains(id_tok), "must never contain id_token")
+  let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => panic("invalid JSON") }
+  debug_assert(field(j, "access_token") == access, "access_token matches")
+  debug_assert(field(j, "account_id") == "acct_123", "account_id matches")
+  debug_assert(field(j, "email") == "lin@example.com", "email prefers id_token nested profile claim")
+  debug_assert(field(j, "sub") == "user-sub-1", "sub prefers access_token sub")
+  debug_assert(prop(j, "expires_at_ms") is Num(_, _), "expires_at_ms is number")
+}
+
+test "codex_token: missing or expired local token returns 401" (w : World) {
+  station_sys::set_world(w)
+  let dir = ct_temp_dir(w, "expired")
+  let home = dir + "/homes/cx1"
+  let now_ms = clock_now_ms(w)
+  let prof = ct_codex_profile("cx1", "homes/cx1", true, false, None)
+  let (st_missing, _) = codex_token_fetch(w, host_runtime::CancelToken::new(), dir, None, "cx1", prof, "ws-1", false, now_ms)
+  debug_assert(st_missing == 401, "missing auth.json must return 401")
+  let exp_s = ((now_ms - 60000L) / 1000L).to_int()
+  let expired_acc = ct_make_jwt(base_codec::json_obj([("exp", base_codec::json_int(exp_s))]))
+  ct_write_auth(home, expired_acc, "", "", "acct_exp")
+  let (st_exp, _) = codex_token_fetch(w, host_runtime::CancelToken::new(), dir, None, "cx1", prof, "ws-1", false, now_ms)
+  debug_assert(st_exp == 401, "expired auth.json without refresh_token must return 401")
+}
+
+test "codex_token: borrowed cache hit returns 200 and forceRefresh hits share actor" (w : World) {
+  station_sys::set_world(w)
+  let dir = ct_temp_dir(w, "borrowed")
+  let home = dir + "/homes/cx-b"
+  let now_ms = clock_now_ms(w)
+  let exp_s = ((now_ms + 3600000L) / 1000L).to_int()
+  let cached = ct_make_jwt(base_codec::json_obj([("exp", base_codec::json_int(exp_s)), ("sub", base_codec::json_str("sub-b"))]))
+  let fresh = ct_make_jwt(base_codec::json_obj([("exp", base_codec::json_int(exp_s + 3600)), ("sub", base_codec::json_str("sub-b"))]))
+  ct_write_auth(home, cached, "", "lent-by-another-station", "acct_b")
+  let prof = ct_codex_profile("cx-b", "homes/cx-b", true, true, Some(["ws-1"]))
+
+  // Cache hit with share=None returns 200 without contacting host.
+  let (st_hit, body_hit) = codex_token_fetch(w, host_runtime::CancelToken::new(), dir, None, "cx-b", prof, "ws-1", false, now_ms)
+  debug_assert(st_hit == 200, "borrowed cache hit must return 200")
+  debug_assert(body_hit.contains(cached) && !body_hit.contains("refresh_token"), "cache hit returns whitelisted payload")
+
+  // forceRefresh with share=None returns 503.
+  let (st_no_share, _) = codex_token_fetch(w, host_runtime::CancelToken::new(), dir, None, "cx-b", prof, "ws-1", true, now_ms)
+  debug_assert(st_no_share == 503, "borrowed forceRefresh without sharing must return 503")
+
+  // forceRefresh asks running Codex renewal path on local profile without spawning a second app-server.
+  let local_dir = ct_temp_dir(w, "local-renew")
+  let local_home = local_dir + "/homes/cx-r"
+  ct_write_auth(local_home, cached, "", "LOCAL_REFRESH_SECRET", "acct_r")
+  let local_prof = ct_codex_profile("cx-r", "homes/cx-r", true, false, None)
+  let renew_ch : Channel[Int] = Channel::new(4)
+  let renew_asked = AtomicInt::new(0)
+  let draining = AtomicInt::new(0)
+  codex_serving_told(local_dir, "cx-r", true)
+  codex_renew_register(local_dir, "cx-r", 99, renew_ch, renew_asked, draining)
+  let mut st_ren = 0
+  let mut body_ren = ""
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      match renew_ch.recv_timeout(5000L) {
+        Ok(Some(_)) => {
+          renew_asked.store(0)
+          ct_write_auth(local_home, fresh, "", "LOCAL_REFRESH_SECRET", "acct_r")
+        }
+        _ => ()
+      }
+    })
+    let (s, b) = codex_token_fetch(w, host_runtime::CancelToken::new(), local_dir, None, "cx-r", local_prof, "ws-1", true, now_ms)
+    st_ren = s
+    body_ren = b
+  })
+  codex_renew_unregister(local_dir, "cx-r", 99)
+  codex_serving_told(local_dir, "cx-r", false)
+  debug_assert(st_ren == 200, "running codex renewal should return 200, got " + st_ren.to_string() + ": " + body_ren)
+  debug_assert(body_ren.contains(fresh) && !body_ren.contains("LOCAL_REFRESH_SECRET"), "renewed token returned without refresh_token")
+}
+
+test "codex_token: ProfileDoor::route enforces 403/404/400/409 and allows console-only subscriptions" (w : World) {
+  station_sys::set_world(w)
+  let dir = ct_temp_dir(w, "route")
+  let cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      ct_codex_profile("cx-pool", "homes/cx-pool", true, true, Some(["ws-ok"])),
+      ct_codex_profile("cx-off", "homes/cx-off", false, false, None),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("enabled", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ]))
+  let _ = host_upkeep::write_private(dir + "/config.json", cfg)
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = host_upkeep::write_private(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-home\"}")
+  let stop = host_runtime::CancelToken::new()
+  let mbox_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let mbox = match mbox_r { Ok(m) => m; Err(e) => panic(e) }
+  let pool = WaitPool::new(1, 16)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS profile_status (profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER); CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, profile TEXT, runtime TEXT, archived_at INTEGER);")
+  let door = ProfileDoor::{
+    data: dir, stop: stop, box: mbox, pool: pool, share: None,
+    logins: open_profile_logins(dir), machine: open_logins(dir),
+    tokens: TokenQuotas::new(suppress_bg_io=true), login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(), pending_overviews: PendingOverviews::new(),
+    next: 0L, next_round: 0L, next_kimi_renew: 0L, kimi_scan_in_flight: false, kimi_backoff: Map::new(),
+  }
+  let owner = wt_test_owner(dir)
+  let mk = fn(path : String, role : String, ws : String) -> host_mesh::MemberAsk {
+    let viewer = host_mesh::Viewer::{
+      managed_by_org: false, org_mode: "",
+      sub: "u1", email: "lin@example.com", name: "Lin", role: role,
+      workspace: ws, device: "d1", home: true, lock_base: None, lock_proof: None,
+    }
+    host_mesh::MemberAsk::new(viewer, "POST", path, "{}", "{}", 1L, host_mesh::PlaneInbox::new())
+  }
+  let call_status = fn(path : String, role : String, ws : String) -> Int {
+    match door.route(w, db, owner, mk(path, role, ws), fn() { OverviewBuild::Ready(base_codec::json_obj([])) }) {
+      Some(Some(r)) => r.status
+      Some(None) => -1
+      None => -2
+    }
+  }
+  debug_assert(call_status("/profiles/cx-pool/codex-token", "viewer", "ws-ok") == 403, "viewer 403")
+  debug_assert(call_status("/profiles/missing/codex-token", "member", "ws-ok") == 404, "missing 404")
+  debug_assert(call_status("/profiles/cc-1/codex-token", "member", "ws-ok") == 400, "claude 400")
+  debug_assert(call_status("/profiles/cx-off/codex-token", "member", "ws-ok") == 409, "disabled 409")
+  debug_assert(call_status("/profiles/cx-pool/codex-token", "member", "ws-denied") == 403, "wrong ws 403")
+  // Allowed pool Codex subscription is dispatched asynchronously (Some(None)), NOT rejected by console-only 403.
+  let accepted = call_status("/profiles/cx-pool/codex-token", "member", "ws-ok")
+  debug_assert(accepted == -1, "pool codex subscription must be accepted for async minting, got " + accepted.to_string())
+  db.close()
+}

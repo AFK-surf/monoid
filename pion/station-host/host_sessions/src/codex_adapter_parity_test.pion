@@ -44,6 +44,8 @@ fn cx_make_turn(
     effort: "",
     instructions: "",
     skills_dir: None,
+    ws: "",
+    share: None,
     data: home,
     key: key,
     turn: turn_id,
@@ -86,7 +88,8 @@ fn cx_wrap_frames(
   }
 }
 
-test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew" {
+test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-actor-full")
   let home = dir + "/home"
@@ -118,6 +121,10 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   "    *'\"method\":\"thread/resume\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-live-1\\\",\\\"path\\\":\\\"" + rollout_path + "\\\"}}}\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[{\\\"name\\\":\\\"stillfail\\\",\\\"runtimeStatus\\\":\\\"connected\\\"}]}}\"\n" +
   "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
@@ -253,7 +260,7 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   debug_assert(saw_renewed_ok, "account/read emitted Request::Renewed(p-cx, \"\")")
 
   let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
-  debug_assert(log_text.contains("\"method\":\"initialize\""), "sent initialize")
+  debug_assert(log_text.contains("\"method\":\"initialize\"") && log_text.contains("\"experimentalApi\":true"), "sent initialize with experimentalApi")
   debug_assert(log_text.contains("\"method\":\"initialized\""), "sent initialized")
   debug_assert(log_text.contains("\"method\":\"thread/start\""), "sent thread/start")
   debug_assert(log_text.contains("\"id\":99") && log_text.contains("-32601"), "refused unsolicited app-server request id=99 with -32601")
@@ -273,7 +280,8 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   rl_rm_tree(dir)
 }
 
-test "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal" {
+test "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal" (w : World) {
+  station_sys::set_world(w)
   // 1. Production `is_steerable_runtime` enables Codex for normal turns and disables for compact.
   debug_assert(is_steerable_runtime(station_drivers::RuntimeKind::Codex, "codex", false), "Codex must be steerable")
   debug_assert(!is_steerable_runtime(station_drivers::RuntimeKind::Codex, "codex", true), "compact turn must not be steerable")
@@ -439,12 +447,24 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let ok_script =
   "#!/bin/sh\n" +
   "tnum=0\n" +
+  "has_exp=0\n" +
   "while IFS= read -r line; do\n" +
   "  printf '%s\\n' \"$line\" >> '" + ok_log + "'\n" +
   "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "  case \"$line\" in\n" +
-  "    *'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      case \"$line\" in *'\"experimentalApi\":true'*) has_exp=1 ;; esac\n" +
+  "      printf '%s\\n' '{\"id\":1,\"result\":{}}'\n" +
+  "      ;;\n" +
   "    *'\"method\":\"thread/start\"'*)\n" +
+  "      case \"$line\" in\n" +
+  "        *'\"environments\"'*)\n" +
+  "          if [ \"$has_exp\" != \"1\" ]; then\n" +
+  "            printf '%s\\n' \"{\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32600,\\\"message\\\":\\\"thread/start.environments requires experimentalApi capability\\\"}}\"\n" +
+  "            continue\n" +
+  "          fi\n" +
+  "          ;;\n" +
+  "      esac\n" +
   "      tnum=$((tnum + 1))\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-d-$tnum\\\"}}}\"\n" +
   "      ;;\n" +
@@ -476,13 +496,14 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let stop_ok = host_runtime::CancelToken::new()
   let (cp_ok, io_ok) = rdl_spawn_script_io(963012L, dir, "fake-codex-mcp-disableable.sh", ok_script, stop_ok)
   let ok_heard = Heard::{ said: "", text_id: "", used_tool: false, most: 4096, stop_at_tool: true }
-  let ok_res = codex_infer_exchange(io_ok, stop_ok, host_runtime::CancelToken::new(), [], "summarize", ok_heard, clock_monotonic_us() + 5000000L)
+  let ok_res = codex_infer_exchange(io_ok, stop_ok, host_runtime::CancelToken::new(), [("environments", base_codec::json_arr([]))], "summarize", ok_heard, clock_monotonic_us() + 5000000L)
   let _ = cp_ok.close()
   match ok_res {
     Ok(s) => debug_assert(s == "clean summary", "disableable MCP server completed after retry: " + s)
     Err(a) => panic("expected clean summary after disabling dir_srv, got: " + a.message)
   }
   let ok_log_text = match station_sys::read_file_strict(ok_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(ok_log_text.contains("\"experimentalApi\":true"), "sent experimentalApi capability on initialize for thread/start.environments")
   debug_assert(ok_log_text.contains("\"cursor\":\"\""), "empty-string nextCursor continued host MCP pagination")
   debug_assert(ok_log_text.contains("\"host_srv\":{\"enabled\":false}") && ok_log_text.contains("\"host_srv_2\":{\"enabled\":false}"), "host-level configured servers disabled before first thread/start")
   debug_assert(!ok_log_text.contains("\"plugin_srv\":{\"enabled\":false}") && !ok_log_text.contains("\"codex_apps\":{\"enabled\":false}"), "plugin and null-status codex_apps excluded from disable map")
@@ -491,7 +512,8 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   rl_rm_tree(dir)
 }
 
-test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown" {
+test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-actor-recovery")
   let home = dir + "/home"
@@ -521,6 +543,10 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-bad\\\"}}}\"\n" +
   "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[{\\\"name\\\":\\\"stillfail\\\",\\\"runtimeStatus\\\":\\\"connected\\\"}]}}\"\n" +
+  "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      tseq=$((tseq + 1))\n" +
@@ -539,7 +565,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   "      fi\n" +
   "      ;;\n" +
   "    *'\"method\":\"turn/interrupt\"'*)\n" +
-  "      printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-fresh\",\"turn\":{\"id\":\"t-cancel-4\",\"status\":\"completed\"}}}'\n" +
+  "      printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-fresh\",\"turn\":{\"id\":\"t-cancel-4\",\"status\":\"interrupted\"}}}'\n" +
   "      ;;\n" +
   "  esac\n" +
   "done\n"
@@ -620,7 +646,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
       Request::Notice(k, t, msg) if k == "k-rec" && t == "r-3" && msg.contains("started afresh") => saw_fresh_notice = true
       Request::Ended(k, t, None, _) if k == "k-rec" && t == "r-3" => saw_fresh_ok = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-4" && why == "agent stopped" => saw_cancel_stopped = true
-      Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server stopped" => saw_eof_stopped = true
+      Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server disconnected" => saw_eof_stopped = true
       Request::Renewed(p, why) if p == "p-rec" && why == "Codex app-server stopped" => saw_renew_stopped = true
       _ => ()
     }
@@ -628,7 +654,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   debug_assert(saw_fresh_notice, "2nd bare Bad Request strike emitted fresh-context Notice")
   debug_assert(saw_fresh_ok, "fresh thread turn r-3 completed cleanly")
   debug_assert(saw_cancel_stopped, "cancelled turn r-4 ended with agent stopped")
-  debug_assert(saw_eof_stopped, "EOF failed in-flight turn r-5 with Codex app-server stopped")
+  debug_assert(saw_eof_stopped, "EOF preserved the disconnect reason for r-5")
   debug_assert(saw_renew_stopped, "EOF failed pending renewal with Codex app-server stopped")
 
   let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
@@ -677,12 +703,23 @@ test "parity(codex): build_codex_launch text-only isolation, context window cap,
     Ok(s) => s
     Err(e) => panic("build_codex_launch: " + e)
   }
-  debug_assert(station_drivers::env_get(spec.env, "SHARED_VAR") == Some("from-profile"), "profile.env wins over agent_env")
-  debug_assert(station_drivers::env_get(spec.env, "AGENT_ONLY") == Some("1"), "agent_env propagated")
-  let joined = spec.args.join(" ")
+  debug_assert(spec.env_var("SHARED_VAR") == Some("from-profile"), "profile.env wins over agent_env")
+  debug_assert(spec.env_var("AGENT_ONLY") == Some("1"), "agent_env propagated")
+  let joined = spec.args.to_array().join(" ")
   debug_assert(joined.contains("app-server"), "codex launches app-server")
   let thread_cfg = match spec.mcp_config_json { Some(s) => s; None => "" }
-  debug_assert(thread_cfg.contains("\"model_auto_compact_token_limit\":200000"), "context cap propagated to Codex thread config: " + thread_cfg)
+  debug_assert(thread_cfg.contains("\"model_context_window\":200000"), "context cap sets Codex's window: " + thread_cfg)
+  debug_assert(thread_cfg.contains("\"model_auto_compact_token_limit\":180000"), "Codex compacts at 90% of the cap: " + thread_cfg)
+  let wide = match station_drivers::build_codex_launch(station_drivers::OpenOptions::{ ..base_opts, context: Some(500000) }) {
+    Ok(s) => s.mcp_config_json.unwrap_or("")
+    Err(e) => panic("build_codex_launch wide: " + e)
+  }
+  debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "a cap past Codex's default widens its window: " + wide)
+  let uncapped = match station_drivers::build_codex_launch(station_drivers::OpenOptions::{ ..base_opts, context: None }) {
+    Ok(s) => s.mcp_config_json.unwrap_or("")
+    Err(e) => panic("build_codex_launch uncapped: " + e)
+  }
+  debug_assert(!uncapped.contains("model_context_window") && !uncapped.contains("model_auto_compact_token_limit"), "no cap leaves Codex's own window: " + uncapped)
   debug_assert(thread_cfg.contains("\"sandbox\":\"read-only\""), "textOnly sets read-only sandbox: " + thread_cfg)
   debug_assert(thread_cfg.contains("\"features.shell_tool\":false") && thread_cfg.contains("\"features.plugins\":false") && thread_cfg.contains("\"features.apps\":false"), "textOnly disables shell, plugins, and apps: " + thread_cfg)
   debug_assert(thread_cfg.contains("\"mcp_servers\":{}") && !thread_cfg.contains("\"stillfail\""), "textOnly omits stillfail MCP server: " + thread_cfg)

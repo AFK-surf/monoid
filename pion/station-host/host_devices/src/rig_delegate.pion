@@ -124,10 +124,21 @@ fn handle_adopt_delegated_rig_grant(
         return
       }
       let until = r.until.unwrap_or(b.exp)
-      let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
+      let fields : Array[(String, base_codec::Json)] = [
         ("delivered", base_codec::json_bool(r.delivered)),
         ("until", base_codec::json_int64(until)),
-      ]))))
+      ]
+      // The parent's late rig.hello may predate this delivery, even on a retry.
+      if (r.status is station_rig::RequestStatus::Granted) && r.delivered {
+        match rig_reqs.outbox.order.get(rig_pair_key(ws, b.rig)) {
+          Some(cur) => {
+            fields.push(("boot", base_codec::json_str(cur.boot)))
+            fields.push(("rev", base_codec::json_int64(cur.rev)))
+          }
+          None => ()
+        }
+      }
+      let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(fields))))
     }
     Err(e) => { let _ = reply.send(Err(e)) }
   }

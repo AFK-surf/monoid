@@ -1,0 +1,53 @@
+// Verifies that a phone grant notice delivered through `host_devices::DeviceEventsQueue` queues in
+// `InboxNotices` and wakes a session parked in `need_human` via `pending_batches`.
+
+import "host_devices"
+import "sql_db"
+import "station_store"
+
+test "phone grant notice wakes a session parked in need_human without writing chat entries" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s-phone','ember','live','claude','local','.','t1',1,100)", []).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','s-phone',1,'s-phone')", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-phone','ember',1)", []).is_ok(), "joined")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES('t1','s-phone','message',10,20,'completed','need_human','Approve phone debugging')", []).is_ok(), "need_human turn")
+
+  let q = host_devices::DeviceEventsQueue::new()
+  let q_rig = host_devices::DeviceEventsQueue::new(notices=false)
+  let text = "Your request p1 to debug lin@example.com's phone was granted (for an hour). Call phone_use again for how to reach it."
+  q.push_notice("s-phone", text)
+  q_rig.push_notice("s-phone", text)
+  debug_assert(q.wait(retry_ms=0L) == Some(true), "session queue woken by phone notice")
+  debug_assert(q_rig.wait(retry_ms=0L) == Some(false) && q_rig.drain_notices().length() == 0, "rig queue ignores notices")
+
+  let notices = InboxNotices::new()
+  let drained = q.drain_notices()
+  debug_assert(drained.length() == 1 && drained[0].0 == "s-phone", "drained single notice")
+  match notices.push(db, drained[0].0, drained[0].1, 5000L) {
+    Ok(true) => ()
+    _ => panic("InboxNotices::push must accept live need_human session")
+  }
+  let batches = match pending_batches(db, notices) {
+    Ok(bs) => bs
+    Err(e) => panic("pending_batches: " + e.message)
+  }
+  debug_assert(batches.length() == 1, "one batch queued for need_human session")
+  let batch = batches[0]
+  debug_assert(text_column(batch.session, "key") == "s-phone", "batch targets s-phone")
+  debug_assert(batch.messages.length() == 1, "batch carries one station notice")
+  debug_assert(batch.messages[0].contains("via=\"station\"") && batch.messages[0].contains(text), "notice xml contains grant text")
+  debug_assert(batch.notices_upto == 1L, "notices_upto advances")
+
+  let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: [], widgets: [], moved: false, newest: batch.newest() }
+  debug_assert(commit_pending_input(db, notices, "s-phone", pending, 5001L).is_ok(), "ack notice")
+  match pending_batches(db, notices) {
+    Ok(bs) => debug_assert(bs.length() == 0, "notice cleared after ack")
+    Err(e) => panic(e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM entries WHERE author_kind='station'", []) is Ok(None), "zero station chat entries")
+
+  q.close()
+  q_rig.close()
+  db.close()
+}

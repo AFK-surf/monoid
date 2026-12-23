@@ -1,0 +1,111 @@
+// Observe the same wake boundaries as the runtime. A station event drains
+// pending wire frames before the next event or timer is applied.
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+fn BudgetDb::refresh(self : BudgetDb,topic : String) -> Result[base_codec::Json,String] {
+  self.begin("refresh")
+  let frames : Array[base_codec::Json] = []
+  for f in self.core.refresh_topic_wire(topic) { frames.push(decoded(f.0)?) }
+  self.finish(flush=false)
+  Ok(jarr(frames))
+}
+fn BudgetDb::apply_snapshot(self : BudgetDb,doc : base_codec::Json) -> Result[Int,String] {
+  self.begin("snapshot")
+  let n = self.core.events.apply_snapshot(doc)
+  self.finish()
+  match n { sql::SqlResult::Ok(k) => Ok(k); sql::SqlResult::Err(e) => Err(e.message) }
+}
+fn BudgetDb::save_detail(self : BudgetDb,doc : base_codec::Json) -> Result[base_codec::Json,String] {
+  self.begin("session")
+  let saved = store::session_detail_put(self.db,self.core.station,j_s(doc,"key"),ba_get(doc,"value"))
+  self.finish()
+  Ok(jb(saved))
+}
+fn BudgetDb::link(self : BudgetDb,station : String,online : Bool) -> Unit {
+  self.begin("link")
+  self.core.note_station_link(station,if online { sync::ConnectionState::Connected } else { sync::ConnectionState::Disconnected("offline") })
+  self.finish()
+}
+fn BudgetDb::advance_frames(self : BudgetDb,ms : Int,live : Bool = false) -> Result[base_codec::Json,String] {
+  self.begin("advance")
+  let rt = self.rt
+  let until = rt.now()+ms.to_int64()
+  let frames : Array[base_codec::Json] = []
+  let mut same = 0
+  while same < 1000 {
+    let was = rt.now()
+    match rt.next_timer() {
+      Some(at) if at <= until => {
+        rt.advance(if at > was { (at-was).to_int() } else { 0 })
+        ba_pending(self,frames,live=live)?
+        same = if rt.now() == was { same+1 } else { 0 }
+      }
+      _ => break
+    }
+  }
+  rt.advance((until-rt.now()).to_int())
+  ba_pending(self,frames,live=live)?
+  self.finish()
+  Ok(jarr(frames))
+}
+fn ba_event(name : String,body : base_codec::Json) -> wire::Event {
+  wire::Event::{id:None,name,data:encoded(body)}
+}
+fn BudgetDb::publish(self : BudgetDb,name : String,body : base_codec::Json,station : String = "",live : Bool = false) -> Result[base_codec::Json,String] {
+  self.batch(station,[ba_event(name,body)],live=live)
+}
+fn BudgetDb::batch(self : BudgetDb,station : String,events : Array[wire::Event],live : Bool = false,jobs : Option[base_codec::Json] = None) -> Result[base_codec::Json,String] {
+  self.begin("events")
+  let target = if station == "" { self.core.events } else {
+    match self.core.station_events(station) { Some(t) => t; None => return Err("station not attached: "+station) }
+  }
+  let applied = match jobs { Some(list) => target.apply_jobs(list); None => target.apply_sse_batch(events) }
+  match applied { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return Err(e.message) }
+  let frames : Array[base_codec::Json] = []
+  ba_pending(self,frames,live=live)?
+  self.finish()
+  Ok(jarr(frames))
+}
+fn BudgetDb::list_tick(self : BudgetDb,first : Bool) -> Result[base_codec::Json,String] {
+  let tick = ba_tick(self,first)?
+  Ok(jobj([("value",tick.value),("listedPrefixes",ji(self.core.rows_memo.listed_prefix_builds))]))
+}
+fn BudgetDb::records(self : BudgetDb,queries : base_codec::Json) -> Result[base_codec::Json,String] {
+  let rows : Array[base_codec::Json] = []
+  for q in ba_strings(queries) { rows.push(jarr(self.gs.all(q,[])?)) }
+  Ok(jarr(rows))
+}
+fn BudgetDb::overview_reads(self : BudgetDb,marker : base_codec::Json,each_row : Bool) -> base_codec::Json {
+  let reads : Array[base_codec::Json] = []
+  for item in self.log {
+    for row in item.rows {
+      let mut found = false
+      for cell in ba_array(row) { if as_text(cell).contains(ba_text(marker)) { found = true } }
+      if found { reads.push(js(item.sql)); if !each_row { break } }
+    }
+  }
+  jarr(reads)
+}
+fn BudgetDb::window_reads(self : BudgetDb) -> base_codec::Json {
+  let reads : Array[base_codec::Json] = []
+  for item in self.log { if item.op == "sql.all" && ba_window(item.sql) { reads.push(js(item.sql)) } }
+  jarr(reads)
+}
+fn BudgetDb::message_reads(self : BudgetDb) -> base_codec::Json {
+  let reads : Array[base_codec::Json] = []
+  for item in self.log {
+    if item.op == "sql.all" && (ba_word(item.sql,"entry") || ba_word(item.sql,"transcript")) { reads.push(js(item.sql)) }
+  }
+  jarr(reads)
+}
+fn BudgetDb::part_reads(self : BudgetDb) -> base_codec::Json {
+  let reads : Array[base_codec::Json] = []
+  for item in self.log {
+    if item.op == "sql.all" && item.sql.starts_with("SELECT part IS NOT NULL, part FROM station_part") { reads.push(jarr(item.params)) }
+  }
+  jarr(reads)
+}

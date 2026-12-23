@@ -1,0 +1,285 @@
+// Where a page is (`client.focus`'s chat opened and way back, `chat.place`) written in the account's deferred
+// transaction on real SQLite: no commit of its own however often it moves, read back at once on the same connection,
+// committed once with the batch it joined and kept across a reopen; a setting the person changes (`prefs.set`) joins
+// the same batch, and a write refused rolls back its own savepoint alone.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn fps_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("focus place soon: " + msg)
+  }
+}
+
+fn fps_count(sh : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i] == stmt { n += 1 }
+  }
+  n
+}
+
+fn fps_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("focus place soon: open: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  core
+}
+
+fn fps_call(core : ClientCore, id : Int, call : String, params : String) -> String {
+  match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + call + "\",\"params\":" + params + "}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+fn fps_focus(core : ClientCore, id : Int, th : Int) -> Unit {
+  let said = fps_call(core, id, "client.focus", "{\"chat\":{\"station\":\"" + DL_ST + "\",\"session\":\"k" + th.to_string() + "\"},\"thread\":" + th.to_string() + ",\"focused\":true,\"visible\":true}")
+  fps_must(said.contains("\"ok\":true"), "client.focus answered: " + said)
+}
+
+fn fps_place(core : ClientCore, id : Int, th : Int, seq : Option[Int]) -> Unit {
+  let at = match seq {
+    Some(s) => ",\"seq\":" + s.to_string() + ",\"offset\":12.5"
+    None => ""
+  }
+  let said = fps_call(core, id, "chat.place", "{\"station\":\"" + DL_ST + "\",\"thread\":" + th.to_string() + at + "}")
+  fps_must(said.contains("\"ok\""), "chat.place answered: " + said)
+}
+
+fn fps_rows(db : sql::Sql, q : String) -> Array[Array[base_codec::Json]] {
+  match db.all(q, []) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("focus place soon: " + q + ": " + e.message)
+  }
+}
+
+/// The `opened` list, the `place:*` keys and `openChat` of `db` as kept.
+fn fps_kept(db : sql::Sql) -> (String, String, String) {
+  let opened = match store::get_workspace_pref(db, OPS_WS, "opened") {
+    sql::SqlResult::Ok(Some(j)) => j
+    _ => ""
+  }
+  let places : Array[String] = []
+  for r in fps_rows(db, "SELECT key, json FROM workspace_pref WHERE key LIKE 'place:%' ORDER BY key") {
+    places.push(sql::col_text(r, 0) + "=" + sql::col_text(r, 1))
+  }
+  let open_chat = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(p) =>
+    match base_codec::json_get(p, "openChat") {
+      Some(v) => base_codec::json_stringify(v)
+      None => ""
+    }
+    sql::SqlResult::Err(e) => panic("focus place soon: prefs: " + e.to_string())
+  }
+  (opened, places.join(";"), open_chat)
+}
+
+fn fps_meta(db : sql::Sql, key : String) -> Option[String] {
+  match db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_opt_text(rows[0], 0)
+    _ => None
+  }
+}
+
+fn fps_open_soon(db : sql::Sql, key : String) -> Unit {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'held')", [base_codec::json_str(key)], schedule) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("focus place soon: run_soon: " + e.message)
+  }
+}
+
+test "focus place soon: client.focus and chat.place beside an open batch commit nothing, read back at once, and commit once with it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = fps_core(rt, sh, "fps-a")
+  let db = core.db
+  // (a batch already open, as a station's heard positions open one)
+  fps_open_soon(db, "fps_held")
+  fps_must(db.has_soon_open(), "a batch open")
+  let start = sh.ran.length()
+  for i in 0..<20 {
+    let th = 7 + i % 4
+    fps_focus(core, 100 + i, th)
+    fps_place(core, 200 + i, th, Some(10 + i))
+    if i % 5 == 4 {
+      fps_place(core, 300 + i, th, None)
+    }
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 0, "no commit while the page moves: " + fps_count(sh, start, "COMMIT").to_string())
+  fps_must(db.has_soon_open(), "the batch still open")
+  // (read back on the same connection at once)
+  let (opened, places, open_chat) = fps_kept(db)
+  fps_must(opened.contains("\"k10\"") && opened.contains("\"k7\""), "opened read back: " + opened)
+  fps_must(places.contains("/7=") && places.contains("\"at\":28") && places.contains("\"offset\":12.5"), "places read back: " + places)
+  fps_must(!places.contains("/10="), "a place cleared is gone: " + places)
+  fps_must(open_chat.contains("\"key\":\"k10\""), "openChat read back: " + open_chat)
+  // (nothing of it on another connection before the commit)
+  let other0 = match sql::Sql::open(sh.sh, "fps-a") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(fps_meta(other0, "fps_held").is_none(), "the batch not committed yet")
+  other0.close()
+  // (committed once, with the batch it joined)
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("flush: " + e.message)
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 1, "one commit: " + fps_count(sh, start, "COMMIT").to_string())
+  let other = match sql::Sql::open(sh.sh, "fps-a") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (o2, p2, c2) = fps_kept(other)
+  fps_must(o2 == opened && p2 == places && c2 == open_chat, "kept across a reopen: " + o2 + " | " + p2 + " | " + c2)
+  fps_must(fps_meta(other, "fps_held") == Some("held"), "the batch's own write kept")
+  other.close()
+}
+
+test "focus place soon: with no batch open the page's moves open one and commit only as it flushes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = fps_core(rt, sh, "fps-b")
+  let db = core.db
+  let start = sh.ran.length()
+  for i in 0..<20 {
+    fps_focus(core, 100 + i, 7 + i % 3)
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 0, "no commit of the page's moves")
+  fps_must(fps_count(sh, start, "BEGIN IMMEDIATE") == 1, "one batch: " + fps_count(sh, start, "BEGIN IMMEDIATE").to_string())
+  core.stop()
+  fps_must(fps_count(sh, start, "COMMIT") == 1, "committed once as the core stops: " + fps_count(sh, start, "COMMIT").to_string())
+  let other = match sql::Sql::open(sh.sh, "fps-b") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (opened, _, open_chat) = fps_kept(other)
+  fps_must(opened.contains("\"k8\"") && open_chat.contains("\"key\":\"k8\""), "kept: " + opened + " | " + open_chat)
+  other.close()
+}
+
+test "focus place soon: prefs.set joins the batch, committed once with it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = fps_core(rt, sh, "fps-c")
+  let db = core.db
+  fps_focus(core, 1, 7)
+  fps_must(db.has_soon_open(), "the focus waits in a batch")
+  let start = sh.ran.length()
+  let said = fps_call(core, 2, "prefs.set", "{\"cpuDial\":\"busy\"}")
+  fps_must(!said.contains("\"error\""), "prefs.set: " + said)
+  fps_must(fps_count(sh, start, "COMMIT") == 0, "prefs.set commits nothing: " + fps_count(sh, start, "COMMIT").to_string())
+  fps_must(db.has_soon_open(), "the setting waits in the batch")
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 1 && !db.has_soon_open(), "one commit for both")
+  let other = match sql::Sql::open(sh.sh, "fps-c") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (_, _, open_chat) = fps_kept(other)
+  fps_must(open_chat.contains("\"key\":\"k7\""), "the focus committed with it: " + open_chat)
+  let prefs = match store::get_device_prefs(other) {
+    sql::SqlResult::Ok(p) => base_codec::json_stringify(p)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  fps_must(prefs.contains("\"cpuDial\":\"busy\""), "the setting kept: " + prefs)
+  other.close()
+}
+
+test "focus place soon: a prefs row written in a batch, then written the same at once, still commits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = fps_core(rt, sh, "fps-d")
+  let db = core.db
+  let raw = "{\"openChat\":{}}"
+  match core.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_account_doc_in_burst(b, "fps", raw) }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(db.has_soon_open(), "in a batch")
+  let start = sh.ran.length()
+  match store::put_account_doc(db, "fps", raw) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 1, "the same written at once commits the batch: " + fps_count(sh, start, "COMMIT").to_string())
+  let other = match sql::Sql::open(sh.sh, "fps-d") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(store::get_account_doc(other, "fps") is sql::SqlResult::Ok(Some(_)), "kept on disk")
+  other.close()
+  // (written the same again, committed: nothing to write)
+  let start2 = sh.ran.length()
+  let _ = store::put_account_doc(db, "fps", raw)
+  fps_must(sh.ran.length() == start2, "a row committed as it is is not written again")
+}
+
+test "focus place soon: a prefs write refused rolls back its own savepoint, the row cache and the batch's other writes kept" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = fps_core(rt, sh, "fps-e")
+  let db = core.db
+  fps_focus(core, 1, 7)
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before = match store::get_account_doc(db, "prefs") {
+    sql::SqlResult::Ok(Some(j)) => j
+    _ => panic("focus place soon: no prefs")
+  }
+  match db.exec("CREATE TEMP TRIGGER fps_refuse BEFORE INSERT ON account_doc WHEN NEW.name = 'prefs' BEGIN SELECT RAISE(ABORT, 'refused'); END") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // (a batch open after it, as a station's heard positions open one)
+  fps_open_soon(db, "fps_other")
+  fps_must(core.prefs_override.is_none(), "no override before")
+  fps_focus(core, 2, 8)
+  // (the write refused: the prefs held in memory as the page said them, the row as it was)
+  match core.prefs_override {
+    Some(p) => fps_must(base_codec::json_stringify(p).contains("\"key\":\"k8\""), "override holds the place")
+    None => panic("focus place soon: refused write leaves no override")
+  }
+  match store::get_account_doc(db, "prefs") {
+    sql::SqlResult::Ok(Some(j)) => fps_must(j == before, "row cache and row as before: " + j)
+    _ => panic("focus place soon: prefs gone")
+  }
+  fps_must(db.has_soon_open(), "the batch still open")
+  fps_must(fps_meta(db, "fps_other") == Some("held"), "the batch's other write kept")
+  match db.exec("DROP TRIGGER fps_refuse") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let other = match sql::Sql::open(sh.sh, "fps-e") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(fps_meta(other, "fps_other") == Some("held"), "the batch's other write committed")
+  match store::get_account_doc(other, "prefs") {
+    sql::SqlResult::Ok(Some(j)) => fps_must(j == before, "the refused row never committed: " + j)
+    _ => panic("focus place soon: prefs gone on disk")
+  }
+  other.close()
+}

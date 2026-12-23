@@ -15,6 +15,7 @@ import { Said, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -42,7 +43,7 @@ async function programAnswer(binary: string, data: string, ask: object): Promise
   return answer;
 }
 
-test("a chat's text with a line or paragraph separator is read by the reader as by the worker", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("a chat's text with a line or paragraph separator is read by the reader as by the worker", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-line-separators-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const thread = store.openThread("ember", "CHAT", "c", "Line separated", null).id;

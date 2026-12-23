@@ -1,0 +1,247 @@
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn w162_connects(rev : Int, sessions : Int = 0) -> base_codec::Json {
+  let connection = base_codec::json_obj([
+    ("state", base_codec::json_str(if rev % 2 == 0 { "connected" } else { "failed" })),
+    ("lastError", base_codec::json_str("error-" + rev.to_string())),
+  ])
+  base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("c1")), ("kind", base_codec::json_str("slack")),
+    ("connection", connection), ("sessions", base_codec::json_int(sessions)),
+  ])])
+}
+
+fn w162_fields() -> Array[(String, base_codec::Json)] {
+  let fields = ocs_fields(ocs_profiles(40), "Station A", 1, 570)
+  for i in 0..<fields.length() {
+    if fields[i].0 == "connects" { fields[i] = ("connects", w162_connects(0)) }
+  }
+  fields.push(("mcpServers", base_codec::json_arr([])))
+  fields.push(("move", base_codec::json_obj([])))
+  fields.push(("permissions", base_codec::json_obj([])))
+  fields.push(("updates", ofo_updates(0)))
+  fields
+}
+
+fn w162_changes(i : Int) -> Array[(String, base_codec::Json)] {
+  let c = ("connects", w162_connects(i))
+  let servers = ("mcpServers", base_codec::json_arr([base_codec::json_str("server-" + i.to_string())]))
+  let count = ("counts", och_counts(if i == 40 { 0 } else { i }, 1, 0))
+  match i % 5 {
+    1 => [c]
+    2 => [c, count]
+    3 => [servers]
+    4 => [("move", base_codec::json_obj([("to", base_codec::json_str("ws/b" + i.to_string()))]))]
+    _ => [count, servers]
+  }
+}
+
+fn w162_baseline(db : sql::Sql) -> Unit {
+  mt_exec(db, "DROP TRIGGER station_ins_overview_fields; DROP TRIGGER station_drop_overview_fields; DROP TRIGGER station_upd_overview_fields; DROP TABLE station_overview_field")
+  db.verified_tables.remove("station_overview_field")
+}
+
+fn w162_views(core : ClientCore) -> Array[String] {
+  let db = core.db
+  let doc = match pcb_ok(store::get_station_overview_doc(db, OR_ST)) { Some(r) => r.json; None => panic("missing document") }
+  let many = pcb_ok(store::get_station_docs_many(db, [(OR_ST, "overview")]))
+  let batch = match many.get(store::station_doc_key(OR_ST, "overview")) { Some(r) => r.json; None => panic("missing batch document") }
+  let out = [doc, pcb_ok(store::list_stations(db))[0].json, pcb_ok(store::list_workspace_station_docs(db, "ws"))[0].json, batch,
+    pcb_ok(store::pc_station_overview_slice(db, OR_ST)).unwrap_or("absent")]
+  for col in ["row", "part", "chat", "connects", "alerts"] {
+    out.push(pcb_ok(store::station_part_source(db, OR_ST, col)).0.unwrap_or("absent"))
+  }
+  out
+}
+
+fn w162_equal(a : Array[String], b : Array[String], label : String) -> Unit {
+  for i in 0..<a.length() { ocs_must(a[i] == b[i], label + " view " + i.to_string()) }
+}
+
+test "overview_fields_connects_mcp_move patches, cold proof, fallback and deletion" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let a = or_core(rt, sh, "w162-a")
+  let b = or_core(rt, sh, "w162-b")
+  w162_baseline(a.db)
+  for core in [a, b] { owf_whole(core, w162_fields()) }
+  for i in 1..<8 {
+    let changes = if i == 6 { [("move", base_codec::json_null()), ("permissions", base_codec::json_bool(true))] } else if i == 7 {
+      [("connects", w162_connects(i)), ("updates", ofo_updates(i))]
+    } else { w162_changes(i) }
+    // Align the full-row oracle with the durable counts before the next independent patch.
+    if i == 3 || i == 6 {
+      for core in [a, b] { or_patch(core, [("counts", och_counts(0, 1, 0))]) }
+    }
+    mt_run(b.db, "DELETE FROM pc_dirty")
+    or_patch(a, changes)
+    let at = sh.ran.length()
+    or_patch(b, changes)
+    let dirty = pcs_int(b, "SELECT count(*) FROM pc_dirty WHERE address='ws/a'")
+    ocs_must(dirty == (if i == 1 || i == 2 || i == 7 { 1 } else { 0 }), "dirty " + i.to_string())
+    ocs_must(ocs_station_writes(sh, at) == 0 && ocs_profile_updates(sh, at) + ocs_profile_puts(sh, at) + ocs_profile_deletes(sh, at) == 0, "patch writes " + i.to_string())
+    if i == 2 || i == 5 {
+      let live = fn(core : ClientCore) -> String { oph_text(core.overview_raw_cached(OR_ST)) }
+      ocs_must(live(a) == live(b), "live counts")
+      let disk = occ_json(ocs_overview_json(b.db))
+      ocs_must(oph_text(base_codec::json_get(disk, "counts")) == base_codec::json_stringify(och_counts(0, 1, 0)), "durable counts")
+      for change in changes {
+        if change.0 != "counts" { ocs_must(oph_text(base_codec::json_get(disk, change.0)) == base_codec::json_stringify(change.1), "durable " + change.0) }
+      }
+    } else { w162_equal(w162_views(a), w162_views(b), "patch " + i.to_string()) }
+  }
+  ocs_must(ocs_overview_json(b.db).contains("\"move\":null"), "explicit null")
+  let cold = ocs_reopen(rt, sh, "w162-b", b)
+  or_patch(a, w162_changes(8))
+  let start = sh.ran.length()
+  or_patch(cold, w162_changes(8))
+  ocs_must(cold.events.rd.profiles_split_proven && ocs_station_writes(sh, start) == 0, "cold split proof")
+  for core in [a, cold] { mt_run(core.db, "DELETE FROM station_part WHERE address='ws/a'") }
+  w162_equal(w162_views(a), w162_views(cold), "missing parts")
+  let del = "{\"del\":[\"connects\",\"mcpServers\",\"move\"]}"
+  owf_event(a, "overview-patch", del)
+  let at = sh.ran.length()
+  owf_event(cold, "overview-patch", del)
+  ocs_must(ocs_station_writes(sh, at) == 0 && pcs_int(cold, "SELECT count(*) FROM station_overview_field WHERE field IN ('connects','mcpServers','move') AND present=0 AND json IS NULL") == 3, "tombstones")
+  let reopened = ocs_reopen(rt, sh, "w162-b", cold)
+  let _ = pcb_ok(reopened.events.overview_kept_fields(sql::Burst::new(reopened.db)))
+  ocs_must(reopened.events.rd.profiles_split_proven, "cold tombstones")
+  w162_equal(w162_views(a), w162_views(reopened), "cold deletion")
+  sh.dispose()
+}
+
+test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let b = or_core(rt, sh, "w162-tags")
+  let fields = w162_fields()
+  owf_whole(b, fields)
+  let sessions = w162_connects(0, 4)
+  let patch = base_codec::json_obj([("set", base_codec::json_obj([("connects", sessions)])),
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([ocs_slot_profile(1, 80, "ok")]))]))])
+  let at = sh.ran.length()
+  owf_event(b, "overview-patch", base_codec::json_stringify(patch))
+  ocs_must(ocs_profile_updates(sh, at) == 1 && pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='connects'") == 0, "profile with held connects")
+  ocs_must(oph_text(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), "connects")) == base_codec::json_stringify(sessions), "sessions held")
+  let progress = occ_json("{\"id\":\"tool-0\",\"state\":\"idle\",\"version\":\"1.0.0\",\"checkedAt\":2,\"percent\":50,\"progress\":\"half\"}")
+  let updates = base_codec::json_arr([progress])
+  or_patch(b, [("move", base_codec::json_str("moving")), ("updates", updates), ("disk", or_disk(501))])
+  for pair in [("updates", updates), ("disk", or_disk(501))] {
+    ocs_must(oph_text(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), pair.0)) == base_codec::json_stringify(pair.1), pair.0 + " held beside move")
+  }
+  ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field IN ('updates','disk')") == 0, "only move persisted")
+  for key in ["disk", "connects", "mcpServers"] {
+    let at = sh.ran.length()
+    let doc = match occ_json(ocs_overview_json(b.db)) { base_codec::Json::Obj(fs) => fs; _ => panic("overview shape") }
+    let value = if key == "disk" { or_disk(503) } else if key == "connects" { w162_connects(0, 5) } else { base_codec::json_arr([base_codec::json_str("tagged")]) }
+    for i in 0..<doc.length() { if doc[i].0 == key { doc[i] = (key, value) } }
+    let _ = pcb_ok(sql::Burst::new(b.db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
+      b.events.write_overview(burst, base_codec::json_obj(doc), [], overview_tag=Some((key, "scope")))
+    }))
+    ocs_must(b.events.rd.held.of(b.db.id, OR_ST).length() == 0, "tag released held readings")
+    if key == "disk" {
+      ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='disk' AND present=1") == 1, "tagged disk field persisted")
+    }
+    ocs_must(b.events.read_sync_tag("overview") == Some((key, "scope")) && ocs_station_writes(sh, at) == 0, "tag " + key)
+    ocs_must(base_codec::json_stringify(base_codec::json_obj(doc)) == ocs_overview_json(b.db), "durable tagged snapshot")
+  }
+  or_patch(b, [("connects", w162_connects(0, 8)), ("disk", or_disk(502))])
+  for key in ["connects", "disk"] {
+    ocs_must(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), key).is_some(), key + " held before deletion")
+  }
+  owf_event(b, "overview-patch", "{\"del\":[\"connects\",\"disk\"]}")
+  ocs_must(pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field IN ('connects','disk') AND present=0 AND json IS NULL") == 2, "held deletions persisted")
+  for key in ["connects", "disk"] {
+    ocs_must(base_codec::json_obj_get(b.events.rd.held.of(b.db.id, OR_ST), key).is_none(), key + " released on deletion")
+  }
+  sh.dispose()
+}
+
+fn w162_measure(arm : String, overlay : Bool) -> (Int64, Array[String]) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w162-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w162", path)
+  let bound = [0L]
+  let counted = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.run" {
+        for p in present::cj_arr(args, "params") {
+          match p {
+            base_codec::Json::Str(s) => bound[0] += s.to_bytes().length().to_int64()
+            base_codec::Json::Arr(xs) => bound[0] += xs.length().to_int64()
+            base_codec::Json::Null => ()
+            _ => bound[0] += 8L
+          }
+        }
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  let db = pcb_ok(store::open_account_db(counted, "w162")).db
+  mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  if !overlay { w162_baseline(db) }
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  owf_whole(core, w162_fields())
+  let _ = pcb_ok(db.flush_soon())
+  let size = oph_row(core).to_bytes().length()
+  let trace : Array[wire::Event] = []
+  for i in 1..<41 {
+    let changes = w162_changes(i)
+    changes.push(("disk", or_disk(if i % 2 == 0 { 50 } else { 2 })))
+    let data = base_codec::json_obj([("set", base_codec::json_obj(changes))])
+    trace.push(wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(data) })
+  }
+  let page = pcs_int(core, "PRAGMA page_size")
+  let truncated = mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")
+  ocs_must(sql::col_int(truncated[0], 0) == 0 && sql::col_int(truncated[0], 1) == 0 && sql::col_int(truncated[0], 2) == 0, "empty WAL")
+  db.clear_wal_dirty_writes()
+  let at = sh.ran.length()
+  bound[0] = 0L
+  let start = clock_monotonic_us()
+  for event in trace {
+    let _ = pcb_ok(core.events.apply_sse_batch([event]))
+    let _ = pcb_ok(db.flush_soon())
+  }
+  let us = clock_monotonic_us() - start
+  let dirty = db.wal_dirty_bytes()
+  let writes = ocs_station_writes(sh, at)
+  let (busy, frames, done) = wci_ckpt_now(db)
+  ocs_must(busy == 0L && frames > 0L && done == frames, "complete WAL")
+  let bytes = 32L + frames * (page + 24).to_int64()
+  cw_say("w162-csv," + arm + "," + (if overlay { "overlay" } else { "baseline" }) + "," +
+    size.to_string() + "," + page.to_string() + "," + frames.to_string() + "," + bytes.to_string() + "," + dirty.to_string() + "," +
+    bound[0].to_string() + "," + writes.to_string() + "," + us.to_string())
+  let views = w162_views(core)
+  db.close()
+  sh.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+  ocs_must(size >= 40000 && size <= 46080, "slim row size " + size.to_string())
+  ocs_must(writes == (if overlay { 0 } else { 40 }), "benchmark station writes")
+  (frames, views)
+}
+
+test "overview_fields_connects_mcp_move physical WAL ABBA" {
+  cw_say("w162-csv,arm,mode,row_bytes,page_bytes,frames,wal_bytes,dirty_bytes,bound_bytes,station_writes,wall_us")
+  let a1 = w162_measure("A1", false)
+  let b1 = w162_measure("B1", true)
+  let b2 = w162_measure("B2", true)
+  let a2 = w162_measure("A2", false)
+  for other in [b1, b2, a2] { w162_equal(a1.1, other.1, "final ABBA") }
+  ocs_must(b1.0 * 5L <= a1.0 && b2.0 * 5L <= a2.0, "both frame reductions at least 80%")
+}

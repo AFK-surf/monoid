@@ -148,7 +148,10 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
     let lent_to = if state == "here" { mv_str(x, "lentTo") } else { "" }
     let from = mv_str(x, "from")
     let what_of = waits_for(mv_name_of(cj_at(x, "waitsFor")))
-    let state_text = if state == "moving" {
+    let paused = state == "moving" && cj_true(x, "paused")
+    let state_text = if paused {
+      i18n::tr(lang, "core-views.move.state.paused")
+    } else if state == "moving" {
       if waits == "turn" {
         i18n::tr(lang, "core-views.move.state.waitsTurn")
       } else if waits == "station" && (from != "" || waits_at != "") {
@@ -211,6 +214,7 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
       ("id", base_codec::json_str(mv_str(x, "id"))),
       ("label", base_codec::json_str(label)),
       ("state", base_codec::json_str(if cannot.is_some() && state == "here" { "cannot" } else { state })),
+      ("paused", base_codec::json_bool(paused)),
       ("stateText", base_codec::json_str(state_text)),
       ("note", base_codec::json_str(note)),
       ("progress", if state == "moving" { mv_progress(cj_at(x, "progress"), lang) } else { base_codec::Json::Null }),
@@ -306,6 +310,8 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
         ("item", base_codec::json_str(mv_str(m, "id"))),
         ("line", base_codec::json_str(parts.join(" · "))),
         ("progress", progress),
+        ("paused", base_codec::json_bool(cj_true(m, "paused"))),
+        ("held", base_codec::json_bool(cj_true(m, "held"))),
         ("stopping", base_codec::json_bool(cj_true(m, "stopping"))),
       ])
     }
@@ -347,7 +353,9 @@ pub fn move_shown(raw : base_codec::Json, o : MoveAsked, lang : String) -> base_
   if stopped_names.length() > 0 {
     standout.push(i18n::tr(lang, "core-views.move.summary.stopped", [("n", stopped_names.length().to_string())]))
   }
-  if moving.is_some() {
+  if cj_true(moving.unwrap_or(base_codec::Json::Null), "paused") {
+    standout.push(i18n::tr(lang, "core-logic.looks.moving.paused"))
+  } else if moving.is_some() {
     standout.push(i18n::tr(lang, "core-views.move.summary.moving", [("module", move_module_name(moving_in, lang)), ("label", moving_label)]))
   }
   let n_move = ch_num_text(to_move)

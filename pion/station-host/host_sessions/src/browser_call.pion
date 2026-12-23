@@ -39,6 +39,43 @@ struct BrowserScreenAsked {
 }
 
 fn BrowserScreenAsked::run(self : BrowserScreenAsked) -> Unit {
-  let reply = self.connects.open_browser_screen(self.path,base_codec::json_stringify(self.ask.json()))
+  if self.ask.viewer.read_only() {
+    let rep = said(403,"read-only")
+    self.ask.answer(rep.status,"application/json",rep.body)
+    return
+  }
+  let doc = self.ask.json()
+  if self.path == "/screens/browser" {
+    if let Some(from_val) = base_codec::json_get(doc,"from") {
+      let from_id = match from_val {
+        Str(s) if s.trim() != "" => s.trim()
+        _ => {
+          let rep = said(400,"from: screen id")
+          self.ask.answer(rep.status,"application/json",rep.body)
+          return
+        }
+      }
+      if base_codec::json_get(doc,"id").is_some() {
+        let rep = said(400,"from and id cannot both be set")
+        self.ask.answer(rep.status,"application/json",rep.body)
+        return
+      }
+      let raw_url = match base_codec::json_get(doc,"url") {
+        Some(Str(u)) => u
+        _ => {
+          let rep = said(400,"That isn't a link")
+          self.ask.answer(rep.status,"application/json",rep.body)
+          return
+        }
+      }
+      let rep = match self.connects.open_login_sibling(from_id,self.ask.viewer.workspace,raw_url) {
+        Ok(screen) => reply(200,base_codec::json_stringify(base_codec::json_obj([("screen",base_codec::json_str(screen))])))
+        Err((status,e)) => said(status,if e == "station.screen.badUrl" { "That isn't a link" } else { e })
+      }
+      self.ask.answer(rep.status,"application/json",rep.body)
+      return
+    }
+  }
+  let reply = self.connects.open_browser_screen(self.path,base_codec::json_stringify(doc))
   self.ask.answer(reply.status,"application/json",reply.body)
 }

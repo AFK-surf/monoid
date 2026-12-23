@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_common"
 import "station_drivers"
@@ -124,7 +125,7 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
   // 2. Cross-check SPEAKS against real station_tools() catalog (subagent-hook.test.ts:124-128).
   let all_tools = station_tools::station_tools()
   let speaks = station_tools::speaks_tools()
-  let expected_speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]
+  let expected_speaks = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"]
   debug_assert(speaks.length() == expected_speaks.length(), "SPEAKS length matches Node")
   for idx in 0..<speaks.length() {
     let t = speaks[idx]
@@ -174,7 +175,8 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
   debug_assert(sh_run(old_argv, "{\"agent_id\":\"a1\",\"tool_name\":\"mcp__stillfail__slack_api\",\"tool_input\":{\"method\":\"chat.postMessage\"}}") == "", "old argv allows slack_api")
 }
 
-test "parity(tools-reach): standalone http.port 0 overrides remembered port and out-of-range fails" {
+test "parity(tools-reach): standalone http.port 0 overrides remembered port and out-of-range fails" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-mcp-port-" + getpid().to_string()
   let data = root + "/.stillfail"
   let _ = station_sys::mkdir_p(data + "/run")

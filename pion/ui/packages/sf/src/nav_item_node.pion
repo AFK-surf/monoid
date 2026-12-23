@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "paint"
@@ -12,42 +13,39 @@ import "view"
 
 ///|
 /// A row of a list in a sidebar (nav_item's) in `parent`, where its list stands (`at`): `mark` beside its first line,
-/// `title` on that line (nav_title_node) with `end` at its end (never cut: the title gives way; `end_tall`: beside the mark and that line, as high as it is), `lines` under them
+/// `title` on that line (nav_title_node) with `end` at its end (never cut: the title gives way), `lines` under them
 /// (list_row_line_node each), their room kept for `keep_lines` of them whatever they say now (a station away keeps its
 /// figures' room: every station's row as high); `foot` a last line across the row while `foot_on()`, `foot_capsule` the
 /// height of the capsules on it, which stand as far in from the row's foot corner as makes them concentric with it. Its ground the
 /// pointer's while it is pointed at, the selected one's while `on()`; the room of another under it while `more()`.
-/// Pressed, `press` given the row (what it opens beside it); read out a button named `label()`. `on_row`: given the row's
-/// pressable node as it is made (what reads its focus).
+/// Pressed, `press` given the row (what it opens beside it); read out a button named `label()`.
 
-pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, card_tone? : () -> CardTone, on_row? : (view::View) -> Unit, end_tall? : Bool, loc~ : String = "") -> Unit {
+pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, on_row, end_tall.unwrap_or(false), loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
 }
 
 ///|
 /// As `nav_item_node`, with optional context menu (`on_menu`) and extra vertical room (`roomy`) for inline buttons.
 
-pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, on_row? : (view::View) -> Unit, end_tall? : Bool, loc~ : String = "") -> Unit {
+pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
   let roomy = match roomy { Some(v) => v, None => fn() { false } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, on_row, end_tall.unwrap_or(false), loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
 }
 
 ///|
 /// How a sidebar's row stands as a card in Comma's look (nav_item_node's `card_tone`): as any, one to fix (its line and
-/// ground red), one waiting on its person (a sign-in: its line and ground faintly amber), or one not in use (flat on the
-/// sidebar, no card's ground).
+/// ground red), or one not in use (flat on the sidebar, no card's ground).
 pub enum CardTone {
   Plain
   Error
-  Ask
   Off
 }
 
@@ -57,24 +55,28 @@ pub enum CardTone {
 /// to fix keeping its red line, full red while open, one not in use flat with a dashed line (its words as they are, never
 /// faded, nor its focus ring); the pointer's ground over it while pointed at. Its changes eased as
 /// nav_ground_node's are, its focus ring the theme's whatever it says.
-fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone) -> Unit {
+fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone, hover_ok? : () -> Bool) -> Unit {
   let hover = motion::NodeWay::new(0.0)
   let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
+  let hoverable = hover_ok.unwrap_or(fn() { true })
+  v.reacts(fn() { (hoverable(), lit_in_node(v)) }, fn(state) {
+    if !state.0 {
+      hover.put(0.0, loc="src/controls/nav_item_node.pion@ui")
+    } else {
+      hover.go_ms(v, if state.1 { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui")
+    }
+  })
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/nav_item_node.pion@ui")
-  .radius(.Is(comma_control_corner), loc="src/controls/nav_item_node.pion@ui")
+  // (Comma's sidebar item: rounded-xl, a surface's half-point line)
+  .radius(.Is(comma_float_corner), loc="src/controls/nav_item_node.pion@ui")
   .ground(.By(fn() {
     let t = theme()
     let h = hover.shown(v)
     let o = chosen.shown(v)
     let (rest, open) = match tone() {
       Error => (over(t.p.raised, alpha(t.p.red, if t.dark { 0.07 } else { 0.04 })), over(t.p.raised, alpha(t.p.red, if t.dark { 0.16 } else { 0.10 })))
-      Ask => {
-        let g = if t.dark { 0x261C10FFL } else { 0xFFFBF5FFL }
-        (g, over(g, alpha(t.p.warn_ink, if t.dark { 0.12 } else { 0.08 })))
-      }
       Off => (0L, if t.dark { over(t.p.sidebar, t.p.hover) } else { t.p.selected })
       Plain => (t.p.raised, if t.dark { over(t.p.raised, t.p.hover) } else { t.p.selected })
     }
@@ -85,18 +87,16 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
     let o = chosen.shown(v)
     let (rest, open) = match tone() {
       Error => (alpha(t.p.red, if t.dark { 0.45 } else { 0.35 }), t.p.red)
-      Ask => (if t.dark { 0x5A4120FFL } else { 0xF1D3A8FFL }, t.p.warn_ink)
-      Off => (if t.dark { 0x3F3F45FFL } else { 0xD4D4D0FFL }, over(t.p.line, alpha(t.p.text, if t.dark { 0.5 } else { 0.55 })))
       _ => (t.p.line, over(t.p.line, alpha(t.p.text, if t.dark { 0.5 } else { 0.55 })))
     }
-    (1.0, over(rest, alpha(open, o)))
+    comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { over(rest, alpha(open, o)) })
   }), loc="src/controls/nav_item_node.pion@ui")
   .edge_dashed(.By(fn() { tone() is CardTone::Off }), loc="src/controls/nav_item_node.pion@ui")
   |> ignore
 }
 
 ///|
-fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], on_row : Option[(view::View) -> Unit], end_tall : Bool, loc : String) -> Unit {
+fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], hover_ok? : () -> Bool, indent? : () -> Double, loc : String) -> Unit {
   let comma_card = comma_look_set.untracked() && card_tone is Some(_)
   parent.box(made_for=loc, fn(o) {
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
@@ -118,9 +118,10 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         let l = theme().chat_list
         // (a capsule on its last line kept as far in from its foot corner as one of its height is from a corner)
         let item = match (at, foot_capsule) {
-          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() => {
-            let bottom = paint::capsule_in(row_corner, h) - (l.meta_h - h) / 2.0
-            l.item.then(ui::style(pb=room(bottom)))
+          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() =>
+          match nav_foot_capsule_pb(h, l.meta_h) {
+            Some(bottom) => l.item.then(ui::style(pb=inset_room(bottom)))
+            Option::None => l.item
           }
           _ =>
           if roomy() {
@@ -129,15 +130,17 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
             l.item
           }
         }
-        item.then(list_row_in(at))
+        // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl, list_row_in)
+        let row = item.then(list_row_in(at))
+        let base = if comma_card && foot_capsule is Some(_) && foot_on() { row.then(ui::style(px=room(corner_inset))) } else { row }
+        match indent {
+          Some(extra) => base.then(ui::style(pl=room(list_row_start(at) + extra())))
+          None => base
+        }
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
-        Some(ct) if comma_card => comma_card_ground_node(r, on, ct)
-        _ => nav_ground_node(r, on)
-      }
-      match on_row {
-        Some(f) => f(r)
-        Option::None => ()
+        Some(ct) if comma_card => comma_card_ground_node(r, on, ct, hover_ok?=hover_ok)
+        _ => nav_ground_node(r, on, hover_ok?=hover_ok)
       }
       // (its mark beside its first line alone, the lines under them from the mark's edge, as its foot's capsules are:
       // one edge down the row, the user, 2026-11-10: 「第二行到底对哪里齐」)
@@ -157,42 +160,24 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
           |> ignore
           m.box(fn(u) {
             style_node(u, fn() { list_row_under() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
-            // (beside what stands at its end as high as it, never narrower than its title's least: that end gives way first)
-            if end_tall {
-              u.min_width(.By(fn() { Some(nav_title_least(label(), u.words_scale())) }), loc="src/controls/nav_item_node.pion@ui") |> ignore
-            } else {
-              u.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
-            }
+            u.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
             u.box(fn(h) {
               style_node(h, fn() { list_looks(h).head }, loc="src/controls/nav_item_node.pion@ui")
               h.min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
               title(h)
               match end {
-                Some(e) if !end_tall =>
+                Some(e) =>
                 h.box(fn(x) {
                   style_node(x, fn() { nav_item_end_node() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
                   e(x)
                 }, loc="src/controls/nav_item_node.pion@ui")
                 |> ignore
-                _ => ()
+                Option::None => ()
               }
             }, loc="src/controls/nav_item_node.pion@ui")
             |> ignore
           }, loc="src/controls/nav_item_node.pion@ui")
           |> ignore
-          // (`end_tall`: what stands at its end beside the mark and the title's line rather than on that line, as high
-          // as it is, the row as high as it: two bars one over the other, the line centred on them)
-          match end {
-            Some(e) if end_tall =>
-            m.box(fn(x) {
-              style_node(x, fn() { nav_item_end_node() }, in_row=true, loc="src/controls/nav_item_node.pion@ui")
-              // (giving way with the title where the row is narrow, down to what it holds lets it)
-              x.shrink(.Is(1.0), loc="src/controls/nav_item_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/nav_item_node.pion@ui") |> ignore
-              e(x)
-            }, loc="src/controls/nav_item_node.pion@ui")
-            |> ignore
-            _ => ()
-          }
         }, loc="src/controls/nav_item_node.pion@ui")
         |> ignore
         match lines {
@@ -325,15 +310,3 @@ pub fn nav_meta_node(parent : view::View, words : () -> String, look? : () -> ui
 /// Its first line and what is under it beside nothing, over its foot.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: nav_item_top
-
-///|
-/// How narrow a row's title `words` at `scale` may be cut (nav_item_node's beside an `end_tall`): its whole width, or
-/// where that is wider, its first two characters and the ellipsis'; the half point over, what laying it out rounds.
-pub fn nav_title_least(words : String, scale : Double) -> Double {
-  let look = ui::style_words(theme().chat_list.title)
-  let px = look.size * scale
-  let whole = ui::measure_text_width(words, px, weight=look.weight)
-  let cs = utf16::scalars(words)
-  let least = if cs.length() <= 2 { whole } else { ui::measure_text_width(utf16::from_chars([cs[0], cs[1]]) + "…", px, weight=look.weight) }
-  (if whole < least { whole } else { least }) + 0.5
-}

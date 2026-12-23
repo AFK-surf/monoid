@@ -55,6 +55,7 @@ import { randomBytes } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileCredentialsSoon } from "../agents/no-keychain.ts";
+import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { CONSOLE, type ConsoleLogin, type Device, type DeviceAnswer, deviceToken, startDevice, type Token, whoIs, writeConsole } from "./console.ts";
 import { KIMI_AUTH, kimiDeviceToken, newDeviceId, readKimi, startKimiDevice, writeKimi } from "./kimi.ts";
 import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, writeCursor } from "./cursor.ts";
@@ -64,17 +65,24 @@ import { devinData } from "../agents/devin.ts";
 import { ULTRA, type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
-import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { VIBE_MIN_VERSION, vibeHome, vibeProbeEnv, vibeScrubbed, vibeVersionOk } from "../agents/vibe.ts";
+import { AGY_LOGIN_ENV, AGY_NO_UPDATES, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { applyLoginEgressProxyEnv } from "../ops/agent-env.ts";
+import { PoolEgressTcpProxy } from "../ops/pool-egress-tcp-proxy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused } from "../api/request.ts";
 import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { hold as holdUpdates } from "../updates/holds.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
-import { callbackError, loopbackOf, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
+import { callbackError, loopbackOf, poolCallbackPort, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
+import type { PoolBrowserEnd } from "../browser/pool-browser-wire.ts";
+import type { PoolBrowserLike } from "../browser/pool-browser.ts";
 import type { LoginPages } from "../logins/pages.ts";
 
 export type LoginState = "starting" | "needs_code" | "needs_project" | "needs_approval" | "verifying" | "done" | "failed" | "cancelled";
@@ -102,6 +110,10 @@ export type LoginJob = {
   run?: number;
   /// Started by the pool's console (share/pool-login.ts): never shown to, cancelled or given a code by a member.
   pool?: true;
+  /// Internal structured OAuth callback refusal for pool sign-in error classification alone (set only when `pool === true`).
+  callbackError?: string;
+  /// Internal flag for pool sign-in error classification when the runtime CLI binary is missing (set only when `pool === true`).
+  cliMissing?: true;
 };
 
 /// A sign-in's tab in the station's browser (logins/pages.ts) is known by this.
@@ -121,7 +133,7 @@ const DEVIN_COLS = 1000;
 const DEVIN_ROWS = 40;
 
 /// The login commands, by runtime (a Google AI Ultra plan harness's by its runtime too: ultra.ts).
-export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string } & Partial<Record<keyof typeof ULTRA, string>>;
+export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string; vibe?: string } & Partial<Record<keyof typeof ULTRA, string>>;
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;
@@ -154,10 +166,19 @@ const AGY_NO_LICENCE_THERE = "No license available for this project and location
 const AGY_ASKS = ["Can't find your subscription?", "Pay only for the tokens you use", "Choose region:", AGY_NO_LICENCE_THERE, "Provide Google Cloud project"];
 /// Its screens once its code went in: seen, the code was taken (a wait that runs out after is not the code's).
 const AGY_PAST_CODE = ["Select billing model", "Pay only for the tokens you use", "Fetching licenses", "Can't find your subscription?", "Provide Google Cloud project", "Choose region:", AGY_NO_LICENCE_THERE];
-/// What it asks the terminal as a remote session's (its primary attributes, `ESC [ c`), and the answer it is given: a
-/// VT100 with advanced video (and, for the secondary attributes it asks with it, a VT220's).
-const AGY_TERMINAL_ASKED = "\u001b[c";
-const AGY_TERMINAL_ANSWER = "\u001b[?1;2c\u001b[>0;276;0c";
+/// What its unified sign-in asks, which this station does not answer: how to sign in (its title, and either choice), and
+/// once the code went in, which plan.
+const AGY_UNIFIED_TITLE = "Sign in to your account";
+const AGY_UNIFIED_CHOICES = ["Continue with Google", "Use enterprise SSO"];
+const AGY_PLAN_ASKS = ["Select a plan:", "Select a plan for "];
+const agyUnifiedMenu = (said: string) => said.includes(AGY_UNIFIED_TITLE) && AGY_UNIFIED_CHOICES.some((c) => said.includes(c));
+/// What it asks the terminal as a remote session's (primary attributes DA1 `ESC [ c` / `ESC [ 0 c`, and secondary
+/// attributes DA2 `ESC [ > c` / `ESC [ > 0 c`), each answered once (a VT100 with advanced video and a VT220) so
+/// versions that wait for DA2 before asking DA1 do not stall or receive stray bytes.
+const AGY_DA1_ASKED = ["\u001b[c", "\u001b[0c"];
+const AGY_DA1_ANSWER = "\u001b[?1;2c";
+const AGY_DA2_ASKED = ["\u001b[>c", "\u001b[>0c"];
+const AGY_DA2_ANSWER = "\u001b[>0;276;0c";
 
 /// Where a profile keeps the cookies and passkeys of its sign-in tab in the station's browser, inside its own home.
 export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
@@ -169,10 +190,10 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// chose by itself before the way could be chosen).
 /// `plan`: the subscription's plan where it names one (ultra.ts: the Google AI Ultra plan's, its harness's sign-in).
 /// `pool`: started by the pool's console (`LoginJob.pool`).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean };
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string; plan?: string; pool?: boolean; egressProxyUrl?: string };
 /// What a sign-in of the station's own (no command) is for: a profile's id and home, and whether the pool's console
 /// started it.
-type SignInProfile = { id: string; home: string; pool?: boolean };
+type SignInProfile = { id: string; home: string; pool?: boolean; egressProxyUrl?: string };
 const poolMark = (p: { pool?: boolean }): { pool?: true } => (p.pool === true ? { pool: true } : {});
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
@@ -187,6 +208,8 @@ type Running = {
   raw: string;
   output: string;
   cancelTimer: () => void;
+  letGo: () => void;
+  egressProxy?: PoolEgressTcpProxy;
   exited: boolean;
   lang: Lang;
   stop?: () => void;
@@ -196,6 +219,7 @@ type Running = {
   chose?: boolean;
   agy?: AgySteps;
   kiro?: KiroSteps;
+  vibe?: { buf: string; step: "init" | "start" | "complete"; attemptId?: string };
   /// A Google AI Ultra plan sign-in's harness.
   ultra?: UltraHarness;
   said?: string;
@@ -206,8 +230,8 @@ type Running = {
 
 /// Where an Antigravity CLI sign-in is in its menus: which it answered, and what it said since its code (or project)
 /// went in or it was last answered (`after`, null before the code), which is where its licences, how to pay, the
-/// project and its region are asked. `stage`: its HOME, an empty directory of this sign-in's; `terminal`: whether its
-/// question to the terminal was answered. How to pay: 1.5.9 asks once its licences were looked for and none listed
+/// project and its region are asked. `stage`: its HOME, an empty directory of this sign-in's; `da1`/`da2`: whether its
+/// primary/secondary questions to the terminal were answered. How to pay: 1.5.9 asks once its licences were looked for and none listed
 /// (`fetched`): Pay As You Go (`paid`, with `paidSent` once its delayed Enter goes in); 1.5.14 asks first, Subscriptions
 /// chosen (`subscribed`), and where the project's licence cannot be had goes back (`back`, to the project; `backed`, on
 /// to how to pay) to ask again, then Pay As You Go, the project the person gave (`project`) typed again (`retyped`).
@@ -230,7 +254,8 @@ type AgySteps = {
   accepted: boolean;
   after: string | null;
   stage: string;
-  terminal: boolean;
+  da1: boolean;
+  da2: boolean;
 };
 
 /// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), the setting aside of the one there
@@ -280,6 +305,8 @@ export class LoginManager {
   private pages: LoginPages | null = null;
   /// Where each profile's isolated sign-in browser context keeps its cookies and passkeys across re-logins.
   private stateFile: (profile: string) => string | null;
+  /// The home of each profile's own Chrome's profile (browser/account-browsers.ts).
+  private homeOf: (profile: string) => string | null;
 
   constructor(data: string, commands: LoginCommands = { claude: "claude", codex: "codex" }, env: () => Record<string, string> = () => cleanEnv([]), clock?: Clock.Clock, console = CONSOLE, cursor: CursorUrls = CURSOR, keyName: () => string = () => "still.fail", kimi = KIMI_AUTH) {
     this.console = console;
@@ -295,6 +322,19 @@ export class LoginManager {
       const home = this.jobs.get(profile)?.home;
       return home ? join(home, LOGIN_BROWSER_FILE) : null;
     };
+    this.homeOf = (profile) => this.jobs.get(profile)?.home ?? null;
+  }
+
+  /// Overrides where a profile's own Chrome keeps its profile (accounts/index.ts: a local account's home, following a
+  /// new profile's once `newLogin` renames it; null for a machine login or a borrowed copy, which sign in as before).
+  setHome(resolve: (profile: string) => string | null) {
+    this.homeOf = resolve;
+  }
+
+  /// Once `profile`'s sign-in page has ended: its account's own Chrome's process confirmed gone (refused where it is
+  /// not). What moves or removes its home waits for this first.
+  pageClosed(profile: string): Promise<void> {
+    return this.pages?.closed(pageKey(profile)) ?? Promise.resolve();
   }
 
   /// Overrides how a profile's sign-in browser state file is located (accounts/index.ts: follows a new profile's home
@@ -327,7 +367,7 @@ export class LoginManager {
               ? agyCallbackCode(pages.urlOf(key), running.job.url)
               : null;
         if (code !== null) {
-          pages.close(key);
+          if (!running.job.pool) void pages.close(key, undefined, String(running.run));
           void this.submitCode(profile, code, running.lang).catch((error) => log.warn("login", "a code read off the station's browser was not taken", { profile, error: (error as Error).message }));
           return;
         }
@@ -342,7 +382,7 @@ export class LoginManager {
       const job: LoginJob = { ...running.job };
       if (this.pages !== null) {
         const screen = this.pages.screenOf(pageKey(profile));
-        if (screen !== null) job.screen = screen;
+        if (screen !== null && !job.pool) job.screen = screen;
         if ((screen !== null || this.hasPage(running)) && this.pages.can()) job.browser = true;
       }
       return job;
@@ -358,7 +398,7 @@ export class LoginManager {
     if (job.state !== "needs_code" && job.state !== "needs_approval") return null;
     if (running.opened) {
       const opened = urlsIn(await readFile(running.opened, "utf8").catch(() => ""));
-      const back = opened.findLast((u) => loopbackOf(u) !== null);
+      const back = opened.findLast((u) => job.pool ? poolCallbackPort(u) !== null : loopbackOf(u) !== null);
       if (back !== undefined) return (running.back = back);
     }
     return webPage(job.url) ? job.url : null;
@@ -373,22 +413,48 @@ export class LoginManager {
 
   /// Opens the page of `profile`'s sign-in in the station's browser (the tab open already, if there is one): its
   /// screen.
-  async openPage(profile: string, lang: Lang = stationLang(), workspace: string | null = null): Promise<string> {
+  openPage(profile: string, lang: Lang = stationLang(), workspace: string | null = null): Promise<string> {
+    return this.#openPage(profile, lang, workspace, false);
+  }
+
+  browserAvailable(): boolean { return this.pages?.can() ?? false; }
+
+  poolBrowser(profile: string): PoolBrowserLike | null {
+    return this.pages?.poolBrowser(pageKey(profile)) ?? null;
+  }
+
+  async openPoolPage(profile: string, run: number | undefined, egress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<PoolBrowserLike> {
     const running = this.jobs.get(profile);
-    if (!running) throw new Error(tr(lang, "station.loginPage.nothing"));
+    if (!running?.job.pool || running.job.run !== run) throw new Error("the pool sign-in has changed");
+    await this.#openPage(profile, running.lang, null, true, egress);
+    const browser = this.poolBrowser(profile);
+    if (browser === null) throw new Error("the pool sign-in browser closed");
+    return browser;
+  }
+
+  async #openPage(profile: string, lang: Lang, workspace: string | null, pool: boolean, poolEgress?: { proxyUrl?: string; sourceIp?: string; dnsServer?: string; strict?: boolean; timezone?: string; lang?: string; expectedIp?: string }): Promise<string> {
+    const running = this.jobs.get(profile);
+    if (!running || Boolean(running.job.pool) !== pool) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
     const url = await this.stationPage(running);
     if (this.jobs.get(profile) !== running) throw new Error(tr(lang, "station.loginPage.nothing"));
     if (url === null && this.pages.screenOf(pageKey(profile)) === null) throw new Error(tr(lang, "station.loginPage.nothing"));
     let screen: string;
     try {
-      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", { stateFile: () => this.stateFile(profile), workspace });
+      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", {
+        stateFile: () => this.stateFile(profile),
+        home: () => this.homeOf(profile),
+        generation: String(running.run),
+        workspace,
+        ...(pool ? { pool: true } : {}),
+        ...(poolEgress !== undefined ? { poolEgress } : {}),
+      });
     } catch (error) {
       throw new Error(tr(lang, "station.loginPage.failed", { error: (error as Error).message }));
     }
     // Ended (or started again) meanwhile: its tab goes too.
     if (this.jobs.get(profile) !== running) {
-      this.pages.close(pageKey(profile));
+      void this.pages.close(pageKey(profile), undefined, String(running.run));
       throw new Error(tr(lang, "station.loginPage.nothing"));
     }
     return screen;
@@ -431,6 +497,7 @@ export class LoginManager {
       else [command, args] = terminal;
     } else if (profile.runtime === "claude") {
       env.CLAUDE_CONFIG_DIR = profile.home;
+      applyClaudePrivacyEnv(env);
       const email = typeof profile.email === "string" && profile.email.trim() !== "" ? profile.email.trim() : null;
       [command, args] = [this.commands.claude, ["auth", "login", "--claudeai", ...(email ? ["--email", email] : [])]];
     } else if (profile.runtime === "grok") {
@@ -463,17 +530,31 @@ export class LoginManager {
       env.USERPROFILE = stage;
       // Its sign-in kept in a file in that HOME, none of the keychain's (as a remote session's: it then asks the terminal
       // what it is, which `agyAnswer` answers).
-      Object.assign(env, AGY_FILE_TOKENS);
+      Object.assign(env, AGY_LOGIN_ENV, AGY_NO_UPDATES);
       delete env.SSH_CONNECTION;
-      env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
       pathCommand = this.commands.agy ?? "agy";
       if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.agyNoTerminal"), undefined, profile.pool === true);
       [command, args] = terminal;
     } else if (profile.runtime === "codex") {
       env.CODEX_HOME = profile.home;
       [command, args] = [this.commands.codex, ["login", "--device-auth"]];
+    } else if (profile.runtime === "vibe") {
+      env = { ...vibeScrubbed(env), ...vibeProbeEnv(), VIBE_HOME: vibeHome(profile.home) };
+      dirs.push(env.VIBE_HOME);
+      [command, args] = [this.commands.vibe ?? "vibe-acp", []];
     } else {
       return this.refused(profile.id, profile.runtime, `unknown runtime ${profile.runtime}`);
+    }
+    let egressProxy: PoolEgressTcpProxy | undefined;
+    if (profile.egressProxyUrl !== undefined) {
+      try {
+        egressProxy = new PoolEgressTcpProxy({ upstreamProxyUrl: profile.egressProxyUrl, hosts: [] });
+        const localUrl = await egressProxy.listen();
+        env = applyLoginEgressProxyEnv(env, localUrl);
+      } catch (e) {
+        if (egressProxy !== undefined) await egressProxy.close().catch(() => {});
+        return this.refused(profile.id, profile.runtime, tr(lang, "station.login.cannotRun", { error: (e as Error).message }), undefined, profile.pool === true);
+      }
     }
     const now = this.background.now();
     const job: LoginJob = { profile: profile.id, runtime: profile.runtime, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
@@ -483,8 +564,11 @@ export class LoginManager {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
       ...(ultra !== undefined ? { ultra } : {}),
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
-      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
+      ...(profile.runtime === "vibe" ? { vibe: { buf: "", step: "init" } } : {}),
+      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, da1: false, da2: false } } : {}),
+      ...(egressProxy !== undefined ? { egressProxy } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
+      letGo: holdUpdates(),
     };
     this.jobs.set(id, running);
     this.emit(id);
@@ -554,6 +638,7 @@ export class LoginManager {
       }
     }
     const foundEnv = await withShellCommand(pathCommand ?? command, env, sourceEnv);
+    const program = await resolveCommandOrDesktop(command, foundEnv);
     if (this.jobs.get(id) !== running) {
       await dropStage();
       return { ...job, state: "cancelled" };
@@ -562,7 +647,7 @@ export class LoginManager {
     if (foundEnv !== env) env = platform.prependPath(foundEnv, noBrowser) as Record<string, string>;
     let child: ChildProcess;
     try {
-      const r = await platform.runnableSoon(command, args, env);
+      const r = await platform.runnableSoon(program, args, env);
       if (this.jobs.get(id) !== running) {
         await dropStage();
         return { ...job, state: "cancelled" };
@@ -575,9 +660,10 @@ export class LoginManager {
       }
       void dropStage();
       running.exited = true;
+      const cliMissing = (e as NodeJS.ErrnoException).code === "ENOENT";
       const error = tr(lang, "station.login.cannotRun", { error: (e as Error).message });
-      this.finish(id, "failed", error);
-      return { ...job, state: "failed", error };
+      this.finish(id, "failed", error, undefined, undefined, cliMissing);
+      return { ...job, state: "failed", error, ...(job.pool === true && cliMissing ? { cliMissing: true } : {}) };
     }
     running.child = child;
     running.exited = false;
@@ -592,19 +678,37 @@ export class LoginManager {
       void dropStage();
       // Recorded like any other failure, so the page shows why.
       running.exited = true;
+      const cliMissing = (spawned as NodeJS.ErrnoException).code === "ENOENT";
       const error = tr(lang, "station.login.cannotRun", { error: spawned.message });
-      this.finish(id, "failed", error);
-      return { ...job, state: "failed", error };
+      this.finish(id, "failed", error, undefined, undefined, cliMissing);
+      return { ...job, state: "failed", error, ...(job.pool === true && cliMissing ? { cliMissing: true } : {}) };
     }
     // A later failure to write (the command gone) is its end's to say.
     child.stdin?.on("error", () => {});
-    for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+    if (running.vibe !== undefined) {
+      child.stdout?.on("data", (chunk: Buffer) => this.vibeOutput(id, run, chunk.toString("utf8")));
+      child.stderr?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+      child.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { "browser-auth-delegated": true } },
+            clientInfo: { name: "still.fail", version: "0.1" },
+          },
+        })}\n`,
+      );
+    } else {
+      for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk: Buffer) => this.output(id, run, chunk.toString("utf8")));
+    }
     // Everything it said is in before its end is judged: `close` comes after its output ends.
     child.once("close", (code, signal) => {
       const current = this.jobs.get(id);
       if (!current || current.run !== run) return;
       current.exited = true;
-      if (code === 0) return this.finish(id, "done", null);
+      if (current.vibe === undefined && code === 0) return this.finish(id, "done", null);
       if (current.ultra?.login.tooOld(current.output)) return this.finish(id, "failed", tr(lang, "station.login.ultraTooOld", { runtime: runtimeLabel(profile.runtime), version: current.ultra.minVersion }));
       const after = current.said !== undefined ? lastLines(stripAnsi(current.said)) : "";
       const said = after !== "" ? after : lastLines(current.output);
@@ -613,7 +717,8 @@ export class LoginManager {
       // Its page in the station's browser may say what the command does not (Claude Code: only that no code came), and
       // the tab goes with the sign-in: read before it does.
       const refused = callbackError(this.pages?.askedOf(pageKey(id)) ?? null) ?? callbackError(this.pages?.urlOf(pageKey(id)) ?? null);
-      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`);
+      const cliMissing = code === 127 && current.job.state === "starting" && current.job.url === null && current.job.userCode === null && refused === null;
+      this.finish(id, "failed", refused === null ? why : `${tr(lang, "station.login.callbackError", { reason: refused })}\n${why}`, undefined, refused, cliMissing);
     });
     log.info("login", "login started", { profile: id, runtime: profile.runtime });
     this.emit(id);
@@ -637,20 +742,22 @@ export class LoginManager {
   /// github.com/login/device, then the token the profile keeps for its sessions.
   startCopilot(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
     return this.deviceSignIn(profile, "copilot", lang, {
-      start: () => startCopilotDevice(),
-      ask: (code) => copilotDeviceToken(code),
+      start: () => startCopilotDevice(profile.egressProxyUrl),
+      ask: (code) => copilotDeviceToken(code, profile.egressProxyUrl),
       keep: async (token) => () => writeCopilotToken(profile.home, token.access),
     });
   }
 
   /// Starts signing a Kimi Code profile in to the person's Kimi account the same way (kimi.ts), for a device of its own:
   /// the one it signed in on before where it has one (Kimi renews a token only for the device it was given to).
-  async startKimi(profile: SignInProfile, lang: Lang = stationLang()): Promise<LoginJob> {
-    const deviceId = (await readKimi(profile.home))?.deviceId ?? newDeviceId();
+  async startKimi(profile: SignInProfile & { authBase?: string }, lang: Lang = stationLang()): Promise<LoginJob> {
+    const prev = await readKimi(profile.home);
+    const deviceId = prev?.deviceId ?? newDeviceId();
+    const base = (profile.authBase ?? prev?.authBase ?? this.kimi).replace(/\/+$/, "");
     return this.deviceSignIn(profile, "kimi", lang, {
-      start: () => startKimiDevice(this.kimi, deviceId),
-      ask: (code) => kimiDeviceToken(this.kimi, code, deviceId),
-      keep: async (token) => () => writeKimi(profile.home, { access: token.access, refresh: token.refresh, expiresAt: wall.now() + token.expiresInMs, lifeMs: token.expiresInMs, deviceId }),
+      start: () => startKimiDevice(base, deviceId),
+      ask: (code) => kimiDeviceToken(base, code, deviceId),
+      keep: async (token) => () => writeKimi(profile.home, { access: token.access, refresh: token.refresh, expiresAt: wall.now() + token.expiresInMs, lifeMs: token.expiresInMs, deviceId, authBase: base }),
     });
   }
 
@@ -674,7 +781,7 @@ export class LoginManager {
     const now = this.background.now();
     const run = ++this.runs;
     const job: LoginJob = { profile: id, provider, state: "starting", url: null, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run, ...poolMark(profile) };
-    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
+    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {}, letGo: holdUpdates() };
     this.jobs.set(id, running);
     this.emit(id);
     const current = () => this.jobs.get(id)?.run === run;
@@ -743,7 +850,7 @@ export class LoginManager {
     const handshake = cursorHandshake(this.cursor);
     const run = ++this.runs;
     const job: LoginJob = { profile: id, runtime: "cursor", state: "needs_approval", url: handshake.url, userCode: null, error: null, startedAt: now, expiresAt: now + TIMEOUT_MS, run };
-    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {} };
+    const running: Running = { run, job, child: null, raw: "", output: "", exited: true, lang, home: profile.home, cancelTimer: () => {}, letGo: holdUpdates() };
     this.jobs.set(id, running);
     running.cancelTimer = this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut")));
     const current = () => this.jobs.get(id)?.run === run;
@@ -836,6 +943,7 @@ export class LoginManager {
       onCode: flow.exchange,
       ...(flow.callbackCode !== undefined ? { callbackCode: flow.callbackCode } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
+      letGo: holdUpdates(),
     };
     this.jobs.set(id, running);
     try {
@@ -1032,10 +1140,21 @@ export class LoginManager {
         write("\r");
       });
     };
-    // Its question to the terminal, as a remote session's, answered once, before it asks anything else.
-    if (running.job.state === "starting" && !running.chose && !steps.terminal && running.raw.includes(AGY_TERMINAL_ASKED)) {
-      steps.terminal = true;
-      write(AGY_TERMINAL_ANSWER);
+    // Its questions to the terminal, as a remote session's (DA1 and DA2), each answered once before it asks anything else.
+    if (running.job.state === "starting" && !running.chose) {
+      if (!steps.da1 && AGY_DA1_ASKED.some((q) => running.raw.includes(q))) {
+        steps.da1 = true;
+        write(AGY_DA1_ANSWER);
+      }
+      if (!steps.da2 && AGY_DA2_ASKED.some((q) => running.raw.includes(q))) {
+        steps.da2 = true;
+        write(AGY_DA2_ANSWER);
+      }
+    }
+    // Its unified menu (what it shows where `AGY_UNIFIED_LOGIN=0` is not heeded) is none this station answers: said at
+    // once, not left to wait out `AGY_WAIT_MS`.
+    if (running.job.state === "starting" && !running.chose && !running.output.includes("Select login method") && agyUnifiedMenu(running.output)) {
+      return this.finish(profile, "failed", tr(running.lang, "station.login.agyUnsupportedMenu", { screen: agyScreen(running.output) }));
     }
     if (running.job.state === "starting" && !running.chose && running.output.includes("Select login method")) {
       running.chose = true;
@@ -1058,6 +1177,10 @@ export class LoginManager {
     if (failed !== undefined && (running.job.state === "verifying" || running.job.state === "needs_project")) {
       const line = failed.trim().replace(/^\[Auth Error\]\s*/, "").trim();
       return this.finish(profile, "failed", tr(running.lang, "station.login.agyFailed", { error: line.slice(0, 300) }));
+    }
+    // A plan to pick once its code went in (the unified sign-in's) is none this station answers either.
+    if ((running.job.state === "verifying" || running.job.state === "needs_project") && AGY_PLAN_ASKS.some((s) => said.includes(s))) {
+      return this.finish(profile, "failed", tr(running.lang, "station.login.agyUnsupportedMenu", { screen: agyScreen(said) }));
     }
     if (AGY_PAST_CODE.some((s) => said.includes(s))) steps.accepted = true;
     if (said.includes("Fetching licenses")) steps.fetched = true;
@@ -1160,6 +1283,78 @@ export class LoginManager {
     await this.background.close();
   }
 
+  private vibeOutput(profile: string, run: number, chunk: string) {
+    const running = this.jobs.get(profile);
+    if (!running || running.run !== run || !running.vibe) return;
+    running.vibe.buf += chunk;
+    let nl: number;
+    while ((nl = running.vibe.buf.indexOf("\n")) >= 0) {
+      const line = running.vibe.buf.slice(0, nl).trim();
+      running.vibe.buf = running.vibe.buf.slice(nl + 1);
+      if (line === "") continue;
+      let msg: any;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg?.method !== undefined) continue;
+      const errMsg = typeof msg?.error?.message === "string" && msg.error.message !== "" ? msg.error.message : null;
+      if (msg?.id === 1 && running.vibe.step === "init") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        if (!vibeVersionOk(msg?.result?.agentInfo?.version)) {
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.tooOld", { version: VIBE_MIN_VERSION }));
+        }
+        running.vibe.step = "start";
+        running.child?.stdin?.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "authenticate",
+            params: { methodId: "browser-auth-delegated", _meta: { action: "start", signInTarget: "mistral" } },
+          })}\n`,
+        );
+      } else if (msg?.id === 2 && running.vibe.step === "start") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        const meta = msg?.result?._meta?.["browser-auth-delegated"];
+        const attemptId = typeof meta?.attemptId === "string" && meta.attemptId !== "" ? meta.attemptId : null;
+        const url =
+          (typeof meta?.signInUrl === "string" && meta.signInUrl !== "" ? meta.signInUrl : null) ??
+          (typeof meta?.verificationUriComplete === "string" && meta.verificationUriComplete !== "" ? meta.verificationUriComplete : null) ??
+          (typeof meta?.verificationUri === "string" && meta.verificationUri !== "" ? meta.verificationUri : null);
+        if (attemptId === null || url === null) {
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.noSignInUrl"));
+        }
+        // (only the device flow is finished in the person's browser: any other ends at the station's own 127.0.0.1)
+        if (meta?.flow !== "device") return this.finish(profile, "failed", tr(running.lang, "station.vibe.notDeviceFlow"));
+        const userCode = typeof meta?.userCode === "string" && meta.userCode !== "" ? meta.userCode : null;
+        running.vibe.step = "complete";
+        running.vibe.attemptId = attemptId;
+        running.job.state = "needs_approval";
+        running.job.url = url;
+        running.job.userCode = userCode;
+        this.emit(profile);
+        running.child?.stdin?.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "authenticate",
+            params: { methodId: "browser-auth-delegated", _meta: { action: "complete", attemptId } },
+          })}\n`,
+        );
+      } else if (msg?.id === 3 && running.vibe.step === "complete") {
+        if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        const status = msg?.result?._meta?.["browser-auth-delegated"]?.status;
+        if (status !== "completed") {
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.signInIncomplete"));
+        }
+        running.child?.stdin?.end();
+        return this.finish(profile, "done", null);
+      }
+      if (this.jobs.get(profile) !== running) return;
+    }
+  }
+
   private output(profile: string, run: number, chunk: string) {
     const running = this.jobs.get(profile);
     if (!running || running.run !== run) return;
@@ -1194,15 +1389,23 @@ export class LoginManager {
 
   /// `profile`'s sign-in ended for another, never one writing what it signed in with (refused then: LoginCommitting).
   private replace(profile: string) {
-    if (!this.cancel(profile)) throw new LoginCommitting();
+    if (this.jobs.get(profile)?.committing === true) throw new LoginCommitting();
+    if (this.jobs.has(profile)) this.finish(profile, "cancelled", null, "replaced");
+    else this.cancel(profile);
   }
 
-  private finish(profile: string, state: LoginState, error: string | null) {
+  private finish(profile: string, state: LoginState, error: string | null, browserEnd?: PoolBrowserEnd, callbackRefused?: string | null, cliMissing?: boolean) {
     const running = this.jobs.get(profile);
     if (!running) return;
     this.jobs.delete(profile);
     running.cancelTimer();
     running.stop?.();
+    running.letGo();
+    if (running.egressProxy !== undefined) {
+      const p = running.egressProxy;
+      running.egressProxy = undefined;
+      void p.close().catch(() => {});
+    }
     // (a command still running is waited for before its files are touched: `gone`)
     const gone = !running.exited && running.child ? new Promise<void>((done) => running.child!.once("close", () => done())) : Promise.resolve();
     if (!running.exited && running.child) {
@@ -1211,7 +1414,7 @@ export class LoginManager {
       // (macOS: a shell, `cat`, script) end with it, all of them found first, as they would be left behind.
       // Kiro's command itself, those between left to end after it: its files are put back once all are gone, and
       // Linux's `script`, told to end, first gives its command two seconds.
-      if ((running.job.runtime === "agy" || running.kiro !== undefined) && child.pid !== undefined) {
+      if ((running.job.runtime === "agy" || running.job.runtime === "devin" || running.kiro !== undefined || running.ultra?.login.terminal === true) && child.pid !== undefined) {
         const pid = child.pid;
         const below = running.kiro !== undefined;
         void platform.descendants(pid).then((pids) => {
@@ -1252,8 +1455,14 @@ export class LoginManager {
         }
       });
     }
-    this.pages?.close(pageKey(profile));
-    this.finished.set(profile, { ...running.job, state, error });
+    void this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"), String(running.run));
+    this.finished.set(profile, {
+      ...running.job,
+      state,
+      error,
+      ...(running.job.pool === true && callbackRefused ? { callbackError: callbackRefused } : {}),
+      ...(running.job.pool === true && cliMissing === true ? { cliMissing: true } : {}),
+    });
     log.info("login", "login ended", { profile, state, error });
     this.emit(profile);
   }

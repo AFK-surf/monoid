@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { appScheme, handoffTarget, isAppLinkPath, planLinkHandoff } from "../web/src/mbui/link-handoff.ts";
+import { appScheme, handoffTarget, isAppLinkPath, planLinkHandoff } from "../web/src/app/link-handoff.ts";
 
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 

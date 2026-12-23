@@ -171,3 +171,48 @@ test "waiting_node fits: in a narrow row that fits what it holds, its sample dro
   let faults = fits_wait_faults(true)
   if !(faults.is_empty()) { panic("assertion failed at waiting_node_wbtest.mbt:169: " + faults.join("\n")) }
 }
+
+///|
+test "waiting_node hides bones only when a failure ends the read" {
+  let error = signals::signal("")
+  let reading = signals::signal(true)
+  let failure = signals::signal("")
+  let note = fn() {
+    let message = failure.get()
+    WaitNote::{ reading: reading.get(), text: "", failing: if message == "" { [] } else { [message] } }
+  }
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, finish=false, w=390.0, h=600.0, platform=2)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    waiting_node(root, fn(b) { bones_sample_node(b, signals::ref_new(0)) }, error=fn() { error.get() }, note=note, fill=true)
+  })
+  // The sample's whole button is a single 64 by 28 bone.
+  let has_button = fn() { collections::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 64.0 && r.3 == 28.0 }) }
+  t.draw()
+  if !has_button() { panic("missing loading sample") }
+  error.set("Cannot load")
+  t.draw()
+  if has_button() || t.find("Cannot load").is_none() { panic("expected only the error") }
+  t.run_for(ui::move_most_ms * 4.0)
+  t.assert_idle()
+  if !t.cycles().is_empty() { panic("sample still breathing") }
+  error.set("")
+  t.draw()
+  if !has_button() { panic("missing sample after recovery") }
+  failure.set("Offline")
+  t.draw()
+  if !has_button() || t.find("Offline").is_none() { panic("missing partial read") }
+  let drawn = bones_drawn(t)
+  t.frame_at(t.time() + breath_ms / 2.0)
+  if bones_drawn(t) == drawn { panic("partial read stopped breathing") }
+  reading.set(false)
+  t.draw()
+  if has_button() { panic("sample left after final failure") }
+  failure.set("")
+  t.draw()
+  if !has_button() { panic("missing paused sample") }
+  t.run_for(ui::move_most_ms * 4.0)
+  t.assert_idle()
+  if !t.cycles().is_empty() { panic("sample still breathing") }
+  t.dispose()
+}

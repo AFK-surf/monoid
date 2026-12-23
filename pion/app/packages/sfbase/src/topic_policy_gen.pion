@@ -2,7 +2,7 @@ import "codec"
 import "collections"
 import "utf16"
 
-// Made by apps/mbui/scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
+// Made by the MoonBit app's scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
 
 // moved to 00_init_order.pion: topic_policy_kept_per_client
 
@@ -73,16 +73,9 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "machineLogin" => true
     "machineLoginScreen" => true
     "loginSessions" => true
-    "admin" => true
-    "adminList" => true
-    "adminItem" => true
-    "adminOverview" => true
-    "adminRelays" => true
-    "adminHubLoad" => true
-    "adminClientMetrics" => true
     "chats" => true
-    "projects" => true
-    "project" => true
+    "folders" => true
+    "folder" => true
     "tags" => true
     "chatRow" => true
     "chatWatch" => true
@@ -124,9 +117,11 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "preset" => true
     "otherPresets" => true
     "boardDrafts" => true
+    "wsRecords" => true
     "shareIn" => true
     "pick" => true
     "chatJobs" => true
+    "chatGpus" => true
     "chatLetters" => true
     "chatFeedback" => true
     "chatThings" => true
@@ -139,6 +134,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "stationRates" => true
     "usage" => true
     "usageWorkload" => true
+    "usageRecap" => true
     "agentRates" => true
     "fleet" => true
     "stationUpdates" => true
@@ -157,8 +153,6 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "previewLoad" => true
     "slackTokens" => true
     "connectFlow" => true
-    "decisionForm" => true
-    "policyForm" => true
     "agentEnvForm" => true
     "profileFlow" => true
     "changelog" => true
@@ -180,12 +174,15 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "passwords" => true
     "plugins" => true
     "plugin" => true
+    "sttSession" => true
     "vaultItems" => true
     "driveTransfers" => true
     "driveBrowse" => true
     "filesTabs" => true
     "downloads" => true
     "vaultUses" => true
+    "vaultGrants" => true
+    "wsRecords" => true
     _ => false
   }
 }
@@ -203,7 +200,7 @@ pub fn topic_policy_device_global(name : String) -> Bool {
 /// Whether `(name, params)` is an unconditional `sensitive` topic (never kept, shown stale, or reused across auth boundaries).
 pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
   match name {
-    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "admin" | "adminList" | "adminItem" | "adminOverview" | "adminRelays" | "adminHubLoad" | "adminClientMetrics" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "plugins" | "plugin" | "vaultItems" | "vaultUses" => true
+    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "plugins" | "plugin" | "sttSession" | "vaultItems" | "vaultUses" | "vaultGrants" => true
     "stationPart" =>
     match topic_policy_param_str(params, "part") {
       Some("machineLogins") | Some("logins") => true
@@ -214,7 +211,7 @@ pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// Whether `(name, params)` is a bar/rail opening list kept in `last_said` (`policy` = `MBUI_TOPIC_POLICY`).
+/// Whether `(name, params)` is a bar/rail opening list kept in `last_said` (`policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_lasting_by(name : String, params : codec::Json, policy : Bool) -> Bool {
   ignore(policy)
   if topic_policy_sensitive(name, params) || topic_policy_typed(params) {
@@ -233,7 +230,7 @@ pub fn topic_policy_lasting(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// Whether `(name, params)` is one of Home's own `lasting` lists (`MBUI_HOME_SAME`).
+/// Whether `(name, params)` is one of Home's own `lasting` lists (`STILLFAIL_HOME_SAME`).
 pub fn topic_policy_home_lasting(name : String, params : codec::Json) -> Bool {
   if topic_policy_sensitive(name, params) {
     return false
@@ -245,7 +242,7 @@ pub fn topic_policy_home_lasting(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `MBUI_SWR_VIEWS`, `policy` = `MBUI_TOPIC_POLICY`).
+/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `STILLFAIL_SWR_VIEWS`, `policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, policy : Bool) -> Int {
   if topic_policy_sensitive(name, params) {
     return 0
@@ -263,8 +260,8 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
       topic_policy_last_most
     }
     "presets" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
-    "projects" => if views && !topic_policy_typed(params) { 8 } else { 0 }
-    "project" => if views && !topic_policy_typed(params) { 16 } else { 0 }
+    "folders" => if views && !topic_policy_typed(params) { 8 } else { 0 }
+    "folder" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "tags" => if views && !topic_policy_typed(params) { 8 } else { 0 }
     "chatRow" => if views && !topic_policy_typed(params) { 32 } else { 0 }
     "station" => if views && !topic_policy_typed(params) { 16 } else { 0 }
@@ -278,8 +275,10 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
     "otherPresets" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
     "pick" => if views && !topic_policy_typed(params) { 12 } else { 0 }
     "chatJobs" => if views && !topic_policy_typed(params) { 16 } else { 0 }
+    "chatGpus" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "chatOutline" => if views && !topic_policy_typed(params) { 8 } else { 0 }
     "usageWorkload" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
+    "usageRecap" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
     "agentRates" => if views && !topic_policy_typed(params) { 4 } else { 0 }
     "drivePlace" => if views && !topic_policy_typed(params) { 24 } else { 0 }
     "releases" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
@@ -299,20 +298,20 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
 }
 
 ///|
-/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `MBUI_SWR_VIEWS`, `policy = true`).
+/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `STILLFAIL_SWR_VIEWS`, `policy = true`).
 pub fn topic_policy_keep(name : String, params : codec::Json, views : Bool) -> Int {
   topic_policy_keep_by(name, params, views, true)
 }
 
 ///|
-/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `MBUI_SWR_VIEWS`, `policy` = `MBUI_TOPIC_POLICY`).
+/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `STILLFAIL_SWR_VIEWS`, `policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bool, policy : Bool) -> Bool {
   if topic_policy_sensitive(name, params) || !views || topic_policy_typed(params) {
     return false
   }
   match name {
-    "projects" | "project" | "tags" | "chatRow" | "station" | "profile" | "profileDetail" | "connect" | "connectCandidates" | "agentCard" | "pick" | "chatJobs" | "chatOutline" | "agentRates" | "drivePlace" => true
-    "presets" | "profilesOverview" | "modelCache" | "otherPresets" | "usageWorkload" | "releases" | "fonts" => policy
+    "folders" | "folder" | "tags" | "chatRow" | "station" | "profile" | "profileDetail" | "connect" | "connectCandidates" | "agentCard" | "pick" | "chatJobs" | "chatGpus" | "chatOutline" | "agentRates" | "drivePlace" => true
+    "presets" | "profilesOverview" | "modelCache" | "otherPresets" | "usageWorkload" | "usageRecap" | "releases" | "fonts" => policy
     "stationMove" =>
     match topic_policy_param_str(params, "to") {
       Some("") => policy
@@ -328,7 +327,7 @@ pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bo
 }
 
 ///|
-/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `MBUI_SWR_VIEWS`, `policy = true`).
+/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `STILLFAIL_SWR_VIEWS`, `policy = true`).
 pub fn topic_policy_show_kept(name : String, params : codec::Json, views : Bool) -> Bool {
   topic_policy_show_kept_by(name, params, views, true)
 }

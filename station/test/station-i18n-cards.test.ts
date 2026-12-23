@@ -3,25 +3,15 @@ import { test } from "node:test";
 import { quotesOf } from "../src/api/routes/hub.ts";
 import { setStationCloud, setStationLang, stationLang, tr } from "../src/ops/i18n.ts";
 import { modelName } from "../src/ops/model-name.ts";
-import { checkedPolicy, defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { renderProposalText } from "../src/sessions/projects.ts";
 
 const HAN = /\p{Script=Han}/u;
 
-test("non-Chinese station language renders cards, archive policy, quotes, model effort, and proposals without Chinese", () => {
+test("non-Chinese station language renders cards, quotes, model effort, and proposals without Chinese", () => {
   const prevLang = stationLang();
   try {
     setStationLang("en");
     setStationCloud("https://app.monoid.build");
-
-    // Archive policy defaults & validation errors in English.
-    const pol = defaultPolicy();
-    assert.ok(!HAN.test(pol.policy), `expected English default policy, got: ${pol.policy}`);
-    assert.equal(pol.options.length, 8);
-    for (const o of pol.options) {
-      assert.ok(!HAN.test(o.name) && !HAN.test(o.rubric), `unexpected Han in option ${o.id}: ${o.name}`);
-    }
-    assert.throws(() => checkedPolicy({ policy: "", options: [] }), (err: Error) => !HAN.test(err.message));
 
     // Quote fallback author follows station language.
     const [q] = quotesOf([{ text: "earlier" }]);

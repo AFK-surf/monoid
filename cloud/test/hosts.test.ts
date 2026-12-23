@@ -14,7 +14,7 @@ test("each host serves its own static site, the API and the relay on their paths
     assert.deepEqual(await text(await h.fetch("/assets/app.js")), [200, "// the web app"]);
     // The app's page answers every page but the few the web's own pages have (src/web.ts WEB_PAGES).
     for (const page of ["/login", "/login?return_to=%2F", "/auth/callback?code=x&state=y", "/slack/installed?code=x", "/w/ws1/s/st1/services/job1"]) assert.deepEqual(await text(await h.fetch(page)), [200, "<title>still.fail · web</title>"], page);
-    // What another app shares in is the app's too (web/src/mbui/share.ts).
+    // What another app shares in is the app's too (web/src/app/share.ts).
     for (const page of ["/mbui", "/share?text=hi", "/o/ws1/st1/s1", "/w/ws1/s/st1/chats/c1", "/invite", "/auth/callbacks", "/w/ws1/s/st1/services"]) assert.deepEqual(await text(await h.fetch(page)), [200, "<title>still.fail</title>"], page);
     // The app's pages are kept by nothing, its files as their host says (src/web.ts unkept).
     for (const page of ["/", "/w/some-workspace/chats", "/auth/callback?code=x&state=y"]) assert.equal((await h.fetch(page)).headers.get("cache-control"), "no-store", page);
@@ -23,8 +23,11 @@ test("each host serves its own static site, the API and the relay on their paths
     assert.deepEqual(await text(await h.fetchAdmin("/codes")), [200, "<title>still.fail 管理后台</title>"]);
     assert.deepEqual(await text(await h.fetchAdmin("/auth/callback?code=x&state=y")), [200, "<title>still.fail 管理后台</title>"]);
     assert.deepEqual(await text(await h.fetchAdmin("/assets/console.js")), [200, "// the console"]);
-    // Each site's files are its own.
-    assert.deepEqual(await text(await h.fetchAdmin("/assets/app.js")), [200, "<title>still.fail 管理后台</title>"]);
+    // Each site's files are its own: the web's is not the console's, and a file the console has not is a 404 kept
+    // nowhere, never its page (src/web.ts serveAdmin).
+    const notThere = await h.fetchAdmin("/assets/app.js");
+    assert.equal(notThere.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await text(notThere), [404, "Not found"]);
     assert.deepEqual(await text(await h.fetch("/assets/console.js")), [200, "<title>still.fail</title>"]);
     assert.deepEqual(await text(await h.fetchPreview("/_stillfail/frame")), [200, "<title>still.fail preview</title>"]);
     assert.equal((await h.fetchPreview("/_stillfail/sw.js")).headers.get("service-worker-allowed"), "/");
@@ -36,7 +39,10 @@ test("each host serves its own static site, the API and the relay on their paths
     assert.equal(ping.headers.get("access-control-allow-origin"), "*", "a browser times it to pick the nearest relay");
     assert.equal((await h.fetch("/generate_204", { headers: { "x-iroh-challenge": "abc" } })).headers.get("x-iroh-response"), "response abc");
     assert.equal((await h.fetch("/v1/nothing-here")).status, 404);
-    assert.match((await h.fetch("/install.sh")).headers.get("content-type") ?? "", /shellscript/);
+    // (its body read: the installer is past 64 KiB, and a body left unread holds workerd's stream open, so close() waits)
+    const installer = await h.fetch("/install.sh");
+    assert.match(installer.headers.get("content-type") ?? "", /shellscript/);
+    await installer.text();
     // The static sites take no writes.
     assert.equal((await h.fetch("/", { method: "POST" })).status, 405);
   } finally {
@@ -80,18 +86,37 @@ test("the app's scripts go as their build brotlied them, and what a build names 
       assert.match(br.headers.get("vary") ?? "", /accept-encoding/i, at);
       // (brotlied once, by the build and not again by the Worker: the client undoes it once and has the file; what the
       // answer says of its encoding Miniflare keeps to itself, test/web.test.ts reads it)
-      assert.equal(await br.text(), "// the app, as mbui-web built it", at);
-      assert.equal(br.headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.equal(await br.text(), "// the app, as app-web built it", at);
+      assert.equal(br.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform", at);
       assert.equal(br.headers.get("x-content-type-options"), "nosniff", at);
       const plain = await fetch("/mbui/app.js?b=123", { headers: { "accept-encoding": "gzip" } });
       assert.notEqual(plain.headers.get("content-encoding"), "br", at);
-      assert.equal(await plain.text(), "// the app, as mbui-web built it", at);
+      assert.doesNotMatch(plain.headers.get("cache-control") ?? "", /no-transform/, at);
+      assert.equal(await plain.text(), "// the app, as app-web built it", at);
       const host = await fetch("/mbui/host.js?b=123", { headers: { "accept-encoding": "br" } });
       assert.notEqual(host.headers.get("content-encoding"), "br", `host.js has no .br${at}`);
-      assert.equal(await host.text(), "// mbui's web host", at);
+      assert.equal(await host.text(), "// the app's web host", at);
       // without its build's name it is asked after as before; the page itself is kept by nothing
-      assert.notEqual((await fetch("/mbui/app.js")).headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.doesNotMatch((await fetch("/mbui/app.js")).headers.get("cache-control") ?? "", /immutable/, at);
       assert.equal((await fetch("/mbui/missing.js?b=123")).headers.get("cache-control"), "no-store", `a missing file is the page${at}`);
+      // matching appVersion in build.json gets immutable; a stale ?b= from an older release still serves 200 with no-store
+      const gpuCurrentBr = await fetch("/mbui/host_webgpu.js?b=123", { headers: { "accept-encoding": "gzip, br" } });
+      assert.equal(gpuCurrentBr.status, 200, at);
+      assert.equal(gpuCurrentBr.headers.get("cache-control"), "public, max-age=31536000, immutable, no-transform", at);
+      assert.equal(await gpuCurrentBr.text(), "// the app's webgpu host", at);
+      const gpuCurrentPlain = await fetch("/mbui/host_webgpu.js?b=123", { headers: { "accept-encoding": "gzip" } });
+      assert.equal(gpuCurrentPlain.status, 200, at);
+      assert.equal(gpuCurrentPlain.headers.get("cache-control"), "public, max-age=31536000, immutable", at);
+      assert.equal(await gpuCurrentPlain.text(), "// the app's webgpu host", at);
+      const gpuStaleBr = await fetch("/mbui/host_webgpu.js?b=old", { headers: { "accept-encoding": "gzip, br" } });
+      assert.equal(gpuStaleBr.status, 200, at);
+      assert.match(gpuStaleBr.headers.get("vary") ?? "", /accept-encoding/i, at);
+      assert.equal(gpuStaleBr.headers.get("cache-control"), "no-store, no-transform", at);
+      assert.equal(await gpuStaleBr.text(), "// the app's webgpu host", at);
+      const gpuStalePlain = await fetch("/mbui/host_webgpu.js?b=old", { headers: { "accept-encoding": "gzip" } });
+      assert.equal(gpuStalePlain.status, 200, at);
+      assert.equal(gpuStalePlain.headers.get("cache-control"), "no-store", at);
+      assert.equal(await gpuStalePlain.text(), "// the app's webgpu host", at);
     }
   } finally {
     await h.close();

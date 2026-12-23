@@ -47,6 +47,22 @@ test "GET /usage parses remoteRuns=0, differentiates usage_etag_extra, and compu
   uve_must(etag1 != etag_b, "s1a_etag differs when response body changes")
 }
 
+test "GET /usage/workload's ETag is of its window and asker and what it says but asOf (api/routes/usage.ts workloadTag)" {
+  let owner = base_codec::json_obj([("role", base_codec::json_str("owner")), ("email", base_codec::json_str("lin@example.com"))])
+  let member = base_codec::json_obj([("role", base_codec::json_str("member")), ("email", base_codec::json_str("lin@example.com"))])
+  let extra = "1000\u{0}9000\u{0}900000"
+  let at = fn(as_of : String, agent : String) -> String {
+    "{\"from\":1000,\"to\":9000,\"stepMs\":900000,\"asOf\":" + as_of + ",\"buckets\":[{\"at\":1000,\"agent\":" + agent + "}]}"
+  }
+  let t1 = workload_tag(owner, extra, at("5000", "1000"))
+  uve_must(t1 == workload_tag(owner, extra, at("8000", "1000")), "a later asOf of the same buckets keeps its tag")
+  uve_must(t1 != workload_tag(owner, extra, at("5000", "2000")), "other buckets, another tag")
+  uve_must(t1 != workload_tag(member, extra, at("5000", "1000")), "another asker, another tag")
+  uve_must(t1 != workload_tag(owner, "1000\u{0}9000\u{0}1800000", at("5000", "1000")), "another window, another tag")
+  uve_must(t1.starts_with("\"") && t1.length() == 34, "a quoted 32-hex tag")
+  uve_must(workload_tag(owner, extra, "not json") == readops_core::s1a_etag("workload", owner, extra, "not json"), "what is not an object is tagged as it is")
+}
+
 test "thread_sessions_thread_joined covering index avoids TEMP B-TREE, skips large legacy stores, and first_text_batch batches untitled threads" {
   let db = match sql_db::Db::create(":memory:") {
     Ok(d) => d
@@ -180,4 +196,25 @@ test "Round 5 P2-4: batched unresolved_homes lookup stays bounded (1 row/home, O
   let (n300, vm300) = run_scale(300)
   uve_must(n100 == 2 && n300 == 2, "both scales return exact 2 rows")
   uve_must(vm300 <= vm100 + 20, "P2-4 VM steps must stay O(1) bounded across 3x threads/home: vm100=" + vm100.to_string() + " vm300=" + vm300.to_string())
+}
+
+test "GET /usage/workload's answers kept: a hit by the same asOf and store counter, none once written, the oldest let go past 32" {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  let sig = match workload_db_sig(db) { Some(s) => s; None => panic("the store's counter read") }
+  workload_kept_put("u\u{0}w1", sig, 5000L, "\"t1\"", "{\"buckets\":[]}")
+  uve_must(workload_kept_get("u\u{0}w1", sig, 5000L) == Some(("\"t1\"", "{\"buckets\":[]}")), "asked again as of the same moment, nothing written: kept")
+  uve_must(workload_kept_get("u\u{0}w1", sig, 6000L).is_none(), "as of later: read again")
+  let _ = db.exec("CREATE TABLE poke (x INTEGER)")
+  let _ = db.exec("INSERT INTO poke VALUES (1)")
+  let sig2 = match workload_db_sig(db) { Some(s) => s; None => panic("the store's counter read") }
+  uve_must(sig2 != sig, "a write moves the counter")
+  uve_must(workload_kept_get("u\u{0}w1", sig2, 5000L).is_none(), "written since: read again")
+  for i in 0..<33 {
+    workload_kept_put("u\u{0}x" + i.to_string(), sig2, 1L, "\"x\"", "{}")
+  }
+  uve_must(workload_kept_get("u\u{0}w1", sig, 5000L).is_none(), "the one kept longest ago let go of past 32")
+  uve_must(workload_kept_get("u\u{0}x32", sig2, 1L).is_some(), "the latest kept")
 }

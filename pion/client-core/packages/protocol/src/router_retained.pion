@@ -204,18 +204,40 @@ fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topi
   if evaluate_topic_policy(topic).lazy_when_idle {
     let (ag, vg) = self.gens(topic)
     let generation = self.db.write_generation()
-    for sid in self.sub_ids {
-      if sid == id { continue }
-      match self.subs.get(sid) {
-        Some(sub) if sub.topic_key == key && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation => {
-          match sub.last_source {
-            Some(source) => return Some((CoreEvent::Value(id, source, None), sub.reads_chats, sub.retained_stamp))
-            None => ()
-          }
-        }
-        _ => ()
-      }
+    let found = self.subs.first_key(key, fn(sub : ActiveSub) -> Bool {
+      sub.id != id && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation && sub.last_source.is_some()
+    })
+    if found is Some(sub) && sub.last_source is Some(source) {
+      return Some((CoreEvent::Value(id, source, None), sub.reads_chats, sub.retained_stamp))
     }
   }
   None
+}
+
+/// Whether every selected subscription still holds a completed read under its current generations.
+/// Waiting can keep a diff base even though it invalidates that read.
+pub fn Slice1Router::projections_current(self : Slice1Router, names : Array[String], include : (Topic) -> Bool) -> Bool {
+  self.completed_reads(names, include, Some(self.db.write_generation()))
+}
+
+/// A call can change the database while leaving unrelated subscriptions alone.
+/// Check their identities and completed reads independently of the write clock.
+pub fn Slice1Router::settled_subscriptions(self : Slice1Router, names : Array[String]) -> Option[(Int64, Int)] {
+  if !self.in_view || !self.completed_reads(names, fn(_) { true }, None) { return None }
+  Some((self.sub_serial, self.subs.length()))
+}
+
+fn Slice1Router::completed_reads(self : Slice1Router, names : Array[String], include : (Topic) -> Bool, generation : Option[Int64]) -> Bool {
+  if self.db.is_closed() { return false }
+  let stale = fn(sub : ActiveSub) -> Bool {
+    if !include(sub.topic) { return false }
+    if sub.projected_at < 0L || (generation is Some(g) && sub.projected_at != g) || sub.unseen_change || sub.asked.is_some() ||
+    sub.last_error.is_some() || sub.last_source.is_none() || sub.last_value.is_none() { return true }
+    let (ag, vg) = self.gens(sub.topic)
+    sub.auth_gen != ag || sub.vault_gen != vg
+  }
+  for name in names {
+    if self.subs.any_named(name, stale) { return false }
+  }
+  true
 }

@@ -16,6 +16,8 @@ pub struct Sql {
   /// Indexes the caller left to make later (their tables held rows as it opened): a read naming one of them by
   /// `INDEXED BY` runs without it meanwhile (`as_built`), walking its table, its answer the same.
   pub indexes_later : Map[String, Bool]
+  /// Other work the caller left to later on this connection (a table made again), by name: `as_built` never reads it.
+  pub tasks_later : Map[String, Bool]
   pub temporary : Bool
   mut on_failure : Option[(String) -> Unit]
   mut on_write : Option[(String) -> Unit]
@@ -26,14 +28,32 @@ pub struct Sql {
   mut generation : Int64
   mut any_table_gen : Int64
   table_gens : Map[String, Int64]
+  watches : Map[String, TableWatch]
+  mut next_scope : Int64
   pub row_caches : Map[String, (Int64, Map[String, (Option[Int64], String)])]
   pub list_caches : Map[String, (Int64, Array[(String, Option[Int64], String)])]
+  /// What a caller parsed of a row (a document's JSON), by its own key, with the table generation it was read at:
+  /// dropped wherever `row_caches` are.
+  pub json_caches : Map[String, (Int64, base_codec::Json)]
   mut occupied : Option[Int64]
+  mut bin_supported : Bool
   mut closed : Bool
   mut soon_open : Bool
+  mut soon_deadline_ms : Option[Int64]
   mut soon_ready : Option[Array[Bool]]
+  mut soon_commits : Int64
   mut soon_losses : Int64
+  mut savepoint_seq : Int64
+  savepoint_owners : Array[Int64]
+  savepoint_undo : Array[(Int, () -> Unit)]
+  mut savepoint_depth : Int
+  mut in_soon_depth : Int
   mut cancel_soon : Option[() -> Unit]
+  /// Writes a pending deferred batch runs in its own transaction just before it commits, by key, in the order first
+  /// registered (`on_soon_before_commit`); dropped as the batch rolls back or the handle closes.
+  soon_before_commit : Array[(String, (Burst) -> SqlResult[Unit])]
+  // (deferred batches opened on this connection: which one is open, `soon_batch`)
+  mut soon_batches : Int64
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
   /// sent, so nothing is written through this handle; reads go as ever.
   mut read_only : Bool
@@ -41,6 +61,50 @@ pub struct Sql {
   /// online cache reads/writes may proceed, but durable user-authored writes (outbox) must refuse instead of
   /// promising persistence that will vanish on restart.
   mut non_durable : Bool
+  /// Opened on the host's own SQLite (driver.pion), every statement of it answered there till it is closed.
+  pub use_native : Bool
+  /// Writes except those that report zero changes since its WAL was last checkpointed (`clear_wal_dirty_writes`): what a quiet
+  /// `PRAGMA wal_checkpoint(PASSIVE)` has to give back, so a WAL left to grow is never written whole in a turn a
+  /// person waits on. Never counted on a temporary or read-only handle.
+  mut wal_dirty_writes : Int64
+  /// What those writes put in the WAL, at least: each write's text and blob parameters or `WAL_ROW_BYTES` a row it changed,
+  /// whichever is more (an `exec`'s statement text, a row). Bulk writes (many rows, a large payload) fill the WAL in few
+  /// statements. A handle opened on a large WAL left by a process that ended without checkpointing starts with
+  /// `WAL_INHERITED_SEED_BYTES` owed. Cleared and never counted as `wal_dirty_writes` is.
+  mut wal_dirty_bytes : Int64
+  /// Per-bucket `workspace_pref` write attribution (`bucket -> (rows, bound_bytes)`), connection-scoped and drained
+  /// by `store::take_pref_writes` when emitting `core.held`.
+  pub pref_writes : Map[String, (Int, Int64)]
+}
+
+/// The least a row a write changes puts in the WAL: its page's share of a 4 KB page.
+pub let WAL_ROW_BYTES : Int64 = 512L
+
+/// A WAL file this large on disk as the database opens may hold frames a process that ended never checkpointed.
+pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
+
+/// What such a handle starts owing: enough for one quiet checkpoint when the app is next idle or hidden, never one at
+/// once on a cold start.
+pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
+
+fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new() }
+}
+
+/// A handle on the host's own SQLite, as the driver opened it.
+/// Only the driver's own open samples the WAL file, once: no statement or commit looks at it after.
+fn made_by(r : Result[Int, shell::ShellError], sh : shell::Shell, temporary : Bool) -> SqlResult[Sql] {
+  match r {
+    Ok(id) => {
+      let db = Sql::made(sh, id, temporary, true)
+      if !temporary {
+        let f = the_driver().open_wal_bytes
+        if f(id) >= WAL_INHERITED_MIN_BYTES { db.wal_dirty_bytes = WAL_INHERITED_SEED_BYTES }
+      }
+      SqlResult::Ok(db)
+    }
+    Err(e) => SqlResult::Err(e)
+  }
 }
 
 fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
@@ -51,12 +115,19 @@ fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
 }
 
 pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
+  match native_for(sh) {
+    Some((d, dir)) => {
+      let f = d.open
+      return made_by(f(dir, name), sh, name == ":memory:")
+    }
+    None => ()
+  }
   match sh.ask("sql.open", base_codec::json_obj([("name", base_codec::json_str(name))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::made(sh, id, name == ":memory:", false))
     }
   }
 }
@@ -67,6 +138,13 @@ pub fn Sql::attach(
   create : Bool = true,
   wait_ms : Int = 5000,
 ) -> SqlResult[Sql] {
+  match native_for(sh) {
+    Some((d, _)) => {
+      let f = d.attach
+      return made_by(f(path, create, wait_ms), sh, false)
+    }
+    None => ()
+  }
   let args = base_codec::json_obj([
     ("path", base_codec::json_str(path)),
     ("create", base_codec::json_bool(create)),
@@ -77,7 +155,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::made(sh, id, false, false))
     }
   }
 }
@@ -88,7 +166,8 @@ pub fn Sql::write_generation(self : Sql) -> Int64 {
 }
 
 /// Fail-open per-table write generation: advances on any write targeting `table` and on any
-/// rollback, DDL, or multi-statement execution.
+/// rollback, DDL, or multi-statement execution. Only the direct target is known.
+/// For changes made by a trigger, track its source table's generation too.
 pub fn Sql::table_generation(self : Sql, table : String) -> Int64 {
   self.any_table_gen + self.table_gens.get(table).unwrap_or(0L)
 }
@@ -188,12 +267,84 @@ fn sql_write_target_table(sql : String) -> Option[String] {
   Some(tbl)
 }
 
-fn Sql::note_write(self : Sql, sql : String, is_exec : Bool) -> Unit {
+/// Only the single statement produced with a positive Int page count. Even a
+/// trailing semicolon or comment leaves the batch subject to full invalidation.
+fn sql_incremental_vacuum(sql : String) -> Bool {
+  let prefix = "PRAGMA incremental_vacuum("
+  if !sql.starts_with(prefix) { return false }
+  let start = prefix.length()
+  let end = sql.length() - 1
+  if end <= start || end - start > 10 || sql.code_unit_at(end) != 41 || sql.code_unit_at(start) == 48 { return false }
+  let mut pages = 0L
+  for i in start..<end {
+    let c = sql.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+    pages = pages * 10L + (c - 48).to_int64()
+  }
+  pages <= 2147483647L
+}
+
+/// Only the unquoted names used by fixed maintenance statements. A watch of
+/// SQLite's own schema or statistics can see an index change.
+fn sql_plain_name_end(s : String, start : Int) -> Int {
+  let mut at = start
+  while at < s.length() && sql_is_ident(s.code_unit_at(at)) {
+    if at == start && s.code_unit_at(at) >= 48 && s.code_unit_at(at) <= 57 { return start }
+    at += 1
+  }
+  at
+}
+
+/// Guard the form supplied by the index owner. SQLite checks the expressions.
+/// Never admit a batch, a comment or a truncated statement, even in a literal.
+fn sql_index_definition(s : String) -> Bool {
+  let drop = "DROP INDEX "
+  if s.starts_with(drop) {
+    return s.length() > drop.length() && sql_plain_name_end(s, drop.length()) == s.length()
+  }
+  let create = "CREATE INDEX IF NOT EXISTS "
+  if !s.starts_with(create) || s.contains(";") || s.contains("\u{0}") || s.contains("--") || s.contains("/*") || s.contains("*/") { return false }
+  let name = sql_plain_name_end(s, create.length())
+  if name == create.length() || name + 4 >= s.length() || s.slice(name, name + 4) != " ON " { return false }
+  let mut at = sql_plain_name_end(s, name + 4)
+  if at == name + 4 { return false }
+  if at < s.length() && s.code_unit_at(at) == 32 { at += 1 }
+  if at + 2 >= s.length() || s.code_unit_at(at) != 40 || !sql_is_ident(s.code_unit_at(at + 1)) { return false }
+  let mut depth = 0
+  let mut quoted = false
+  let mut predicate = false
+  for i in at..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 39 { quoted = !quoted }
+    if quoted { continue }
+    if c == 40 { depth += 1 }
+    if c == 41 {
+      depth -= 1
+      if depth < 0 { return false }
+      if depth == 0 && !predicate && i + 1 < s.length() {
+        if i + 8 >= s.length() || s.slice(i + 1, i + 8) != " WHERE " || !sql_is_ident(s.code_unit_at(i + 8)) { return false }
+        predicate = true
+      }
+    }
+  }
+  depth == 0 && !quoted
+}
+
+/// Invalidate readers when a deferred row becomes visible, before its physical write.
+pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
+  self.generation += 1L
+  let old = self.table_gens.get(table).unwrap_or(0L)
+  self.table_gens.set(table, old + 1L)
+  self.any_table_gen + old
+}
+
+fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
   if is_exec {
-    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" {
+    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") {
       return
     }
     self.any_table_gen += 1L
+    if index_ddl { self.index_watches() }
     return
   }
   match sql_write_target_table(sql) {
@@ -206,6 +357,62 @@ pub fn Sql::is_closed(self : Sql) -> Bool {
   self.closed
 }
 
+/// Writes counted since the WAL was last checkpointed (`wal_dirty_writes`).
+pub fn Sql::wal_dirty_writes(self : Sql) -> Int64 {
+  self.wal_dirty_writes
+}
+
+/// What the writes counted since the WAL was last checkpointed put in it, at least (`wal_dirty_bytes`).
+pub fn Sql::wal_dirty_bytes(self : Sql) -> Int64 {
+  self.wal_dirty_bytes
+}
+
+/// A checkpoint gave the WAL back: nothing written since is left in it.
+pub fn Sql::clear_wal_dirty_writes(self : Sql) -> Unit {
+  self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
+}
+
+/// A write that changed `changed` rows (0: unknown, taken as one) with `payload` bytes of text and blobs.
+fn Sql::note_wal_write(self : Sql, changed : Int, payload : Int64) -> Unit {
+  if !self.temporary && !self.read_only {
+    self.wal_dirty_writes += 1L
+    let rows = (if changed > 0 { changed } else { 1 }).to_int64() * WAL_ROW_BYTES
+    self.wal_dirty_bytes += if payload > rows { payload } else { rows }
+  }
+}
+
+/// The text and blob bytes of parameters given as JSON (UTF-16 units of text; a blob is an array of numbers).
+fn json_payload_bytes(params : Array[base_codec::Json]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      base_codec::Json::Str(s) => n += s.length().to_int64()
+      base_codec::Json::Arr(xs) => n += xs.length().to_int64()
+      _ => ()
+    }
+  }
+  n
+}
+
+/// The text and blob bytes of typed parameters.
+fn typed_payload_bytes(params : Array[SqlParam]) -> Int64 {
+  let mut n = 0L
+  for p in params {
+    match p {
+      SqlParam::Text(s) => n += s.length().to_int64()
+      SqlParam::Blob(b) => n += b.length().to_int64()
+      _ => ()
+    }
+  }
+  n
+}
+
+/// A transaction's own boundary: it writes no page of its own.
+fn sql_tx_control(sql : String) -> Bool {
+  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") || sql.starts_with("ROLLBACK TO SAVEPOINT ")
+}
+
 /// Hold this handle read-only from now (or writable again): see `read_only`.
 pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
   if read_only { let _ = self.flush_soon() }
@@ -215,11 +422,13 @@ pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
   self.read_only = read_only
 }
 
-/// Bump `any_table_gen` and drop all derived row/list caches (e.g. after an external test-harness write).
+/// Bump `any_table_gen` and drop all derived row/list/JSON caches (e.g. after an external test-harness write).
 pub fn Sql::invalidate_caches(self : Sql) -> Unit {
   self.any_table_gen += 1L
+  self.watches.clear()
   self.row_caches.clear()
   self.list_caches.clear()
+  self.json_caches.clear()
 }
 
 pub fn Sql::is_read_only(self : Sql) -> Bool {
@@ -242,12 +451,15 @@ pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit {
   self.on_write = Some(f)
 }
 
-fn Sql::failed[T](self : Sql, e : shell::ShellError) -> SqlResult[T] {
+fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
   if e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:") {
     if self.full_error.is_none() { self.full_changed = true }
     self.full_error = Some(e.message)
   }
   match self.on_failure { Some(f) => f(e.message); None => () }
+  if check_tx && self.soon_open && !self.closed && (self.transaction_state() is SqlResult::Ok(Some(false))) {
+    self.rollback_soon()
+  }
   SqlResult::Err(e)
 }
 
@@ -258,52 +470,98 @@ pub fn Sql::take_full_changed(self : Sql) -> Bool {
 }
 
 pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
-  let args = base_codec::json_obj([("id", base_codec::json_int(self.id))])
-  match self.shell.ask("sql.inTransaction", args) {
-    shell::AskResult::Err(e) => self.failed(e)
+  match self.transaction_state() {
+    SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(state) => SqlResult::Ok(state.unwrap_or(false))
+  }
+}
+
+/// Only an explicit answer can confirm autocommit. A pending batch already rules it out.
+pub fn Sql::confirmed_autocommit(self : Sql) -> Bool {
+  !self.closed && !self.soon_open && (self.transaction_state() is SqlResult::Ok(Some(false)))
+}
+
+// Preserve the old in_transaction fallback without treating an unknown reply as evidence.
+fn Sql::transaction_state(self : Sql) -> SqlResult[Option[Bool]] {
+  let asked = if self.use_native {
+    self.native_in_transaction()
+  } else {
+    self.shell.ask("sql.inTransaction", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
+  }
+  match asked {
+    shell::AskResult::Err(e) => self.failed(e, check_tx=false)
     shell::AskResult::Ok(ans) =>
     match ans {
-      base_codec::Json::Bool(b) => SqlResult::Ok(b)
-      base_codec::Json::Num(n, _) => SqlResult::Ok(n != 0.0)
-      _ => SqlResult::Ok(false)
+      base_codec::Json::Bool(b) => SqlResult::Ok(Some(b))
+      base_codec::Json::Num(n, _) => SqlResult::Ok(Some(n != 0.0))
+      _ => SqlResult::Ok(None)
     }
   }
 }
 
 pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
+  self.exec_statement(sql, false)
+}
+
+/// The maintenance owner supplies a fixed, single index definition. Any other
+/// form is counted and invalidated exactly like ordinary exec.
+pub fn Sql::exec_index(self : Sql, sql : String) -> SqlResult[Unit] {
+  self.exec_statement(sql, sql_index_definition(sql))
+}
+
+fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[Unit] {
+  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
+    return self.exec_now(sql, index_ddl=index_ddl)
+  }
   // An explicit transaction or DDL has its own boundaries.
   match self.flush_soon() {
     SqlResult::Ok(_) => {
       if sql == "ROLLBACK" && !self.read_only { self.soon_losses += 1L }
-      self.exec_now(sql)
+      self.exec_now(sql, index_ddl=index_ddl)
     }
     SqlResult::Err(e) => SqlResult::Err(e)
   }
 }
 
-fn Sql::exec_now(self : Sql, sql : String) -> SqlResult[Unit] {
+/// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
+/// writes did not already say, so the reads made since stand).
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true) -> SqlResult[Unit] {
   if self.read_only {
     return SqlResult::Ok(())
   }
-  self.generation += 1L
-  self.note_write(sql, true)
+  if seen { self.generation += 1L }
+  let trimming = sql_incremental_vacuum(sql)
+  if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
   match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
-  if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" {
+  if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" && !sql.starts_with("SAVEPOINT ") && !sql.starts_with("RELEASE SAVEPOINT ") && !sql.starts_with("ROLLBACK TO SAVEPOINT ") {
     self.page_bytes = 0L
   }
-  let args = base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))])
-  match self.shell.ask("sql.exec", args) {
-    shell::AskResult::Err(e) => self.failed(e)
+  let asked = if self.use_native {
+    self.native_exec(sql)
+  } else {
+    self.shell.ask("sql.exec", base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))]))
+  }
+  match asked {
+    shell::AskResult::Err(e) => {
+      if trimming { self.any_table_gen += 1L }
+      // A budget interruption is settled by sql.end and end_preempted_step.
+      if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
+      self.failed(e)
+    }
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
+      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
     }
   }
 }
 
 pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
+  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
+    return self.run_now(sql, params)
+  }
   match self.run_now(sql, params) {
     SqlResult::Ok(n) =>
     match self.flush_soon() {
@@ -318,6 +576,15 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
 }
 
 fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> SqlResult[Int] {
+  if self.use_native {
+    self.run_ask(sql, [], Some(params_of_json(params)))
+  } else {
+    self.run_ask(sql, params, None)
+  }
+}
+
+/// A write, its parameters as JSON for the shell, or (`typed`) as the host's own SQLite binds them.
+fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> SqlResult[Int] {
   if self.read_only {
     return SqlResult::Ok(0)
   }
@@ -325,18 +592,35 @@ fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json]) -> S
   self.note_write(sql, false)
   match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(sql)),
-    ("params", base_codec::json_arr(params)),
-  ])
-  match self.shell.ask("sql.run", args) {
-    shell::AskResult::Err(e) => self.failed(e)
-    shell::AskResult::Ok(ans) =>
-    match ans {
-      base_codec::Json::Num(n, _) => SqlResult::Ok(n.to_int())
-      _ => SqlResult::Ok(0)
+  let asked = match typed {
+    Some(p) => self.native_run(sql, p, None)
+    None => {
+      let args = base_codec::json_obj([
+        ("id", base_codec::json_int(self.id)),
+        ("sql", base_codec::json_str(sql)),
+        ("params", base_codec::json_arr(params)),
+      ])
+      self.shell.ask("sql.run", args)
     }
+  }
+  match asked {
+    shell::AskResult::Err(e) => self.failed(e)
+    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      let changed = n.to_int()
+      if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
+      SqlResult::Ok(changed)
+    }
+    shell::AskResult::Ok(_) => {
+      self.note_wal_write(0, payload_of(params, typed))
+      SqlResult::Ok(0)
+    }
+  }
+}
+
+fn payload_of(params : Array[base_codec::Json], typed : Option[Array[SqlParam]]) -> Int64 {
+  match typed {
+    Some(p) => typed_payload_bytes(p)
+    None => json_payload_bytes(params)
   }
 }
 
@@ -389,27 +673,49 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
+  if self.use_native {
+    return match self.native_all(self.as_built(sql), params_of_json(params), None) {
+      SqlResult::Err(e) => self.failed(e)
+      SqlResult::Ok(rows) => SqlResult::Ok(rows)
+    }
+  }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
     ("sql", base_codec::json_str(self.as_built(sql))),
     ("params", base_codec::json_arr(params)),
   ])
-  match self.shell.ask("sql.all", args) {
-    shell::AskResult::Err(e) => self.failed(e)
-    shell::AskResult::Ok(ans) =>
-    match ans {
-      base_codec::Json::Arr(rows) => {
-        let out : Array[Array[base_codec::Json]] = []
-        for i in 0..<rows.length() {
-          match rows[i] {
-            base_codec::Json::Arr(cols) => out.push(cols)
-            _ => out.push([])
-          }
-        }
-        SqlResult::Ok(out)
+  match self.read_rows(args) {
+    SqlResult::Err(e) => self.failed(e)
+    SqlResult::Ok(rows) => SqlResult::Ok(rows)
+  }
+}
+
+/// Both kinds of read use the same transport. Only an old host's unknown operation can be retried:
+/// a statement that failed or returned a malformed frame may already have run.
+fn Sql::read_rows(self : Sql, args : base_codec::Json) -> SqlResult[Array[Array[base_codec::Json]]] {
+  if self.bin_supported {
+    match self.shell.ask_bin("sql.all.bin", args) {
+      Some(shell::AskBinResult::Ok(raw)) => return decode_rows(raw)
+      Some(shell::AskBinResult::Err(e)) => {
+        if !e.message.contains("no operation sql.all.bin") { return SqlResult::Err(e) }
+        self.bin_supported = false
       }
-      _ => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
+      None => self.bin_supported = false
     }
+  }
+  match self.shell.ask("sql.all", args) {
+    shell::AskResult::Err(e) => SqlResult::Err(e)
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+      let out : Array[Array[base_codec::Json]] = []
+      for r in rows {
+        match r {
+          base_codec::Json::Arr(cols) => out.push(cols)
+          _ => out.push([])
+        }
+      }
+      SqlResult::Ok(out)
+    }
+    shell::AskResult::Ok(ans) => SqlResult::Err(shell::ShellError::{ message: "sql.all answered no rows: " + base_codec::json_stringify(ans) })
   }
 }
 
@@ -443,14 +749,37 @@ pub fn Sql::close(self : Sql) -> Unit {
   }
   let _ = self.flush_soon()
   self.closed = true
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.savepoint_undo.clear()
+  self.wal_dirty_writes = 0L
+  self.wal_dirty_bytes = 0L
+  self.soon_before_commit.clear()
   self.on_failure = None
   self.on_write = None
+  self.watches.clear()
   self.row_caches.clear()
   self.list_caches.clear()
+  self.json_caches.clear()
+  if self.use_native {
+    let f = the_driver().close
+    f(self.id)
+    return
+  }
   let _ = self.shell.ask("sql.close", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
 }
 
 pub fn delete_db(sh : shell::Shell, name : String) -> SqlResult[Unit] {
+  match native_for(sh) {
+    Some((d, dir)) => {
+      let f = d.delete_db
+      return match f(dir, name) {
+        Ok(_) => SqlResult::Ok(())
+        Err(e) => SqlResult::Err(e)
+      }
+    }
+    None => ()
+  }
   match sh.ask("sql.delete", base_codec::json_obj([("name", base_codec::json_str(name))])) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
     shell::AskResult::Ok(_) => SqlResult::Ok(())
@@ -553,5 +882,56 @@ pub fn col_bool(row : Array[base_codec::Json], i : Int) -> Bool {
     base_codec::Json::Num(n, _) => n != 0.0
     base_codec::Json::Bool(true) => true
     _ => false
+  }
+}
+
+fn Sql::find_savepoint_owner(self : Sql, id : Int64) -> Int {
+  if id <= 0L { return -1 }
+  let mut i = self.savepoint_owners.length()
+  while i > 0 {
+    i -= 1
+    if self.savepoint_owners[i] == id {
+      return i
+    }
+  }
+  -1
+}
+
+fn Sql::truncate_savepoint_owners(self : Sql, new_len : Int) -> Unit {
+  let target = if new_len < 0 { 0 } else { new_len }
+  while self.savepoint_owners.length() > target {
+    let _ = self.savepoint_owners.pop()
+  }
+  self.savepoint_depth = self.savepoint_owners.length()
+}
+
+/// Restore connection-local state if the currently open savepoint rolls back.
+pub fn Sql::on_savepoint_rollback(self : Sql, cb : () -> Unit) -> Unit {
+  if self.savepoint_depth > 0 {
+    self.savepoint_undo.push((self.savepoint_depth, cb))
+  }
+}
+
+fn Sql::promote_savepoint_undo(self : Sql, released : Int) -> Unit {
+  if self.savepoint_undo.length() == 0 { return }
+  if released <= 1 {
+    self.savepoint_undo.clear()
+    return
+  }
+  let mut i = self.savepoint_undo.length()
+  while i > 0 {
+    i -= 1
+    let (depth, cb) = self.savepoint_undo[i]
+    if depth < released { break }
+    self.savepoint_undo[i] = (released - 1, cb)
+  }
+}
+
+fn Sql::run_savepoint_undo(self : Sql, rolled : Int) -> Unit {
+  while self.savepoint_undo.length() > 0 {
+    let (depth, cb) = self.savepoint_undo[self.savepoint_undo.length() - 1]
+    if depth < rolled { break }
+    let _ = self.savepoint_undo.pop()
+    cb()
   }
 }

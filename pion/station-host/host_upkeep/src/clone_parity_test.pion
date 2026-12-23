@@ -39,7 +39,8 @@ fn cp_bytes_eq(a : Bytes, b : Bytes) -> Bool {
   true
 }
 
-test "parity(clone): clone_file 128 KiB independence, excl EEXIST with zero .clone-* leftovers, small excl, and clone_tree" {
+test "parity(clone): clone_file 128 KiB independence, excl EEXIST with zero .clone-* leftovers, small excl, and clone_tree" (w : World) {
+  station_sys::set_world(w)
   // 1. >= 64 KiB file clone: distinct inode, exact payload, mtime refreshed, mutation independence
   let dir_cow = cp_tmp_dir("cow")
   let can_clone = station_sys::same_cloneable_volume(dir_cow, dir_cow)

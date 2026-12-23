@@ -11,6 +11,7 @@ import { after, test } from "node:test";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { addSessionTurns } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
+import { missing } from "./prereq.ts";
 
 const LINE_TIMEOUT_MS = 15_000;
 
@@ -159,7 +160,7 @@ test("Permit interleaving boundaries (10 cases) on stillfail-pion --builder turn
   const reader = pionBinary();
   if (reader === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
   const dir = freshDir("permit-turn-counts-");
@@ -370,7 +371,7 @@ test("Permit classification on stillfail-pion --builder said (empty/malformed/fo
   const reader = pionBinary();
   if (reader === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return;
   }
   const dir = freshDir("permit-said-");

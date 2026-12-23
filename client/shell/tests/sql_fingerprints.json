@@ -78,5 +78,55 @@
     "sql": "SELECT a FROM t WHERE b IN (1, 2, 3) AND c IN ((?), (?))",
     "text": "SELECT a FROM t WHERE b IN (?+) AND c IN ((?)+)",
     "fp": "36b8ce7a2cc5d32a"
+  },
+  {
+    "sql": "SAVEPOINT burst_39461",
+    "text": "SAVEPOINT ?",
+    "fp": "3c9926b60e7d61ff"
+  },
+  {
+    "sql": "RELEASE SAVEPOINT burst_39461",
+    "text": "RELEASE SAVEPOINT ?",
+    "fp": "0f361abb29a76956"
+  },
+  {
+    "sql": "RELEASE \"my sp\"",
+    "text": "RELEASE ?",
+    "fp": "e518235975e3ab5f"
+  },
+  {
+    "sql": "ROLLBACK TO SAVEPOINT burst_39461",
+    "text": "ROLLBACK TO SAVEPOINT ?",
+    "fp": "fb880aa2d07b35da"
+  },
+  {
+    "sql": "rollback transaction to [sp 1]",
+    "text": "rollback transaction to ?",
+    "fp": "2ca6b98a0aea9347"
+  },
+  {
+    "sql": "SAVEPOINT a; UPDATE t SET x = 1; RELEASE SAVEPOINT a",
+    "text": "SAVEPOINT ?; UPDATE t SET x = ?; RELEASE SAVEPOINT ?",
+    "fp": "d40c2ad4aa434861"
+  },
+  {
+    "sql": "SELECT release FROM t WHERE savepoint = 1",
+    "text": "SELECT release FROM t WHERE savepoint = ?",
+    "fp": "e4bb9099ad65db3c"
+  },
+  {
+    "sql": "ROLLBACK TRANSACTION",
+    "text": "ROLLBACK TRANSACTION",
+    "fp": "21125cf5ea352539"
+  },
+  {
+    "sql": "select $a(x;release+foo)",
+    "text": "select $a(x;release+foo)",
+    "fp": "7fcdae65f9b7a3ac"
+  },
+  {
+    "sql": "select $a(x(y); SAVEPOINT burst_39461",
+    "text": "select $a(x(y); SAVEPOINT ?",
+    "fp": "f48cd28b83e5e0df"
   }
 ]

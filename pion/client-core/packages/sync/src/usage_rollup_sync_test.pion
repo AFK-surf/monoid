@@ -677,6 +677,7 @@ test "P1-3 regression: clock rollback (existing rollup maxDay > today) and read-
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("urs-p13-ro-acct")
   let h = match store::open_account_db(sh.sh, "urs-p13-ro-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -722,6 +723,7 @@ test "Round 4 P1-3, P1-4 & fail-open: in-flight live SSE baseline check, three-s
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-acct")
   let h = match store::open_account_db(sh.sh, "urs-r4-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -847,6 +849,7 @@ test "Round 4 P1-4: Pion ClientCore read-only DB with matching sync_tag receivin
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-p14-ro")
   let h = match store::open_account_db(sh.sh, "urs-r4-p14-ro") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -875,8 +878,12 @@ test "Round 4 P1-4: Pion ClientCore read-only DB with matching sync_tag receivin
   let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + OPS_WS + "\",\"days\":7}}")
   let _ = rt.run_ready()
   let reqs = bp_usage_requests(st)
-  urs_must(reqs.length() == 1, "P1-4 read-only DB sends 1 conditional request, got " + reqs.length().to_string())
-  st.answer(reqs[0], 304, "")
+  urs_must(reqs.length() == 1, "P1-4 read-only DB sends 1 request, got " + reqs.length().to_string())
+  // (what is held was confirmed whole: a cold start reads only its last days, from the day before (a call recorded late
+  // over midnight) with the history to check what is held against, unconditionally, its tag the 60 days')
+  urs_must(reqs[0].contains("from=" + (today_from - USAGE_DAY_MS).to_string() + "&") && reqs[0].contains("&history=1&"), "P1-4 read-only DB reads yesterday's and today's part: " + reqs[0])
+  let part = present::cj_with(umc_usage_doc(today_day, 25.0, 3), "from", base_codec::json_int64(today_from - USAGE_DAY_MS))
+  st.answer(reqs[0], 200, base_codec::json_stringify(present::cj_with(part, "history", base_codec::json_obj([("days", base_codec::json_arr([])), ("cards", base_codec::json_int(0))]))))
   let _ = rt.run_ready()
   rt.advance(5000)
   let _ = rt.run_ready()
@@ -989,6 +996,7 @@ test "Round 5 P2-1: 304 touch_station_confirmed_if_tag_matches advances table_ge
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r5-p21")
   let h = match store::open_account_db(sh.sh, "urs-r5-p21") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1004,11 +1012,11 @@ test "Round 5 P2-1: 304 touch_station_confirmed_if_tag_matches advances table_ge
   let _ = store::upsert_station_doc(core.db, st_a, "overview", "{\"id\":\"stA\",\"name\":\"A\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
   let _ = store::upsert_station_doc(core.db, st_b, "overview", "{\"id\":\"stB\",\"name\":\"B\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
   urs_must(core.ensure_usage_memo_synced(), "station_fit verified")
-  core.write_held_station_usage_json(st_a, umc_usage_doc(today, 10.0, 1), tag=Some(("\"et-a\"", "/usage?a")))
-  core.write_held_station_usage_json(st_b, umc_usage_doc(today, 20.0, 2), tag=Some(("\"et-b\"", "/usage?b")))
+  let _ = core.write_held_station_usage_json(st_a, umc_usage_doc(today, 10.0, 1), tag=Some(("\"et-a\"", "/usage?a")))
+  let _ = core.write_held_station_usage_json(st_b, umc_usage_doc(today, 20.0, 2), tag=Some(("\"et-b\"", "/usage?b")))
   // Both docs + rollups are now warm in usage_memo!
   urs_must(core.usage_memo.docs.contains(st_a) && core.usage_memo.docs.contains(st_b), "both stations warmed in usage_memo.docs")
-  urs_must(core.usage_memo.rollups.contains(st_a) && core.usage_memo.rollups.contains(st_b), "both stations warmed in usage_memo.rollups")
+  urs_must(core.usage_memo.get_rollup(st_a, present::usage_rollup_key(core.utc_offset_min)).is_some() && core.usage_memo.get_rollup(st_b, present::usage_rollup_key(core.utc_offset_min)).is_some(), "both stations warmed in usage_memo.rollups")
 
   // Repeated 304 confirmations on st_a must increment table_generation("station") by strictly +1 each time (never double!) and preserve cache sync!
   for k in 1..<4 {
@@ -1034,6 +1042,7 @@ test "Round 5 P1-2: cross-station overview/usage writes and own 304 never abort 
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r5-p12-" + case_name)
     let h = match store::open_account_db(sh.sh, "urs-r5-p12-" + case_name) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1089,11 +1098,11 @@ test "Round 5 P1-2: cross-station overview/usage writes and own 304 never abort 
     if case_name == "b_overview" {
       let _ = store::upsert_station_doc(core.db, st_b, "overview", "{\"id\":\"stB\",\"name\":\"B2\",\"online\":true,\"profiles\":[]}", confirmed=Some(now + 100L))
     } else if case_name == "b_usage" {
-      core.write_held_station_usage_json(st_b, mk_doc(from_ms, [mk_row(yest_day, 7.0)]))
+      let _ = core.write_held_station_usage_json(st_b, mk_doc(from_ms, [mk_row(yest_day, 7.0)]))
     } else if case_name == "a_304" {
       let _ = store::touch_station_confirmed_if_tag_matches(core.db, st_a, "usage", now + 200L, "\"et-a\"", "/usage?a")
     } else if case_name == "a_write_held" {
-      core.write_held_station_usage_json(st_a, mk_doc(from_ms, [mk_row(yest_day, 3.0)]))
+      let _ = core.write_held_station_usage_json(st_a, mk_doc(from_ms, [mk_row(yest_day, 3.0)]))
     } else if case_name == "a_raw_upsert" {
       let _ = store::upsert_station_doc(core.db, st_a, "usage", base_codec::json_stringify(mk_doc(from_ms, [mk_row(yest_day, 3.0)])), confirmed=Some(now + 300L))
     }
@@ -1277,7 +1286,7 @@ test "Round 7 P1: Pion failed usage_rollup migration (missing table or stale v5 
     let _ = core.set_db_account_sub("u-alice")
     core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now })
     urs_must(!h2.db.verified_tables.contains("usage_rollup"), variant + ": usage_rollup must not be verified when migration failed")
-    urs_must(!core.can_backfill_usage_rollup(), variant + ": can_backfill_usage_rollup must be false")
+    urs_must(!core.can_backfill_usage_rollup(present::usage_rollup_key(0)), variant + ": can_backfill_usage_rollup must be false")
     let topic = match protocol::parse_topic(match base_codec::json_parse("{\"topic\":\"usage\",\"scope\":\"" + CH_WS + "\",\"days\":7}") { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad topic") }) {
       Some(t) => t
       None => panic("bad topic")
@@ -1405,6 +1414,7 @@ test "Round 8 P1: >64 stations (65 and 80) switching splits via handle_wire neve
   for n in [65, 80] {
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r8-p1-" + n.to_string())
     let h = match store::open_account_db(sh.sh, "urs-r8-p1-" + n.to_string()) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)

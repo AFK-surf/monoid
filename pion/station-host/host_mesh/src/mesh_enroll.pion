@@ -82,10 +82,10 @@ fn Plane::enroll_issue_write(self : Plane, ec : EnrollConn, payload : Bytes, now
   self.mesh_ops.enroll.by_call.set(serial, ec.id)
 }
 
-fn Plane::enroll_send_dir(self : Plane, msg : MeshDirMsg) -> Bool {
+fn Plane::enroll_send_dir(self : Plane, msg : MeshDirEnrollMsg) -> Bool {
   let dir = match self.inbox.mesh_dir.lock() { Some(ch) => Some(ch); None => None }
   self.inbox.mesh_dir.unlock()
-  match dir { Some(ch) => ch.send(msg); None => false }
+  match dir { Some(ch) => ch.send_enroll(msg); None => false }
 }
 
 fn Plane::enroll_drop_with(self : Plane, ec : EnrollConn, code : Int, reason : String, notify_dir : Bool) -> Unit {
@@ -100,7 +100,7 @@ fn Plane::enroll_drop_with(self : Plane, ec : EnrollConn, code : Int, reason : S
   let _ = self.mesh_ops.enroll.conns.remove(ec.id)
   self.release_accepted_conn(ec.conn)
   let _ = self.issue(mesh_door::direct_conn_close(ec.conn, code, reason))
-  if notify_dir { let _ = self.enroll_send_dir(MeshDirMsg::WatchClosed(ec.id)) }
+  if notify_dir { let _ = self.enroll_send_dir(MeshDirEnrollMsg::WatchClosed(ec.id)) }
 }
 
 fn Plane::enroll_drop(self : Plane, ec : EnrollConn) -> Unit {
@@ -170,7 +170,7 @@ fn Plane::enroll_drain_watch_lines(self : Plane, ec : EnrollConn) -> Bool {
   while true {
     match enroll_take_line(ec) {
       Ok(Some(line)) => {
-        if !self.enroll_send_dir(MeshDirMsg::WatchUpdate(ec.id, line)) {
+        if !self.enroll_send_dir(MeshDirEnrollMsg::WatchUpdate(ec.id, line)) {
           self.enroll_drop_with(ec, 0, "relay directory ended", true)
           return false
         }
@@ -217,7 +217,7 @@ fn Plane::enroll_completed(self : Plane, d : host_shim::ShellDone, now : Int64) 
           self.enroll_drop_with(ec, 0, "relay directory write failed", true)
           return true
         }
-        let _ = self.enroll_send_dir(MeshDirMsg::WatchFlushed(ec.id))
+        let _ = self.enroll_send_dir(MeshDirEnrollMsg::WatchFlushed(ec.id))
         return true
       }
       if d.id == ec.call_id {
@@ -267,7 +267,7 @@ fn Plane::enroll_completed(self : Plane, d : host_shim::ShellDone, now : Int64) 
         Ok(Some(line)) => {
           ec.stage = WaitAnswer
           ec.deadline = now + ENROLL_DEADLINE_MS
-          if !self.enroll_send_dir(MeshDirMsg::Enroll(ec.id, ec.remote, line)) {
+          if !self.enroll_send_dir(MeshDirEnrollMsg::Enroll(ec.id, ec.remote, line)) {
             self.enroll_send_reply(ec, true, enroll_err_json("relay enrollment is not available for this scope", "relay_scope_unavailable"), now)
           }
         }
@@ -300,7 +300,7 @@ fn Plane::enroll_reply(self : Plane, eid : Int64, ok : Bool, line : String, now 
 fn Plane::enroll_watch_push(self : Plane, eid : Int64, payload : String, now : Int64) -> Unit {
   let ec = match self.mesh_ops.enroll.conns.get(eid) {
     Some(c) => c
-    None => { let _ = self.enroll_send_dir(MeshDirMsg::WatchClosed(eid)); return }
+    None => { let _ = self.enroll_send_dir(MeshDirEnrollMsg::WatchClosed(eid)); return }
   }
   if ec.stream < 0L { self.enroll_drop_with(ec, 0, "relay directory ended", true); return }
   match ec.stage {

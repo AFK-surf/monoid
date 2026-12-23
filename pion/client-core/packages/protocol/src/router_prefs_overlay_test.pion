@@ -1,0 +1,25 @@
+import "base_codec"
+import "sql"
+import "store"
+
+test "prefs_overlay account.doc returns null or the merged document" {
+  let fake = ProtoFakeDb::new()
+  fake.account_docs.remove("prefs")
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let router = Slice1Router::new(db, store::MdStore::new(db, "s1"))
+  let params = base_codec::json_obj([("name", base_codec::json_str("prefs"))])
+  protocol_must(router.handle_account_doc(1L, params) is CoreEvent::Ok(_, base_codec::Json::Null, _), "missing prefs")
+  db.verified_tables.set("station_overview_field", true)
+  let pad = StringBuilder::new()
+  for _ in 0..<4200 { pad.write_string("x") }
+  let base = [("pad", base_codec::json_str(pad.to_string()))]
+  unwrap_sql_p(store::put_device_prefs_doc(db, base_codec::json_obj(base)))
+  let next = base_codec::json_obj([base[0], ("appearance", base_codec::json_str("dark"))])
+  unwrap_sql_p(store::put_device_prefs_doc(db, next))
+  protocol_must(fake.account_docs.contains("prefs:overlay"), "overlay on disk")
+  db.invalidate_caches()
+  match router.handle_account_doc(2L, params) {
+    CoreEvent::Ok(_, value, _) => protocol_must(base_codec::json_eq(value, next), "merged prefs")
+    _ => panic("account.doc failed")
+  }
+}

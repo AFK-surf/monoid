@@ -31,7 +31,9 @@ fn message_menu_node(row : view::View, s : MessageShare) -> Unit {
 /// on `trigger` does (its name's: its history), which the card's hand then takes (one gesture a node); none, the
 /// trigger's presses what holds it's. `pointed`: under a mouse's pointer alone (the pointer within it, whatever is over
 /// it), nothing of the hand put on it: a picture, smaller than a press's room, which a finger's hold would make a press
-/// of 18 (or 24) in under 44 (t.audit()'s `room`); a finger's is the hold on its name, a press's room at least.
+/// of 18 (or 24) in under 44 (t.audit()'s `room`); a finger's is the hold on its name, a press's room at least. With
+/// 实验性功能's `agentClickModel` on (`sfbase::agent_click_model_feature`) no rest nor hold opens the card: a press on
+/// a name is `press`'s (which opens the model picker then: message_name_node), one on a picture its own, opening it.
 fn message_agent_card_node(trigger : view::View, src : sfbase::Source, here : MessageNodeHere, agent : () -> String, words_along? : Bool, press? : () -> Unit, pointed? : Bool) -> Unit {
   let words_along = match words_along { Some(x) => x, None => false }
   let pointed = match pointed { Some(x) => x, None => false }
@@ -44,10 +46,17 @@ fn message_agent_card_node(trigger : view::View, src : sfbase::Source, here : Me
       Option::None => None
     }
   }
+  let click_model = fn() { sfbase::agent_click_model_feature.get() }
   if pointed {
     trigger.points(.Is(true)) |> ignore
+    // (with 实验性功能's agentClickModel on, a press on the picture is its own, opening its agent's model picker beside
+    // it: never the row's under it (a working line's), made only while it is on, so with it off nothing here takes one)
+    trigger.show(at_once=true, fn() { click_model() && agent() != "" }, fn(o) {
+      o.over(.Is(true), loc="src/sfpages/message_menu_node.pion@stillfail").says(.Is(Some(view::said(.Button, label=sf::t("web-main.model.pick")))), loc="src/sfpages/message_menu_node.pion@stillfail") |> ignore
+      sf::presses_node(o, fn() { open_session_model_picker(src, message_node_ref(here), signals::untracked(agent), .Node(trigger)) })
+    }, loc="src/sfpages/message_menu_node.pion@stillfail")
   }
-  hand.v = Some(sf::hover_card_node(here.tips, trigger, fn(c) { held.v = agent_card_node(c, src, message_node_ref(here), signals::untracked(agent), here.tips, card) }, tile=true, along_offset=if words_along { -sf::panel_pad - hover_words_in } else { 0.0 }, held=fn() { (held.v)() }, press?=press, pointed?=if pointed { Some(fn() { agent() != "" && trigger.pointed_in() }) } else { Option::None }, loc="src/sfpages/message_menu_node.pion@stillfail"),)
+  hand.v = Some(sf::hover_card_node(here.tips, trigger, fn(c) { held.v = agent_card_node(c, src, message_node_ref(here), signals::untracked(agent), here.tips, card, close=fn() { if hand.v is Some(h) { (h.close)() } }) }, tile=true, along_offset=if words_along { -sf::panel_pad - hover_words_in } else { 0.0 }, held=fn() { (held.v)() }, press?=press, pointed?=if pointed { Some(fn() { trigger.pointed_in() && agent() != "" }) } else { Option::None }, quiet=click_model, loc="src/sfpages/message_menu_node.pion@stillfail"),)
 }
 
 ///|

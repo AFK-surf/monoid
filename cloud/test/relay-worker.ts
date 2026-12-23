@@ -6,12 +6,57 @@ import type { BudgetStanding, Quota } from "../src/relay";
 import { clock, nowSeconds } from "../src/auth";
 import { LIMITS } from "../src/limits";
 import { TEST_CONNECTIONS } from "./relay-limit";
-export default worker;
+let testGen = "";
+let adminTokenOverride: string | null = null;
+
+function wrapNamespace<T extends object>(ns: T, gen: string): T {
+  if (!gen || !ns) return ns;
+  const prefix = `${gen}:`;
+  return new Proxy(ns, {
+    get(target, prop, receiver) {
+      if (prop === "idFromName") {
+        return (name: string) => (target as unknown as DurableObjectNamespace).idFromName(prefix + name);
+      }
+      if (prop === "getByName") {
+        return (name: string, ...args: unknown[]) =>
+          (target as unknown as { getByName(name: string, ...args: unknown[]): unknown }).getByName(prefix + name, ...args);
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+function isolatedRelayEnv<E extends Record<string, unknown>>(env: E): E {
+  if (!testGen && adminTokenOverride === null) return env;
+  const out = { ...env } as Record<string, unknown>;
+  if (adminTokenOverride !== null) out.ADMIN_TOKEN = adminTokenOverride;
+  if (testGen) {
+    if (out.RELAY) out.RELAY = wrapNamespace(out.RELAY as object, testGen);
+    if (out.RELAY_BUDGET) out.RELAY_BUDGET = wrapNamespace(out.RELAY_BUDGET as object, testGen);
+  }
+  return out as E;
+}
+
+export default {
+  async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]): Promise<Response> {
+    if (new URL(request.url).pathname === "/__test/relay-reset") {
+      const body = (await request.json()) as { gen?: string; adminToken?: string };
+      testGen = body.gen ?? "";
+      adminTokenOverride = body.adminToken ?? null;
+      return new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
+    }
+    return worker.fetch(request, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as Parameters<typeof worker.fetch>[1]);
+  },
+};
 
 declare const TEST_NOW_MS: number | null;
 if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
 
 export class RelayBudget extends ProductionRelayBudget {
+  constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof ProductionRelayBudget>[1]) {
+    super(ctx, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as ConstructorParameters<typeof ProductionRelayBudget>[1]);
+  }
   protected override connections = TEST_CONNECTIONS;
   exhaustBudget(kind: "bytes" | "frames" = "bytes") {
     // The budget is counted in memory and written now and then: exhausting it means both.

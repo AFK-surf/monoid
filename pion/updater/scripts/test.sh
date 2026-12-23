@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Full deterministic verification suite for `pion/updater`:
-# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_core + updater_cli)
-# 2. C11/ObjC OS shim strict `-Wall -Wextra -Werror` unit & OS-primitive tests (`updater_sys_test.c`)
-# 3. Real native binary build (`stillfail-updater`)
-# 4. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
+# 1. `pionc fmt --check` + `pionc check --json` + `pionc test --json` (updater_cli)
+# 2. Real native binary build (`stillfail-updater`)
+# 3. E2E fault-injection tests against the real `stillfail-updater` binary (4a–4k):
 #    - 4a: Atomic swap happy path (apply-mac + env nonce + ppid default + backup cleanup + lkg.json)
 #    - 4a': A trial that commits its health and quits at once is committed, not taken for a crash
 #    - 4b: Atomic swap immediate crash -> fast zombie-reap detection + rollback + quarantine + relaunch old
@@ -24,18 +23,15 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 UPDATER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT="$(cd "$UPDATER_DIR/../.." && pwd)"
 STATION_PION_DIR="$ROOT/pion/station"
-SYS_NATIVE="$UPDATER_DIR/packages/updater_sys/native"
 
 ENV_OUT="$(sh "$STATION_PION_DIR/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
-echo "=== [1/4] pionc fmt / check / test ==="
+echo "=== [1/3] pionc fmt / check / test ==="
 "$PIONC" fmt --check "$UPDATER_DIR"
 "$PIONC" check --json "$UPDATER_DIR"
-"$PIONC" test --json --package updater_core "$UPDATER_DIR"
 "$PIONC" test --json --package updater_cli "$UPDATER_DIR"
 
-echo "=== [2/4] C11/ObjC updater_sys_test (-Wall -Wextra -Werror) ==="
 work="$(mktemp -d "${TMPDIR:-/tmp}/pion-updater-test.XXXXXX")"
 cleanup() {
   chmod -R u+rwx "$work" 2>/dev/null || true
@@ -43,26 +39,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_posix.c" -o "$work/updater_sys_posix.o"
-  cc -O2 -fobjc-arc -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_mac.m" -o "$work/updater_sys_mac.o"
-  cc -std=c11 -O2 -Wall -Wextra -Werror -c "$SYS_NATIVE/updater_sys_test.c" -o "$work/updater_sys_test.o"
-  cc -O2 -o "$work/updater_sys_test" "$work/updater_sys.o" "$work/updater_sys_posix.o" "$work/updater_sys_mac.o" "$work/updater_sys_test.o" -framework AppKit -framework Foundation -framework Security -lobjc
-else
-  cc -std=c11 -O2 -Wall -Wextra -Werror -o "$work/updater_sys_test" \
-    "$SYS_NATIVE/updater_sys.c" "$SYS_NATIVE/updater_sys_posix.c" "$SYS_NATIVE/updater_sys_test.c" -lpthread
-fi
-"$work/updater_sys_test"
-
-echo "=== [3/4] Build native stillfail-updater binary ==="
+echo "=== [2/3] Build native stillfail-updater binary ==="
 BIN="$work/stillfail-updater"
 UPDATER_HOST_CC=1 bash "$SCRIPT_DIR/build.sh" "" "$BIN"
 VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 
-echo "=== [4/4] E2E fault-injection tests against real stillfail-updater binary ==="
+echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
 wait_file_eq() {
   local path="$1" expected="$2" tries="${3:-20}" step="${4:-0.05}"
@@ -218,6 +202,77 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
     "$T3/station.json" --build 301 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
   "$BIN" verify-manifest --manifest "$T3/station.json" --kind stillfail-station-release \
     --platform linux-x64 --current-build 300 --keys "$PUB_KEY" | grep -q '"build":301'
+
+  # 4c.1. Serve only public fixtures. Read the bound port from the server's first line.
+  (
+    plan="$work/station-plan"
+    mkdir -p "$plan/public/releases" "$plan/state"
+    env -u CI -u RELEASE_SIGNING_KEY_PQ RELEASE_SIGNING_KEY="$(cat "$T3/test-key.pem")" \
+      node "$ROOT/scripts/release-sign.ts" station "$plan/public/releases/station.json" \
+      --build 16801 --commit deadbeef1234 "linux-x64=$T3/dist/stillfail-mbui-301-x64-linux.tar.gz"
+    mkfifo "$plan/ready"
+    python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$plan/public" > "$plan/ready" &
+    server_pid=$!
+    stop_plan_server() {
+      if [ "$server_pid" -gt 1 ]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+      fi
+    }
+    trap stop_plan_server EXIT
+    IFS= read -r ready < "$plan/ready"
+    [[ "$ready" =~ port[[:space:]]+([0-9]+) ]]
+    origin="http://127.0.0.1:${BASH_REMATCH[1]}"
+    STILLFAIL_RELEASE_KEYS="$PUB_KEY" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+      python3 - "$BIN" "$origin" "$plan" "$ART_SHA" "$ART_SIZE" "$T1/state/state.json" <<'PY'
+import json, os, pathlib, subprocess, sys
+
+binary, origin, root, sha, size, state = sys.argv[1:]
+root = pathlib.Path(root)
+downloads = root / "nested/downloads"
+assert not downloads.exists()
+feed = root / "public/releases/station.json"
+signed = json.loads(feed.read_text())
+
+def run(*args, reject=False):
+    p = subprocess.run([binary, "station-plan", "--origin", origin + "///", "--platform", "linux-x64",
+                        "--work-dir", str(downloads), *args], capture_output=True, text=True)
+    assert downloads.is_dir(), downloads
+    assert not list(downloads.iterdir()), list(downloads.iterdir())
+    if reject:
+        assert p.returncode == 1 and not p.stdout and "station-plan: rejected: " in p.stderr, p
+        return p.stderr
+    assert p.returncode == 0 and p.stdout.endswith("\n") and len(p.stdout.splitlines()) == 1, p
+    return json.loads(p.stdout)
+
+script = str(root / 'install "station".sh')
+assert run("--current-build", "16800", "--script", script, "--lang", "zh") == {
+    "ok": True, "update": True, "kind": "stillfail-station-release", "version": "0.1.16801",
+    "build": 16801, "commit": "deadbeef1234", "platform": "linux-x64", "channel": "stable",
+    "origin": origin, "sha256": sha, "size": int(size), "nodeSha256": "0"*64, "keyId": signed["key"],
+    "script": script, "env": {"STILLFAIL_ORIGIN": origin, "STILLFAIL_CHANNEL": "stable",
+        "STILLFAIL_RELEASE_BUILD": "16801", "STILLFAIL_RELEASE_SHA256": sha,
+        "STILLFAIL_NODE_SHA256": "0"*64, "STILLFAIL_INSTALL_LANG": "zh"}}
+assert run("--current-build", "16801") == {"ok": True, "update": False, "reason": "up_to_date",
+    "channel": "stable", "platform": "linux-x64", "currentBuild": 16801}
+run("--bad-builds", "16801", reject=True)
+run("--keys", "", reject=True)
+sig = signed["signature"]
+(root / "public/bad.json").write_text(json.dumps(dict(signed, signature=("B" if sig[0] == "A" else "A") + sig[1:])))
+run("--feed-url", origin + "/bad.json", "--current-build", "16801", reject=True)
+run("--feed-url", origin + "/missing.json", reject=True)
+offline = run("--manifest", str(feed), "--channel", "beta", "--keys", os.environ["STILLFAIL_RELEASE_KEYS"])
+assert "script" not in offline and offline["env"]["STILLFAIL_INSTALL_LANG"] == "en" and offline["channel"] == "beta"
+saved = json.loads(pathlib.Path(state).read_text())
+saved["badBuilds"] = [16801]
+(root / "state/state.json").write_text(json.dumps(saved))
+run("--state-dir", str(root / "state"), "--bad-builds", "1", reject=True)
+with (root / "large.json").open("wb") as f:
+    f.truncate(16777217)
+assert "16 MiB" in run("--manifest", str(root / "large.json"), reject=True)
+PY
+  )
+  echo "E2E 4c.1 PASS: station-plan signed HTTP update, current, quarantine, tampering, trust, 404, cleanup and offline size limit"
 
   # Full chain with ZERO hand-written state.json and ZERO pre-created releases/301!
   "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --initial-build 300
@@ -704,7 +759,7 @@ EOF
   mkdir -p "$T17"
   cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
   cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
-  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating INVAR_WINDOW_OF child)
   cat > "$T17/transient.c" <<EOF
 #include <unistd.h>
 int main(void) { usleep(800000); return 0; }
@@ -867,7 +922,7 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
-  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q 'export INVAR_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
   env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"

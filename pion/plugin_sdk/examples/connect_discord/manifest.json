@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "monoid.connect.discord",
+  "version": "0.1.0",
+  "name": "Discord connect",
+  "summary": "Bridges chats to Discord channels over Gateway WebSocket v10 and REST API v10.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "connect": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "cecee526a731bb972ff7914c47249f02c11d6155856fe2bdd72f20e599222244", "profile": "core1+bulk+signext" },
+  "contributes": { "connect": { "kind": "discord", "identityMode": "claimed" } },
+  "capabilities": {
+    "http": {
+      "outbound": [
+        "https://discord.com/api/v10/channels/*",
+        "https://discord.com/api/v10/interactions/*"
+      ],
+      "allowPrivateIp": false
+    },
+    "ws": { "outbound": ["wss://gateway.discord.gg/"], "allowPrivateIp": false },
+    "kv": { "scope": "workspace", "maxBytes": 65536 },
+    "identityClaim": true,
+    "secrets": [
+      {
+        "key": "bot_token",
+        "label": "Discord bot token",
+        "mode": "inject",
+        "inject": {
+          "hosts": ["discord.com", "gateway.discord.gg"],
+          "header": "Authorization",
+          "prefix": "Bot "
+        }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 12, "maxConcurrentOps": 4 }
+}

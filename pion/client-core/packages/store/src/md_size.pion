@@ -1,0 +1,59 @@
+// Count the JSON kept by MdTrees without building the text on the first frame.
+import "base_codec"
+
+/// UTF-8 bytes and UTF-16 units. Markdown uses integers. Allow up to 24 bytes
+/// for a Double with no spelling that needs decimal formatting.
+pub fn md_json_size_hint(j : base_codec::Json) -> (Int, Int) {
+  let n = md_size(j)
+  ((n >> 32).to_int(), (n & 4294967295L).to_int())
+}
+
+// Pack both counts into a scalar to avoid allocating pairs on recursive calls.
+fn md_ascii(n : Int) -> Int64 { n.to_int64() * 4294967297L }
+
+fn md_quote(s : String) -> Int64 {
+  let mut bytes = s.length() + 2
+  let mut extra = 0
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
+    if b == 34 || b == 92 {
+      bytes += 1
+    } else if b < 32 {
+      bytes += if b == 8 || b == 9 || b == 10 || b == 12 || b == 13 { 1 } else { 5 }
+    } else if b >= 128 && b < 192 {
+      extra += 1
+    } else if b >= 240 {
+      extra -= 1
+    }
+  }
+  md_ascii(bytes) - extra.to_int64()
+}
+
+fn md_size(j : base_codec::Json) -> Int64 {
+  match j {
+    base_codec::Json::Null => md_ascii(4)
+    base_codec::Json::Bool(b) => md_ascii(if b { 4 } else { 5 })
+    base_codec::Json::Str(s) => md_quote(s)
+    base_codec::Json::Num(n, r) => {
+      if r.length() > 0 { return md_ascii(r.length()) }
+      if !(n >= -9007199254740991.0 && n <= 9007199254740991.0) || n.to_int64().to_double() != n { return md_ascii(24) }
+      let mut v = n.to_int64()
+      let mut digits = if v < 0L { 2 } else { 1 }
+      while v <= -10L || v >= 10L {
+        v = v / 10L
+        digits += 1
+      }
+      md_ascii(digits)
+    }
+    base_codec::Json::Arr(xs) => {
+      let mut total = md_ascii(if xs.length() == 0 { 2 } else { xs.length() + 1 })
+      for x in xs { total += md_size(x) }
+      total
+    }
+    base_codec::Json::Obj(fs) => {
+      let mut total = md_ascii(if fs.length() == 0 { 2 } else { fs.length() * 2 + 1 })
+      for f in fs { total += md_quote(f.0) + md_size(f.1) }
+      total
+    }
+  }
+}

@@ -93,7 +93,7 @@ let env_hands : Array[String] = ["自动", "鼠标", "触屏"]
 let env_langs : Array[(String, String)] = [("", "自动"), ("zh", "中文"), ("en", "English")]
 
 // origin: plays.mbt:70:1:41:41
-let tones : Array[(String, sf::Tone)] = [("Plain", .Plain), ("Primary", .Primary), ("Ghost", .Ghost), ("Danger", .Danger), ("DangerSolid", .DangerSolid), ("GhostDanger", .GhostDanger)]
+let tones : Array[(String, sf::Tone)] = [("Plain", .Plain), ("Primary", .Primary), ("Ghost", .Ghost), ("Danger", .Danger), ("DangerSolid", .DangerSolid), ("GhostDanger", .GhostDanger), ("Ink", .Ink)]
 
 // origin: plays.mbt:80:1:36:36
 let button_icons : Array[String] = ["", "plus", "refresh", "share", "copy"]
@@ -154,13 +154,13 @@ let markdown_sample : String =
 let table_sample : String =
 #|| 平台 | 宿主 | 状态 |
 #||:--|:--|--:|
-#|| Android | mbui | 已发布 |
-#|| macOS | mbui | 已发布 |
+#|| Android | Pion | 已发布 |
+#|| macOS | Pion | 已发布 |
 #|| Web | canvas | 测试中 |
 
 // origin: stories.mbt:45:1:1:1
 let code_sample : String =
-#|cd apps/mbui && . scripts/env.sh
+#|cd pion/app && . scripts/env.sh
 #|bash scripts/kit-web.sh dist/kit
 
 // origin: stories_display.mbt:325:1:33:48

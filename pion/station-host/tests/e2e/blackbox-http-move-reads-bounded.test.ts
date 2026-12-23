@@ -80,6 +80,10 @@ test("blackbox HTTP: GET /moved, GET /move & POST /move{,/stop,/back} enforce RB
     // 3. Read-only viewer is refused 403 on POST /move, /move/stop, /move/back.
     assert.equal((await ask(homeViewer, "POST", "/move", { to: "nope" })).status, 403);
     assert.equal((await ask(homeViewer, "POST", "/move/stop", {})).status, 403);
+    for (const path of ["/move/pause", "/move/resume"]) {
+      assert.equal((await ask(homeViewer, "POST", path, {})).status, 403);
+      assert.equal((await ask(homeOwner, "POST", path, {})).status, 409);
+    }
     assert.equal((await ask(homeViewer, "POST", "/move/back", {})).status, 403);
 
     // 4. POST /move with invalid JSON or unknown target station -> 400.
@@ -97,15 +101,16 @@ test("blackbox HTTP: GET /moved, GET /move & POST /move{,/stop,/back} enforce RB
     //    workspace-less one alone.
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
+      const now = Date.now();
       const keys = Array.from({ length: 503 }, (_, i) => `k${String(i).padStart(4, "0")}`);
-      const session = db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', ?, 'claude', 'cc', ?, ?, 1, 1, ?)");
+      const session = db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'ember', ?, 'claude', 'cc', ?, ?, ?, ?, ?)");
       const handed = db.prepare("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?, 'peer', ?, ?, ?, 1)");
       db.exec("BEGIN IMMEDIATE");
       for (const [i, key] of keys.entries()) {
         // (as store.ts handOff leaves them: its row's ws handed:<ws>, the home one's for one of none; the pending one
         // gone (goneTo) but still in sight here)
         const ws = i < 500 ? "w2" : i === 502 ? null : "w1";
-        session.run(key, key, `/d/${key}`, key, i === 501 ? "w1" : `handed:${ws ?? "w1"}`);
+        session.run(key, key, `/d/${key}`, key, now, now, i === 501 ? "w1" : `handed:${ws ?? "w1"}`);
         handed.run(key, ws, i === 500 ? 7 : null, i === 500 ? 42 : null);
       }
       db.exec("COMMIT");
@@ -159,7 +164,8 @@ test("blackbox HTTP: GET /moved keeps a chat handed before workspaces were writt
     const joined = await openAdminConn(eps[1]!, a.id, `127.0.0.1:${port}`, signMemberJwt("w2", eps[1]!.id(), "owner", { sub: "u-w2", email: "w2@example.com" }));
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
-      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('k0502', 'ember', 'k0502', 'claude', 'cc', '/d/k0502', 'k0502', 1, 1, 'handed:w1')").run();
+      const now = Date.now();
+      db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('k0502', 'ember', 'k0502', 'claude', 'cc', '/d/k0502', 'k0502', ?, ?, 'handed:w1')").run(now, now);
       db.prepare("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('k0502', 'peer', NULL, NULL, NULL, 1)").run();
     } finally {
       db.close();

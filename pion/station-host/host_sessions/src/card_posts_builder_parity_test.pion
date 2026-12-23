@@ -11,6 +11,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn cpb_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -65,7 +66,8 @@ fn cpb_seed_old_threads(db : sql_db::Db) -> (Int64, Int64) {
   (1L, 2L)
 }
 
-test "parity(card-posts-builder): handover gating, short-before-long scheduling, per-waiter cancel, and busy recovery" {
+test "parity(card-posts-builder): handover gating, short-before-long scheduling, per-waiter cancel, and busy recovery" (w : World) {
+  host_shim::set_world(w)
   // 1. Handover gating + short-before-long scheduling + per-waiter cancel (station/test/card-posts-builder.test.ts:33-69).
   let dir1 = cpb_tmp("handover")
   let path1 = dir1 + "/stillfail.db"
@@ -161,7 +163,8 @@ test "parity(card-posts-builder): handover gating, short-before-long scheduling,
   cpb_cleanup(dir2)
 }
 
-test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" {
+test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" (w : World) {
+  host_shim::set_world(w)
   // 1. chatMarks batch preparation via production answer_read_at (station/test/card-posts-builder.test.ts:106-137).
   let dir = cpb_tmp("batch-chatMarks")
   let path = dir + "/stillfail.db"
@@ -325,7 +328,8 @@ test "parity(card-posts-builder): 64-bit thread IDs above 2^53 preserve exact pr
   db.close()
 }
 
-test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" {
+test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" (w : World) {
+  host_shim::set_world(w)
   for op in ["chats", "chatMarks"] {
     let dir = cpb_tmp("batch-" + op)
     let path = dir + "/stillfail.db"
@@ -415,7 +419,8 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
   }
 }
 
-test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" {
+test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" (w : World) {
+  host_shim::set_world(w)
   // Mirrors station/test/card-posts-builder.test.ts:71-83 ("a stopped card post worker resumes the requested thread"):
   // One ReadIndexBuilder registers the original waiter `ch1`, completes 1 partial step on a 513-entry thread,
   // hits a mid-flight worker drop (`WorkerStepOutcome::RecoverableDrop` from SQLite write lock), and its own

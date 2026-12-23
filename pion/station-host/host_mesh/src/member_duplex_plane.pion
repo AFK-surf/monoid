@@ -73,13 +73,14 @@ fn Plane::member_duplex_open(
     sid: sid,
     key: vkey,
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: cancel,
     plane_done: plane_done,
     in_inflight: 0,
     in_reading: false,
     in_eof: client_fin,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,
@@ -109,6 +110,7 @@ fn Plane::member_duplex_open(
     reverse_reqs: Some(self.members.reverse_reqs),
     media:media,
     media_token:media_token,
+    asked_at: clock_monotonic_us(),
   }
   if !sink.try_push(move open_msg) {
     let _ = self.members.duplex.remove(token)
@@ -186,7 +188,16 @@ fn Plane::duplex_read_ack(self : Plane, token : Int64) -> Unit {
     self.drain_reverse_reqs()
     return
   }
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_read_ack(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.in_inflight > 0 { d.in_inflight -= 1 }
   self.duplex_maybe_read(token)
 }
@@ -261,7 +272,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
       return
     }
   }
-  let _ = match door.viewer {
+  let viewer = match door.viewer {
     Some(v) if viewer_key(v) == req.viewer_key => v
     _ => {
       let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
@@ -291,13 +302,14 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
     sid: sid,
     key: req.viewer_key,
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: req.cancel,
     plane_done: plane_done,
     in_inflight: 0,
     in_reading: false,
     in_eof: false,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,
@@ -308,7 +320,7 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
     closed: false,
   }
   self.members.duplex.set(token, d)
-  if !req.reply.send(Ok((token, in_box, plane_done))) {
+  if !req.reply.send(Ok((token, in_box, plane_done, viewer))) {
     self.duplex_cut(token, d)
     in_box.release(w)
     return
@@ -317,7 +329,16 @@ fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64
 }
 
 fn Plane::duplex_write_push(self : Plane, token : Int64, data : String) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_write_push(id, data)
+        None => ()
+      }
+      return
+    }
+  }
   if d.closed || d.out_finishing { return }
   let b = data.to_bytes()
   if b.length() == 0 {
@@ -334,7 +355,16 @@ fn Plane::duplex_write_push(self : Plane, token : Int64, data : String) -> Unit 
 }
 
 fn Plane::duplex_finish(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_finish(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.closed || d.out_finishing { return }
   d.out_finishing = true
   self.duplex_write_next(token)
@@ -343,16 +373,15 @@ fn Plane::duplex_finish(self : Plane, token : Int64) -> Unit {
 fn Plane::duplex_write_next(self : Plane, token : Int64) -> Unit {
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
   if d.closed || d.out_writing { return }
-  if d.out_queue.length() > 0 {
-    let next = d.out_queue[0]
-    let rest : Array[Bytes] = []
-    for i in 1..<d.out_queue.length() { rest.push(d.out_queue[i]) }
-    d.out_queue = rest
-    d.out_queued -= next.length()
-    if d.out_queued < 0 { d.out_queued = 0 }
-    d.out_writing = true
-    self.member_issue(d.conn, MemberStep::DuplexWrite(token), mesh_door::direct_istream_write(d.sid, next))
-    return
+  match d.out_queue.pop() {
+    Some(next) => {
+      d.out_queued -= next.length()
+      if d.out_queued < 0 { d.out_queued = 0 }
+      d.out_writing = true
+      self.member_issue(d.conn, MemberStep::DuplexWrite(token), mesh_door::direct_istream_write(d.sid, next))
+      return
+    }
+    None => ()
   }
   if d.out_finishing && !d.out_finished {
     d.out_writing = true
@@ -384,8 +413,17 @@ fn Plane::duplex_end_done(self : Plane, token : Int64, ok : Bool) -> Unit {
   }
 }
 
-fn Plane::duplex_reset_from_app(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+fn Plane::duplex_reset_from_app(self : Plane, token : Int64, why~ : String = "reset") -> Unit {
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_reset_from_app(id, why)
+        None => ()
+      }
+      return
+    }
+  }
   self.duplex_cut(token, d)
 }
 
@@ -403,7 +441,16 @@ fn Plane::duplex_finish_drain(self : Plane, token : Int64, d : MemberDuplex) -> 
 }
 
 fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
-  let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
+  let d = match self.members.duplex.get(token) {
+    Some(x) => x
+    None => {
+      match self.hub.members.get(token) {
+        Some(id) => self.hub_duplex_closed_from_app(id)
+        None => ()
+      }
+      return
+    }
+  }
   if d.out_finished && !d.in_eof {
     // Keep draining peer read-half until peer EOF so front_link observes eof_delivered
     // and reclaims its stream socket without resetting and truncating our outbound FIN data.
@@ -462,15 +509,50 @@ fn Plane::peer_device_duplex_open(
   device : String,
   client_fin : Bool,
 ) -> Unit {
+  self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRig,"PEER_RIG",device,"{}",client_fin,(404,"that station has no devices: it may need an update"),"device tunnel dispatcher is busy")
+}
+
+// Hands an admitted `stillfail/http/1` web request or WebSocket (`tcp` not true, peer-http.ts `answer`) of a full
+// station of `ws` to the same dispatcher (host_main serves it on a loopback port), cut as that station leaves `ws`.
+fn Plane::peer_http_duplex_open(self : Plane, s : Served, ws : String, head : base_codec::Json, path : String) -> Unit {
+  let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+  let headers = base_codec::json_stringify(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_arr([])))
+  self.peer_duplex_open(s,ws,MemberDuplexKind::PeerHttp,method,path,headers,s.frame.eof,(503,"that station cannot serve web requests now: try again shortly"),"that station is busy with web requests: try again shortly")
+}
+
+// Hands a non-device `stillfail/http/1` TCP port forward or HTTP/WS request targeting a non-oneway rig workspace
+// to host_main so it enforces `devices.check_rig_station(ws, peer)` before dialing loopback or serving HTTP/WS.
+fn Plane::peer_rig_forward_duplex_open(self : Plane, s : Served, ws : String, head : base_codec::Json, tcp : Bool, path : String) -> Unit {
+  if tcp {
+    self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRigForward,"PEER_RIG_TCP","","{}",s.frame.eof,(503,"that station cannot serve forwarded ports now: try again shortly"),"that station is busy with forwarded ports: try again shortly")
+  } else {
+    let method = station_common::json_str_field(head, "method").unwrap_or("GET")
+    let headers = base_codec::json_stringify(base_codec::json_get(head, "headers").unwrap_or(base_codec::json_arr([])))
+    self.peer_duplex_open(s,ws,MemberDuplexKind::PeerRigForward,method,path,headers,s.frame.eof,(503,"that station cannot serve web requests now: try again shortly"),"that station is busy with web requests: try again shortly")
+  }
+}
+
+fn Plane::peer_duplex_open(
+  self : Plane,
+  s : Served,
+  ws : String,
+  kind : MemberDuplexKind,
+  method : String,
+  path : String,
+  headers : String,
+  client_fin : Bool,
+  unserved : (Int, String),
+  busy : String,
+) -> Unit {
   let sink = match self.members.duplex_sink {
     Some(q) => q
     None => {
-      self.refuse_served(s, 404, "that station has no devices: it may need an update")
+      self.refuse_served(s, unserved.0, unserved.1)
       return
     }
   }
   if !sink.try_reserve() {
-    self.refuse_served(s, 503, "device tunnel dispatcher is busy")
+    self.refuse_served(s, 503, busy)
     return
   }
   let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
@@ -494,13 +576,14 @@ fn Plane::peer_device_duplex_open(
     sid: s.stream,
     key: pkey,
     is_peer: true,
+    full_peer: (kind is PeerHttp) || (kind is PeerRigForward),
     in_box: in_box,
     cancel: cancel,
     plane_done: plane_done,
     in_inflight: 0,
     in_reading: false,
     in_eof: client_fin,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: false,
@@ -511,7 +594,7 @@ fn Plane::peer_device_duplex_open(
     closed: false,
   }
   self.members.duplex.set(token, d)
-  let peer_viewer = Viewer::{
+  let peer_viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "",
     email: "",
     name: "",
@@ -523,13 +606,13 @@ fn Plane::peer_device_duplex_open(
     lock_proof: None,
   }
   let open_msg = MemberDuplexOpen::{
-    kind: MemberDuplexKind::PeerRig,
+    kind: kind,
     viewer: peer_viewer,
     viewer_key: pkey,
     conn: s.conn,
-    method: "PEER_RIG",
-    path: device,
-    headers: "{}",
+    method: method,
+    path: path,
+    headers: headers,
     head_json: head_json,
     carry: carry,
     client_fin: client_fin,
@@ -541,6 +624,7 @@ fn Plane::peer_device_duplex_open(
     reverse_reqs: None,
     media:None,
     media_token:0L,
+    asked_at: clock_monotonic_us(),
   }
   sink.push_reserved(move open_msg)
   if self.members.duplex.contains(token) && !client_fin {
@@ -558,6 +642,13 @@ fn Plane::peer_duplex_conn_closed(self : Plane, conn : Int64) -> Unit {
   }
 }
 
+fn full_member_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Bool {
+  for m in store.full_memberships(secs.to_double()) {
+    if m.workspace == ws { return true }
+  }
+  false
+}
+
 // Re-checks active `stillfail/http/1` peer device tunnels and connections when `cloud.json`, rosters,
 // or workspace memberships change: immediately cuts tunnels for left/removed workspaces or evicted peers.
 fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
@@ -568,8 +659,15 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     let sep = d.key.index_of("\u{0}")
     let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
     let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
-    let ws_gone = store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
-    let peer_gone = store.peers_current && eligible_peer_http(store, ws, peer, secs).is_none()
+    // A web request (`full_peer`) goes as its station or this one leaves `ws` or becomes org oneway;
+    // a device tunnel as neither is in `ws` at all.
+    let ws_gone = if d.full_peer {
+      store.removed() || match store.membership(ws, secs.to_double()) { Some(m) => m.is_oneway(); None => true }
+    } else {
+      store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
+    }
+    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { eligible_peer_http(store, ws, peer, secs).is_some() }
+    let peer_gone = store.peers_current && !still
     if ws_gone || peer_gone {
       self.duplex_cut(token, d)
     }
@@ -582,7 +680,7 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
         still_member = true
       } else {
         for m in store.memberships(secs.to_double()) {
-          if eligible_peer_http(store, m.workspace, peer, secs).is_some() {
+          if eligible_peer_http(store, m.workspace, peer, secs).is_some() || org_oneway_forward_peer(store, m.workspace, peer, secs) {
             still_member = true
             break
           }

@@ -1,0 +1,244 @@
+// `get_device_prefs` parsed once (`row_cache.pion` `row_cache_get_account_doc_json`): a hot read sends no statement and
+// parses nothing, a write of another `account_doc` row keeps it, and every write of `prefs` (each helper, a burst, a
+// raw statement, a delete), a rollback, `invalidate_caches`, `set_read_only` and `close` let it go. On
+// `row_cache_test.pion`'s `RowCacheMockDb`. With `PREFS_JSON_BENCH=1` the 150 KB test also says what 200 reads cost
+// parsed each time against kept (µs, wall clock: said, never checked).
+
+import "base_codec"
+import "shell"
+import "sql"
+
+extern "C" fn pj_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn pj_puts(line : Ptr) -> Int = "puts"
+
+fn pj_bench_on() -> Bool {
+  let p = pj_getenv(str_data_ptr("PREFS_JSON_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn pj_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = pj_puts(str_data_ptr(held))
+}
+
+fn pj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_json_cache check failed: " + msg)
+  }
+}
+
+fn pj_text(r : sql::SqlResult[base_codec::Json]) -> String {
+  match r {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("get_device_prefs failed: " + e.message)
+  }
+}
+
+fn pj_json(r : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
+  match r {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("get_device_prefs failed: " + e.message)
+  }
+}
+
+fn pj_kept(db : sql::Sql) -> Bool {
+  db.json_caches.get("account_doc:prefs").is_some()
+}
+
+// A prefs document of `n` chat tabs, seen jobs and failures let go of each, over `files` workspaces' file tabs.
+fn pj_prefs_doc(n : Int, files : Int) -> String {
+  let chat_tabs : Array[(String, base_codec::Json)] = []
+  let jobs_seen : Array[(String, base_codec::Json)] = []
+  let fails_gone : Array[(String, base_codec::Json)] = []
+  let deep = "/workspace/monoid/pion/client-core/packages/store/src/prefs_json_cache_test.pion" +
+  "/workspace/monoid/pion/client-core/packages/sync/src/cc_prefs_view.pion" +
+  "/workspace/monoid/pion/client-core/packages/views/src/prefs_view.pion" +
+  "/workspace/monoid/pion/client-core/packages/store/src/row_cache.pion" +
+  "/workspace/monoid/pion/base/packages/sql/src/within.pion"
+  for i in 0..<n {
+    let id = "station-" + (i % 7).to_string() + "/chat-0000000000000000-" + i.to_string()
+    chat_tabs.push((id, base_codec::json_arr([
+      base_codec::json_obj([("kind", base_codec::json_str("chat")), ("key", base_codec::json_str(id + "#thread"))]),
+      base_codec::json_obj([("kind", base_codec::json_str("files")), ("key", base_codec::json_str(id + "/src/main.pion"))]),
+      base_codec::json_obj([("kind", base_codec::json_str("files")), ("key", base_codec::json_str(id + deep))]),
+    ])))
+    jobs_seen.push(("job-" + i.to_string() + "-aaaaaaaaaaaaaaaaaaaaaaaa", base_codec::json_int64(1797330000000L + i.to_int64())))
+    fails_gone.push(("fail-" + i.to_string() + "-bbbbbbbbbbbbbbbbbbbbbbbb", base_codec::json_int64(1797330500000L + i.to_int64())))
+  }
+  let files_tabs : Array[(String, base_codec::Json)] = []
+  for w in 0..<files {
+    let tabs : Array[base_codec::Json] = []
+    for t in 0..<12 {
+      tabs.push(base_codec::json_obj([
+        ("station", base_codec::json_str("station-" + t.to_string())),
+        ("path", base_codec::json_str("/data/station/sessions/chat/c-" + w.to_string() + "/workspace/repo/file-" + t.to_string() + ".pion")),
+      ]))
+    }
+    files_tabs.push(("ws-" + w.to_string(), base_codec::json_arr(tabs)))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("appearance", base_codec::json_str("dark")),
+    ("chatTabs", base_codec::json_obj(chat_tabs)),
+    ("failsGone", base_codec::json_obj(fails_gone)),
+    ("filesTabs", base_codec::json_obj(files_tabs)),
+    ("jobsSeen", base_codec::json_obj(jobs_seen)),
+  ]))
+}
+
+test "prefs json cache: hot reads send no statement, parse once, and outlive writes of other rows" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let raw = pj_prefs_doc(20, 3)
+  m.account_docs.set("prefs", raw)
+  let (n0, first) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n0 == 1 && pj_text(first) == raw && pj_kept(db), "a cold read reads the row once and keeps what it parsed")
+  let kept = pj_json(first)
+  for _ in 0..<5 {
+    let (n, again) = rc_count_reads(db, fn() { get_device_prefs(db) })
+    pj_must(n == 0 && physical_equal(pj_json(again), kept), "a hot read sends nothing and parses nothing")
+  }
+  // (other rows of `account_doc` written: what was parsed of `prefs` kept, moved to the table's new generation)
+  let _ = put_account_doc(db, "conn_seq", "7")
+  let _ = put_account_doc(db, "me", "{\"sub\":\"u1\"}", confirmed=Some(3L))
+  let _ = delete_account_doc(db, "login_sessions")
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_account_doc_in_burst(b, "conn_seq", "8") })
+  let (n1, after) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n1 == 0 && physical_equal(pj_json(after), kept), "writes of other rows keep the parsed prefs")
+  pj_must(pj_text(after) == raw, "the kept prefs are still what is written")
+}
+
+test "prefs json cache: every write of prefs is read at once" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let _ = put_account_doc(db, "prefs", "{\"appearance\":\"dark\"}")
+  pj_must(pj_text(get_device_prefs(db)) == "{\"appearance\":\"dark\"}" && pj_kept(db), "put_account_doc read")
+  // put_account_doc
+  let _ = put_account_doc(db, "prefs", "{\"appearance\":\"light\"}")
+  pj_must(!pj_kept(db), "put_account_doc lets the parsed prefs go")
+  pj_must(pj_text(get_device_prefs(db)) == "{\"appearance\":\"light\"}", "put_account_doc read at once")
+  // put_account_doc_in_burst
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_account_doc_in_burst(b, "prefs", "{\"appearance\":\"system\"}") })
+  pj_must(pj_text(get_device_prefs(db)) == "{\"appearance\":\"system\"}", "put_account_doc_in_burst read at once")
+  // set_device_prefs: what it wrote kept as written, read with no statement and no parse
+  let set = match set_device_prefs(db, base_codec::json_obj([("onlyMine", base_codec::json_bool(true))]), false, 1L) {
+    Ok(j) => j
+    Err(e) => panic("set_device_prefs failed: " + e)
+  }
+  let (n_set, after_set) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n_set == 0 && physical_equal(pj_json(after_set), set), "set_device_prefs keeps what it wrote")
+  pj_must(Some(pj_text(after_set)) == m.account_docs.get("prefs"), "what set_device_prefs keeps is what it wrote down")
+  pj_must(base_codec::json_get(pj_json(after_set), "onlyMine") is Some(base_codec::Json::Bool(true)), "set_device_prefs read at once")
+  // dismiss_station_update
+  let dismissed = match dismiss_station_update(db, "st1", "1.2.3") {
+    Ok(j) => j
+    Err(e) => panic("dismiss_station_update failed: " + e)
+  }
+  let (n_dis, after_dis) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n_dis == 0 && physical_equal(pj_json(after_dis), dismissed), "dismiss_station_update keeps what it wrote")
+  pj_must(Some(pj_text(after_dis)) == m.account_docs.get("prefs"), "what dismiss_station_update keeps is what it wrote down")
+  // a raw statement
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("prefs"), base_codec::json_str("{\"raw\":1}"), base_codec::json_null()])
+  let (n_raw, after_raw) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n_raw == 1 && pj_text(after_raw) == "{\"raw\":1}", "a raw write read at once")
+  // delete_account_doc: an empty object
+  let _ = delete_account_doc(db, "prefs")
+  pj_must(pj_text(get_device_prefs(db)) == "{}", "a deleted prefs reads as {}")
+  // (a document that does not parse reads as {} and is kept so till written)
+  let _ = put_account_doc(db, "prefs", "{not json")
+  pj_must(pj_text(get_device_prefs(db)) == "{}" && pj_kept(db), "a document that does not parse reads as {}")
+  let _ = put_account_doc(db, "prefs", "{\"appearance\":\"dark\"}")
+  pj_must(pj_text(get_device_prefs(db)) == "{\"appearance\":\"dark\"}", "written over, read at once")
+}
+
+test "prefs json cache: rollback, invalidate_caches, read-only, close, an error and an unverified handle" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let _ = put_account_doc(db, "prefs", "{\"v\":1}")
+  let _ = get_device_prefs(db)
+  // (a burst's write of prefs rolled back: the old value read again, nothing written in it kept)
+  let burst = sql::Burst::new(db)
+  let tx = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = b.run("UPDATE other_table SET v = 1")
+    let _ = put_account_doc(b.db, "prefs", "{\"v\":2}")
+    pj_must(pj_text(get_device_prefs(b.db)) == "{\"v\":2}", "the burst reads its own write")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort tx" })
+  })
+  pj_must(tx is sql::SqlResult::Err(_), "the burst rolled back")
+  let (n_rb, after_rb) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n_rb == 1 && pj_text(after_rb) == "{\"v\":1}", "a rollback reads the old prefs again")
+  // invalidate_caches
+  pj_must(pj_kept(db), "kept again")
+  db.invalidate_caches()
+  pj_must(db.json_caches.length() == 0, "invalidate_caches drops json_caches")
+  let (n_inv, _) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(n_inv == 1, "read again after invalidate_caches")
+  // set_read_only: dropped, and a read-only handle keeps nothing
+  db.set_read_only(true)
+  pj_must(db.json_caches.length() == 0, "set_read_only drops json_caches")
+  let (ro1, _) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  let (ro2, _) = rc_count_reads(db, fn() { get_device_prefs(db) })
+  pj_must(ro1 == 1 && ro2 == 1 && db.json_caches.length() == 0, "a read-only handle keeps nothing")
+  db.set_read_only(false)
+  // an error is never kept
+  let _ = get_device_prefs(db)
+  db.invalidate_caches()
+  m.fail_reads = true
+  pj_must(get_device_prefs(db) is sql::SqlResult::Err(_) && !pj_kept(db), "an error is never kept")
+  m.fail_reads = false
+  pj_must(pj_text(get_device_prefs(db)) == "{\"v\":1}" && pj_kept(db), "read after an error")
+  // close
+  db.close()
+  pj_must(db.json_caches.length() == 0, "close drops json_caches")
+  // an unverified handle keeps nothing
+  let unverified = rc_open(m, trusted=false)
+  let (u1, _) = rc_count_reads(unverified, fn() { get_device_prefs(unverified) })
+  let (u2, _) = rc_count_reads(unverified, fn() { get_device_prefs(unverified) })
+  pj_must(u1 == 1 && u2 == 1 && unverified.json_caches.length() == 0, "an unverified handle keeps nothing")
+}
+
+test "prefs json cache: a 150 KB prefs read 200 times parses once" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let raw = pj_prefs_doc(200, 12)
+  pj_must(raw.length() >= 145000 && raw.length() <= 160000, "the document is about 150 KB: " + raw.length().to_string())
+  let _ = put_account_doc(db, "prefs", raw)
+  let rounds = 200
+  // (parsed again each time: every cache dropped before each read)
+  let cold_from = clock_monotonic_us()
+  let mut cold_reads = 0
+  for _ in 0..<rounds {
+    db.invalidate_caches()
+    let (n, r) = rc_count_reads(db, fn() { get_device_prefs(db) })
+    cold_reads += n
+    pj_must(r is sql::SqlResult::Ok(_), "cold read")
+  }
+  let cold_us = clock_monotonic_us() - cold_from
+  let _ = get_device_prefs(db)
+  let hot_from = clock_monotonic_us()
+  let mut hot_reads = 0
+  for _ in 0..<rounds {
+    let (n, r) = rc_count_reads(db, fn() { get_device_prefs(db) })
+    hot_reads += n
+    pj_must(r is sql::SqlResult::Ok(_), "hot read")
+  }
+  let hot_us = clock_monotonic_us() - hot_from
+  pj_must(cold_reads == rounds && hot_reads == 0, "each cold read reads the row, no hot read does")
+  if !pj_bench_on() {
+    return
+  }
+  pj_say(
+    "prefs_json_cache bench: " + raw.length().to_string() + " bytes x " + rounds.to_string() + " reads: parsed each " +
+    cold_us.to_string() + " us, kept " + hot_us.to_string() + " us",
+  )
+}
+
+test "prefs: the frost an older app set is read as its glass (100 solid, above 0 frosted) and let go of" {
+  for c in [("{\"glassFrost\":\"100\"}", "{\"glass\":\"solid\"}"), ("{\"glassFrost\":\"40\",\"haptics\":\"off\"}", "{\"glass\":\"frosted\",\"haptics\":\"off\"}"), ("{\"glassFrost\":\"0\"}", "{}"), ("{\"glass\":\"solid\",\"glassFrost\":\"40\"}", "{\"glass\":\"solid\"}")] {
+    let m = RowCacheMockDb::new()
+    let db = rc_open(m)
+    m.account_docs.set("prefs", c.0)
+    pj_must(pj_text(get_device_prefs(db)) == c.1, c.0 + " read as " + pj_text(get_device_prefs(db)))
+  }
+}

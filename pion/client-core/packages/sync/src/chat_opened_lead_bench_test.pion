@@ -1,0 +1,231 @@
+// What a lead chat's `opened` list of 450 sub-chats costs on real SQLite (`sqlite_shell`) with 20 moves kept, as a
+// phone reads it: opened cold by a core holding nothing (C1), read again after one archived sub-chat of its station
+// is written (C2), and after one sub-chat's title changed in place in the lead's row (C3); each read's time,
+// statements, SQLite steps and bytes, and whether it is the same, byte for byte, as the list made cold. Runs only
+// with `OPENED_BENCH=1`, printing one `OPB` line and four `OPR` lines for reads after unread writes.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+extern "C" fn opb_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn opb_puts(line : Ptr) -> Int = "puts"
+
+let OPB_N : Int = 450
+
+fn opb_on() -> Bool {
+  !ptr_is_null(opb_getenv(str_data_ptr("OPENED_BENCH\u{0}")))
+}
+
+fn opb_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = opb_puts(str_data_ptr(held))
+}
+
+fn opb_item(i : Int, title : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str("a")),
+    ("session", base_codec::json_str("sub-" + i.to_string())),
+    ("title", base_codec::json_str(title)),
+    ("led", base_codec::json_bool(i % 3 == 0)),
+  ])
+}
+
+fn opb_sub(i : Int, title : String, archived : Bool, rich : Bool = false) -> base_codec::Json {
+  let id = "sub-" + i.to_string()
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("thread", base_codec::json_int((if archived { 5000 } else { 1000 }) + i)),
+    ("title", base_codec::json_str(title)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - i.to_int64())),
+  ]
+  if rich {
+    fields.push(("agents", base_codec::json_arr([co_agent("worker-8cf100e9e154330abc181c3d0afe1024-" + id)])))
+    fields.push(("last", base_codec::json_obj([("seq", base_codec::json_int(12)), ("text", base_codec::json_str(co_md(i)))])))
+    if i % 4 == 0 {
+      fields.push(("card", base_codec::json_obj([
+        ("seq", base_codec::json_int(12)),
+        ("message", base_codec::json_obj([("text", base_codec::json_str("已完成基准测试，请确认是否继续部署下一批变更。"))])),
+        ("card", base_codec::json_obj([("options", base_codec::json_arr([base_codec::json_str("继续部署"), base_codec::json_str("查看测试结果")]))])),
+      ])))
+    }
+  }
+  if archived {
+    fields.push(("archived", base_codec::json_bool(true)))
+    fields.push(("archivedAt", base_codec::json_int64(1_790_000_000_000L)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn opb_parent(items : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("parent-0")),
+    ("session", base_codec::json_str("parent-0")),
+    ("thread", base_codec::json_int(7)),
+    ("title", base_codec::json_str("主控会话")),
+    ("opened", base_codec::json_arr(items.copy())),
+  ])
+}
+
+fn opb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core
+}
+
+/// One read of the list: its µs, statements, SQLite steps and text.
+fn opb_read(s : sqlite_shell::SqliteShell, core : ClientCore, parent : base_codec::Json) -> (Int64, Int, Int64, String) {
+  let from = s.ran.length()
+  let t0 = clock_monotonic_us()
+  let items = core.chat_opened(CO_ST, parent, "zh")
+  let us = clock_monotonic_us() - t0
+  let mut steps = 0L
+  for i in from..<s.ran_steps.length() { steps += s.ran_steps[i] }
+  (us, s.ran.length() - from, steps, base_codec::json_stringify(base_codec::json_arr(items)))
+}
+
+/// The list made again whole by `core`, nothing it held of it kept.
+fn opb_cold(core : ClientCore, parent : base_codec::Json) -> String {
+  core.opened_kept.clear()
+  base_codec::json_stringify(base_codec::json_arr(core.chat_opened(CO_ST, parent, "zh")))
+}
+
+fn opb_part(tag : String, r : (Int64, Int, Int64, String), same : Bool) -> String {
+  " " + tag + "_us=" + r.0.to_string() + " " + tag + "_stmts=" + r.1.to_string() + " " + tag + "_steps=" + r.2.to_string() +
+  " " + tag + "_bytes=" + r.3.length().to_string() + " " + tag + "_sha=" + crypto::sha256_hex(r.3.to_bytes()).slice(0, 12) + " " + tag + "_same=" + (if same { "1" } else { "0" })
+}
+
+test "opened bench: a lead of 450 sub-chats, 20 moves kept: cold, one archived, a title in place" {
+  if !opb_on() { return }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-opened-bench"
+  s.seed_empty_account(name)
+  let setup = opb_core(rt, s, name)
+  let _ = store::upsert_workspace(setup.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let rows : Array[base_codec::Json] = []
+  let items : Array[base_codec::Json] = []
+  for i in 0..<OPB_N {
+    rows.push(opb_sub(i, "子会话 " + i.to_string(), i % 10 == 9))
+    items.push(opb_item(i, "子会话 " + i.to_string()))
+  }
+  match setup.events.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  for i in 0..<20 {
+    let _ = store::put_moved(setup.db, "ws/c", "elsewhere-" + i.to_string(), Some(store::MovedTo::{ station: "ws/d", thread: None, there: None, at: Some(1L), came: false }))
+  }
+  let _ = setup.db.flush_soon()
+  let parent = opb_parent(items)
+  // (opened once before, as an app run before kept what it read of its targets: `chat_opened_named`)
+  let warm = opb_core(rt, s, name)
+  let _ = warm.chat_opened(CO_ST, parent, "zh")
+  warm.flush_all_md_stores()
+  let _ = warm.db.flush_soon()
+  // C1: opened cold by a core holding nothing
+  let core = opb_core(rt, s, name)
+  let c1 = opb_read(s, core, parent)
+  // C2: an archived sub-chat of its station renamed, then read again
+  match core.events.apply_snapshot(base_codec::json_arr([opb_sub(9, "归档改名 9", true)])) {
+    sql::SqlResult::Err(e) => panic("archive: " + e.to_string())
+    _ => ()
+  }
+  let c2 = opb_read(s, core, parent)
+  let c2_same = c2.3 == opb_cold(core, parent)
+  let _ = core.chat_opened(CO_ST, parent, "zh")
+  // C3: a sub-chat's title changed in place in the lead's row
+  let renamed = items.copy()
+  renamed[50] = opb_item(50, "子会话 5X")
+  let parent3 = opb_parent(renamed)
+  let c3 = opb_read(s, core, parent3)
+  let c3_same = c3.3 == opb_cold(core, parent3)
+  opb_say("OPB" + opb_part("c1", c1, true) + opb_part("c2", c2, c2_same) + opb_part("c3", c3, c3_same))
+  s.dispose()
+}
+
+// Each read follows a separate write. A held parent is the row the page has already read.
+test "opened bench: unread writes on a lead of 450 sub-chats" {
+  if !opb_on() { return }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-opened-bench"
+  s.seed_empty_account(name)
+  let setup = opb_core(rt, s, name)
+  let _ = store::upsert_workspace(setup.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let rows : Array[base_codec::Json] = []
+  let items : Array[base_codec::Json] = []
+  for i in 0..<OPB_N {
+    rows.push(opb_sub(i, "子会话 " + i.to_string(), i % 10 == 9, rich=true))
+    items.push(opb_item(i, "子会话 " + i.to_string()))
+  }
+  rows.push(co_parent("parent-0", 7, items))
+  match setup.events.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  for i in 0..<20 {
+    let _ = store::put_moved(setup.db, "ws/c", "elsewhere-" + i.to_string(), Some(store::MovedTo::{ station: "ws/d", thread: None, there: None, at: Some(1L), came: false }))
+  }
+  let _ = setup.db.flush_soon()
+
+  let core = opb_core(rt, s, name)
+  let page = core.open_chat_page(CO_ST, 7, false)
+  let read = fn(tag : String, held : Bool) -> String {
+    let h = if held {
+      let row = match core.chat_opened_source(CO_ST, Some(7), None) {
+        Some(r) => r
+        None => panic("no parent")
+      }
+      Some(views::ThreadChatRead::{ station: CO_ST, thread: 7, gen: core.db.table_generation("chat"), row })
+    } else { None }
+    let from = s.ran.length()
+    let t = clock_monotonic_us()
+    let doc = core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), None, "zh", draw=Some(page.draw), held=h)
+    let elapsed = clock_monotonic_us() - t
+    let mut steps = 0L
+    for j in from..<s.ran_steps.length() { steps += s.ran_steps[j] }
+    let txt = base_codec::json_stringify(doc)
+    if tag.length() > 0 {
+      opb_say("OPR " + tag + " " + (if held { "held" } else { "lookup" }) + " " + elapsed.to_string() + " " + (s.ran.length() - from).to_string() + " " + steps.to_string() + " " + crypto::sha256_hex(txt.to_bytes()).slice(0, 12))
+    }
+    txt
+  }
+  let cold = read("", false)
+  core.flush_all_md_stores()
+  let _ = core.db.flush_soon()
+  for i in 0..<4 {
+    let asked = i % 2 == 0
+    let held = i >= 2
+    let th = if asked { 7 } else { 1000 + i }
+    om_run(core.db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND thread = " + th.to_string())
+    let _ = read("", false)
+    let before = core.chat_gen_now()
+    if asked {
+      match core.show_read_asked(CO_ST, th, 30) {
+        sql::SqlResult::Ok(true) => ()
+        _ => panic("read asked")
+      }
+    } else {
+      match core.events.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":" + th.to_string() + ",\"n\":100}" }]) {
+        sql::SqlResult::Err(e) => panic(e.message)
+        _ => ()
+      }
+    }
+    om_must(core.chat_gen_now() > before, "read wrote chat")
+    om_must(read(if asked { "asked" } else { "sse" }, held) == cold, "opened list changed")
+  }
+  s.dispose()
+}

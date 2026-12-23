@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  miniflare@5.20260907.0-alpha:
+    hash: 7a44fb1b78a23c9a5a01d09803e3d2a074b237c9c5338f8d6b9381fc5e08895c
+    path: patches/miniflare.patch
+
 importers:
 
   .:
@@ -17,9 +22,6 @@ importers:
       aws4fetch:
         specifier: 1.0.20
         version: 1.0.20
-      dns-packet:
-        specifier: 5.6.1
-        version: 5.6.1
       jose:
         specifier: 6.2.12
         version: 6.2.12
@@ -30,9 +32,6 @@ importers:
         specifier: 3.0.2
         version: 3.0.2
     devDependencies:
-      '@types/dns-packet':
-        specifier: 5.6.5
-        version: 5.6.5
       '@types/node':
         specifier: 22.20.1
         version: 22.20.1
@@ -47,7 +46,7 @@ importers:
         version: 3.3.1
       miniflare:
         specifier: 5.20260907.0-alpha
-        version: 5.20260907.0-alpha
+        version: 5.20260907.0-alpha(patch_hash=7a44fb1b78a23c9a5a01d09803e3d2a074b237c9c5338f8d6b9381fc5e08895c)
       tsx:
         specifier: 4.23.13
         version: 4.23.13
@@ -600,9 +599,6 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
-  '@leichtgewicht/ip-codec@2.0.5':
-    resolution: {integrity: sha512-Vo+PSpZG2/fmgmiNzYK9qWRh8h/CHrwD0mo1h1DzL4yzHNSfWYujGTYsWGreD000gcgmZ7K4Ys6Tx9TxtsKdDw==}
-
   '@noble/ciphers@2.4.0':
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
     engines: {node: '>= 20.19.0'}
@@ -634,9 +630,6 @@ packages:
 
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
-
-  '@types/dns-packet@5.6.5':
-    resolution: {integrity: sha512-qXOC7XLOEe43ehtWJCMnQXvgcIpv6rPmQ1jXT98Ad8A3TB1Ue50jsCbSSSyuazScEuZ/Q026vHbrOTVkmwA+7Q==}
 
   '@types/node@22.20.1':
     resolution: {integrity: sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q==}
@@ -701,10 +694,6 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
-
-  dns-packet@5.6.1:
-    resolution: {integrity: sha512-l4gcSouhcgIKRvyy99RNVOgxXiicE+2jZoNmaNmZ6JXiGajBOJAesk1OBlJuM5k2c+eudGdLxDqXuPCKIj6kpw==}
-    engines: {node: '>=6'}
 
   error-stack-parser-es@1.0.5:
     resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
@@ -1127,8 +1116,6 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@leichtgewicht/ip-codec@2.0.5': {}
-
   '@noble/ciphers@2.4.0': {}
 
   '@noble/curves@2.4.0':
@@ -1158,10 +1145,6 @@ snapshots:
   '@sindresorhus/is@7.2.0': {}
 
   '@speed-highlight/core@1.2.24': {}
-
-  '@types/dns-packet@5.6.5':
-    dependencies:
-      '@types/node': 22.20.1
 
   '@types/node@22.20.1':
     dependencies:
@@ -1205,10 +1188,6 @@ snapshots:
   cookie@1.1.1: {}
 
   detect-libc@2.1.2: {}
-
-  dns-packet@5.6.1:
-    dependencies:
-      '@leichtgewicht/ip-codec': 2.0.5
 
   error-stack-parser-es@1.0.5: {}
 
@@ -1279,7 +1258,7 @@ snapshots:
 
   kleur@4.1.5: {}
 
-  miniflare@5.20260907.0-alpha:
+  miniflare@5.20260907.0-alpha(patch_hash=7a44fb1b78a23c9a5a01d09803e3d2a074b237c9c5338f8d6b9381fc5e08895c):
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       sharp: 0.35.2
@@ -1368,7 +1347,7 @@ snapshots:
       '@cloudflare/unenv-preset': 2.16.1(unenv@2.0.0-rc.24)(workerd@1.20260907.1)
       blake3-wasm: 2.1.5
       esbuild: 0.28.1
-      miniflare: 5.20260907.0-alpha
+      miniflare: 5.20260907.0-alpha(patch_hash=7a44fb1b78a23c9a5a01d09803e3d2a074b237c9c5338f8d6b9381fc5e08895c)
       path-to-regexp: 6.3.0
       unenv: 2.0.0-rc.24
       workerd: 1.20260907.1

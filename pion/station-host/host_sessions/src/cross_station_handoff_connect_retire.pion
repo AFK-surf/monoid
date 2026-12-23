@@ -1,0 +1,114 @@
+// Zero-file Cross-Station Session Handoff (Phase 1: Slack/Feishu connect threads — the source session's retirement).
+// Once the target took the thread, the source session here is hidden as `handed:<ws>` like Phase 2's
+// (`handoff_chat_finalize_source_db`), so it leaves every list, no wait or warm runner wakes it, and it can never be
+// handed again; its history stays readable to its own workspace (`peer_thread`'s `include_handed`). No `handed_over`
+// row is written: the target made a new session, not this key, so `GET /moved` would name a key that is nowhere.
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
+
+/// Retires connect session `key` of workspace `ws` in one transaction: every thread binding of it left, the
+/// conversation's anchor passed to its oldest live sibling, the session hidden as `handed:<ws>` and its pending
+/// messages and letters marked taken. Answers the siblings whose `conv` changed.
+fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Array[String], String] {
+  let moved : Array[String] = []
+  let k = base_codec::json_str(key)
+  let now = sql_db::int64_to_json(now_ms)
+  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [now, k]) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    // (a conversation's other agents stay live: the oldest of them becomes its anchor, the rest follow it)
+    let heir = match t.first(
+      "SELECT key FROM sessions WHERE conv=?1 AND key<>?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) ORDER BY created_at ASC, key ASC LIMIT 1",
+      [k],
+    ) {
+      Ok(Some(r)) => text_column(r, "key")
+      Ok(None) => ""
+      Err(e) => return Err(e.message)
+    }
+    if heir != "" {
+      match t.all("SELECT key FROM sessions WHERE conv=?1 AND key<>?1", [k]) {
+        Ok(rs) => { for r in rs { moved.push(text_column(r, "key")) } }
+        Err(e) => return Err(e.message)
+      }
+      match t.run("UPDATE sessions SET conv=NULL WHERE key=?1", [base_codec::json_str(heir)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match t.run("UPDATE sessions SET conv=?1 WHERE conv=?2 AND key<>?2 AND key<>?1", [base_codec::json_str(heir), k]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    match t.run(
+      "UPDATE sessions SET ws=?1, came_from=NULL, conv=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
+      [base_codec::json_str("handed:" + ws), k],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    match t.run(HANDOFF_CONNECT_MARK_MESSAGES, [now, k]) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    // (a store made without letters, as a bare core schema is, has none pending)
+    match t.run(HANDOFF_CONNECT_MARK_LETTERS, [now, k]) {
+      Ok(_) => ()
+      Err(e) if e.message.contains("no such table") => ()
+      Err(e) => return Err(e.message)
+    }
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  enqueue_usage_maintenance()
+  Ok(moved)
+}
+
+/// Formats a skipped handoff refusal log line without message bodies, secrets, or personal addresses.
+fn handoff_refusal_log_line(key : String, reason : String, err : String) -> String {
+  "handoff: skipped session=" + key + " reason=" + reason + " err=" + err
+}
+
+/// Sanitizes an async handoff failure error for stderr logging: scrubs secrets, emails, and quoted text,
+/// collapses control whitespace to single spaces, caps at 240 Unicode scalars (UTF-8 safe), and returns
+/// `"unknown"` when empty.
+fn handoff_outcome_log_err(raw : String) -> String {
+  let clean = clean_effort_error(host_upkeep::scrub_log_text(raw, ""))
+  if clean == "" { "unknown" } else { clean }
+}
+
+/// Logs a skipped cross-station handoff refusal without altering caller control flow.
+fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, handoff_refusal_log_line(key, reason, err))
+    None => ()
+  }
+}
+
+/// On the sessions actor: retires connect session `key` (`handoff_connect_finalize_source_db`), ends its wait and warm
+/// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
+/// every client drops it from its lists at once.
+fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None) -> Unit {
+  let tids : Array[Int64] = []
+  match db.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
+    Err(_) => ()
+  }
+  let moved = match handoff_connect_finalize_source_db(db, key, ws, now_ms) {
+    Ok(m) => m
+    Err(e) => {
+      match w_opt { Some(w) => io_eprintln(w, "handoff: session " + key + " was not retired here: " + e); None => () }
+      []
+    }
+  }
+  abandon_waiting(owner, key)
+  detach_warm_for_retry(owner, key)
+  let rows = [comma_session_row(key)]
+  for tid in tids { rows.push(comma_thread_row(sql_db::int64_to_json(tid))) }
+  for sib in moved { rows.push(comma_session_row(sib)) }
+  told_rows(owner, rows)
+}

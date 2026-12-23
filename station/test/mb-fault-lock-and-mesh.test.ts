@@ -14,22 +14,25 @@
 // a chain) and the other lets in and closes devices by it at once. As
 // src/mesh/serve.ts, src/cloud/state.ts and src/mesh/lock-sync.ts hold them for the TypeScript station (lock-forks,
 // lock-left-out, lock-told-out, door, lock-moved, lock-bodies, lock-moved-pin, device-builds).
+import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as nodeSign, verify as nodeVerify, type KeyObject } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { type AddressInfo, createServer as tcpServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type Entry, bodyHash, endpointBytes, entryHash, lockResetMessage, parseLockResetReceipt, signedBytes, wsTag } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } from "../src/mesh/native.ts";
 import { Reader } from "../src/mesh/wire.ts";
 import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
 import { GrantKey } from "./fake-control-plane.ts";
+import { expectLockClose } from "./lock-close.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
 const addon = (() => {
@@ -39,10 +42,8 @@ const addon = (() => {
     return null;
   }
 })();
-const skip = binary === null ? NO_STATION
-  : addon === null ? "the mesh addon is not built here (scripts/native.ts run mesh)"
-  : process.platform === "win32" ? "the launcher's descriptors are Unix's"
-  : false;
+const skip = process.platform === "win32" ? "the launcher's descriptors are Unix's"
+  : givenElsewhere(binary, NO_STATION) || (addon === null ? "the mesh addon is not built here (scripts/native.ts run mesh)" : false);
 
 const dirs: string[] = [];
 const fresh = (what: string) => {
@@ -52,10 +53,22 @@ const fresh = (what: string) => {
 };
 const children: ChildProcess[] = [];
 const cleanups: (() => void | Promise<void>)[] = [];
-after(async () => {
+async function drainCleanups() {
   for (const fn of cleanups.splice(0).reverse()) {
     try { await fn(); } catch {}
   }
+}
+// Each test owns a separate workspace. Take its cleanup stack before the first await
+// and let only this workspace's shutdown overlap the next test.
+let pending = Promise.resolve();
+afterEach(() => {
+  const previous = pending;
+  pending = drainCleanups();
+  return previous;
+});
+after(async () => {
+  await pending;
+  await drainCleanups();
   const left = children.filter((c) => c.exitCode === null && c.signalCode === null);
   for (const c of left) c.kill("SIGKILL");
   await Promise.all(left.map((c) => (c.exitCode === null && c.signalCode === null ? new Promise<void>((r) => c.once("exit", () => r())) : undefined)));
@@ -77,20 +90,70 @@ function toolsPath(): string {
 }
 const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME: process.env.HOME ?? tmpdir(), TMPDIR: tmpdir(), ...readerEnv(), ...more });
 
+// Cleanup can overlap the next test. Keep each wait and each live station in the SIGUSR2 report.
+const waits = new Set<() => string>();
+const live = new Set<Launched>();
+function reportWaits() {
+  const text = [...waits].map((describe) => describe() + "\n").join("");
+  const dir = process.env.STILLFAIL_TEST_HUNG;
+  // setup-env.mjs writes the test and handles first.
+  if (dir) appendFileSync(join(dir, String(process.pid)), text);
+  else process.stderr.write(text);
+}
+process.on("SIGUSR2", reportWaits);
+after(() => { process.off("SIGUSR2", reportWaits); });
+
+async function track<T>(describe: () => string, work: () => Promise<T>): Promise<T> {
+  waits.add(describe);
+  try {
+    return await work();
+  } finally {
+    waits.delete(describe);
+  }
+}
+
+function stationInfo(run: Launched, port = run.meshPort()) {
+  return `pid=${run.child.pid} port=${port} stderr ${run.err().slice(-2000)}`;
+}
+
+// A dial and its hello share one deadline. An operation inside given() also inherits its remaining time.
+const deadline = new AsyncLocalStorage<number>();
+const endTime = (ms = 20_000) => Math.min(deadline.getStore() ?? Infinity, performance.now() + ms);
+class WaitExpired extends Error {}
+async function bounded<T>(describe: () => string, work: (givenUp: Promise<void>) => Promise<T>, end = endTime()): Promise<T> {
+  const cancel = Promise.withResolvers<void>();
+  const expired = Promise.withResolvers<never>();
+  if (end <= performance.now()) throw new WaitExpired(`timed out: ${describe()}`);
+  // timer: cancel the native dial and fail even if the stream never answers.
+  const timer = setTimeout(() => {
+    expired.reject(new WaitExpired(`timed out: ${describe()}`));
+  }, end - performance.now());
+  try {
+    return await track(describe, () => Promise.race([work(cancel.promise), expired.promise]));
+  } finally {
+    clearTimeout(timer);
+    cancel.resolve();
+  }
+}
+
 /// Looked at until `f` gives something (real processes: every 50 ms), failing with `what` after `ms`.
 async function given<T>(what: string, f: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 20_000, detail: () => string = () => ""): Promise<T> {
-  const until = Date.now() + ms;
-  let last: unknown = null;
-  for (;;) {
-    try {
-      const v = await f();
-      if (v !== null && v !== undefined && v !== false) return v as T;
-    } catch (e) {
-      last = e;
+  const describe = () => `given ${what} ${[...live].map((run) => stationInfo(run)).join("\n")}`;
+  const until = endTime(ms);
+  return track(describe, () => deadline.run(until, async () => {
+    let last: unknown = null;
+    for (;;) {
+      try {
+        const v = await f();
+        if (v !== null && v !== undefined && v !== false) return v as T;
+      } catch (e) {
+        if (e instanceof WaitExpired) throw e;
+        last = e;
+      }
+      if (performance.now() > until) throw new Error(`never came (${ms}ms): ${describe()}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
+      await new Promise((r) => setTimeout(r, 50));
     }
-    if (Date.now() > until) throw new Error(`never came (${ms}ms): ${what}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  }));
 }
 
 const readJson = (p: string) => {
@@ -242,24 +305,28 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     return port;
   };
   const ended = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-  const next = (what: string, ok: (m: any) => boolean) => new Promise<any>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`never said: ${what}; said ${JSON.stringify(said)}; stderr ${err.slice(-3000)}`)), 20_000);
-    const look = () => {
-      const found = said.find(ok);
-      if (found !== undefined) {
-        clearTimeout(timer);
-        resolve(found);
-      } else waiters.push(look);
-    };
-    look();
-  });
+  const next = (what: string, ok: (m: any) => boolean) => bounded(
+    () => `never said: ${what}; said ${JSON.stringify(said)}; ${stationInfo(run)}`,
+    () => new Promise<any>((resolve) => {
+      const look = () => {
+        const found = said.find(ok);
+        if (found !== undefined) resolve(found);
+        else waiters.push(look);
+      };
+      look();
+    }),
+  );
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
       channel.write(`${JSON.stringify({ op: "stop" })}\n`);
-      assert.equal(await ended, 0, err.slice(-3000));
+      const describe = () => `stop ${stationInfo(run)}`;
+      assert.equal(await track(describe, () => ended), 0, err.slice(-3000));
     }
   };
-  return { child, next, err: () => err, meshPort, stop };
+  const run: Launched = { child, next, err: () => err, meshPort, stop };
+  live.add(run);
+  void ended.then(() => live.delete(run));
+  return run;
 }
 
 type Station = { id: string; name: string; data: string; port: number; run: Launched };
@@ -298,7 +365,7 @@ async function stations(ws: string, names: string[], build = "9300") {
     }, 20_000, () => s.run.err().slice(-2000));
   }
   cleanups.push(async () => {
-    for (const s of out) await s.run.stop().catch(() => {});
+    await Promise.all(out.map((s) => s.run.stop().catch(() => {})));
   });
   /// The station started again on its data, as a restart does.
   const restart = async (s: Station) => {
@@ -379,52 +446,64 @@ type Device = {
 };
 type Hello = { conn: Connection; line: any; renew: (line: unknown) => Promise<any> };
 
+const targets = new WeakMap<Connection, () => string>();
+
 /// A device's connection to a station: its hello (its credential and its base key's proof of the endpoint, and what
 /// else `lock` brings), the station's line, and its later lines (renewals) on the same stream.
 async function hello(s: Station, d: Device, credential: string, ws: string, more: Record<string, unknown> = {}): Promise<Hello> {
-  const conn = await given(`connected to ${s.name}`, () => d.endpoint.connect({ id: s.id, ips: [`127.0.0.1:${s.port}`] }, ADMIN));
-  const first = await conn.openBi();
-  const lock = { device: d.dev.base.hex, proof: d.dev.base.sign(endpointBytes(ws, d.endpoint.id())), ...more };
-  await write(first, { credential, protocol: 2, lock });
-  const reader = new Reader(first);
-  const line = await reader.line();
-  return { conn, line, renew: async (l) => { await write(first, l); return reader.line(); } };
+  const end = endTime();
+  const { run, port } = s;
+  const target = () => stationInfo(run, port);
+  const conn = await given(`connected to ${s.name}`, () => bounded(
+    () => `connect ${target()}`,
+    (givenUp) => d.endpoint.connect({ id: s.id, ips: [`127.0.0.1:${port}`] }, ADMIN, undefined, givenUp),
+    end,
+  ));
+  targets.set(conn, target);
+  let stage = "open";
+  return bounded(() => `hello ${stage} ${target()}`, async () => {
+    const first = await conn.openBi();
+    const lock = { device: d.dev.base.hex, proof: d.dev.base.sign(endpointBytes(ws, d.endpoint.id())), ...more };
+    stage = "write";
+    await write(first, { credential, protocol: 2, lock });
+    const reader = new Reader(first);
+    stage = "read";
+    const line = await reader.line();
+    const renew = (l: unknown) => bounded(() => `hello renew ${target()}`, async () => {
+      await write(first, l);
+      return reader.line();
+    });
+    return { conn, line, renew };
+  }, end);
 }
 
 async function ask(conn: Connection, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<[number, any]> {
-  const stream = await conn.openBi();
-  await write(stream, { method, path, headers: { "content-type": "application/json", ...headers } });
-  if (body !== undefined) await stream.write(Buffer.from(JSON.stringify(body)));
-  await stream.finish();
-  const reader = new Reader(stream);
-  const head = await reader.line();
-  const rest = (await reader.rest()).toString();
-  let json: any = rest;
-  try { json = JSON.parse(rest || "null"); } catch {}
-  return [head.status, json];
-}
-
-/// How a connection ended as its end is told, and how long after `since`; failing after `ms` (well under QUIC's idle
-/// timeout of 30 s, which an end never told the other side comes to).
-async function endOf(conn: Connection, since: number, ms = 10_000) {
-  let timer: NodeJS.Timeout | undefined;
-  const closed = await Promise.race([
-    conn.closed(),
-    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the connection not closed within ${ms} ms`)), ms); }),
-  ]).finally(() => clearTimeout(timer));
-  return { closed, why: conn.closeReason?.() ?? null, after: Date.now() - since };
+  let stage = "open";
+  return bounded<[number, any]>(() => `ask ${method} ${path} ${stage} ${targets.get(conn)!()}`, async () => {
+    const stream = await conn.openBi();
+    stage = "write";
+    await write(stream, { method, path, headers: { "content-type": "application/json", ...headers } });
+    if (body !== undefined) await stream.write(Buffer.from(JSON.stringify(body)));
+    await stream.finish();
+    const reader = new Reader(stream);
+    stage = "head";
+    const head = await reader.line();
+    stage = "body";
+    const rest = (await reader.rest()).toString();
+    let json: any = rest;
+    try { json = JSON.parse(rest || "null"); } catch {}
+    return [head.status, json];
+  });
 }
 
 /// Refused at the hello for the lock: not let in, told so, closed as refused (door.mbt: code 1), not as the station
 /// stopping, soon after its line.
 async function refusedForLock(h: Hello, what: string) {
-  const since = Date.now();
+  const at = performance.now();
   assert.notEqual(h.line.ok, true, `${what}: ${JSON.stringify(h.line)}`);
   assert.equal(h.line.code, "lock_unconfirmed", `${what}: ${JSON.stringify(h.line)}`);
   assert.ok(typeof h.line.error === "string" && h.line.error !== "", `${what}: words`);
-  const end = await endOf(h.conn, since);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, `${what}: ${JSON.stringify(end)}`);
-  assert.ok(end.after < 5_000, `${what}: closed ${end.after} ms after its line`);
+  await expectLockClose(h.conn, what, undefined, { at });
   return h.line;
 }
 
@@ -512,13 +591,9 @@ test("a pinned lock: devices it does not name refused at the hello, forged or ta
   await refusedForLock(await enter(erin, "owner"), "the forged genesis's owner");
 
   // ── a removal: the removed member's connection closed at once, their credential refused after ──
-  const since = Date.now();
-  const [removed, took] = await ask(owner.conn, "POST", "/admin/api/lock", { entries: [removeCarol] });
-  assert.equal(removed, 200, JSON.stringify(took));
+  const took = await expectLockClose(c.conn, "carol removed by owner", () =>
+    ask(owner.conn, "POST", "/admin/api/lock", { entries: [removeCarol] }));
   assert.equal(took.head.seq, 1);
-  const end = await endOf(c.conn, since);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 5_000, `carol's connection closed ${end.after} ms after the removal`);
   await refusedForLock(await enter(carol!, "member"), "the removed member, their credential still the cloud's");
   assert.equal(b.conn.isClosed(), false, "bob's connection untouched");
 
@@ -657,14 +732,14 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
   assert.equal(old, 426, JSON.stringify(oldSaid));
   assert.equal(oldSaid.update, true);
   assert.equal((await ask(b.conn, "GET", "/admin/api/overview", undefined, { "stillfail-build": "0.1.9000" }))[0], 426, "every route of the workspace");
-  assert.equal((await ask(b.conn, "GET", "/admin/api/lock", undefined, { "stillfail-build": "0.1.9250" }))[0], 200);
-  assert.equal((await ask(c.conn, "GET", "/admin/api/overview", undefined, { "stillfail-build": "0.1.9260" }))[0], 200);
-  const [, withBuilds] = await ask(ownerNow.conn, "GET", "/admin/api/lock", undefined, { "stillfail-build": "0.1.9270" });
+  assert.equal((await ask(b.conn, "GET", "/admin/api/lock", undefined, { "stillfail-build": "0.1.12250" }))[0], 200);
+  assert.equal((await ask(c.conn, "GET", "/admin/api/overview", undefined, { "stillfail-build": "0.1.12260" }))[0], 200);
+  const [, withBuilds] = await ask(ownerNow.conn, "GET", "/admin/api/lock", undefined, { "stillfail-build": "0.1.12270" });
   assert.ok(withBuilds.serves.includes("builds"));
   const seen = withBuilds.builds.devices;
-  assert.equal(seen[bob.app.base.hex]?.build, 9250, JSON.stringify(withBuilds.builds));
-  assert.equal(seen[carol.app.base.hex]?.build, 9260);
-  assert.equal(seen[alice.app.base.hex]?.build, 9270);
+  assert.equal(seen[bob.app.base.hex]?.build, 12250, JSON.stringify(withBuilds.builds));
+  assert.equal(seen[carol.app.base.hex]?.build, 12260);
+  assert.equal(seen[alice.app.base.hex]?.build, 12270);
   const named = new Set([alice, bob, carol].map((l) => l.app.base.hex));
   for (const id of Object.keys(seen)) assert.ok(named.has(id), `a device the lock does not name in builds: ${id}`);
   const since = withBuilds.builds.since;
@@ -672,12 +747,8 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
 
   // ── a member a statement takes out: closed at once, told that removal and the log entry committing to it ──
   const removal = bob.say(WS, "member.remove", { sub: "carol", cancels: [carolIn.h] });
-  const at = Date.now();
-  const [removed, removedSaid] = await ask(b.conn, "POST", "/admin/api/lock/person", { chain: bob.entries, bodies: [...bob.bodies.values()] });
-  assert.equal(removed, 200, JSON.stringify(removedSaid));
-  const end = await endOf(c.conn, at);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 5_000, `carol's connection closed ${end.after} ms after the removal came`);
+  await expectLockClose(c.conn, "carol removed by bob", () =>
+    ask(b.conn, "POST", "/admin/api/lock/person", { chain: bob.entries, bodies: [...bob.bodies.values()] }));
   const outLine = await refusedForLock(await enter(carolApp!, "member", { person: carol.entries }), "carol taken out");
   assert.ok(outLine.out !== undefined, `told what took her out: ${JSON.stringify(outLine)}`);
   assert.deepEqual(outLine.out.bodies.map((x: any) => bodyHash(x)).sort(), [removal.h, [...bob.bodies.keys()][0]].sort(), "the removal and its prev chain (bob's statement before it)");
@@ -692,8 +763,8 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
   const [, afterRestart] = await ask(again.conn, "GET", "/admin/api/lock");
   assert.equal(afterRestart.head.hash, entryHash(moved), "the chain kept");
   assert.equal(afterRestart.builds.since, since, "since: the first start's");
-  assert.equal(afterRestart.builds.devices[bob.app.base.hex]?.build, 9250, JSON.stringify(afterRestart.builds));
-  assert.equal(afterRestart.builds.devices[alice.app.base.hex]?.build, 9270);
+  assert.equal(afterRestart.builds.devices[bob.app.base.hex]?.build, 12250, JSON.stringify(afterRestart.builds));
+  assert.equal(afterRestart.builds.devices[alice.app.base.hex]?.build, 12270);
   await refusedForLock(await enter(carolApp!, "member", { person: carol.entries }), "carol, after the restart");
   await refusedForLock(await enter(erin, "member"), "erin, after the restart");
   assert.equal((await ask(again.conn, "GET", "/admin/api/lock", undefined, { "stillfail-build": "0.1.9000" }))[0], 426, "the floor after the restart");
@@ -733,13 +804,10 @@ test("two stations of one lock: an entry one takes reaches the other through the
   assert.equal((await ask(laptopOnB.conn, "GET", "/admin/api/overview"))[0], 200);
 
   // bob removed on alpha: his connection on beta closed as the entry reaches it, his credential refused on both
-  const at = Date.now();
+  const at = performance.now();
   const removeBob = after1(addLaptop, "member.remove", { sub: "bob" }, people.alice.signer);
-  const [removed, removedSaid] = await ask(ownerA.conn, "POST", "/admin/api/lock", { entries: [removeBob] });
-  assert.equal(removed, 200, JSON.stringify(removedSaid));
-  const end = await endOf(bobOnB.conn, at, 15_000);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 10_000, `bob's connection on beta closed ${end.after} ms after alpha took his removal`);
+  await expectLockClose(bobOnB.conn, "bob removed on alpha, closed on beta", () =>
+    ask(ownerA.conn, "POST", "/admin/api/lock", { entries: [removeBob] }), { at, limit: 10_000, timeout: 15_000 });
   assert.equal((await ask(ownerB.conn, "GET", "/admin/api/lock"))[1].head.hash, entryHash(removeBob), "beta at alpha's head");
   assert.deepEqual(plane.lockKept().map(entryHash), [genesis, addLaptop, removeBob].map(entryHash), "every entry went through the plane");
   for (const s of [a!, b!]) await refusedForLock(await enter(s, bobDev, "member"), `bob's credential on ${s.name}`);
@@ -840,11 +908,10 @@ test("presence person_lock sync on real Pion binary: wakeup-before-import catche
   assert.equal(c3.line.ok, true, JSON.stringify(c3.line));
 
   // 1. Live wakeup: dev2 is removed on Cloud; NO device pushes to station; presence wakeup -> person_lock.get -> live eviction!
-  const atLive = Date.now();
-  alice.add("device.remove", { key: dev2.key.id });
-  plane.push(a!.id, { type: "person_lock", sub: "alice" });
-  const end2 = await endOf(c2.conn, atLive, 15_000);
-  assert.deepEqual(end2.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end2));
+  await expectLockClose(c2.conn, "live device removal", () => {
+    alice.add("device.remove", { key: dev2.key.id });
+    plane.push(a!.id, { type: "person_lock", sub: "alice" });
+  }, { timeout: 15_000, limit: null });
   await refusedForLock(await enter(d2), "dev2 refused after presence wakeup removal");
   assert.ok(seenGets.some((q) => q.sub === "alice" && q.root === alice.genesis && q.after === 4), `expected after=4 ask: ${JSON.stringify(seenGets)}`);
 

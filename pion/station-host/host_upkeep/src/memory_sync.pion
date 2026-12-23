@@ -77,18 +77,33 @@ struct Memory {
 
 fn mem_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
-    read_text: host_native::read_text_strict,
+    read_text: host_native::cloud_read_text,
     write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
-      if station_sys::write_file_atomic(path, text.to_bytes(), mode=384) { Ok(()) } else { Err("cannot write " + path) }
+      if station_sys::write_file_atomic(path, text.to_bytes(), mode=384) {
+        host_native::cloud_changed(path)
+        Ok(())
+      } else {
+        Err("cannot write " + path)
+      }
     },
-    remove_file: host_native::remove_file_strict,
+    remove_file: fn(path : String) -> Result[Unit, String] {
+      host_native::remove_file_strict(path)?
+      host_native::cloud_changed(path)
+      Ok(())
+    },
     rename_file: fn(src : String, dest : String) -> Result[Unit, String] {
-      if station_sys::rename(src, dest) { Ok(()) } else { Err("cannot rename " + src) }
+      if station_sys::rename(src, dest) {
+        host_native::cloud_changed(src)
+        host_native::cloud_changed(dest)
+        Ok(())
+      } else {
+        Err("cannot rename " + src)
+      }
     },
     mkdir_p: fn(path : String) -> Result[Unit, String] {
       if station_sys::mkdir_p(path) { Ok(()) } else { Err("cannot create " + path) }
     },
-    exists: fn(path : String) -> Bool { station_sys::lstat_raw(path).is_some() },
+    exists: host_native::cloud_exists_strict,
     with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }
@@ -98,7 +113,7 @@ fn mem_read_bytes(path : String) -> Result[Bytes, String] {
 }
 
 fn mem_read_text(path : String) -> Result[String, String] {
-  match station_sys::read_file_strict(path) { Ok(b) => Ok(b.to_string()); Err(_) => Err("cannot read " + path) }
+  match host_native::station_disk_text(path) { Ok(b) => Ok(b); Err(_) => Err("cannot read " + path) }
 }
 
 fn mem_exists(path : String) -> Bool { station_sys::lstat_raw(path).is_some() }
@@ -112,10 +127,12 @@ fn Memory::store(self : Memory) -> station_cloud::CloudStore {
 }
 
 fn Memory::me(self : Memory) -> String {
-  match self.store().state { Some(s) => s.station; None => "" }
+  host_native::cloud_station_id(self.data)
 }
 
-fn Memory::home_ws(self : Memory) -> Option[String] { self.store().home() }
+fn Memory::home_ws(self : Memory) -> Option[String] {
+  host_native::cloud_home_workspace(self.data)
+}
 
 // The agents' home (config.json `agentHome`, in the data directory where it is not absolute).
 fn Memory::agent_home(self : Memory) -> String {
@@ -123,20 +140,23 @@ fn Memory::agent_home(self : Memory) -> String {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(c) => match base_codec::json_get(c, "agentHome") { Some(Str(a)) if a != "" => a; _ => "agent" }; Err(_) => "agent" }
     Err(_) => "agent"
   }
-  if agent.starts_with("/") { agent } else { self.data + "/" + agent }
+  station_sys::resolve_under(self.data, agent)
 }
 
 // `workspaceAgentHome`: the home workspace's is the agents' home itself, a joined one's `workspaces/<id>` (made).
-fn Memory::home(self : Memory, ws : String) -> String {
+// Fails closed when the station has no home workspace enrolled.
+fn Memory::home(self : Memory, ws : String) -> Result[String, String] {
   let root = self.agent_home()
   match self.home_ws() {
-    Some(h) if h != ws && memory_ws_id(ws) => {
+    None => Err("station not enrolled")
+    Some(h) if h == ws => Ok(root)
+    Some(_) => {
+      if !memory_ws_id(ws) { return Err("not a workspace id: " + ws) }
       let dir = root + "/workspaces/" + ws
       let _ = station_sys::mkdir_p(dir)
       if !mem_exists(dir + "/MEMORY.md") { let _ = write_file_as(dir + "/MEMORY.md", "# still.fail memory\n".to_bytes(), 420) }
-      dir
+      Ok(dir)
     }
-    _ => root
   }
 }
 
@@ -166,21 +186,64 @@ fn Memory::state(self : Memory, ws : String) -> (Kept, Bool) {
   match self.kept.get(ws) { Some(k) => return (k, false); None => () }
   let path = self.root() + "/" + ws + ".json"
   let (kept, fresh) = match mem_read_text(path) {
-    Ok(text) => match base_codec::json_parse(text) { Ok(raw) => (kept_of(raw), false); Err(_) => (Kept::{ clock: 0L, files: Map::new(), dir: None }, true) }
-    Err(_) => (Kept::{ clock: 0L, files: Map::new(), dir: None }, true)
+    Ok(text) => match base_codec::json_parse(text) { Ok(raw) => (kept_of(raw), false); Err(_) => (Kept::{ clock: 0L, files: Map::new(), dir: KeptDir::Unknown }, true) }
+    Err(_) => (Kept::{ clock: 0L, files: Map::new(), dir: KeptDir::Unknown }, true)
   }
   self.kept.set(ws, kept)
   (kept, fresh)
 }
 
-fn Memory::save(self : Memory, ws : String) -> Unit {
+fn Memory::save_strict(self : Memory, ws : String) -> Result[Unit, String] {
   match self.kept.get(ws) {
     Some(k) => {
       let _ = station_sys::mkdir_p(self.root())
-      let _ = station_sys::write_file_atomic(self.root() + "/" + ws + ".json", base_codec::json_stringify(k.to_json()).to_bytes(), mode=384)
+      let path = self.root() + "/" + ws + ".json"
+      if !station_sys::write_file_atomic(path, base_codec::json_stringify(k.to_json()).to_bytes(), mode=384) {
+        return Err("cannot write " + path)
+      }
+      Ok(())
     }
-    None => ()
+    None => Ok(())
   }
+}
+
+fn Memory::save(self : Memory, ws : String) -> Unit {
+  let _ = self.save_strict(ws)
+}
+
+enum RootOwner {
+  Missing
+  Invalid
+  Owner(String)
+}
+
+fn Memory::read_root_owner(self : Memory) -> Result[RootOwner, String] {
+  let path = self.root() + "/root-owner"
+  match station_sys::read_file_strict_capped(path, 512L) {
+    Ok(b) => {
+      let ws = b.to_string().trim()
+      if memory_ws_id(ws) { Ok(RootOwner::Owner(ws)) } else { Ok(RootOwner::Invalid) }
+    }
+    Err(station_sys::StrictReadErr::NotFound) => Ok(RootOwner::Missing)
+    Err(station_sys::StrictReadErr::TooLarge) => Ok(RootOwner::Invalid)
+    Err(_) => Err("cannot read " + path)
+  }
+}
+
+let MOVING_ROOT_OWNER : String = "!moving"
+
+fn Memory::write_root_owner_raw(self : Memory, value : String) -> Result[Unit, String] {
+  let _ = station_sys::mkdir_p(self.root())
+  let path = self.root() + "/root-owner"
+  if !station_sys::write_file_atomic(path, value.to_bytes(), mode=384) {
+    return Err("cannot write " + path)
+  }
+  Ok(())
+}
+
+fn Memory::write_root_owner(self : Memory, ws : String) -> Result[Unit, String] {
+  if !memory_ws_id(ws) { return Err("not a workspace id: " + ws) }
+  self.write_root_owner_raw(ws)
 }
 
 // `#tick`: a clock past what it was, now, and `at_least`.
@@ -219,6 +282,11 @@ struct Found {
 
 // `#read`: the memory's files in `dir` as they are now (in the order read) and the paths held as they were.
 fn Memory::read(self : Memory, dir : String, kept : Kept) -> Result[(Array[(String, Found)], Array[String]), String] {
+  // Fast path: when using the real `--builder memory` worker and neither kept records
+  // nor the workspace memory directory exist yet, the scan is guaranteed empty.
+  if self.program.program != "" && kept.files.length() == 0 && station_sys::lstat_raw_err(dir) == Err(-2) {
+    return Ok(([], []))
+  }
   let hashes : Array[(String, base_codec::Json)] = []
   for p in kept.files.keys() { match kept.files.get(p) { Some(r) => hashes.push((p, base_codec::json_str(r.hash))); None => () } }
   let strs = fn(xs : Array[String]) -> base_codec::Json { let o : Array[base_codec::Json] = []; for x in xs { o.push(base_codec::json_str(x)) }; base_codec::json_arr(o) }
@@ -252,7 +320,7 @@ fn Memory::look(self : Memory, ws : String) -> Result[Bool, String] {
   let (kept, was_fresh) = self.state(ws)
   let me = self.me()
   if me == "" { return Ok(false) }
-  let dir = self.home(ws)
+  let dir = self.home(ws)?
   let placed = self.placed(ws, dir, was_fresh)?
   let fresh = !placed && was_fresh
   let (files, held) = self.read(dir, kept)?
@@ -289,12 +357,34 @@ fn Memory::look(self : Memory, ws : String) -> Result[Bool, String] {
 fn Memory::placed(self : Memory, ws : String, dir : String, fresh : Bool) -> Result[Bool, String] {
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
   let at = self.at(dir)
-  match kept.dir { Some(d) if d == at => return Ok(false); _ => () }
   let was = kept.dir
-  if was.is_none() && !(fresh && self.claimed(ws, at)) {
-    kept.dir = Some(at)
-    if !fresh { self.save(ws) }
+  let root_owner = if at == "" { self.read_root_owner()? } else { RootOwner::Missing }
+  let fast_ok = if at == "" {
+    match (was, root_owner) { (KeptDir::At(d), RootOwner::Owner(o)) => d == "" && o == ws; _ => false }
+  } else {
+    kept_dir_is(was, at)
+  }
+  if fast_ok { return Ok(false) }
+  let others = self.claimants(ws, at)
+  let root_mismatch = if at == "" {
+    match root_owner {
+      RootOwner::Missing => false
+      RootOwner::Owner(o) => o != ws
+      RootOwner::Invalid => true
+    }
+  } else { false }
+  let dir_changed = match was { KeptDir::At(d) => d != at; _ => false }
+  let evicted = match was { KeptDir::Evicted => true; _ => false }
+  let must_move = evicted || root_mismatch || others.length() > 0 || dir_changed
+  if !must_move {
+    let changed = !kept_dir_is(was, at)
+    kept.dir = KeptDir::At(at)
+    if changed && !fresh { self.save_strict(ws)? }
+    if at == "" { self.write_root_owner(ws)? }
     return Ok(false)
+  }
+  if at == "" {
+    match self.write_root_owner_raw(MOVING_ROOT_OWNER) { Ok(_) => (); Err(e) => { let _ = self.kept.remove(ws); return Err(e) } }
   }
   let aside = self.root() + "/aside/" + ws + "-" + host_shim::wall_ms().to_string()
   let (files, held) = match self.read(dir, kept) { Ok(x) => x; Err(e) => { let _ = self.kept.remove(ws); return Err(e) } }
@@ -313,7 +403,7 @@ fn Memory::placed(self : Memory, ws : String, dir : String, fresh : Bool) -> Res
   for path in kept.files.keys() {
     let r = match kept.files.get(path) { Some(r) => r; None => continue }
     if r.hash == "" || found.get(path) == Some(r.hash) { continue }
-    let old = match was { Some(d) => match mem_read_bytes(self.agent_home() + (if d == "" { "" } else { "/" + d }) + "/" + path) { Ok(b) => Some(b); Err(_) => None }; None => None }
+    let old = match was { KeptDir::At(d) => match mem_read_bytes(self.agent_home() + (if d == "" { "" } else { "/" + d }) + "/" + path) { Ok(b) => Some(b); Err(_) => None }; _ => None }
     let content = match self.content(r.hash) { Some(c) => Some(c); None => match old { Some(b) if sha_hex(b) == r.hash => Some(b); _ => None } }
     match content {
       Some(c) if !is_held(held, path) => {
@@ -323,24 +413,70 @@ fn Memory::placed(self : Memory, ws : String, dir : String, fresh : Bool) -> Res
       _ => { let _ = kept.files.remove(path) }
     }
   }
-  kept.dir = Some(at)
+  kept.dir = KeptDir::At(at)
   let _ = self.mended_clean.remove(ws)
-  self.save(ws)
+  match self.save_strict(ws) { Ok(_) => (); Err(e) => { let _ = self.kept.remove(ws); return Err(e) } }
+  for other in others {
+    match self.evict_other(other, at) { Ok(_) => (); Err(e) => { let _ = self.kept.remove(ws); return Err(e) } }
+  }
+  if at == "" {
+    match self.write_root_owner(ws) { Ok(_) => (); Err(e) => { let _ = self.kept.remove(ws); return Err(e) } }
+  }
   Ok(true)
 }
 
-// `#claimed`: whether another workspace's records say `at` is where its files are.
-fn Memory::claimed(self : Memory, ws : String, at : String) -> Bool {
-  let names = match station_sys::read_dir(self.root()) { Some(n) => n; None => return false }
+// Other workspaces whose records say `at` is where their files are.
+fn Memory::claimants(self : Memory, ws : String, at : String) -> Array[String] {
+  let out : Array[String] = []
+  let names = match station_sys::read_dir(self.root()) { Some(n) => n; None => return out }
   for name in names {
     if !name.ends_with(".json") { continue }
     let other = name.slice(0, name.length() - 5)
     if other == ws { continue }
-    let dir = match self.kept.get(other) {
-      Some(k) => k.dir
-      None => match mem_read_text(self.root() + "/" + name) { Ok(t) => match base_codec::json_parse(t) { Ok(j) => match base_codec::json_get(j, "dir") { Some(Str(d)) => Some(d); _ => None }; Err(_) => None }; Err(_) => None }
+    let matches = match self.kept.get(other) {
+      Some(k) => kept_dir_is(k.dir, at)
+      None => match mem_read_text(self.root() + "/" + name) {
+        Ok(t) => match base_codec::json_parse(t) {
+          Ok(j) => match base_codec::json_get(j, "dir") { Some(Str(d)) => d == at; _ => false }
+          Err(_) => false
+        }
+        Err(_) => false
+      }
     }
-    if dir == Some(at) { return true }
+    if matches { out.push(other) }
   }
-  false
+  out
+}
+
+// Marks another workspace's records evicted (`"dir": "evicted"`) in memory and on disk if it still claims `at`.
+fn Memory::evict_other(self : Memory, other : String, at : String) -> Result[Unit, String] {
+  match self.kept.get(other) {
+    Some(k) => {
+      if !kept_dir_is(k.dir, at) { return Ok(()) }
+      k.dir = KeptDir::Evicted
+      return self.save_strict(other)
+    }
+    None => ()
+  }
+  let path = self.root() + "/" + other + ".json"
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(station_sys::StrictReadErr::NotFound) => return Ok(())
+    Err(_) => return Err("cannot read " + path)
+  }
+  let parsed = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Ok(()) }
+  match parsed {
+    Obj(fs) => {
+      match base_codec::json_get(parsed, "dir") {
+        Some(Str(d)) if d == at => ()
+        _ => return Ok(())
+      }
+      base_codec::json_obj_set(fs, "dir", base_codec::json_str(EVICTED_DIR))
+      if !station_sys::write_file_atomic(path, base_codec::json_stringify(base_codec::json_obj(fs)).to_bytes(), mode=384) {
+        return Err("cannot write " + path)
+      }
+      Ok(())
+    }
+    _ => Ok(())
+  }
 }

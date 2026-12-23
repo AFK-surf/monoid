@@ -1,0 +1,185 @@
+// A compaction keeps no turn (turns.pion `compact_chat`, turn_finish.pion `finish_compaction`), as the Node station
+// keeps none (sessions_actors actor_run_lifecycle.pion `begin_compacting_k`, `compacted_k`): what it is its run says
+// (`Running::compact`); its end leaves the turns and the chat's state as they were, the session idle, its context's mark
+// let go, and its chat told it was compacted, why not, or that it stopped. Handed over, it is said `compacting` with no
+// turn (actor.ts `Snapshot.compacting`) and taken up as one.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+fn cnt_seed(db : sql_db::Db, key : String) -> Unit {
+  // (the turn before it ended all_done: the chat's state line)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared) VALUES('t-prev',?1,5,'input',100,150,'completed','all_done')", [base_codec::json_str(key)]).is_ok(), "turn before")
+  debug_assert(db.run("UPDATE sessions SET running=1, context_before=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "compacting")
+}
+
+fn cnt_compacting(turn : String) -> Running {
+  Running::{ ..waiting_run(turn, host_runtime::CancelToken::new()), steerable: false, prompt: "/compact", thread_id: 0L, compact: true }
+}
+
+fn cnt_turns(db : sql_db::Db, key : String) -> String {
+  match db.all("SELECT id, kind, outcome, declared FROM turns WHERE session_key=?1 ORDER BY started_at, rowid", [base_codec::json_str(key)]) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(text_column(r, "id") + "/" + text_column(r, "kind") + "/" + text_column(r, "outcome") + "/" + text_column(r, "declared")) }
+      out.join(",")
+    }
+    Err(e) => "error: " + e.message
+  }
+}
+
+fn cnt_session(db : sql_db::Db, key : String) -> (Int64, Bool) {
+  match db.first("SELECT running, context_before FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => (int_column(r, "running"), sql_db::row_val(r, "context_before") is Null)
+    _ => (-1L, false)
+  }
+}
+
+fn cnt_notices(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  match db.all("SELECT thread, notice FROM entries WHERE author_kind='station' AND notice IS NOT NULL ORDER BY at, n", []) {
+    Ok(rows) => { for r in rows { out.push(int_column(r, "thread").to_string() + ":" + text_column(r, "notice")) } }
+    Err(e) => out.push("error: " + e.message)
+  }
+  out
+}
+
+test "a compaction that ends keeps no turn: the chat's state stands, the session idle, its context's mark let go, the chat told once" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-ok")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  owner.active.set(key, cnt_compacting("cmp-1"))
+  debug_assert(!can_switch_now_run(db, owner, key), "a compaction under way is left to finish")
+  let mut finished = 0
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "cmp-1", None, dir, 500L, 500L, on_finished=fn() -> Unit { finished += 1 })
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept, the one before stands: " + cnt_turns(db, key))
+  debug_assert(cnt_session(db, key) == (0L, true), "idle, its context's mark let go")
+  let said = cnt_notices(db)
+  debug_assert(said.length() == 1 && said[0].starts_with("5:") && said[0].contains("station.notice.compacted"), "told once it was compacted: " + said.join(" | "))
+  debug_assert(!owner.active.contains(key) && finished == 1, "its run let go, what follows a run's end done once")
+  debug_assert(!owner.nudging.contains(key) && !owner.waiting.contains(key), "nothing nudged or waited on after it")
+  engine.close()
+}
+
+test "a compaction that fails keeps no turn and says why, never as a turn that failed" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-failed")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  owner.active.set(key, cnt_compacting("cmp-2"))
+  let told : Array[String] = []
+  owner.opener = Some(fn(run : String, child : String, state : String, words : String) -> Unit { told.push(run + " " + child + " " + state + " " + words) })
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "cmp-2", Some("Not enough messages to compact."), dir, 500L, 500L)
+  debug_assert(told == ["cmp-2 chat:c1 compact_failed Not enough messages to compact."], "its opener told why, once: " + told.join("|"))
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
+  debug_assert(cnt_session(db, key) == (0L, true), "idle, its context's mark let go")
+  let said = cnt_notices(db)
+  debug_assert(said.length() == 1 && said[0].contains("station.notice.compactFailed") && said[0].contains("station.context.tooShort"), "told why: " + said.join(" | "))
+  debug_assert(!said[0].contains("station.notice.failed"), "never a failed turn's notice")
+  debug_assert(!owner.active.contains(key) && !owner.failed_input.contains(key), "nothing kept to retry")
+  engine.close()
+}
+
+test "a compaction a person stops keeps no turn, is said stopped and lets its context's mark go" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-stopped")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  let run = cnt_compacting("cmp-3")
+  owner.active.set(key, run)
+  debug_assert(stop_session_at(db, owner, key, waiting_jobs(dir), 450L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+  debug_assert(host_runtime::cancelled(run.stop) && owner.stopping.get(key) == Some("cmp-3"), "its runner stopped as a turn's")
+  let mut stopped = 0
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "cmp-3", Some("stopped"), dir, 500L, 500L, on_stopping=fn(_r : Running) -> Unit {
+    stopped += 1
+    debug_assert(finish_stopped_with(None, engine, db, dir, key, "cmp-3", 500L, say=true).is_ok(), "settled stopped")
+  })
+  debug_assert(stopped == 1, "settled as stopped once")
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
+  debug_assert(cnt_session(db, key) == (0L, true), "idle, its context's mark let go")
+  let said = cnt_notices(db)
+  debug_assert(said.length() == 1 && said[0].contains("station.notice.stopped"), "said stopped alone: " + said.join(" | "))
+  engine.close()
+}
+
+test "a compaction under way is handed over as compacting with no turn, and taken up so" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-handover")
+  let run_dir = dir + "/run"
+  let runners_dir = run_dir + "/runners"
+  debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  let rid = claude_runner(key)
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  debug_assert(station_sys::write_file_mode(runners_dir + "/" + rid + ".json", me.to_bytes(), 384, false), "seed runner file")
+  let owner = wt_test_owner(dir)
+  owner.active.set(key, cnt_compacting("cmp-4"))
+  // (its runner kept across the stop: its thread never joined)
+  let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
+  let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "cmp-4", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let (handed, told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 600L }, wait_ms=20L)
+  debug_assert(handed.get(key) == Some("cmp-4"), "left under way, handed over")
+  debug_assert(cnt_session(db, key).0 == 1L && cnt_notices(db).length() == 0, "neither ended nor said anything here")
+  let sessions = handover_sessions(db, dir, owner, handed, told, 700L)
+  let mut snap = base_codec::json_null()
+  for one in sessions { if field(one, "key") == key { snap = one } }
+  debug_assert(prop(snap, "compacting") is Bool(true), "said compacting: " + base_codec::json_stringify(snap))
+  debug_assert(prop(snap, "turn") is Null, "no turn named: " + base_codec::json_stringify(snap))
+  debug_assert(write_handover_file(run_dir, sessions).is_ok(), "handover.json")
+  let (claimed, _) = claim_handover_file(run_dir)
+  debug_assert(claimed.compacting.get(key) == Some(true), "taken up as compacting")
+  debug_assert(!claimed.turns.contains(key), "no turn to take up")
+  claimed.settle()
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
+  engine.close()
+}
+
+test "a snapshot says compacting only with no turn named (actor.ts `Snapshot`)" {
+  let both = [
+    base_codec::json_obj([("key", base_codec::json_str("a")), ("turn", base_codec::json_null()), ("compacting", base_codec::json_bool(true))]),
+    base_codec::json_obj([("key", base_codec::json_str("b")), ("turn", base_codec::json_obj([("id", base_codec::json_str("t1"))])), ("compacting", base_codec::json_bool(true))]),
+    base_codec::json_obj([("key", base_codec::json_str("c")), ("turn", base_codec::json_null()), ("compacting", base_codec::json_bool(false))]),
+    base_codec::json_obj([("key", base_codec::json_str("d")), ("compacting", base_codec::json_bool(true))]),
+  ]
+  let got = handed_compacting(both)
+  debug_assert(got.get("a") == Some(true) && got.get("d") == Some(true), "compacting with no turn")
+  debug_assert(!got.contains("b") && !got.contains("c"), "a turn named, or not compacting: none")
+  let plain = left_snapshot("k", "claude", 0L, base_codec::json_null(), None)
+  debug_assert(base_codec::json_get(plain, "compacting").is_none(), "said only when compacting")
+  let compacting = left_snapshot("k", "claude", 0L, base_codec::json_null(), None, compacting=true)
+  debug_assert(prop(compacting, "compacting") is Bool(true) && prop(compacting, "turn") is Null, "compacting, no turn")
+}
+
+test "a leader not told of a compaction that failed is said in the chat, with no turn kept for it" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compaction-no-turn-not-told")
+  let (engine, db) = clear_engine(dir)
+  let key = "chat:c1"
+  cnt_seed(db, key)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
+  let refused = "state must be all_done, need_human, failed or stopped"
+  debug_assert(opener_not_told_at(db, words, key, "cmp-3", refused, 500L).is_ok(), "said")
+  let said = cnt_notices(db)
+  debug_assert(said.length() == 1 && said[0].starts_with("5:") && said[0].contains("station.session.openerNotTold") && said[0].contains(refused), "a station from before refused it: " + said.join(" | "))
+  debug_assert(opener_not_told_at(db, words, key, "t-prev", "unreachable", 600L).is_ok(), "said of a turn")
+  debug_assert(cnt_notices(db).length() == 2, "a turn's as before, once")
+  debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
+  engine.close()
+}

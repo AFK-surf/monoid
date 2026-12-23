@@ -64,7 +64,11 @@ fn SocketStream::read_up_to(self : SocketStream, w : World, budget : Int) -> Res
   while left > 0 {
     let n = tcp_read_nb(w,self.fd,chunk,if left < 32768 { left } else { 32768 })
     if n == net::IO_AGAIN { break }
-    if n < 0 { return Err("cannot read from the connected socket") }
+    if n < 0 {
+      // (a socket that cannot be read is as over as one at its end: who asks only of `eof` whose fault an end is sees so)
+      self.eof = true
+      return Err("cannot read from the connected socket")
+    }
     if n == 0 {
       self.eof = true
       break
@@ -112,4 +116,12 @@ fn SocketStream::wait_input(self : SocketStream, w : World, ms : Int, max_receiv
     }
   }
   Ok(())
+}
+
+// The stream's result, or the writer's error where the client's link broke: which is also noted (`failed`), so whoever asked
+// never takes the end for the capture's.
+fn screen_writer_result(result : Result[Unit,String], werr : String, failed : Option[AtomicInt]) -> Result[Unit,String] {
+  if werr == "" { return result }
+  if let Some(flag) = failed { flag.store(1) }
+  if result.is_ok() { Err(werr) } else { result }
 }

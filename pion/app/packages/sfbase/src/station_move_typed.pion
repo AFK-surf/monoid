@@ -1,0 +1,59 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+// A `stationMove` value's targets and modules: the typed view it came with (`chats_typed_lookup`), as it is, or read
+// from its JSON field by field as the page read it (a fixture, a value said as JSON).
+
+fn move_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationMoveView] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::StationMove(snap)) { Some(snap) } else { Option::None }
+}
+
+/// The stations its things may go to.
+pub fn move_targets_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedMoveTarget] {
+  if move_view_of(v) is Some(snap) { return snap.targets }
+  let out : Array[core_bus::TypedMoveTarget] = []
+  for x in settings::items(v, "targets") {
+    let t = Some(x)
+    out.push(core_bus::TypedMoveTarget::{ station: settings::text(t, "station"), name: settings::text(t, "name"), free: settings::text(t, "free"), why: settings::text(t, "why") })
+  }
+  out.take_imm()
+}
+
+fn move_module_read(x : codec::Json) -> core_bus::TypedMoveModule {
+  let m = Some(x)
+  let items : Array[core_bus::TypedMoveItem] = []
+  for i in settings::items(m, "items") {
+    let r = Some(i)
+    let p = settings::field(r, "progress")
+    items.push(core_bus::TypedMoveItem::{
+      id: settings::text(r, "id"), label: settings::text(r, "label"), state: settings::text(r, "state"), state_text: settings::text(r, "stateText"),
+      note: settings::text(r, "note"), action: settings::text(r, "action"),
+      progress_text: settings::text(p, "text"), progress_done: settings::number(p, "done"), progress_total: settings::number(p, "total"),
+    })
+  }
+  core_bus::TypedMoveModule::{
+    id: settings::text(m, "id"), needs: settings::strings(m, "needs").take_imm(), count: settings::text(m, "count"),
+    opens: settings::flag(m, "opens"), action: settings::text(m, "action"), more: settings::flag(m, "more"), items: items.take_imm(),
+  }
+}
+
+/// Its modules, each with the items it came with (the open module's alone).
+pub fn move_modules_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedMoveModule] {
+  if move_view_of(v) is Some(snap) { return snap.modules }
+  let out : Array[core_bus::TypedMoveModule] = []
+  for x in settings::items(v, "modules") { out.push(move_module_read(x)) }
+  out.take_imm()
+}
+
+/// Its module `id`, None where it has none.
+pub fn move_module_of(v : Option[codec::Json], id : String) -> Option[core_bus::TypedMoveModule] {
+  if move_view_of(v) is Some(snap) {
+    for m in snap.modules { if m.id == id { return Some(m) } }
+    return Option::None
+  }
+  for x in settings::items(v, "modules") {
+    if settings::text(Some(x), "id") == id { return Some(move_module_read(x)) }
+  }
+  Option::None
+}

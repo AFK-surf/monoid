@@ -1,5 +1,17 @@
 import "codec"
 import "crypto"
+import "parity_manifest"
+import "tui_words"
+
+/// A route's title in the person's language, for a menu path named in a sentence.
+fn nav_title(name : String) -> String {
+  tui_words::tr(parity_manifest::title_key(parity_manifest::Surface::Route, name))
+}
+
+/// "Settings → <route>", built from the route titles so a path names what the person sees.
+fn settings_path(name : String) -> String {
+  nav_title("Home") + " → " + nav_title(name)
+}
 
 fn add_changelog(lines : Array[String], changelog : codec::Json) -> Unit {
   let error = field(changelog, "error")
@@ -31,7 +43,7 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
       self.doc.path = logical
       if file is codec::Json::Null {
         self.edit_version = ""
-        lines.push("Waiting for " + station + " to send this document.")
+        lines.push(tui_words::fill("tui.ui.settings.docs.waitingForStation", [("station", station)]))
       } else {
         let content = field(file, "text")
         self.edit_version = crypto::sha256_hex(content.to_bytes())
@@ -47,40 +59,51 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
         lines.push(field(message, "text"))
         lines.push("")
       }
-      if lines.is_empty() { lines.push("No messages loaded for this chat.") }
+      if lines.is_empty() { lines.push(tui_words::tr("tui.ui.settings.docs.noMessages")) }
     }
     Route::Changelog => {
       add_changelog(lines, self.data("changelog"))
-      if lines.is_empty() { lines.push("Waiting for release notes…") }
+      if lines.is_empty() { lines.push(tui_words::tr("tui.ui.settings.docs.waitingReleaseNotes")) }
     }
     Route::About => {
       let value = self.data("changelog")
-      lines.push("Monoid TUI")
+      lines.push("Monoid TUI") // non-ui: brand name
       let build = words(get(value, "build"))
-      if build != "" { lines.push("Core build 0.1." + build) }
+      if build != "" { lines.push(tui_words::fill("tui.ui.settings.docs.coreBuild", [("build", build)])) }
       lines.push("")
-      lines.push("Open Settings → Changelog for the release notes.")
+      lines.push(tui_words::fill("tui.ui.settings.docs.aboutChangelog", [("path", settings_path("Changelog"))]))
     }
     Route::Fonts => {
-      lines.push("The terminal emulator controls the font and fallback faces.")
-      lines.push("Open your terminal preferences to change them, or open Fonts in Monoid desktop or mobile.")
+      lines.push(tui_words::tr("tui.ui.settings.docs.fontsControl"))
+      lines.push(tui_words::tr("tui.ui.settings.docs.fontsOpen"))
     }
     Route::BarSettings => {
-      lines.push("Monoid desktop and mobile settings control the graphical navigation bars.")
-      lines.push("Use Settings → Terminal shortcuts to customize navigation here.")
+      lines.push(tui_words::tr("tui.ui.settings.docs.barsControl"))
+      lines.push(tui_words::fill("tui.ui.settings.docs.barsShortcuts", [("path", settings_path("Shortcuts"))]))
+    }
+    Route::Classic => {
+      lines.push(tui_words::tr("tui.ui.settings.docs.classic"))
     }
     Route::AdbShare(_) => {
-      lines.push("Share device debugging from Settings on the Android device you want to lend.")
-      lines.push("Use Monoid on that device to approve and manage the grants.")
+      lines.push(tui_words::tr("tui.ui.settings.docs.adbShare"))
+      lines.push(tui_words::tr("tui.ui.settings.docs.adbManage"))
     }
     Route::WorkspacePluginView(_, _) => {
-      lines.push("A plugin's view is drawn with graphics. Open it in Monoid desktop, mobile or web.")
+      lines.push(tui_words::tr("tui.ui.settings.docs.pluginView"))
+    }
+    Route::VaultGrants => {
+      lines.push(tui_words::tr("tui.ui.settings.docs.grantsHeld"))
+      lines.push(tui_words::fill("tui.ui.settings.docs.grantsOpen", [("path", settings_path("Vault")), ("grants", nav_title("VaultGrants"))]))
     }
     Route::Permissions => {
-      lines.push("Use the Monoid desktop or mobile app on the device where you want to grant operating system permissions.")
+      lines.push(tui_words::tr("tui.ui.settings.docs.permissions"))
     }
     Route::General => {
-      lines.push("Monoid desktop, mobile and web settings configure language and swipe-to-archive; desktop and mobile also configure dropped files and built-in browser data.")
+      lines.push(tui_words::fill("tui.ui.settings.docs.generalLanguage", [("path", settings_path("Appearance"))]))
+      lines.push(tui_words::tr("tui.ui.settings.docs.generalOther"))
+    }
+    Route::Skydive => {
+      lines.push(tui_words::tr("tui.ui.settings.docs.skydive"))
     }
     _ => ()
   }

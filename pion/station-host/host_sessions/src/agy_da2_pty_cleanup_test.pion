@@ -1,0 +1,188 @@
+import "host_connects"
+
+fn agy_da_test_login(id : String, steps : AgyLoginSteps, child : Option[station_sys::ChildProcess], event_id : Int64) -> ProfileLogin {
+  ProfileLogin::{
+    id: id, runtime: "agy", service: "", home: "/tmp/nonexistent-agy-da/" + id, fresh: false, workspace: "ws-1",
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 0L, expires_at: 60000L,
+    created: None, create_error: None, child: child, event_id: event_id,
+    out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
+    opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
+    kiro: None, agy: Some(steps), words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",
+  }
+}
+
+fn agy_da_spawn_cat(eid : Int64) -> station_sys::ChildProcess {
+  match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
+    program: "/bin/cat",
+    args: [],
+    env: None,
+    cwd: "/tmp",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }) {
+    Ok(ch) => ch
+    Err(e) => panic("proc_spawn /bin/cat failed: " + e)
+  }
+}
+
+fn agy_da_collect_stdout(ch : station_sys::ChildProcess, eid : Int64) -> String {
+  ch.close_stdin()
+  let mut out = ""
+  let mut exited = false
+  let mut out_eof = false
+  let deadline = host_shim::now_ms() + 5000L
+  while !(exited && out_eof) && host_shim::now_ms() < deadline {
+    match host_shim::wait(100L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(b)) => out = out + b.to_string()
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcExit(_)) => exited = true
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let _ = ch.kill(station_sys::SIG_KILL, false)
+  let _ = ch.close()
+  out
+}
+
+fn agy_da_feed(p : ProfileLogin, chunk : String) -> Unit {
+  p.raw_output = p.raw_output + chunk
+  let _ = profile_login_parse_output(p, chunk)
+}
+
+test "agy login answers DA2 independently before DA1 and never resends" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  // Phase 1: DA2 alone (`\x1b[>c`) answers only DA2, leaving DA1 unanswered.
+  let eid1 = 941001L
+  let ch1 = agy_da_spawn_cat(eid1)
+  let st1 = AgyLoginSteps::new(false, "/tmp/nonexistent-agy-da/s1")
+  let p1 = agy_da_test_login("da2-only", st1, Some(ch1), eid1)
+  agy_da_feed(p1, "\x1b[>c")
+  debug_assert(st1.da2_answered && !st1.da1_answered, "DA2 answered alone, DA1 still pending")
+  let sent1 = agy_da_collect_stdout(ch1, eid1)
+  debug_assert(sent1 == "\x1b[>0;276;0c", "DA2-only reply must not contain DA1: " + sent1)
+
+  // Phase 2: continuing on the same steps, `\x1b[>q\x1b[c` answers DA1 only; repeats send nothing.
+  let eid2 = 941002L
+  let ch2 = agy_da_spawn_cat(eid2)
+  p1.child = Some(ch2)
+  agy_da_feed(p1, "\x1b[>q\x1b[c")
+  debug_assert(st1.da1_answered && st1.da2_answered, "both DA1 and DA2 now answered")
+  agy_da_feed(p1, "\x1b[c\x1b[>c\x1b[0c\x1b[>0c")
+  let sent2 = agy_da_collect_stdout(ch2, eid2)
+  debug_assert(sent2 == "\x1b[?1;2c", "follow-up DA1 reply only, no duplicates: " + sent2)
+}
+
+test "agy login answers combined DA1+DA2 and explicit 0-parameter variants once" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  // Combined modern agy probe: OSC 11 + DA2 + XTVERSION + DA1 in one chunk.
+  let eid1 = 941003L
+  let ch1 = agy_da_spawn_cat(eid1)
+  let st1 = AgyLoginSteps::new(false, "/tmp/nonexistent-agy-da/s2")
+  let p1 = agy_da_test_login("combined", st1, Some(ch1), eid1)
+  agy_da_feed(p1, "\x1b]11;?\x07\x1b[>c\x1b[>q\x1b[c")
+  agy_da_feed(p1, "\x1b[c\x1b[>c")
+  debug_assert(st1.da1_answered && st1.da2_answered, "combined probe sets both flags")
+  let sent1 = agy_da_collect_stdout(ch1, eid1)
+  debug_assert(sent1 == "\x1b[?1;2c\x1b[>0;276;0c", "combined reply matches DA1+DA2: " + sent1)
+
+  // Explicit 0-parameter variants `\x1b[0c` and `\x1b[>0c`.
+  let eid2 = 941004L
+  let ch2 = agy_da_spawn_cat(eid2)
+  let st2 = AgyLoginSteps::new(false, "/tmp/nonexistent-agy-da/s3")
+  let p2 = agy_da_test_login("zero-param", st2, Some(ch2), eid2)
+  agy_da_feed(p2, "\x1b[>0c")
+  debug_assert(st2.da2_answered && !st2.da1_answered, "DA2 0-param answered")
+  agy_da_feed(p2, "\x1b[0c")
+  debug_assert(st2.da1_answered && st2.da2_answered, "DA1 0-param answered")
+  let sent2 = agy_da_collect_stdout(ch2, eid2)
+  debug_assert(sent2 == "\x1b[>0;276;0c\x1b[?1;2c", "0-param replies in order: " + sent2)
+}
+
+test "pty_descendant_pids finds grandchild process on linux and darwin and leaves no orphans" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  if os != "linux" && os != "darwin" { return }
+
+  let eid = 941005L
+  let ch = match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "sleep 30 & echo $!; wait"],
+    env: None,
+    cwd: "/tmp",
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("proc_spawn descendant test failed: " + e)
+  }
+
+  let mut out = ""
+  let deadline = host_shim::now_ms() + 5000L
+  while !out.contains("\n") && host_shim::now_ms() < deadline {
+    match host_shim::wait(50L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(b)) => out = out + b.to_string()
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+
+  let gpid = match sql_db::parse_int64_strict(out.trim()) {
+    Some(v) if v > 1L => v.to_int()
+    _ => {
+      let _ = ch.kill(station_sys::SIG_KILL, true)
+      let _ = ch.close()
+      panic("failed to read grandchild pid from stdout: " + out)
+    }
+  }
+
+  let desc = pty_descendant_pids(ch.pid)
+  let mut found = false
+  for d in desc {
+    if d == gpid { found = true }
+  }
+
+  // Terminate grandchild first so parent shell reaps it cleanly and exits with zero orphans.
+  let _ = station_sys::proc_kill(gpid, station_sys::SIG_KILL, false)
+  let mut exited = false
+  let wait_deadline = host_shim::now_ms() + 5000L
+  while !exited && host_shim::now_ms() < wait_deadline {
+    match host_shim::wait(50L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcExit(_)) => exited = true
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if !exited {
+    let _ = ch.kill(station_sys::SIG_KILL, true)
+  }
+  let _ = ch.close()
+
+  debug_assert(found, "pty_descendant_pids(" + ch.pid.to_string() + ") did not include grandchild " + gpid.to_string())
+  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(gpid, 0, false)), "grandchild process should be exited and reaped")
+}

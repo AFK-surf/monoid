@@ -336,7 +336,6 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     -name 'mbui-core-listen.*' -o \
     -name 'mbui-core-exit.*' -o \
     -name 'mbui-key.*' -o \
-    -name 'mbui-posthog.*' -o \
     -name 'test-setup-mac-upkeep.*' \
   \) -mmin +30 2>/dev/null |
     while IFS= read -r stale; do
@@ -351,7 +350,6 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     -name 'stillfail-native-*' -o \
     -name 'stillfail-prebuild-*' -o \
     -name 'stillfail-store-sync-*' -o \
-    -name 'stillfail-posthog.*' -o \
     -name 'stillfail-ui.*' -o \
     -name 'stillfail-deploy.*' -o \
     -name 'stillfail-release.*' -o \
@@ -378,7 +376,7 @@ done
 
 # Delete unavailable simulator devices and PosterBoard wallpaper caches on Shutdown devices (state == 1).
 # Skip without waiting if an iOS test holds ~/.mbui-ios-sim.lock.
-lock=${MBUI_IOS_LOCK:-$HOME/.mbui-ios-sim.lock}
+lock=${STILLFAIL_IOS_LOCK:-$HOME/.mbui-ios-sim.lock}
 if [ "${UPKEEP_SKIP_SIMCTL:-0}" != 1 ] && mkdir "$lock" 2>/dev/null; then
   (
     trap 'rm -rf "$lock" 2>/dev/null || true' EXIT INT TERM

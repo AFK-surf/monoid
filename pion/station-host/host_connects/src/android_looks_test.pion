@@ -1,0 +1,315 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+let ANDROID_LOOKS_NOW : Int64 = 1000000000L
+
+fn android_looks_serials(looks : Array[AndroidLook]) -> Array[String] {
+  let serials : Array[String] = []
+  for look in looks { serials.push(look.serial) }
+  serials
+}
+
+// An adb that writes down what it is asked (`log`, a line each), then does `body` ($serial, and $1 its command).
+struct AndroidAsked {
+  bin : String
+  dir : String
+}
+
+fn android_asked_adb(w : World, body : String) -> AndroidAsked {
+  let bin = android_follow_script(w,"adb","dir=\"$(dirname \"$0\")\"\nserial=\"$2\"; shift; shift\necho \"$serial $*\" >> \"$dir/log\"\n"+body+"\nexit 0\n")
+  AndroidAsked::{bin,dir:bin.slice(0,bin.length()-4)}
+}
+
+// What was asked, the view's own number left out.
+fn AndroidAsked::log(self : AndroidAsked, w : World) -> Array[String] {
+  let rows : Array[String] = []
+  for row in fs_read(w,self.dir+"/log").unwrap_or("").split("\n") {
+    if row == "" { continue }
+    let mut line = row
+    let program = line.index_of(" shell CLASSPATH=")
+    if program >= 0 { line = line.slice(0,program)+" shell program" }
+    let words : Array[String] = []
+    for word in line.split(" ") {
+      words.push(if word.ends_with(".jar") { "JAR" } else if word.starts_with("localabstract:") { "NAME" } else { word })
+    }
+    rows.push(words.join(" "))
+  }
+  rows
+}
+
+fn android_looks_screen(adb : AndroidAsked) -> AndroidScreen {
+  AndroidScreen::{..android_test_screen("android:SER","USB"),adb:adb.bin}
+}
+
+test "Android looks: a round settles only by looks at its own list" {
+  let screens = android_follow_screens()
+  screens.asked()
+  let stop = host_runtime::CancelToken::new()
+  // (the looker, rung by what came before, looks as nothing is listed; the list comes; that look settles nothing)
+  debug_assert(screens.claim(stop,ANDROID_LOOKS_NOW).length() == 0,"nothing to look at yet")
+  screens.heard(["emulator-5554","emulator-5556"])
+  debug_assert(!screens.state_now().settled,"listed, and none of them looked at")
+  let looks = screens.claim(stop,ANDROID_LOOKS_NOW)
+  debug_assert(android_looks_serials(looks) == ["emulator-5554","emulator-5556"] && !screens.state_now().settled,"being looked at")
+  debug_assert(screens.take(android_test_screen("android:emulator-5554","emulator-5554"),looks[0].id) && !screens.state_now().settled,"one of two")
+  screens.look_failed(looks[1].id,ANDROID_LOOKS_NOW)
+  debug_assert(screens.state_now().settled,"both looks over, one failed: settled")
+  // a look of a round that is over settles no later one, nor binds anything
+  screens.lost()
+  screens.begin_round()
+  screens.heard(["emulator-5556"])
+  let old = screens.claim(stop,ANDROID_LOOKS_NOW)
+  screens.lost()
+  screens.begin_round()
+  screens.heard(["emulator-5556"])
+  debug_assert(!screens.take(android_test_screen("android:emulator-5556","emulator-5556"),old[0].id),"dropped")
+  screens.look_failed(old[0].id,ANDROID_LOOKS_NOW)
+  debug_assert(!screens.state_now().settled && screens.shown().length() == 1,"this round's list is still to be looked at")
+  // a list of none is looked at as it comes to the looker
+  screens.heard([])
+  let _ = screens.claim(stop,ANDROID_LOOKS_NOW)
+  debug_assert(screens.state_now().settled,"nothing to look at")
+  android_follow_close(screens)
+}
+
+test "Android looks: one look or one wait for each serial, not cut short by another's bell; one listed anew is looked at at once" {
+  let screens = android_follow_screens()
+  screens.asked()
+  let stop = host_runtime::CancelToken::new()
+  screens.heard(["BAD","SLOW"])
+  let first = screens.claim(stop,ANDROID_LOOKS_NOW)
+  debug_assert(android_looks_serials(first) == ["BAD","SLOW"],"both")
+  screens.look_failed(first[0].id,ANDROID_LOOKS_NOW)
+  debug_assert(screens.look_bell.try_recv() is Ok(Some(())),"the looker is told, to wait for it")
+  debug_assert(android_look_ms(screens.state_now().looks,ANDROID_LOOKS_NOW) == 3000,"3 s")
+  screens.heard(["BAD","SLOW","NEW"])
+  debug_assert(android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW+2999999L)) == ["NEW"],"another list, another bell: the one waits, the other is being looked at")
+  debug_assert(android_look_ms(screens.state_now().looks,ANDROID_LOOKS_NOW+2999999L) == 1,"never sooner, never 0 before it is due")
+  debug_assert(android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW+3000000L)) == ["BAD"],"due: looked at again, once")
+  debug_assert(screens.claim(stop,ANDROID_LOOKS_NOW+9000000L).length() == 0 && android_look_ms(screens.state_now().looks,ANDROID_LOOKS_NOW) == -1,"nothing waits")
+  // its wait goes as it leaves the list; listed again it is looked at at once
+  for look in screens.state_now().looks { if look.serial == "BAD" { screens.look_failed(look.id,ANDROID_LOOKS_NOW) } }
+  screens.heard(["SLOW"])
+  debug_assert(android_look_ms(screens.state_now().looks,ANDROID_LOOKS_NOW) == -1,"no wait for a serial that is not listed")
+  debug_assert(!host_runtime::cancelled(first[1].stop),"the slow one goes on")
+  screens.heard(["BAD","SLOW"])
+  debug_assert(android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW)) == ["BAD"],"at once")
+  android_follow_close(screens)
+}
+
+test "Android looks: a device that is not ready is asked once, however often the looker is rung" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"echo 0")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),adb.bin.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,wanted:["emulator-5554"],on:true,round:1,listed:1} })
+  for _ in 0..<3 { scope(w,fn(sc : Scope) -> Unit { screens.look(w,stop,sc) }) }
+  debug_assert(adb.log(w).length() == 1,"one look, then its wait")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android looks: a serial that left the list and came back is another look's; what the one before finds is no one's" {
+  let screens = android_follow_screens()
+  screens.asked()
+  let first = android_follow_claimed(screens,["192.168.1.20:5555"])[0]
+  screens.heard([])
+  debug_assert(host_runtime::cancelled(first.stop),"left: its look is stopped")
+  let second = android_follow_claimed(screens,["192.168.1.20:5555"])[0]
+  debug_assert(!screens.take(android_test_screen("android:A","192.168.1.20:5555"),first.id) && screens.shown().length() == 0,"the address was A's: nothing is bound")
+  screens.look_failed(first.id,ANDROID_LOOKS_NOW)
+  debug_assert(screens.take(android_test_screen("android:B","192.168.1.20:5555"),second.id),"and is B's now")
+  debug_assert(screens.shown().length() == 1 && screens.shown()[0].id == "android:B","B alone")
+  android_follow_close(screens)
+}
+
+test "Android looks: a phone's second serial is not looked at again before another list" {
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let looks = android_follow_claimed(screens,["USB","WIFI"])
+  debug_assert(screens.take(android_test_screen("android:SER","USB"),looks[0].id) && screens.take(android_test_screen("android:SER","WIFI"),looks[1].id),"one phone on both")
+  debug_assert(screens.shown().length() == 1 && screens.claim(stop,ANDROID_LOOKS_NOW).length() == 0,"never looked at in a loop")
+  // the cable out: its other serial is looked at, and is the same phone
+  let back = android_follow_claimed(screens,["WIFI"])
+  debug_assert(back.length() == 1 && screens.take(android_test_screen("android:SER","WIFI"),back[0].id) && !screens.entries()[0].missing(),"back on it")
+  android_follow_close(screens)
+}
+
+test "Android looks: an emulator being closed is not looked at again before it left adb's list, whatever adb says meanwhile" {
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let (one,other) = ("emulator-5554","emulator-5556")
+  for look in android_follow_claimed(screens,[one,other]) { let _ = screens.take(android_test_screen("android:"+look.serial,look.serial),look.id) }
+  debug_assert(screens.forget("android:"+one) == Some(one) && screens.shown().length() == 1,"gone at once")
+  debug_assert(screens.forget("android:"+one) is None,"closed once")
+  // another device comes; another emulator is not closed after all; adb's tracking is begun again
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other,"PHONE"])) == ["PHONE"],"another list")
+  debug_assert(screens.forget("android:"+other) == Some(other) && screens.claim(stop,ANDROID_LOOKS_NOW).length() == 0,"both being closed")
+  let _ = screens.look_bell.try_recv()
+  screens.closed(other,false)
+  debug_assert(screens.look_bell.try_recv() is Ok(Some(())) && android_looks_serials(screens.claim(stop,ANDROID_LOOKS_NOW)) == [other],"still on adb: looked at again, it alone")
+  screens.lost()
+  screens.begin_round()
+  let again = android_follow_claimed(screens,[one,other])
+  debug_assert(android_looks_serials(again) == [other],"tracked anew")
+  screens.look_failed(again[0].id,ANDROID_LOOKS_NOW)
+  debug_assert(screens.state_now().settled,"nobody waits for a look at it")
+  // killed: adb lists it until its process has ended
+  screens.closed(one,true)
+  debug_assert(!android_looks_serials(android_follow_claimed(screens,[one,other,"PHONE"])).contains(one),"ending still")
+  screens.heard([other])
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])).contains(one),"it left: another run on its port is a device as any")
+  // one that left as it was killed, or whose list's tracking ended since, is not kept out
+  for look in screens.state_now().looks { let _ = screens.take(android_test_screen("android:"+look.serial,look.serial),look.id) }
+  debug_assert(screens.forget("android:"+one) is Some(_) && screens.forget("android:"+other) is Some(_),"both closed")
+  screens.heard([other])
+  screens.closed(one,true)
+  screens.closed(other,true)
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])) == [one],"the one that left")
+  screens.lost()
+  debug_assert(android_looks_serials(android_follow_claimed(screens,[one,other])) == [one,other],"what another run of the tracking lists may be another")
+  android_follow_close(screens)
+}
+
+test "Android presence: a device away for the moment is asked nothing by its serial" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"echo '[V] volume is 5 in range [0..15]'")
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let device = android_looks_screen(adb)
+  screens.publish([device])
+  debug_assert(device.media_volume(w,stop,Some(3)) is Some(_) && adb.log(w).length() == 3,"on adb: read, set, read")
+  device.rotate(w,stop)
+  debug_assert(adb.log(w).length() == 4,"and turned")
+  let (_,turn) = match device.here() { Some(here) => here; None => panic("present") }
+  screens.heard([])
+  debug_assert(device.here() is None && device.media_volume(w,stop,None) is None && device.media_volume(w,stop,Some(3)) is None,"away: no volume, none set")
+  device.rotate(w,stop)
+  let views = ScreenViews::new()
+  let mut refused = false
+  scope(w,fn(s : Scope) -> Unit {
+    refused = android_capture(w,s,stop,device,views,station_sys::tmpdir(),desktop_video_options(base_codec::json_null()),AndroidTrace::new(),clock_monotonic_us()+60000000L,fn(_ : ScreenCapture) -> Result[Unit,String] { Ok(()) }).is_err()
+  })
+  debug_assert(refused && adb.log(w).length() == 4,"nor turned, nor a view opened: adb was asked nothing")
+  // back on another serial, which is asked from then on, in another presence
+  let look = android_follow_claimed(screens,["WIFI"])[0]
+  debug_assert(screens.take(android_test_screen("android:SER","WIFI"),look.id),"the same device")
+  match device.here() {
+    Some((serial,now)) => debug_assert(serial == "WIFI" && now == turn+2,"another presence of it")
+    None => panic("back")
+  }
+  android_follow_close(screens)
+}
+
+// An `assets` directory with a file for scrcpy's server.
+fn android_looks_assets(w : World, adb : AndroidAsked) -> String {
+  debug_assert(fs_write(w,adb.dir+"/scrcpy-server","server").is_ok(),"write the program")
+  adb.dir
+}
+
+// What came of a view's opening, once it is cleaned up after too.
+fn android_looks_open(w : World, adb : AndroidAsked, stop : host_runtime::CancelToken, device : AndroidScreen, open_by : Int64) -> String {
+  let options = desktop_video_options(base_codec::json_null())
+  let mut said = "opened"
+  scope(w,fn(s : Scope) -> Unit {
+    let ran = android_capture(w,s,stop,device,ScreenViews::new(),android_looks_assets(w,adb),options,AndroidTrace::new(),open_by,fn(capture : ScreenCapture) -> Result[Unit,String] { let _ = capture.first_picture()?; Ok(()) })
+    if let Err(e) = ran { said = e }
+  })
+  said
+}
+
+test "Android opening: with no time left nothing is run, whichever step it is" (w : World) {
+  station_sys::set_world(w)
+  let adb = android_asked_adb(w,"")
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(android_looks_open(w,adb,stop,android_looks_screen(adb),clock_monotonic_us()) == ANDROID_LATE,"said so")
+  debug_assert(adb.log(w).length() == 0,"no command")
+  debug_assert(android_adb_output(w,stop,adb.bin,"USB",["shell","true"],timeout=0L).is_err() && android_look_left(clock_monotonic_us()-1L,5000L) == 0L && adb.log(w).length() == 0,"nor a look's, once its budget is spent")
+}
+
+// (`cat` of a pipe nobody writes to never ends)
+let ANDROID_LOOKS_HANG : String = "mkfifo \"$dir/never\"; exec cat \"$dir/never\""
+
+test "Android opening: a step that does not end is cut by the one deadline, and no other begins" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let push = android_asked_adb(w,"case \"$1\" in push) "+ANDROID_LOOKS_HANG+" ;; esac")
+  debug_assert(android_looks_open(w,push,stop,android_looks_screen(push),clock_monotonic_us()+300000L) == ANDROID_LATE,"the push")
+  for row in push.log(w) { debug_assert(row == "USB push "+push.dir+"/scrcpy-server JAR" || row == "USB shell rm -f JAR","no tunnel after it") }
+  // (a port nobody listens on, and a program that says nothing)
+  let program = android_asked_adb(w,"case \"$1 $2\" in 'forward tcp:0') echo 1 ;; 'shell CLASSPATH='*) "+ANDROID_LOOKS_HANG+" ;; esac")
+  debug_assert(android_looks_open(w,program,stop,android_looks_screen(program),clock_monotonic_us()+300000L) == ANDROID_LATE,"the program")
+}
+
+// What adb was asked as a view opened whose client went once `step` (of `case "$1 $2"`) had begun, which never ends.
+fn android_looks_left(w : World, step : String, rest : String) -> (Array[String],String) {
+  let adb = android_asked_adb(w,"case \"$1 $2\" in "+step+") echo \"$3\" > \"$dir/name\"; echo > \"$dir/began\"; "+ANDROID_LOOKS_HANG+" ;; "+rest+" esac")
+  let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["mkfifo",adb.dir+"/began"],60000)
+  let client = host_runtime::CancelToken::new()
+  let helper_stop = host_runtime::CancelToken::new()
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      let _ = host_upkeep::command(w,helper_stop,["cat",adb.dir+"/began"],60000)
+      if host_runtime::cancelled(helper_stop) { return }
+      host_runtime::cancel(client)
+    })
+    let opened = android_looks_open(w,adb,client,android_looks_screen(adb),clock_monotonic_us()+600000000L)
+    host_runtime::cancel(helper_stop)
+    debug_assert(opened != "opened","stopped")
+  })
+  (adb.log(w),"USB push "+adb.dir+"/scrcpy-server JAR")
+}
+
+test "Android opening: stopped in whichever step it is as its client goes, and leaves nothing" (w : World) {
+  station_sys::set_world(w)
+  let (pushed,push) = android_looks_left(w,"push*","")
+  debug_assert(pushed == [push,"USB shell rm -f JAR"],"nothing after the push but its file taken off")
+  // (adb made the tunnel and did not come to say its port: it is taken off by its name)
+  let (tunnelled,first) = android_looks_left(w,"'forward tcp:0'","'forward --list') printf 'OTHER tcp:1 localabstract:x\\nUSB tcp:4242 %s\\n' \"$(cat \"$dir/name\")\" ;;")
+  debug_assert(tunnelled == [first,"USB forward tcp:0 NAME","USB forward --list","USB forward --remove tcp:4242","USB shell rm -f JAR"],"its tunnel and its file")
+  let (run,start) = android_looks_left(w,"'shell CLASSPATH='*","'forward tcp:0') echo 1 ;;")
+  debug_assert(run == [start,"USB forward tcp:0 NAME","USB shell program","USB forward --remove tcp:1","USB shell rm -f JAR"],"its program, its tunnel and its file")
+}
+
+test "Android opening: once more only where its device left and is back, with time and a client left" (w : World) {
+  station_sys::set_world(w)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  let device = android_test_screen("android:SER","USB")
+  screens.publish([device])
+  let turn = device.presence.load()
+  let far = clock_monotonic_us()+60000000L
+  debug_assert(!android_open_again(w,screens,device,stop,"android:SER",turn,far),"on adb all along: refused as it is")
+  screens.heard([])
+  debug_assert(!android_open_again(w,screens,device,stop,"android:SER",turn,clock_monotonic_us()),"away, no time to wait")
+  // (it was back before the opening's failure came to be known)
+  let look = android_follow_claimed(screens,["USB"])[0]
+  let _ = screens.take(android_test_screen("android:SER","USB"),look.id)
+  debug_assert(android_open_again(w,screens,device,stop,"android:SER",turn,far),"left and back: once more")
+  debug_assert(!android_open_again(w,screens,device,stop,"android:SER",turn,clock_monotonic_us()),"not without time")
+  host_runtime::cancel(stop)
+  debug_assert(!android_open_again(w,screens,device,stop,"android:SER",turn,far),"nor without a client")
+  android_follow_close(screens)
+}
+
+test "Android view's link: a socket that cannot be read is over, the client's fault and not the capture's" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match opened { Ok(reactor) => reactor; Err(e) => panic(e) }
+  // (no such descriptor: a read of it fails as one of a reset connection does)
+  let link = SocketStream::{fd:1000000,reactor,stream:host_runtime::Stream::new(1000000),stop,received:"",eof:false}
+  debug_assert(link.try_read_nb(w).is_err() && link.eof,"an error, and the link's end")
+  debug_assert(android_link_end(true,link.eof,false,true,false,false) is Quiet,"no strike, no word")
+  reactor.close(w)
+}
+
+test "Android opening: no wait of it is longer than what is left" {
+  let now = clock_monotonic_us()
+  debug_assert(android_left_ms(250,now+60000000L) == 250 && android_left_ms(100,now+60000000L) == 100,"as long as it likes with time left")
+  debug_assert(android_left_ms(250,now+90000L) <= 90 && android_left_ms(250,now) == 0 && android_left_ms(250,now-5000000L) == 0,"else what is left, never less than none")
+}

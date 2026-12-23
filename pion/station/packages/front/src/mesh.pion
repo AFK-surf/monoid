@@ -72,6 +72,13 @@ pub fn mesh_stringify(j : base_codec::Json) -> String {
   base_codec::json_stringify(builders_core::normalize_json(j))
 }
 
+/// What a station is told when a stream on a connection could not be opened: a connection the shell
+/// let go of already (`conn.forget` ahead of the station hearing `conn.closed`) is a closed one, never
+/// the shell's own handle words, so the station drops it and dials again as for any closed connection.
+pub fn open_stream_err(msg : String) -> String {
+  if msg.starts_with("no handle ") { "the connection is closed" } else { msg }
+}
+
 pub fn listener_gone_msg(msg : String) -> Bool {
   msg.contains("no handle") || msg.contains("not a listening socket")
 }
@@ -425,7 +432,10 @@ pub struct MeshRunner {
   mut bound_congestion : String
   mut bound_alpns : String
   mut said : base_codec::Json
-  mut waiting : Array[base_codec::Json]
+  // Connections come before any client bound, oldest first from `waiting_head`: a slot taken is emptied at once and
+  // the live ones moved back to the start once half are taken, so taking the oldest stays O(1).
+  waiting : Array[Option[base_codec::Json]]
+  mut waiting_head : Int
   clients : Map[Int, MeshClient]
   mut next_client_id : Int
   mut binds : Int
@@ -471,6 +481,7 @@ pub fn MeshRunner::new(
     bound_alpns: "",
     said: base_codec::json_null(),
     waiting: [],
+    waiting_head: 0,
     clients: Map::new(),
     next_client_id: 0,
     binds: 0,
@@ -509,7 +520,41 @@ pub fn MeshRunner::exit_code(self : MeshRunner) -> Int {
 }
 
 pub fn MeshRunner::waiting_len(self : MeshRunner) -> Int {
-  self.waiting.length()
+  self.waiting.length() - self.waiting_head
+}
+
+/// Take the oldest waiting connection.
+fn MeshRunner::waiting_pop(self : MeshRunner) -> Option[base_codec::Json] {
+  if self.waiting_head >= self.waiting.length() { return None }
+  let conn = self.waiting[self.waiting_head]
+  self.waiting[self.waiting_head] = None
+  self.waiting_head = self.waiting_head + 1
+  let n = self.waiting.length() - self.waiting_head
+  if n == 0 {
+    self.waiting.truncate(0)
+    self.waiting_head = 0
+  } else if self.waiting_head >= 16 && self.waiting_head * 2 >= self.waiting.length() {
+    for i in 0..<n {
+      self.waiting[i] = self.waiting[self.waiting_head + i]
+    }
+    self.waiting.truncate(n)
+    self.waiting_head = 0
+  }
+  conn
+}
+
+/// Take every waiting connection, oldest first, leaving none.
+fn MeshRunner::waiting_take_all(self : MeshRunner) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in self.waiting_head..<self.waiting.length() {
+    match self.waiting[i] {
+      Some(conn) => out.push(conn)
+      None => ()
+    }
+  }
+  self.waiting.truncate(0)
+  self.waiting_head = 0
+  out
 }
 
 pub fn MeshRunner::client_count(self : MeshRunner) -> Int {
@@ -837,19 +882,18 @@ fn MeshRunner::give(self : MeshRunner, conn : base_codec::Json) -> Unit {
       }
     }
     None => {
-      if self.waiting.length() >= MESH_WAITING_MOST {
-        let dropped = self.waiting[0]
-        let next : Array[base_codec::Json] = []
-        for i in 1..<self.waiting.length() {
-          next.push(self.waiting[i])
-        }
-        self.waiting = next
-        let drop_id = mesh_field(dropped, "conn")
-        if !mesh_is_null(drop_id) {
-          self.forget(drop_id, "station starting")
+      if self.waiting_len() >= MESH_WAITING_MOST {
+        match self.waiting_pop() {
+          Some(dropped) => {
+            let drop_id = mesh_field(dropped, "conn")
+            if !mesh_is_null(drop_id) {
+              self.forget(drop_id, "station starting")
+            }
+          }
+          None => ()
         }
       }
-      self.waiting.push(conn)
+      self.waiting.push(Some(conn))
     }
   }
 }
@@ -1351,8 +1395,7 @@ fn MeshRunner::finalize_bind_success(self : MeshRunner) -> Unit {
       }
       self.binds = self.binds + 1
       client.bound = self.binds
-      let waited = self.waiting
-      self.waiting = []
+      let waited = self.waiting_take_all()
       for i in 0..<waited.length() {
         self.give(waited[i])
       }
@@ -2174,7 +2217,7 @@ fn MeshRunner::on_done(
           None => return
         }
         match builders_core::decode_shell_done(done) {
-          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(e.message))
+          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(open_stream_err(e.message)))
           Ok((j_opt, _)) => {
             let got = match j_opt {
               Some(j) => j

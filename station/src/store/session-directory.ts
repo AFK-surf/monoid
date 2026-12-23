@@ -19,6 +19,40 @@ export const SESSION_DIR_LIVE_FEW = "SELECT key, workspace FROM sessions INDEXED
 /// The possible first characters of indexed roots, sought without walking the rest of the index.
 export const SESSION_DIR_INITIAL = `SELECT 1 FROM session_dir_rows INDEXED BY session_dir_root
   WHERE root >= ?1 AND root < ?2 LIMIT 1`;
+// Seek past each shared directory prefix by replacing its last slash with the next byte, '0'.
+// A short root without a trailing slash must advance by exact value so siblings like /a-b survive.
+export const SESSION_DIR_PREFIXES = `WITH RECURSIVE scan(r) AS (
+  SELECT (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > '' AND root <> '/' ORDER BY root LIMIT 1)
+  UNION ALL
+  SELECT CASE
+    WHEN instr(substr(r, 2), '/') > 0
+     AND instr(substr(r, instr(substr(r, 2), '/') + 2), '/') > 0
+     AND instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/') > 0
+    THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root
+          WHERE root >= substr(r, 1, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/')) || '0'
+            AND root <> '/' ORDER BY root LIMIT 1)
+    WHEN substr(r, -1) = '/'
+    THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root
+          WHERE root >= substr(r, 1, length(r) - 1) || '0'
+            AND root <> '/' ORDER BY root LIMIT 1)
+    ELSE (SELECT root FROM session_dir_rows INDEXED BY session_dir_root
+          WHERE root > r AND root <> '/' ORDER BY root LIMIT 1)
+  END
+  FROM scan WHERE r IS NOT NULL LIMIT ?1
+) SELECT r FROM scan WHERE r IS NOT NULL`;
+export const SESSION_DIR_PREFIXES_D1 = `WITH RECURSIVE scan(r) AS (
+  SELECT (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > '' AND root <> '/' ORDER BY root LIMIT 1)
+  UNION ALL
+  SELECT CASE
+    WHEN instr(substr(r, 2), '/') > 0
+    THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root
+          WHERE root >= substr(r, 1, instr(substr(r, 2), '/')) || '0'
+            AND root <> '/' ORDER BY root LIMIT 1)
+    ELSE (SELECT root FROM session_dir_rows INDEXED BY session_dir_root
+          WHERE root > r AND root <> '/' ORDER BY root LIMIT 1)
+  END
+  FROM scan WHERE r IS NOT NULL LIMIT ?1
+) SELECT r FROM scan WHERE r IS NOT NULL`;
 /// Candidates are drawn from roots named by the supplied argument lines, plus the bounded pending journal.
 export const SESSION_DIR_ARGUMENTS = `WITH matches AS (
   SELECT s.key, s.workspace, s.last_active_at, s.rowid AS ordering FROM json_each(?1) roots
@@ -33,6 +67,7 @@ export const SESSION_DIR_ARGUMENTS = `WITH matches AS (
 )
 SELECT key, workspace FROM matches ORDER BY last_active_at DESC, ordering DESC`;
 const ARGUMENT_CHARS_LIMIT = 262_144;
+const ARGUMENT_PREFIXES_LIMIT = 16;
 const ARGUMENT_INITIALS_LIMIT = 512;
 const ARGUMENT_ROOTS_LIMIT = 8192;
 const ARGUMENT_ROOT_CHARS_LIMIT = 1_048_576;
@@ -81,6 +116,22 @@ function argumentOwners(rows: { key: string; workspace: string }[], lines: reado
   return result;
 }
 
+function sessionDirPrefixOf(root: string, depth: number): string {
+  let slashes = 0;
+  for (let i = 1; i < root.length; i++) {
+    if (root[i] === "/" && ++slashes === depth) return root.slice(0, i + 1);
+  }
+  return root.endsWith("/") ? root : root + "/";
+}
+
+function minimalDirPrefixes(raw: Set<string>): string[] {
+  const kept: string[] = [];
+  for (const p of [...raw].sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))) {
+    if (!kept.some((m) => p.startsWith(m))) kept.push(p);
+  }
+  return kept;
+}
+
 /// The live workspace whose normalized directory is named in each argument line, with the old longest-match and
 /// activity ordering. Null asks the caller to use the old immediate lookup while the index is unready or input is big.
 export function sessionDirectoryArguments(db: DatabaseSync, lines: readonly string[], home: string): Map<string, string> | null {
@@ -108,27 +159,53 @@ export function sessionDirectoryArguments(db: DatabaseSync, lines: readonly stri
         db.exec("COMMIT"); return null;
       }
     }
-    const possible = db.prepare(SESSION_DIR_INITIAL), starts = new Set<string>();
-    for (const ch of initials) {
-      const code = ch.codePointAt(0)!;
-      const next = code === 0xd7ff ? 0xe000 : code + 1;
-      if (possible.get(ch, String.fromCodePoint(next)) !== undefined) starts.add(ch);
+    // Bound the cost even when every workspace has a different third component.
+    const sample = (sql: string) => db.prepare(sql).all(ARGUMENT_PREFIXES_LIMIT + 2) as { r: string }[];
+    const deep = sample(SESSION_DIR_PREFIXES);
+    const depth = deep.length > ARGUMENT_PREFIXES_LIMIT ? 1 : 3;
+    const sampled = depth === 1 ? sample(SESSION_DIR_PREFIXES_D1) : deep;
+    const fallback = sampled.length > ARGUMENT_PREFIXES_LIMIT;
+    const raw = new Set<string>();
+    if (fallback) {
+      const possible = db.prepare(SESSION_DIR_INITIAL);
+      for (const ch of initials) {
+        const code = ch.codePointAt(0)!;
+        const next = code === 0xd7ff ? 0xe000 : code + 1;
+        if (possible.get(ch, String.fromCodePoint(next)) !== undefined) raw.add(ch);
+      }
+    } else {
+      for (const { r } of sampled) if (r && r !== "/") raw.add(sessionDirPrefixOf(r, depth));
     }
     const changed = db.prepare("SELECT workspace FROM sessions WHERE key = ?");
     for (const { session } of dirty) {
       const row = changed.get(session) as { workspace: string } | undefined;
-      if (row?.workspace) starts.add(String.fromCodePoint(row.workspace.codePointAt(0)!));
+      const ws = row?.workspace;
+      if (!ws) continue;
+      if (fallback) raw.add(String.fromCodePoint(ws.codePointAt(0)!));
+      else if (ws !== "/" && ws !== home) raw.add(sessionDirPrefixOf(ws, depth));
     }
 
+    const byFirst = new Map<number, string[]>();
+    for (const p of fallback ? raw : minimalDirPrefixes(raw)) {
+      const first = p.charCodeAt(0), bucket = byFirst.get(first) ?? [];
+      bucket.push(p);
+      byFirst.set(first, bucket);
+    }
+    if (!byFirst.size) { db.exec("COMMIT"); return new Map(); }
     const roots = new Set<string>();
     let rootChars = 0;
     for (const line of lines) {
-      const at: number[] = [];
-      for (let i = 0; i < line.length; ) {
-        const ch = String.fromCodePoint(line.codePointAt(i)!);
-        if (starts.has(ch)) at.push(i);
-        if (ch === "/") for (const start of at) {
-          if (start === i) continue;
+      const at: [number, number][] = [];
+      for (let i = 0; i < line.length; i++) {
+        const cu = line.charCodeAt(i), bucket = byFirst.get(cu);
+        if (bucket) for (const p of bucket) {
+          if (line.startsWith(p, i)) {
+            at.push([i, i + p.length - 1]);
+            break;
+          }
+        }
+        if (cu === 47) for (const [start, minSlash] of at) {
+          if (i < minSlash || start === i) continue;
           for (const root of [line.slice(start, i), line.slice(start, i + 1)]) {
             if (!root || root === "/" || root === home || roots.has(root)) continue;
             roots.add(root);
@@ -136,7 +213,6 @@ export function sessionDirectoryArguments(db: DatabaseSync, lines: readonly stri
             if (roots.size > ARGUMENT_ROOTS_LIMIT || rootChars > ARGUMENT_ROOT_CHARS_LIMIT) { db.exec("COMMIT"); return null; }
           }
         }
-        i += ch.length;
       }
     }
     if (roots.size === 0) { db.exec("COMMIT"); return new Map(); }

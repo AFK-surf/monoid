@@ -4,6 +4,7 @@ import "host_shim"
 import "station_common"
 
 pub let HUB_STREAMS_V1 : String = "streams-v1"
+pub let HUB_DUPLEX_V1 : String = "duplex-v1"
 pub let HUB_FIN : Int = 1
 pub let HUB_ZSTD : Int = 2
 pub let HUB_SSE : Int = 4
@@ -33,6 +34,8 @@ pub struct HubOpenMeta {
   pub headers : Array[(String, String)]
   pub credential : Option[String]
   pub sse : Bool
+  pub duplex : Bool
+  pub raw : base_codec::Json
 }
 
 pub struct HubResMeta {
@@ -126,7 +129,12 @@ fn hub_open_meta(raw : Bytes) -> Result[HubOpenMeta, String] {
     _ => return Err("invalid Hub credential")
   }
   let sse = match station_common::json_bool_field(j, "sse") { Some(v) => v; None => return Err("invalid Hub sse flag") }
-  Ok(HubOpenMeta::{ method, path, headers, credential, sse })
+  let duplex = match base_codec::json_get(j, "duplex") {
+    Some(Bool(v)) => v
+    None => false
+    _ => return Err("invalid Hub duplex flag")
+  }
+  Ok(HubOpenMeta::{ method, path, headers, credential, sse, duplex, raw: j })
 }
 
 fn hub_res_meta(raw : Bytes) -> Result[HubResMeta, String] {
@@ -211,6 +219,17 @@ pub fn hub_frame_encode(frame : HubFrame) -> Result[Bytes, String] {
         None => ()
       }
       fields.push(("sse", base_codec::json_bool(m.sse)))
+      if m.duplex { fields.push(("duplex", base_codec::json_bool(true))) }
+      match m.raw {
+        Obj(extra) => {
+          for kv in extra {
+            if kv.0 != "method" && kv.0 != "path" && kv.0 != "headers" && kv.0 != "credential" && kv.0 != "sse" && kv.0 != "duplex" {
+              fields.push(kv)
+            }
+          }
+        }
+        _ => ()
+      }
       let meta = base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
       let w = workspace.to_bytes()
       let t = station.to_bytes()

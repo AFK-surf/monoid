@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy, and how usage is attributed (session_usage). Read it before using any of these."
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archiving another chat, and how usage is attributed (session_usage). Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -8,7 +8,7 @@ description: "Work across chats and services: read another chat by its link, wri
 ## Reading other chats
 - chat_history reads your own threads. Another chat's link (…/chats/<key>, …/o/<workspace>/<station>/<key>, ?history=<key>&entry=<n>): chat_read for its conversation, session_history for its agent's work. A chat shared by another workspace lapses after 6 hours unused.
 - chat_list finds chats by words, model, created_by (`"me"` or email), archived state, or station (`"all"` for every station of the workspace), and shows each session's runtime/model/effort and creator; search finds anything in the workspace, on every station at once. Nothing is indexed: it looks through things as they are now, the execution histories (what agents said, thought and ran, and what it gave) taking a few seconds, the most recently active sessions first; results come newest first after title matches.
-- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat.
+- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat. `title` alone renames a sub-chat you lead (to say what it does now when you give it new work, or mark it `[-1]`, `[-2]`), as often as needed (a chat_create `title` included: it is your name for it, not people's), but never one people named.
 - Point people to a chat by its link (in a still.fail chat as [its title](link)), never its address or session key.
 
 ## Other agents
@@ -39,6 +39,7 @@ description: "Work across chats and services: read another chat by its link, wri
 ## Cards
 - People always have the chat's input box and can answer freely: a card is for answers you can name (options) or a value they must write (text), never filler options or a question nobody needs.
 - Options only for concrete alternatives, each a complete answer by itself; what people would word themselves they type. One option is fine (e.g. 合并). Recommend one when you can (it is shown last), and keep choices the message lists in its order.
+- For non-exclusive options where people may pick more than one, set `multiple: true` on the options card (2 to 6 options, kept in original order, any number may be `recommended`, `action: "close"` is not allowed). Leave `multiple` out for mutually exclusive single-choice questions. When some choices are mutually exclusive, note that in detail or split them into separate cards.
 - An answer reaches you as a message quoting the question. An option with action close sends none and does not wake you: its choice is told to you with what you are next handed, as an earlier one.
 - A newer card replaces the one before. A person's next message closes the current card, even if it only clarifies (you are told which card ended): if a decision is still needed, ask again with a new card. Withdraw a card whose question is resolved: chat_post with to and withdraw=<its ts> alone; the post stays, nothing is sent and no turn ends, so go on and end the turn with its own state.
 - Without card.assignee a card goes to whoever started the chat; with it, only that person's 待处理 has the card, and others can still answer in the chat.
@@ -54,4 +55,9 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.
-- The station may recommend a chat marked all_done for the archive by its archive policy. When someone says a recommendation is wrong, read archive_policy: change it if the policy caused it (an option counted the wrong way, a situation missing, a rubric unclear), giving the policy's words or the list of options whole, or say the model misjudged.
+
+## Personal folders (`folders_organize`)
+
+- Personal folders belong to each person; ask the owner for approval via `folders_organize` rather than modifying them directly.
+- `folders_organize {action: "list"}` reads only this chat starter's synced personal folders and local pins on this station.
+- `folders_organize {action: "propose", reason, create?, update?, delete?, moves?, person?}` posts an in-chat approval card assigned to the owner (`person`, defaulting to this chat's starter). When approved in the app, the client applies the folder changes and cross-station pins with the owner's own credential and notifies this chat; pass `cancel: "fo_..."` to withdraw a pending proposal.

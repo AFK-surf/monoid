@@ -57,7 +57,8 @@ fn d6_export_all(data : String) -> String {
   match res { Ok(d) => d; Err(e) => panic("d6_export_all failed: " + e) }
 }
 
-test "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-char head.name (present & absent), and U+2028/U+2029 within --bytes" {
+test "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-char head.name (present & absent), and U+2028/U+2029 within --bytes" (w : World) {
+  host_shim::set_world(w)
   let data = d6_tmpdir("rcb")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => { d6_cleanup(data); panic(e.message) } }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -153,7 +154,8 @@ test "parity(replica-chat-bounded): read_chat bounds entries/sessions, 65536-cha
   match check_res { Ok(_) => (); Err(e) => panic("read_chat check failed: " + e) }
 }
 
-test "parity(replica-export-bounded): 200-chat incremental export pass reads <= 12 rows for 1 message and reopen writes 0" {
+test "parity(replica-export-bounded): 200-chat incremental export pass reads <= 12 rows for 1 message and reopen writes 0" (w : World) {
+  host_shim::set_world(w)
   let data = d6_tmpdir("reb")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => { d6_cleanup(data); panic(e.message) } }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -214,7 +216,8 @@ test "parity(replica-export-bounded): 200-chat incremental export pass reads <= 
   match res { Ok(_) => (); Err(e) => panic("replica-export-bounded failed: " + e) }
 }
 
-test "parity(replica-export): SQLite export -> chat delete -> incremental batch -> take_back restore round-trip" {
+test "parity(replica-export): SQLite export -> chat delete -> incremental batch -> take_back restore round-trip" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("rexp-rt")
   let src = base + "/src"
   let dst = base + "/dst"
@@ -311,7 +314,8 @@ test "parity(replica-export): SQLite export -> chat delete -> incremental batch 
   d6_cleanup(base)
 }
 
-test "parity(replica-path-escape-security): unplace_carried blocks on corrupt made.txt without mutating state and restores ORIGINAL on retry" {
+test "parity(replica-path-escape-security): unplace_carried blocks on corrupt made.txt without mutating state and restores ORIGINAL on retry" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("rpes")
   let data = base + "/data"
   let id = "ho-rollback-1"
@@ -436,7 +440,8 @@ test "parity(replica-path-escape-security): unplace_carried blocks on corrupt ma
   d6_cleanup(base)
 }
 
-test "parity(replica-export): take_back keeps pending restore when attachment dir is blocked, resumes cleanly on retry, and refuses second restore as notEmpty" {
+test "parity(replica-export): take_back keeps pending restore when attachment dir is blocked, resumes cleanly on retry, and refuses second restore as notEmpty" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("rexp-pend")
   let src = base + "/src"
   let dst = base + "/dst"
@@ -562,7 +567,8 @@ test "parity(replica-export): take_back keeps pending restore when attachment di
   d6_cleanup(base)
 }
 
-test "parity(replica-path-escape-security): take_back restore merge isolation preserves existing local conflict file untouched" {
+test "parity(replica-path-escape-security): take_back restore merge isolation preserves existing local conflict file untouched" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("rpes-merge")
   let src = base + "/src"
   let dst = base + "/dst"

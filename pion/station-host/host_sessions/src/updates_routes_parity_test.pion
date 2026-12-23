@@ -5,10 +5,13 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
+import "sql_db"
 import "station_ops"
+import "station_store"
+import "station_sys"
 
 fn ur_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     workspace: "ws1",
     home: true,
     sub: "u1",
@@ -56,60 +59,332 @@ test "parity(updates-routes): manager-only 403 before 404 unavailable, invalid J
   debug_assert(updates_check_gate(ur_ask("owner", "POST", "/updates/channel", "{\"channel\":\"beta\"}"), true, words) is None, "valid owner passes gate")
 
   // 3. Validation errors and valid ask construction in updates_parse_ask.
-  let ch_reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
-  match updates_parse_ask("/updates/channel", base_codec::json_obj([("channel", base_codec::json_str("nightly"))]), "zh", words) {
+  let ch_reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+  match updates_parse_ask("lin@example.com", "/updates/channel", base_codec::json_obj([("channel", base_codec::json_str("nightly"))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400, "nightly channel -> 400")
     Ok(_) => panic("expected 400 for nightly")
   }
-  match updates_parse_ask("/updates/channel", base_codec::json_obj([("channel", base_codec::json_str(" stable "))]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutChannel("stable", "zh", _), "trimmed stable accepted")
+  match updates_parse_ask("lin@example.com", "/updates/channel", base_codec::json_obj([("channel", base_codec::json_str(" stable "))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutChannel("stable", "zh", _), "trimmed stable accepted")
     Err(_) => panic("expected Ok PutChannel")
   }
 
-  match updates_parse_ask("/updates/auto", base_codec::json_obj([("on", base_codec::json_str("yes"))]), "zh", words) {
+  match updates_parse_ask("lin@example.com", "/updates/auto", base_codec::json_obj([("on", base_codec::json_str("yes"))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400, "non-bool on -> 400")
     Ok(_) => panic("expected 400")
   }
-  match updates_parse_ask("/updates/auto", base_codec::json_obj([("on", base_codec::json_bool(true))]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutAuto(true, "zh", _), "PutAuto(true)")
+  match updates_parse_ask("lin@example.com", "/updates/auto", base_codec::json_obj([("on", base_codec::json_bool(true))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutAuto(true, "zh", _), "PutAuto(true)")
     Err(_) => panic("expected Ok PutAuto")
   }
 
-  match updates_parse_ask("/updates/wait", base_codec::json_obj([("wait", base_codec::json_int(123))]), "zh", words) {
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_int(123))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400 && r.body.contains("wait: string[] or null"), "bad wait -> 400")
     Ok(_) => panic("expected 400")
   }
-  match updates_parse_ask("/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_int(1)]))]), "zh", words) {
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_int(1)]))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400 && r.body.contains("wait: string[] or null"), "non-string wait elem -> 400")
     Ok(_) => panic("expected 400")
   }
-  match updates_parse_ask("/updates/wait", base_codec::json_obj([("wait", base_codec::json_null())]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutWait(None, "zh", _), "PutWait(None)")
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_null())]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutWait(None, "zh", _), "PutWait(None)")
     Err(_) => panic("expected Ok PutWait(None)")
   }
-  match updates_parse_ask("/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_str("idle")]))]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutWait(Some(_), "zh", _), "PutWait(Some)")
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_str("idle")]))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::PutWait(Some(_), "zh", _), "PutWait(Some)")
     Err(_) => panic("expected Ok PutWait(Some)")
   }
 
-  match updates_parse_ask("/updates", base_codec::json_obj([("id", base_codec::json_str("station")), ("repair", base_codec::json_bool(true))]), "zh", words) {
+  match updates_parse_ask("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("station")), ("repair", base_codec::json_bool(true))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400, "repair on station -> 400")
     Ok(_) => panic("expected 400")
   }
-  match updates_parse_ask("/updates", base_codec::json_obj([("id", base_codec::json_str("codex")), ("repair", base_codec::json_bool(true))]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::UpdateOne("codex", None, true, "zh", _), "codex repair accepted")
+  match updates_parse_ask("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("codex")), ("repair", base_codec::json_bool(true))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::UpdateOne("codex", None, true, "zh", _), "codex repair accepted")
     Err(_) => panic("expected Ok codex repair")
   }
-  match updates_parse_ask("/updates", base_codec::json_obj([("id", base_codec::json_str("station")), ("to", base_codec::json_int(123))]), "zh", words) {
+  match updates_parse_ask("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("station")), ("to", base_codec::json_int(123))]), "zh", words) {
     Err(r) => debug_assert(r.status == 400, "non-string to -> 400")
     Ok(_) => panic("expected 400")
   }
-  match updates_parse_ask("/updates/uninstall", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::UninstallOne("claude", "zh", _), "UninstallOne")
+  match updates_parse_ask("lin@example.com", "/updates/uninstall", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::UninstallOne("claude", "zh", _), "UninstallOne")
     Err(_) => panic("expected Ok UninstallOne")
   }
-  match updates_parse_ask("/updates/check", base_codec::json_obj([]), "zh", words) {
-    Ok(make) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::CheckNow("zh", _), "CheckNow")
+  match updates_parse_ask("lin@example.com", "/updates/cancel", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::CancelRuntime("claude", "zh", _), "CancelRuntime")
+    Err(_) => panic("expected Ok CancelRuntime")
+  }
+  match updates_check_gate(ur_ask("member", "POST", "/updates/cancel", "{\"id\":\"claude\"}"), true, words) {
+    Some(r) => debug_assert(r.status == 403, "member /updates/cancel 403")
+    None => panic("expected 403")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/check", base_codec::json_obj([]), "zh", words) {
+    Ok((make, _)) => debug_assert(make(ch_reply) is host_upkeep::UpdatesAsk::CheckNow("zh", _), "CheckNow")
     Err(_) => panic("expected Ok CheckNow")
   }
+
+  // 4. A refusal answers with its code after its words; one with none, the words alone.
+  let coded = host_upkeep::Said::coded("https://x/releases/station.json: 404", Some(station_ops::notice_code("station.refused.update.feedStatus", args=[("status", base_codec::json_int(404))])))
+  match coded.code() {
+    Some(c) => {
+      let r = updates_refusal(400, coded.say(words), Some(c))
+      debug_assert(r.status == 400 && r.body == "{\"error\":\"https://x/releases/station.json: 404\",\"errorCode\":{\"key\":\"station.refused.update.feedStatus\",\"args\":{\"status\":404}}}", "coded refusal: " + r.body)
+    }
+    None => panic("expected a code")
+  }
+  debug_assert(host_upkeep::Said::coded("x", None).code() is None, "no code, none said")
+  debug_assert(!coded.same(host_upkeep::Said::Text("https://x/releases/station.json: 404")), "coded is not text")
+  let plain = updates_refusal(400, "cloud transport closed", None)
+  debug_assert(plain.body == "{\"error\":\"cloud transport closed\"}", "uncoded refusal: " + plain.body)
+}
+
+fn check_station_refusal(result : Option[host_http::Reply], key : String, message : String) -> Unit {
+  let r = match result { Some(v) => v; None => panic("expected a refusal") }
+  let body = match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(r.status == 403 && field(body, "error") == message, r.body)
+  if key == "" { debug_assert(base_codec::json_get(body, "errorCode") is None, r.body) }
+  else { debug_assert(field(prop(body, "errorCode"), "key") == key, r.body) }
+}
+
+test "station operations explain organization control and keep ordinary member errors" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  for role in ["admin", "owner"] {
+    let local = ur_ask(role, "POST", "/updates/check", "{}")
+    let agent = host_mesh::Viewer::{ ..local.viewer, managed_by_org: true, org_mode: "agent" }
+    let ask = host_mesh::MemberAsk::{ ..local, viewer: agent }
+    debug_assert(agent.manages() && !agent.manages_station(), "workspace only")
+    let key = "station.refused.org.managedStation"
+    let it = "this station is managed by an organization; manage it in the organization console"
+    check_station_refusal(updates_check_gate(ask, true, words), key, "this station is managed by an organization; manage updates in the organization console")
+    check_station_refusal(Some(member_station_restart(w, -1, ask)), key, it)
+    check_station_refusal(cloud_origin_refusal(agent, words), key, "this station is managed by an organization; manage its cloud origin in the organization console")
+    check_station_refusal(move_station_refusal(w, "", ask, "/move"), key, it)
+    let get = host_mesh::MemberAsk::{ ..ask, method: "GET" }
+    check_station_refusal(move_station_refusal(w, "", get, "/retire/preview"), key, it)
+    debug_assert(move_station_refusal(w, "", get, "/moved") is None, "read access")
+    debug_assert(member_station_restart(w, -1, local).status == 409, "local manager reaches launcher")
+  }
+  let member = ur_ask("member", "POST", "/updates/check", "{}")
+  let data = scratch("move-refusal")
+  check_station_refusal(updates_check_gate(member, true, words), "", words.tr("station.admin.updatesManagersOnly", []))
+  check_station_refusal(Some(member_station_restart(w, -1, member)), "", "only the home workspace's owners and admins can restart this station")
+  check_station_refusal(cloud_origin_refusal(member.viewer, words), "", words.tr("station.cloudOrigin.managersOnly", []))
+  check_station_refusal(move_station_refusal(w, data, member, "/retire"), "station.refused.retire.managersOnly", "only the workspace's owners and admins retire a station")
+  check_station_refusal(move_station_refusal(w, data, member, "/move"), "", host_upkeep::config_lang(w, data).tr("station.move.managersOnly", []))
+}
+
+test "elevation and congestion changes require station management" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("machine-settings")
+  let owner = wt_test_owner(data)
+  // Stage the request in a pool without workers so no UAC prompt runs.
+  let pool = WaitPool::new(1, 1)
+  let release = data + "/mesh/target/release"
+  debug_assert(station_sys::mkdir_p(release), "release")
+  debug_assert(station_sys::write_file_atomic(release + "/stillfail-station-w.exe", "fixture".to_bytes()), "runner")
+  let elev = host_upkeep::ElevationDoor::new(data, data)
+  elev.apply_probe(0L, false, true)
+  let admin = ur_viewer("admin")
+  let agent = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  for viewer in [agent, ur_viewer("member"), admin] {
+    let ask = host_mesh::MemberAsk::new(viewer, "PUT", "/elevation", "{}", "{\"on\":true}", 1L, host_mesh::PlaneInbox::new())
+    let net = host_mesh::MemberAsk::new(viewer, "PUT", "/network/settings", "{}", "{\"congestion\":\"cubic\"}", 2L, host_mesh::PlaneInbox::new())
+    let elevation = put_elevation(w, owner, pool, elev, ask, fn() { () })
+    let network = network_settings(w, owner, None, settings_ask(net))
+    if viewer.managed_by_org {
+      let key = "station.refused.org.managedStation"
+      let msg = "this station is managed by an organization; manage it in the organization console"
+      check_station_refusal(Some(elevation), key, msg)
+      check_station_refusal(Some(network), key, msg)
+    } else if viewer.role == "member" {
+      let words = member_words(w, data, ask.headers)
+      check_station_refusal(Some(elevation), "", words.tr("station.elevation.managersOnly", []))
+      check_station_refusal(Some(network), "", words.tr("station.network.managersOnly", []))
+    } else {
+      debug_assert(elevation.status == 200, elevation.body)
+      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\"}", network.body)
+    }
+  }
+  pool.stop()
+}
+
+test "overview separates elevation control from workspace editing" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "overview-elevation")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  debug_assert(session_counts_worker_step(db) is Ok(true), "empty session index")
+  let owner = wt_test_owner(data)
+  let elev = host_upkeep::ElevationDoor::new(data, data)
+  let read = fn(v : host_mesh::Viewer) -> base_codec::Json {
+    match build_overview_fields(w, db, data, Some(v.workspace), None, owner, viewer=Some(v), elevation=Some(elev)) {
+      Ready(j) => j
+      NotReady => panic("session counts")
+      Err(e) => panic(e)
+    }
+  }
+  let admin = ur_viewer("admin")
+  let agent = host_mesh::Viewer::{ ..admin, managed_by_org: true, org_mode: "agent" }
+  let managed = read(agent)
+  debug_assert(prop(prop(managed, "elevation"), "manage") is Bool(false), "organization controls elevation")
+  debug_assert(prop(prop(managed, "autoChats"), "canEdit") is Bool(true), "workspace admin can edit auto chats")
+  debug_assert(prop(prop(read(admin), "elevation"), "manage") is Bool(true), "local admin controls elevation")
+  debug_assert(prop(prop(read(ur_viewer("member")), "elevation"), "manage") is Bool(false), "member cannot control elevation")
+  db.close()
+  lw_rm(data)
+}
+
+test "updates_parse_ask returns single-source audit fields and omits ignored fields" {
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let ch : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+  let as_map = fn(opt : Option[Array[(String, base_codec::Json)]]) -> Map[String, String] {
+    let m : Map[String, String] = Map::new()
+    match opt {
+      Some(fs) => {
+        for kv in fs {
+          m.set(kv.0, base_codec::json_stringify(kv.1))
+        }
+      }
+      None => panic("expected Some audit fields")
+    }
+    m
+  }
+  match updates_parse_ask("lin@example.com", "/updates/check", base_codec::json_obj([]), "en", words) {
+    Ok((_, audit)) => debug_assert(audit is None, "check skips audit")
+    Err(_) => panic("expected Ok check")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/channel", base_codec::json_obj([("channel", base_codec::json_str(" beta "))]), "en", words) {
+    Ok((_, audit)) => {
+      let m = as_map(audit)
+      debug_assert(m.get("by") == Some("\"lin@example.com\"") && m.get("path") == Some("\"/updates/channel\"") && m.get("channel") == Some("\"beta\""), "channel audit fields")
+    }
+    Err(_) => panic("expected Ok channel")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/auto", base_codec::json_obj([("on", base_codec::json_bool(false))]), "en", words) {
+    Ok((_, audit)) => {
+      let m = as_map(audit)
+      debug_assert(m.get("by") == Some("\"lin@example.com\"") && m.get("on") == Some("false"), "auto audit fields")
+    }
+    Err(_) => panic("expected Ok auto")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_null())]), "en", words) {
+    Ok((_, audit)) => debug_assert(as_map(audit).get("cleared") == Some("true"), "wait cleared")
+    Err(_) => panic("expected Ok wait null")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/wait", base_codec::json_obj([("wait", base_codec::json_arr([base_codec::json_str("idle"), base_codec::json_str("night")]))]), "en", words) {
+    Ok((_, audit)) => debug_assert(as_map(audit).get("count") == Some("2"), "wait count")
+    Err(_) => panic("expected Ok wait arr")
+  }
+  match updates_parse_ask("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("codex")), ("to", base_codec::json_str("0.1.999")), ("repair", base_codec::json_bool(true))]), "en", words) {
+    Ok((make, audit)) => {
+      debug_assert(make(ch) is host_upkeep::UpdatesAsk::UpdateOne("codex", None, true, "en", _), "codex repair strips ignored to")
+      let m = as_map(audit)
+      debug_assert(m.get("id") == Some("\"codex\"") && m.get("repair") == Some("true") && m.get("to") is None, "codex repair omits ignored to")
+    }
+    Err(_) => panic("expected Ok codex repair")
+  }
+  match updates_parse_ask("lin@example.com", "/updates", base_codec::json_obj([("id", base_codec::json_str("station")), ("to", base_codec::json_str("1.2.3")), ("repair", base_codec::json_bool(false))]), "en", words) {
+    Ok((_, audit)) => {
+      let m = as_map(audit)
+      debug_assert(m.get("id") == Some("\"station\"") && m.get("to") == Some("\"1.2.3\"") && m.get("repair") is None, "station update logs to and omits repair:false")
+    }
+    Err(_) => panic("expected Ok station update")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/uninstall", base_codec::json_obj([("id", base_codec::json_str("claude"))]), "en", words) {
+    Ok((_, audit)) => debug_assert(as_map(audit).get("id") == Some("\"claude\""), "uninstall audit fields")
+    Err(_) => panic("expected Ok uninstall")
+  }
+  match updates_parse_ask("lin@example.com", "/updates/cancel", base_codec::json_obj([("id", base_codec::json_str("codex"))]), "en", words) {
+    Ok((_, audit)) => {
+      let m = as_map(audit)
+      debug_assert(m.get("id") == Some("\"codex\"") && m.get("path") == Some("\"/updates/cancel\""), "cancel audit fields")
+    }
+    Err(_) => panic("expected Ok cancel")
+  }
+}
+
+test "updates_asked codex repair with ignored to returns 200 and omits to from audit log" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("updates-audit-codex-repair")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", "0123456789abcdef0123456789abcdef".to_bytes()), "write secret.key")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"provider\":\"stillfail\",\"station\":\"st-audit\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "write config.json")
+  let logs = host_upkeep::new_log_export_handle(root, "0.1.9999", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+  let door = host_upkeep::UpdatesDoor::new()
+  let ask_viewer = host_mesh::Viewer::{ ..ur_viewer("owner"), email: "lin@example.com" }
+  let ask = host_mesh::MemberAsk::new(ask_viewer, "POST", "/updates", "{\"stillfail-lang\":\"en\"}", "{\"id\":\"codex\",\"repair\":true,\"to\":\"0.1.999\"}", 1L, host_mesh::PlaneInbox::new())
+  let mut rep_status = 0
+  let saw_none_to = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match door.recv(2000L) {
+        Ok(Some(host_upkeep::UpdatesAsk::UpdateOne("codex", None, true, _, r))) => {
+          saw_none_to.store(1)
+          let _ = r.send(Ok(()))
+        }
+        _ => ()
+      }
+    })
+    let rep = updates_asked(w, root, door, ask, "/updates")
+    rep_status = rep.status
+  })
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  host_upkeep::set_station_log(None)
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(rep_status == 200 && saw_none_to.load() == 1, "codex repair 200 with to=None")
+  debug_assert(drained && sent.length() == 1, "expected 1 drained log batch")
+  debug_assert(sent[0].contains("\"key\":\"log.by\",\"value\":{\"stringValue\":\"<email>\"}"), "includes scrubbed log.by: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.path\",\"value\":{\"stringValue\":\"/updates\"}"), "includes path: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.id\",\"value\":{\"stringValue\":\"codex\"}"), "includes id=codex: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.repair\",\"value\":{\"boolValue\":true}") || sent[0].contains("\"key\":\"log.repair\",\"value\":{\"stringValue\":\"true\"}"), "includes repair=true: " + sent[0])
+  debug_assert(!sent[0].contains("\"key\":\"log.to\""), "must NOT include ignored log.to: " + sent[0])
+}
+
+test "updates_asked logs authenticated operator email and path on successful mutating request" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("updates-audit-e2e")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", "0123456789abcdef0123456789abcdef".to_bytes()), "write secret.key")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"provider\":\"stillfail\",\"station\":\"st-audit\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "write config.json")
+  let logs = host_upkeep::new_log_export_handle(root, "0.1.9999", "/home/test", "linux", "x64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+  let door = host_upkeep::UpdatesDoor::new()
+  let ask_viewer = host_mesh::Viewer::{ ..ur_viewer("owner"), email: "lin@example.com" }
+  let ask = host_mesh::MemberAsk::new(ask_viewer, "POST", "/updates/channel", "{\"stillfail-lang\":\"en\"}", "{\"channel\":\"beta\"}", 1L, host_mesh::PlaneInbox::new())
+  let mut rep_status = 0
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match door.recv(2000L) {
+        Ok(Some(host_upkeep::UpdatesAsk::PutChannel(_, _, r))) => { let _ = r.send(Ok(())) }
+        _ => ()
+      }
+    })
+    let rep = updates_asked(w, root, door, ask, "/updates/channel")
+    rep_status = rep.status
+  })
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  host_upkeep::set_station_log(None)
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+  debug_assert(rep_status == 200, "updates_asked returned 200, got " + rep_status.to_string())
+  debug_assert(drained && sent.length() == 1, "expected 1 drained log batch")
+  // Local station log line carries `by=lin@example.com`; OTLP drain scrubs email addresses to `<email>`.
+  debug_assert(sent[0].contains("\"key\":\"log.by\",\"value\":{\"stringValue\":\"<email>\"}"), "audit log must include scrubbed log.by email attribute: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.path\",\"value\":{\"stringValue\":\"/updates/channel\"}"), "audit log must include request path: " + sent[0])
+  debug_assert(sent[0].contains("\"key\":\"log.channel\",\"value\":{\"stringValue\":\"beta\"}"), "audit log must include channel: " + sent[0])
+  debug_assert(sent[0].contains("member update request applied"), "audit log must include message: " + sent[0])
 }

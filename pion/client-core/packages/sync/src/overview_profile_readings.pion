@@ -1,0 +1,630 @@
+// Volatile profile quota and `check.checkedAt` readings held in `OverviewReadings` (`overview_readings.pion`).
+// Keeps 100% lossless 1% quota and exact `checkedAt` visibility across every UI view while avoiding SQLite
+// `station_profile` writes, `profile_item`/`profile_row` trigger deletes, and `pc_dirty` rebuilds when no
+// structural, boundary, or GPU-machine field moved.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "store"
+
+/// Whether `v` is a finite JSON number.
+fn pr_finite_num(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => n == n && n - n == 0.0
+    _ => false
+  }
+}
+
+/// Whether `v` is a finite strictly positive JSON number (`check.checkedAt` keeps `effort_diag.pion` `== 0.0`
+/// and `station_parts_project.pion` `is Num` semantics invariant).
+fn pr_finite_pos_num(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => n == n && n - n == 0.0 && n > 0.0
+    _ => false
+  }
+}
+
+/// Whether display `left` rounds to `0` (`present_times.pion` `pt_left_level` / `choose_words.pion` `ch_round`),
+/// guarding `refillShort` emission across the `99.4 <-> 99.6` boundary.
+fn pr_left_zero(used : Double) -> Bool {
+  let rest = 100.0 - used
+  if rest <= 0.0 { true } else { (rest + 0.5).floor().to_int64() <= 0L }
+}
+
+/// Whether `quota.machines` is absent, null, or an empty array (GPU machines stay durable for `chatGpus` SQL index).
+fn pr_machines_absent_or_empty(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    None | Some(base_codec::Json::Null) => true
+    Some(base_codec::Json::Arr(xs)) => xs.length() == 0
+    _ => false
+  }
+}
+
+/// Build a key map for an object, returning `None` if any duplicate key is present.
+fn pr_obj_map(fs : Array[(String, base_codec::Json)]) -> Option[Map[String, base_codec::Json]] {
+  let m : Map[String, base_codec::Json] = Map::new()
+  for f in fs {
+    if m.contains(f.0) { return None }
+    m.set(f.0, f.1)
+  }
+  Some(m)
+}
+
+/// Whether object `a` has no duplicate keys and every field not in `skips` exists in `b` with a
+/// `protocol::json_equal` value.
+fn pr_obj_same_except_small(
+  a : Array[(String, base_codec::Json)],
+  b : Array[(String, base_codec::Json)],
+  skips : Array[String],
+) -> Bool {
+  for i in 0..<a.length() {
+    let f = a[i]
+    for j in 0..<i {
+      if a[j].0 == f.0 { return false }
+    }
+    if skips.contains(f.0) { continue }
+    match base_codec::json_obj_get(b, f.0) {
+      Some(v) => if !(physical_equal(v, f.1) || protocol::json_equal(v, f.1)) { return false }
+      None => return false
+    }
+  }
+  true
+}
+
+/// Whether `a` and `b` have no duplicate keys and agree on every field not listed in `skips`.
+fn pr_obj_same_except(
+  a : Array[(String, base_codec::Json)],
+  b : Array[(String, base_codec::Json)],
+  skips : Array[String],
+) -> Bool {
+  if a.length() <= 24 && b.length() <= 24 {
+    return pr_obj_same_except_small(a, b, skips) && pr_obj_same_except_small(b, a, skips)
+  }
+  let (ma, mb) = match (pr_obj_map(a), pr_obj_map(b)) {
+    (Some(ma), Some(mb)) => (ma, mb)
+    _ => return false
+  }
+  for f in a {
+    if skips.contains(f.0) { continue }
+    match mb.get(f.0) {
+      Some(v) => if !(physical_equal(v, f.1) || protocol::json_equal(v, f.1)) { return false }
+      None => return false
+    }
+  }
+  for f in b {
+    if skips.contains(f.0) { continue }
+    if !ma.contains(f.0) { return false }
+  }
+  true
+}
+
+/// Whether `windows` or `scoped` arrays differ only in finite `usedPercent` (preserving per-window `>= 100`
+/// exhaustion and display `left == 0` rounding independently of `overage_credits`) and/or finite numeric `resetsAt`
+/// on windows that are neither exhausted nor rounded to `left == 0`.
+fn pr_windows_volatile_only(old_v : Option[base_codec::Json], new_v : Option[base_codec::Json]) -> Bool {
+  if opt_json_equal(old_v, new_v) {
+    return true
+  }
+  let (ow, nw) = match (old_v, new_v) {
+    (Some(base_codec::Json::Arr(ow)), Some(base_codec::Json::Arr(nw))) if ow.length() == nw.length() => (ow, nw)
+    _ => return false
+  }
+  for i in 0..<ow.length() {
+    if physical_equal(ow[i], nw[i]) || protocol::json_equal(ow[i], nw[i]) {
+      continue
+    }
+    let (owf, nwf) = match (ow[i], nw[i]) {
+      (base_codec::Json::Obj(owf), base_codec::Json::Obj(nwf)) => (owf, nwf)
+      _ => return false
+    }
+    if !pr_obj_same_except(owf, nwf, ["usedPercent", "resetsAt"]) {
+      return false
+    }
+    let (ou, nu) = match (base_codec::json_obj_get(owf, "usedPercent"), base_codec::json_obj_get(nwf, "usedPercent")) {
+      (Some(base_codec::Json::Num(a, _)), Some(base_codec::Json::Num(b, _))) if a == a && a - a == 0.0 && b == b && b - b == 0.0 => (a, b)
+      _ => return false
+    }
+    if (ou >= 100.0) != (nu >= 100.0) || pr_left_zero(ou) != pr_left_zero(nu) {
+      return false
+    }
+    let ora = base_codec::json_obj_get(owf, "resetsAt")
+    let nra = base_codec::json_obj_get(nwf, "resetsAt")
+    if !opt_json_equal(ora, nra) {
+      if ou >= 100.0 || pr_left_zero(ou) {
+        return false
+      }
+      if !pr_finite_num(ora) || !pr_finite_num(nra) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// Whether a single changed profile slot (`old_p` vs `new_p`) moved strictly in volatile `quota` and/or
+/// `check.checkedAt` without changing any structural, exhaustion-boundary, GPU-machine, or `planText` field.
+fn profile_slot_quota_only(old_p : base_codec::Json, new_p : base_codec::Json) -> Bool {
+  let (wf, nf) = match (old_p, new_p) {
+    (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf)) => (wf, nf)
+    _ => return false
+  }
+  if !pr_obj_same_except(wf, nf, ["quota", "check"]) { return false }
+  let old_c = base_codec::json_obj_get(wf, "check")
+  let new_c = base_codec::json_obj_get(nf, "check")
+  if old_c.is_some() != new_c.is_some() { return false }
+  if old_c.is_some() && !opt_json_equal(old_c, new_c) {
+    let (ocf, ncf) = match (old_c, new_c) {
+      (Some(base_codec::Json::Obj(ocf)), Some(base_codec::Json::Obj(ncf))) => (ocf, ncf)
+      _ => return false
+    }
+    if !pr_obj_same_except(ocf, ncf, ["checkedAt"]) { return false }
+    if !pr_finite_pos_num(base_codec::json_obj_get(ocf, "checkedAt")) ||
+    !pr_finite_pos_num(base_codec::json_obj_get(ncf, "checkedAt")) {
+      return false
+    }
+    // Profiles in login/reauth alert expose `check.checkedAt` as `station_part.alerts[].at` (`station_parts.pion`).
+    let login_state = match base_codec::json_obj_get(ocf, "state") {
+      Some(base_codec::Json::Str("login")) => true
+      _ => false
+    }
+    if login_state ||
+    base_codec::json_obj_get(ocf, "reauthAt") is Some(base_codec::Json::Num(_, _)) ||
+    base_codec::json_obj_get(wf, "reauthAt") is Some(base_codec::Json::Num(_, _)) {
+      return false
+    }
+  }
+  let old_q = base_codec::json_obj_get(wf, "quota")
+  let new_q = base_codec::json_obj_get(nf, "quota")
+  if old_q.is_some() != new_q.is_some() { return false }
+  if old_q.is_some() && !opt_json_equal(old_q, new_q) {
+    let (oq, nq, oqf, nqf) = match (old_q, new_q) {
+      (Some(base_codec::Json::Obj(oqf)), Some(base_codec::Json::Obj(nqf))) => (base_codec::Json::Obj(oqf), base_codec::Json::Obj(nqf), oqf, nqf)
+      _ => return false
+    }
+    if !pr_obj_same_except(oqf, nqf, ["checkedAt", "seenAt", "windows", "scoped"]) {
+      return false
+    }
+    if !pr_machines_absent_or_empty(base_codec::json_obj_get(oqf, "machines")) ||
+    !pr_machines_absent_or_empty(base_codec::json_obj_get(nqf, "machines")) {
+      return false
+    }
+    for ts_key in ["checkedAt", "seenAt"] {
+      let ov = base_codec::json_obj_get(oqf, ts_key)
+      let nv = base_codec::json_obj_get(nqf, ts_key)
+      if !opt_json_equal(ov, nv) && (!pr_finite_pos_num(ov) || !pr_finite_pos_num(nv)) {
+        return false
+      }
+    }
+    if !pr_windows_volatile_only(base_codec::json_obj_get(oqf, "windows"), base_codec::json_obj_get(nqf, "windows")) {
+      return false
+    }
+    if !pr_windows_volatile_only(base_codec::json_obj_get(oqf, "scoped"), base_codec::json_obj_get(nqf, "scoped")) {
+      return false
+    }
+    if !protocol::json_equal(project_borrow_quota(oq), project_borrow_quota(nq)) {
+      return false
+    }
+  }
+  present::profile_plan_text(old_p, "zh") == present::profile_plan_text(new_p, "zh")
+}
+
+/// Strictly fail-open predicate: returns `true` iff `was` and `next` are equal-length arrays whose every changed
+/// slot has a matching non-empty `id`, no duplicate IDs exist anywhere in `was` when any slot changed, and every
+/// difference is strictly in volatile `quota` / `check.checkedAt` fields.
+fn profiles_quota_only(was : Option[base_codec::Json], next : base_codec::Json) -> Bool {
+  let (ws, ns) = match (was, next) {
+    (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns)
+    _ => return false
+  }
+  let mut changed = 0
+  for i in 0..<ns.length() {
+    if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) { continue }
+    match (profile_id(ws[i]), profile_id(ns[i])) {
+      (Some(a), Some(b)) if a == b => ()
+      _ => return false
+    }
+    changed += 1
+    if !profile_slot_quota_only(ws[i], ns[i]) { return false }
+  }
+  if changed == 0 {
+    return true
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for p in ws {
+    match profile_id(p) {
+      Some(id) => {
+        if seen.contains(id) { return false }
+        seen.set(id, true)
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+/// Clear all in-memory readings and per-station revisions, bumping `profiles_rev` and `profiles_epoch` if any profile
+/// slots or per-station revisions were present.
+pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
+  self.by.clear()
+  self.writes.clear()
+  self.build_writes.clear()
+  self.profile_diffs.clear()
+  if self.profile_slots.length() > 0 || self.station_profiles_rev.length() > 0 {
+    self.profile_slots.clear()
+    self.station_profiles_rev.clear()
+    self.profiles_rev += 1L
+    self.profiles_epoch += 1L
+  }
+}
+
+/// Reset per-database reading maps when `db_id` changes, bumping `profiles_rev` and `profiles_epoch` if any profile
+/// slots or per-station revisions were dropped.
+fn OverviewReadings::sync_db(self : OverviewReadings, db_id : Int) -> Unit {
+  if self.db_id != db_id {
+    self.clear_all()
+    self.db_id = db_id
+  }
+}
+
+/// Advance the monotonic profile revision for `station`.
+fn OverviewReadings::bump_station_profiles_rev(self : OverviewReadings, station : String) -> Unit {
+  self.profiles_rev += 1L
+  if self.station_profiles_rev.length() >= 512 && !self.station_profiles_rev.contains(station) {
+    self.profiles_epoch += 1L
+    self.station_profiles_rev.clear()
+  }
+  self.station_profiles_rev.set(station, self.profiles_rev)
+}
+
+/// Maintain `profile_slots[station]` and bump `profiles_rev` whenever `profiles` readings change.
+/// Updates only changed slots in place when lengths and slot IDs match; otherwise rebuilds the map.
+fn OverviewReadings::update_profile_slots(
+  self : OverviewReadings,
+  station : String,
+  old_profiles : Option[base_codec::Json],
+  next_profiles : Option[base_codec::Json],
+) -> Unit {
+  match next_profiles {
+    Some(next) =>
+    match next {
+      base_codec::Json::Arr(ps) => {
+        match old_profiles {
+          Some(old) if physical_equal(old, next) => return
+          _ => ()
+        }
+        match (old_profiles, self.profile_slots.get(station)) {
+          (Some(base_codec::Json::Arr(old_ps)), Some(existing)) if old_ps.length() == ps.length() && existing.length() == ps.length() => {
+            let mut can_patch = true
+            let updates : Array[(String, base_codec::Json)] = []
+            for i in 0..<ps.length() {
+              if physical_equal(old_ps[i], ps[i]) { continue }
+              match (profile_id(old_ps[i]), profile_id(ps[i])) {
+                (Some(oid), Some(nid)) if oid == nid && existing.contains(nid) => updates.push((nid, ps[i]))
+                _ => { can_patch = false; break }
+              }
+            }
+            if can_patch {
+              for u in updates {
+                existing.set(u.0, u.1)
+              }
+              self.bump_station_profiles_rev(station)
+              return
+            }
+          }
+          _ => ()
+        }
+        let next_map : Map[String, base_codec::Json] = Map::new()
+        for p in ps {
+          match profile_id(p) {
+            Some(pid) => next_map.set(pid, p)
+            None => ()
+          }
+        }
+        self.profile_slots.set(station, next_map)
+        self.bump_station_profiles_rev(station)
+      }
+      _ => {
+        if self.profile_slots.contains(station) {
+          self.profile_slots.remove(station)
+          self.bump_station_profiles_rev(station)
+        }
+      }
+    }
+    None => {
+      if self.profile_slots.contains(station) {
+        self.profile_slots.remove(station)
+        self.bump_station_profiles_rev(station)
+      }
+    }
+  }
+}
+
+fn OverviewReadings::drop_profile_slots(self : OverviewReadings, owns : (String) -> Bool) -> Unit {
+  for st in self.profile_slots.keys() {
+    if owns(st) {
+      self.profile_slots.remove(st)
+      self.bump_station_profiles_rev(st)
+    }
+  }
+}
+
+pub fn OverviewReadings::has_any_profiles(self : OverviewReadings, db_id : Int) -> Bool {
+  self.db_id == db_id && self.profile_slots.length() > 0
+}
+
+pub fn OverviewReadings::has_station_profiles(self : OverviewReadings, db_id : Int, station : String) -> Bool {
+  self.db_id == db_id && self.profile_slots.contains(station)
+}
+
+pub fn OverviewReadings::profiles_rev_of(self : OverviewReadings, db_id : Int) -> Int64 {
+  self.sync_db(db_id)
+  self.profiles_rev
+}
+
+pub fn OverviewReadings::station_profiles_rev_of(self : OverviewReadings, db_id : Int, station : String) -> Int64 {
+  self.sync_db(db_id)
+  self.station_profiles_rev.get(station).unwrap_or(0L)
+}
+
+pub fn OverviewReadings::station_profiles_stamp_of(self : OverviewReadings, db_id : Int, station : String) -> (Int64, Int64) {
+  self.sync_db(db_id)
+  (self.profiles_epoch, self.station_profiles_rev.get(station).unwrap_or(0L))
+}
+
+/// Monotonic `(epoch, sum)` profile revision scoped to workspace `ws` (or aggregate when `ws` is empty), including
+/// any non-local `extra_stations` listed by that workspace's view.
+pub fn OverviewReadings::workspace_profiles_rev_of(
+  self : OverviewReadings,
+  db_id : Int,
+  ws : String,
+  extra_stations : Array[String],
+) -> (Int64, Int64) {
+  self.sync_db(db_id)
+  if ws.length() == 0 {
+    return (self.profiles_epoch, self.profiles_rev)
+  }
+  if self.station_profiles_rev.length() == 0 {
+    return (self.profiles_epoch, 0L)
+  }
+  let prefix = ws + "/"
+  let mut sum = 0L
+  for st in self.station_profiles_rev.keys() {
+    if st.starts_with(prefix) || st == ws {
+      sum += self.station_profiles_rev.get(st).unwrap_or(0L)
+    }
+  }
+  if extra_stations.length() > 0 {
+    let seen : Map[String, Bool] = Map::new()
+    for st in extra_stations {
+      if st.length() == 0 || st.starts_with(prefix) || st == ws || seen.contains(st) {
+        continue
+      }
+      seen.set(st, true)
+      sum += self.station_profiles_rev.get(st).unwrap_or(0L)
+    }
+  }
+  (self.profiles_epoch, sum)
+}
+
+pub fn OverviewReadings::profile_of(self : OverviewReadings, db_id : Int, station : String, pid : String) -> Option[base_codec::Json] {
+  if self.db_id != db_id || self.profile_slots.length() == 0 {
+    return None
+  }
+  match self.profile_slots.get(station) {
+    Some(m) => m.get(pid)
+    None => None
+  }
+}
+
+/// Overlay only `held.quota` and `held.check.checkedAt` onto `base`, leaving all other fields untouched so
+/// partial projections never inherit unrelated fields from raw profiles.
+fn profile_reading_overlay(base : base_codec::Json, held : base_codec::Json) -> base_codec::Json {
+  let (bf, hf) = match (base, held) {
+    (base_codec::Json::Obj(bf), base_codec::Json::Obj(hf)) => (bf, hf)
+    _ => return base
+  }
+  let next_quota : Option[base_codec::Json] = match (base_codec::json_obj_get(bf, "quota"), base_codec::json_obj_get(hf, "quota")) {
+    (Some(bq), Some(hq)) if !(physical_equal(bq, hq) || protocol::json_equal(bq, hq)) => Some(hq)
+    _ => None
+  }
+  let next_check : Option[base_codec::Json] = match (base_codec::json_obj_get(bf, "check"), base_codec::json_obj_get(hf, "check")) {
+    (Some(base_codec::Json::Obj(bcf)), Some(base_codec::Json::Obj(hcf))) =>
+    match base_codec::json_obj_get(hcf, "checkedAt") {
+      Some(h_at) =>
+      match base_codec::json_obj_get(bcf, "checkedAt") {
+        Some(b_at) if physical_equal(b_at, h_at) || protocol::json_equal(b_at, h_at) => None
+        _ => {
+          let cf = bcf.copy()
+          base_codec::json_obj_set(cf, "checkedAt", h_at)
+          Some(base_codec::json_obj(cf))
+        }
+      }
+      None => None
+    }
+    _ => None
+  }
+  if next_quota.is_none() && next_check.is_none() {
+    return base
+  }
+  let out = bf.copy()
+  match next_quota {
+    Some(hq) => base_codec::json_obj_set(out, "quota", hq)
+    None => ()
+  }
+  match next_check {
+    Some(hc) => base_codec::json_obj_set(out, "check", hc)
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+fn ClientCore::profile_reading_shown(self : ClientCore, station : String, p : base_codec::Json) -> base_codec::Json {
+  if !self.overview_readings.has_station_profiles(self.db.id, station) {
+    return p
+  }
+  match profile_id(p) {
+    Some(pid) =>
+    match self.overview_readings.profile_of(self.db.id, station, pid) {
+      Some(held) => profile_reading_overlay(p, held)
+      None => p
+    }
+    None => p
+  }
+}
+
+/// Overlay held volatile profile readings onto `views::profile_station_parts` results without mutating
+/// `ProfilePartsMemo` or writing SQLite rows. Unchanged stations and items keep their original references.
+fn ClientCore::overlay_profile_station_parts(
+  self : ClientCore,
+  ps : Array[(String, base_codec::Json, Array[base_codec::Json])],
+) -> Array[(String, base_codec::Json, Array[base_codec::Json])] {
+  if !self.overview_readings.has_any_profiles(self.db.id) {
+    return ps
+  }
+  let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
+  let mut out_ps : Option[Array[(String, base_codec::Json, Array[base_codec::Json])]] = None
+  for si in 0..<ps.length() {
+    let (st, doc, items) = ps[si]
+    if !self.overview_readings.has_station_profiles(self.db.id, st) {
+      match out_ps { Some(arr) => arr.push(ps[si]); None => () }
+      continue
+    }
+    let kept_ps : Option[Array[base_codec::Json]] = if edits_empty && store::row_cache_trusted(self.db) {
+      let ev_opt = match self.station_events(st) {
+        Some(ev) => Some(ev)
+        None => if st == self.station { Some(self.events) } else { None }
+      }
+      match ev_opt {
+        Some(ev) =>
+        match ev.rd.kept {
+          Some((id, at, fs)) if id == self.db.id && at == store::station_overview_row_gen_sync(self.db, st) =>
+          match base_codec::json_obj_get(fs, "profiles") {
+            Some(base_codec::Json::Arr(kps)) => Some(kps)
+            _ => None
+          }
+          _ => None
+        }
+        None => None
+      }
+    } else {
+      None
+    }
+    let mut kept_by_id : Option[Map[String, base_codec::Json]] = None
+    let kept_same = fn(idx : Int, pid : String, held_p : base_codec::Json) -> Bool {
+      let kps = match kept_ps { Some(arr) => arr; None => return false }
+      if idx < kps.length() && profile_id(kps[idx]) == Some(pid) {
+        return physical_equal(kps[idx], held_p)
+      }
+      let m = match kept_by_id {
+        Some(m) => m
+        None => {
+          let m : Map[String, base_codec::Json] = Map::new()
+          for kp in kps {
+            match profile_id(kp) { Some(id) => m.set(id, kp); None => () }
+          }
+          kept_by_id = Some(m)
+          m
+        }
+      }
+      match m.get(pid) {
+        Some(kp) => physical_equal(kp, held_p)
+        None => false
+      }
+    }
+    let mut out_items : Option[Array[base_codec::Json]] = None
+    for ii in 0..<items.length() {
+      let item = items[ii]
+      let pid = match present::cj_string(present::cj_at(item, "listed"), "id") {
+        Some(id) if id.length() > 0 => id
+        _ => {
+          match out_items { Some(arr) => arr.push(item); None => () }
+          continue
+        }
+      }
+      let held_p = match self.overview_readings.profile_of(self.db.id, st, pid) {
+        Some(hp) => hp
+        None => {
+          match out_items { Some(arr) => arr.push(item); None => () }
+          continue
+        }
+      }
+      if kept_same(ii, pid, held_p) {
+        match out_items { Some(arr) => arr.push(item); None => () }
+        continue
+      }
+      let arr = match out_items {
+        Some(a) => a
+        None => {
+          let a : Array[base_codec::Json] = []
+          for j in 0..<ii { a.push(items[j]) }
+          out_items = Some(a)
+          a
+        }
+      }
+      let shown_p = self.profile_shown(st, held_p)
+      if shown_p is base_codec::Json::Null { continue }
+      let wrapped = present::profile_listed_kept(shown_p, self.lang)
+      match base_codec::json_get(wrapped, "listed") {
+        Some(new_listed) => arr.push(present::cj_with(item, "listed", new_listed))
+        None => arr.push(item)
+      }
+    }
+    match out_items {
+      Some(next_items) => {
+        let arr = match out_ps {
+          Some(a) => a
+          None => {
+            let a : Array[(String, base_codec::Json, Array[base_codec::Json])] = []
+            for j in 0..<si { a.push(ps[j]) }
+            out_ps = Some(a)
+            a
+          }
+        }
+        arr.push((st, doc, next_items))
+      }
+      None => match out_ps { Some(arr) => arr.push(ps[si]); None => () }
+    }
+  }
+  out_ps.unwrap_or(ps)
+}
+
+/// A station's volatile profile readings moved in memory: invalidate only `full`, `agent`, and `pc.whole[ws]`,
+/// then refresh views reading profiles. Never refreshes `chat` (`view_work.pion` "quota six pages").
+pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : String) -> Unit {
+  self.overview_cache.full.remove(st)
+  self.overview_cache.agent.remove(st)
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  self.pc.whole.remove(ws)
+  if ws.length() > 0 { self.pc.whole.remove("") }
+  let scope_matches = fn(t : protocol::Topic) -> Bool {
+    let t_ws = topic_scope(self, t)
+    if t_ws.length() == 0 {
+      ws.length() == 0 || self.can_read_workspace(ws)
+    } else {
+      ws.length() == 0 || t_ws == ws
+    }
+  }
+  let include = fn(t : protocol::Topic) -> Bool {
+    if t.name == "overview" || t.name == "station" || t.name == "agentCard" || t.name == "pick" {
+      let tst = topic_text(t, "station")
+      return (if tst.length() > 0 { tst } else { self.station }) == st
+    }
+    if t.name == "stationPart" {
+      let tst = topic_text(t, "station")
+      if (if tst.length() > 0 { tst } else { self.station }) != st { return false }
+      let part = topic_text(t, "part")
+      return part.length() == 0 || part == "profiles"
+    }
+    if t.name == "profileDetail" {
+      let tst = topic_text(t, "station")
+      return scope_matches(t) && (tst.length() == 0 || tst == st)
+    }
+    if t.name == "profiles" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "usage" || t.name == "fleet" {
+      return scope_matches(t)
+    }
+    false
+  }
+  self.queue_view_refresh(include)
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
+}

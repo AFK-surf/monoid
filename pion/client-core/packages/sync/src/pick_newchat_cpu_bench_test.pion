@@ -1,0 +1,704 @@
+// Production-scale CPU benchmark for `subscribe:pick` and `subscribe:newChat`:
+// 15 stations x 80 accounts (30 agy grouped, 30 codex scoped, 20 claude with credits/overage) x 40 models,
+// 40 history entries, 8 runtimes (2 uninstalled), and a real session `session:s1` on station 1.
+// Gated by `PICK_CPU_BENCH=1`; returns immediately (0ms) when unset.
+
+import "base_codec"
+import "crypto"
+import "present"
+import "protocol"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn pnb_getenv(name : Ptr) -> Ptr = "getenv"
+
+fn pnb_bench_on() -> Bool {
+  let p = pnb_getenv(str_data_ptr("PICK_CPU_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn pnb_us(xs : Array[Int64], q : Int) -> Int64 {
+  let s = xs.copy()
+  s.sort()
+  s[(s.length() - 1) * q / 100]
+}
+
+fn pnb_say(name : String, times : Array[Int64], extra : String = "") -> Unit {
+  let med = pnb_us(times, 50)
+  let p95 = pnb_us(times, 95)
+  let suffix = if extra.length() > 0 { " " + extra } else { "" }
+  cw_say("pick-cpu-bench " + name + " rounds=" + times.length().to_string() + " median_us=" + med.to_string() + " p95_us=" + p95.to_string() + suffix)
+}
+
+/// 40 models per station with a mix of gemini/gemma/claude/gpt models across 50-model pool so stations can lend.
+let PNB_MODELS : Array[String] = [
+  "gemini-4-carbon", "gemini-4.1-carbon", "gemini-4-pro", "gemini-4-flash", "gemini-3-pro",
+  "gemini-3-flash", "gemma-3-27b", "gemma-3-12b", "gemma-3-4b", "gemini-4-neon",
+  "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
+  "claude-opus-4-8", "claude-sonnet-4-9", "claude-opus-5-5[1m]", "claude-sonnet-5-5[1m]", "anthropic/claude-sonnet-5-5",
+  "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
+  "gpt-6.2-sol", "gpt-6-sol-mini", "gpt-5-6-sol", "gpt-5-6-luna", "openai/gpt-6-sol",
+  "codex-6", "codex-6-mini", "o5", "o5-mini", "gpt-6-sol-max",
+  "gpt-6-sol-high", "glm-5-2", "kimi-k3", "qwen-4-coder", "deepseek-v5",
+  "swe-2", "swe-2-flash", "mistral-large-4", "grok-5", "grok-5-mini",
+  "llama-5-405b", "minimax-m3", "doubao-2-pro", "ernie-6", "moonshot-v3",
+]
+
+fn pnb_model(st : Int, j : Int) -> String {
+  PNB_MODELS[(st + j) % PNB_MODELS.length()]
+}
+
+fn pnb_updates() -> base_codec::Json {
+  let rts : Array[(String, Bool)] = [
+    ("claude", true), ("codex", true), ("agy", true), ("devin", true),
+    ("opencode", true), ("acp", true), ("qoder", false), ("qodercn", false),
+  ]
+  let out : Array[base_codec::Json] = []
+  for r in rts {
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(r.0)),
+      ("name", base_codec::json_str(r.0)),
+      ("installed", base_codec::json_bool(r.1)),
+      ("newer", base_codec::json_bool(false)),
+      ("updatable", base_codec::json_bool(false)),
+      ("state", base_codec::json_str("idle")),
+    ]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn pnb_agy_quota(st : Int, i : Int) -> base_codec::Json {
+  let u_gem = if i % 7 == 0 { 100 } else { (st * 11 + i * 7) % 95 }
+  let u_3p = if i % 9 == 0 { 100 } else { (st * 13 + i * 5) % 95 }
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(990000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")), ("minutes", base_codec::json_int(300)),
+        ("scope", base_codec::json_str("gemini")),
+        ("usedPercent", base_codec::json_int(u_gem)),
+        ("resetsAt", base_codec::json_int64(1000000L + 18000000L)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")), ("minutes", base_codec::json_int(300)),
+        ("scope", base_codec::json_str("3p")),
+        ("usedPercent", base_codec::json_int(u_3p)),
+        ("resetsAt", base_codec::json_int64(1000000L + 14400000L)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("week")), ("minutes", base_codec::json_int(10080)),
+        ("usedPercent", base_codec::json_int((i * 3) % 80)),
+        ("resetsAt", base_codec::json_int64(1000000L + 604800000L)),
+      ]),
+    ])),
+  ])
+}
+
+fn pnb_codex_quota(st : Int, i : Int) -> base_codec::Json {
+  let u5 = if i % 8 == 0 { 100 } else { (st * 7 + i * 9) % 90 }
+  let uw = (st * 5 + i * 4) % 85
+  let us = if i % 6 == 0 { 100 } else { (st * 3 + i * 11) % 95 }
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(990000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")), ("minutes", base_codec::json_int(300)),
+        ("usedPercent", base_codec::json_int(u5)),
+        ("resetsAt", base_codec::json_int64(1000000L + 18000000L)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("week")), ("minutes", base_codec::json_int(10080)),
+        ("usedPercent", base_codec::json_int(uw)),
+        ("resetsAt", base_codec::json_int64(1000000L + 604800000L)),
+      ]),
+    ])),
+    ("scoped", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("sol")), ("minutes", base_codec::json_int(300)),
+        ("scope", base_codec::json_str("gpt-6-sol")),
+        ("usedPercent", base_codec::json_int(us)),
+        ("resetsAt", base_codec::json_int64(1000000L + 10800000L)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("astra")), ("minutes", base_codec::json_int(300)),
+        ("scope", base_codec::json_str("gpt-6-astra")),
+        ("usedPercent", base_codec::json_int((i * 13) % 95)),
+        ("resetsAt", base_codec::json_int64(1000000L + 12600000L)),
+      ]),
+    ])),
+  ])
+}
+
+fn pnb_claude_quota(st : Int, i : Int) -> base_codec::Json {
+  let spent = i % 4 == 0
+  let overage = i % 8 == 0
+  let u5 = if spent { 100 } else { (st * 9 + i * 6) % 90 }
+  let credits = if overage {
+    base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(true)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("overage", base_codec::json_bool(true)),
+      ("balance", base_codec::json_str("$25.00")),
+    ])
+  } else if i % 5 == 0 {
+    base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(true)),
+      ("unlimited", base_codec::json_bool(false)),
+      ("balance", base_codec::json_str("$0.00")),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(false)),
+      ("unlimited", base_codec::json_bool(false)),
+    ])
+  }
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(990000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")), ("minutes", base_codec::json_int(300)),
+        ("usedPercent", base_codec::json_int(u5)),
+        ("resetsAt", base_codec::json_int64(1000000L + 18000000L)),
+      ]),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("week")), ("minutes", base_codec::json_int(10080)),
+        ("usedPercent", base_codec::json_int((i * 5) % 85)),
+        ("resetsAt", base_codec::json_int64(1000000L + 604800000L)),
+      ]),
+    ])),
+    ("credits", credits),
+  ])
+}
+
+/// 80 accounts per station: 0..29 agy grouped, 30..59 codex scoped, 60..79 claude with credits/overage.
+fn pnb_profile(st : Int, i : Int) -> base_codec::Json {
+  let rt = if i < 30 { "agy" } else if i < 60 { "codex" } else { "claude" }
+  let ms : Array[base_codec::Json] = []
+  for j in 0..<40 {
+    ms.push(base_codec::json_str(pnb_model(st, j)))
+  }
+  let check : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int64(990000L)),
+    ("plan", base_codec::json_str(if i % 3 == 0 { "max" } else if i % 3 == 1 { "pro" } else { "team" })),
+  ]
+  if rt == "codex" {
+    let effs : Array[(String, base_codec::Json)] = []
+    for j in 0..<10 {
+      effs.push((pnb_model(st, j * 3), base_codec::json_arr([
+        base_codec::json_str("low"), base_codec::json_str("medium"),
+        base_codec::json_str("high"), base_codec::json_str("xhigh"),
+      ])))
+    }
+    check.push(("modelEfforts", base_codec::json_obj([("codex", base_codec::json_obj(effs))])))
+    if i % 2 == 0 {
+      check.push(("codexUltrafastModels", base_codec::json_arr([
+        base_codec::json_str("gpt-6-sol"), base_codec::json_str("gpt-6-astra"),
+        base_codec::json_str(pnb_model(st, i % 40)),
+      ])))
+    }
+  }
+  let quota = if rt == "agy" {
+    pnb_agy_quota(st, i)
+  } else if rt == "codex" {
+    pnb_codex_quota(st, i)
+  } else {
+    pnb_claude_quota(st, i)
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str("p" + i.to_string())),
+    ("name", base_codec::json_str("Account " + i.to_string())),
+    ("email", base_codec::json_str("a" + i.to_string() + "@example.com")),
+    ("runtime", base_codec::json_str(rt)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+    ("models", base_codec::json_arr(ms)),
+    ("efforts", base_codec::json_arr([base_codec::json_str("low"), base_codec::json_str("medium"), base_codec::json_str("high")])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("fast", base_codec::json_bool(i % 3 == 0)),
+    ("priority", base_codec::json_int(i % 3)),
+    ("serves", base_codec::json_bool(true)),
+    ("shares", base_codec::json_bool(true)),
+    ("home", base_codec::json_str("/h/p" + i.to_string())),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str(rt)),
+    ("providerMark", base_codec::json_str(if rt == "agy" { "google" } else if rt == "codex" { "openai" } else { "anthropic" })),
+    ("check", base_codec::json_obj(check)),
+    ("quota", quota),
+  ])
+}
+
+fn pnb_overview(st : Int, sharing : Bool = true) -> String {
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    ps.push(pnb_profile(st, i))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(st)), ("running", base_codec::json_int(if st == 1 { 0 } else { 1 + st % 3 })), ("warm", base_codec::json_int(0))])),
+    ("schedulingEnforced", base_codec::json_bool(true)),
+    ("claudeTui", base_codec::json_bool(true)),
+    ("modelSpeeds", base_codec::json_bool(true)),
+    ("accountSubsets", base_codec::json_bool(true)),
+    ("sessionRuntimeChange", base_codec::json_bool(true)),
+    ("sharing", base_codec::json_bool(sharing)),
+    ("updates", pnb_updates()),
+    ("profiles", base_codec::json_arr(ps)),
+    ("connects", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr([])),
+  ]))
+}
+
+fn pnb_history(core : ClientCore) -> Unit {
+  let key = "ws:" + OPS_WS + ":frequent"
+  let mut history : Array[base_codec::Json] = []
+  for j in 0..<40 {
+    let rt = if j % 3 == 0 { "claude" } else if j % 3 == 1 { "codex" } else { "agy" }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("model", base_codec::json_str(pnb_model(1, j))),
+      ("runtime", base_codec::json_str(rt)),
+      ("effort", base_codec::json_str("high")),
+    ]
+    if rt == "codex" {
+      fields.push(("speed", base_codec::json_str("ultrafast")))
+    }
+    history = present::cj_arr_of(present::record_combo(history, base_codec::json_obj(fields), 1000L + j.to_int64()))
+  }
+  core.choose_put(key, Some(base_codec::json_arr(history)))
+}
+
+fn pnb_open() -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(15)
+  for i in 1..<16 {
+    ce_send(core, pcs_address(i), "overview", pnb_overview(i))
+  }
+  let addr1 = pcs_address(1)
+  let s1 = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-sol")),
+    ("profile", base_codec::json_str("p30")),
+    ("effort", base_codec::json_str("high")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ])
+  store::sessions_put(core.db, addr1, [s1])
+  let _ = ce_refreshes(core, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] })
+  pnb_history(core)
+  (core, dbs)
+}
+
+test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 models" {
+  if !pnb_bench_on() {
+    return
+  }
+  let (core, dbs) = pnb_open()
+  let addr = pcs_address(1)
+  let rounds = 15
+  let pick_new_topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr)), ("of", base_codec::json_str("new"))] }
+  let pick_s1_topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr)), ("of", base_codec::json_str("session:s1"))] }
+  let pick_s1_key = protocol::topic_key(pick_s1_topic)
+  let pick_new_key = protocol::topic_key(pick_new_topic)
+  let nc_topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] }
+
+  // 1) station_models cold build (80 accounts x 40 models)
+  let ov1 = core.choose_model_overview_or_null(addr)
+  let now1 = core.choose_now()
+  let sm_times : Array[Int64] = []
+  let mut sm_n = 0
+  let mut sm_hash = ""
+  let mut sm_bytes = 0
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    let list = present::station_models(ov1, now1, core.lang)
+    sm_times.push(clock_monotonic_us() - t)
+    sm_n = list.length()
+    if sm_hash == "" {
+      let raw_s = base_codec::json_stringify(base_codec::json_arr(list))
+      sm_bytes = raw_s.to_bytes().length()
+      sm_hash = crypto::sha256_hex(raw_s.to_bytes())
+    }
+  }
+  pnb_say("1-station-models-cold", sm_times, extra="options=" + sm_n.to_string() + " bytes=" + sm_bytes.to_string() + " hash=" + sm_hash)
+
+  // 2) newChat followed by pick(of="new"): check models_runs & latency
+  let nc_then_pick_nc : Array[Int64] = []
+  let nc_then_pick_pk : Array[Int64] = []
+  let mut runs_after_nc = 0
+  let mut runs_after_pk = 0
+  let mut nc_diag = ""
+  let mut pk_diag = ""
+  for _r in 0..<rounds {
+    core.choose.models_made.clear()
+    core.pick_forget(pick_new_key)
+    let r0 = core.choose.models_runs
+    let t0 = clock_monotonic_us()
+    let ev_nc = core.evaluate_new_chat_topic(10L, nc_topic)
+    let dt_nc = clock_monotonic_us() - t0
+    let r1 = core.choose.models_runs
+    let t1 = clock_monotonic_us()
+    let ev_pk = core.evaluate_pick_topic(11L, pick_new_topic)
+    let dt_pk = clock_monotonic_us() - t1
+    let r2 = core.choose.models_runs
+    match (ev_nc, ev_pk) {
+      (Some(protocol::CoreEvent::Value(_, nv, _)), Some(protocol::CoreEvent::Value(_, pv, _))) => if nc_diag == "" {
+        let p_s = base_codec::json_stringify(pv)
+        let n_s = base_codec::json_stringify(nv)
+        pk_diag = "bytes=" + p_s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(p_s.to_bytes())
+        nc_diag = "bytes=" + n_s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(n_s.to_bytes()) + " st=" + cj_string(present::cj_at(nv, "station"), "id").unwrap_or("none") +
+        " waiting=" + present::cj_true(nv, "waiting").to_string() +
+        " blocked=" + cj_string(nv, "blocked").unwrap_or("none") +
+        " pool=" + present::cj_num(nv, "autoPoolCount").unwrap_or(-1.0).to_string()
+      }
+      _ => panic("pick cpu bench: newChat->pick did not produce Value")
+    }
+    nc_then_pick_nc.push(dt_nc)
+    nc_then_pick_pk.push(dt_pk)
+    runs_after_nc = r1 - r0
+    runs_after_pk = r2 - r0
+  }
+  pnb_say("2a-newchat-cold", nc_then_pick_nc, extra="models_runs=" + runs_after_nc.to_string() + " " + nc_diag)
+  pnb_say("2b-pick-new-after-newchat", nc_then_pick_pk, extra="total_models_runs=" + runs_after_pk.to_string() + " " + pk_diag)
+
+  // 2b-tot) end-to-end clear + newChat + pick(of="new") so RC drops are accounted symmetrically
+  let b2_clear_only : Array[Int64] = []
+  let b2_tot_all : Array[Int64] = []
+  for _r in 0..<rounds {
+    let c0 = clock_monotonic_us()
+    core.choose.models_made.clear()
+    core.pick_forget(pick_new_key)
+    let c1 = clock_monotonic_us()
+    let _ = core.evaluate_new_chat_topic(10L, nc_topic)
+    let _ = core.evaluate_pick_topic(11L, pick_new_topic)
+    let c2 = clock_monotonic_us()
+    b2_clear_only.push(c1 - c0)
+    b2_tot_all.push(c2 - c0)
+  }
+  pnb_say("2b-clear-only", b2_clear_only)
+  pnb_say("2b-total-clear+2a+2b", b2_tot_all)
+
+  // 2c) pick(of="new") warm refresh (models_made warm, pick_forget each round)
+  let _ = core.evaluate_pick_topic(12L, pick_new_topic)
+  let pick_new_warm : Array[Int64] = []
+  let mut runs_2c = 0
+  for _r in 0..<rounds {
+    core.pick_forget(pick_new_key)
+    let r0 = core.choose.models_runs
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(12L, pick_new_topic)
+    pick_new_warm.push(clock_monotonic_us() - t)
+    runs_2c = core.choose.models_runs - r0
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let s = base_codec::json_stringify(v)
+        ch_must("bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes()) == pk_diag, "2c warm parity")
+      }
+      _ => panic("pick cpu bench: 2c failed")
+    }
+  }
+  pnb_say("2c-pick-new-warm-refresh", pick_new_warm, extra="models_runs=" + runs_2c.to_string() + " " + pk_diag)
+
+  // 2d) auto-pool partial hit (1 of 15 stations gets a fresh overview each round)
+  let addr2 = pcs_address(2)
+  let ov2_base = pnb_overview(2)
+  let ov2_alt = ov2_base.replace("\"checkedAt\":990000", "\"checkedAt\":990001")
+  let partial_times : Array[Int64] = []
+  let mut runs_2d = 0
+  let mut hash_2d = ""
+  let mut bytes_2d = 0
+  for r in 0..<rounds {
+    ce_send(core, addr2, "overview", if r % 2 == 0 { ov2_alt } else { ov2_base })
+    core.pick_forget(pick_new_key)
+    let r0 = core.choose.models_runs
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(13L, pick_new_topic)
+    partial_times.push(clock_monotonic_us() - t)
+    let runs_r = core.choose.models_runs - r0
+    ch_must(runs_r == 1, "2d partial hit round " + r.to_string() + " expected models_runs=1, got " + runs_r.to_string())
+    runs_2d = runs_r
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let s = base_codec::json_stringify(v)
+        let b = s.to_bytes().length()
+        let h = crypto::sha256_hex(s.to_bytes())
+        ch_must("bytes=" + b.to_string() + " hash=" + h == pk_diag, "2d partial hit round " + r.to_string() + " parity mismatch")
+        if hash_2d == "" { bytes_2d = b; hash_2d = h }
+      }
+      _ => panic("pick cpu bench: 2d failed")
+    }
+  }
+  let ov2_vis = ov2_base.replace("gpt-6-sol", "gpt-6-sol-w201-probe")
+  ce_send(core, addr2, "overview", ov2_vis)
+  core.pick_forget(pick_new_key)
+  match core.evaluate_pick_topic(13L, pick_new_topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let s = base_codec::json_stringify(v)
+      let probe_diag = "bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes())
+      ch_must(probe_diag != pk_diag, "2d visible model update must produce a new hash")
+    }
+    _ => panic("pick cpu bench: 2d visible probe failed")
+  }
+  ce_send(core, addr2, "overview", ov2_base)
+  pnb_say("2d-auto-pool-partial-hit", partial_times, extra="models_runs=" + runs_2d.to_string() + " bytes=" + bytes_2d.to_string() + " hash=" + hash_2d)
+
+  // 3a) evaluate_pick_topic(of="session:s1") cold models_made
+  let pick_s1_cold : Array[Int64] = []
+  let mut pick_s1_hash = ""
+  let mut pick_s1_bytes = 0
+  for _r in 0..<rounds {
+    core.choose.models_made.clear()
+    core.pick_forget(pick_s1_key)
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(20L, pick_s1_topic)
+    pick_s1_cold.push(clock_monotonic_us() - t)
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => if pick_s1_hash == "" {
+        let s = base_codec::json_stringify(v)
+        pick_s1_bytes = s.to_bytes().length()
+        pick_s1_hash = crypto::sha256_hex(s.to_bytes())
+      }
+      _ => panic("pick cpu bench: session:s1 cold failed")
+    }
+  }
+  pnb_say("3a-pick-s1-cold", pick_s1_cold, extra="bytes=" + pick_s1_bytes.to_string() + " hash=" + pick_s1_hash)
+
+  // 3b) evaluate_pick_topic(of="session:s1") warm models_made (pick_forget each round)
+  let pick_s1_warm : Array[Int64] = []
+  for _r in 0..<rounds {
+    core.pick_forget(pick_s1_key)
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(21L, pick_s1_topic)
+    pick_s1_warm.push(clock_monotonic_us() - t)
+    match ev {
+      Some(protocol::CoreEvent::Value(_, warm, _)) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_hash, "warm pick parity")
+      _ => panic("pick cpu bench: session:s1 warm failed")
+    }
+  }
+  pnb_say("3b-pick-s1-warm", pick_s1_warm, extra="bytes=" + pick_s1_bytes.to_string() + " hash=" + pick_s1_hash)
+
+  // 3c) Stage breakdown for warm evaluate_pick_topic(of="session:s1")
+  let st_now : Array[Int64] = []
+  let st_ov_ix : Array[Int64] = []
+  let st_sourced : Array[Int64] = []
+  let st_borrow : Array[Int64] = []
+  let st_unrunnable : Array[Int64] = []
+  let st_panel_total : Array[Int64] = []
+  let st_stable : Array[Int64] = []
+  let st_times : Array[Int64] = []
+  let st_shaped : Array[Int64] = []
+  let o_s1 = match present::choose_of("session:s1", core.lang) { Ok(x) => x; Err(e) => panic(e) }
+  for _r in 0..<rounds {
+    core.pick_forget(pick_s1_key)
+    let _ = core.with_overview_read_scope(fn() -> Unit {
+      let t0 = clock_monotonic_us()
+      let cn = match core.choose_now_of(addr, o_s1) { Ok(Some(n)) => n; _ => panic("choose_now_of") }
+      let t1 = clock_monotonic_us()
+      let ov = core.choose_model_overview_or_null(addr)
+      let _ix = core.choose_ov_index_cached(addr, ov)
+      let t2 = clock_monotonic_us()
+      let metas = core.choose_station_metas(OPS_WS)
+      let here_opts = present::sourced_options(cn.options, ov, metas, core.lang)
+      let t3 = clock_monotonic_us()
+      let _hb = present::has_borrowable_options_lazy(metas, addr, core.choose_borrow_overview_for(addr, ov, addr), cn.options, None, fn(st : String) -> base_codec::Json {
+        core.choose_borrow_overview(st)
+      })
+      let t4 = clock_monotonic_us()
+      let mut unrun = 0
+      for i in 0..<here_opts.length() {
+        if present::option_unrunnable(ov, here_opts[i]) { unrun += 1 }
+      }
+      let _marked = present::mark_unrunnable(ov, here_opts)
+      let _ = unrun
+      let t5 = clock_monotonic_us()
+      let raw_v = match core.choose_pick_view(addr, "session:s1") { Ok(Some(v)) => v; _ => panic("choose_pick_view") }
+      let t6 = clock_monotonic_us()
+      let _stable = pick_stable_part(raw_v, top=true)
+      let t7 = clock_monotonic_us()
+      let c = core.made_clock_json("pick", pick_s1_key, raw_v)
+      let timed = present::present_pick_times(raw_v, c)
+      let t8 = clock_monotonic_us()
+      let _shaped = present::as_shaped("PickView", timed, tolerant=true)
+      let t9 = clock_monotonic_us()
+      st_now.push(t1 - t0)
+      st_ov_ix.push(t2 - t1)
+      st_sourced.push(t3 - t2)
+      st_borrow.push(t4 - t3)
+      st_unrunnable.push(t5 - t4)
+      st_panel_total.push(t6 - t5)
+      st_stable.push(t7 - t6)
+      st_times.push(t8 - t7)
+      st_shaped.push(t9 - t8)
+    })
+  }
+  pnb_say("3c-stage-choose-now-of", st_now)
+  pnb_say("3c-stage-choose-ov-index", st_ov_ix)
+  pnb_say("3c-stage-sourced-options", st_sourced)
+  pnb_say("3c-stage-has-borrowable-lazy", st_borrow)
+  pnb_say("3c-stage-unrunnable-scan-mark", st_unrunnable)
+  pnb_say("3c-stage-choose-pick-view-total", st_panel_total)
+  pnb_say("3c-stage-pick-stable-part", st_stable)
+  pnb_say("3c-stage-present-times", st_times)
+  pnb_say("3c-stage-as-shaped-pickview", st_shaped)
+
+  // 4) evaluate_new_chat_topic (cold & warm) + stage breakdown
+  let nc_warm : Array[Int64] = []
+  let nc_make : Array[Int64] = []
+  let nc_times : Array[Int64] = []
+  let nc_shaped : Array[Int64] = []
+  let mut nc_hash = ""
+  let mut nc_bytes = 0
+  for _r in 0..<rounds {
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_new_chat_topic(30L, nc_topic)
+    nc_warm.push(clock_monotonic_us() - t)
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => if nc_hash == "" {
+        let s = base_codec::json_stringify(v)
+        nc_bytes = s.to_bytes().length()
+        nc_hash = crypto::sha256_hex(s.to_bytes())
+      }
+      _ => panic("pick cpu bench: newChat warm failed")
+    }
+  }
+  for _r in 0..<rounds {
+    let _ = core.with_overview_read_scope(fn() -> Unit {
+      core.workspace_docs_while(fn() -> Unit {
+        let t0 = clock_monotonic_us()
+        let raw_nc = core.choose_new_chat(OPS_WS)
+        let t1 = clock_monotonic_us()
+        let timed_nc = present::present_times(new_chat_strip_for_times(raw_nc), core.station_clock())
+        let t2 = clock_monotonic_us()
+        let _shaped_nc = present::as_shaped("NewChatView", timed_nc, tolerant=true)
+        let t3 = clock_monotonic_us()
+        nc_make.push(t1 - t0)
+        nc_times.push(t2 - t1)
+        nc_shaped.push(t3 - t2)
+      })
+    })
+  }
+  pnb_say("4a-newchat-warm", nc_warm, extra="bytes=" + nc_bytes.to_string() + " hash=" + nc_hash)
+  pnb_say("4b-stage-choose-new-chat", nc_make)
+  pnb_say("4c-stage-present-times-nc", nc_times)
+  pnb_say("4d-stage-as-shaped-nc", nc_shaped)
+
+  let liked = "ws:" + OPS_WS + ":liked"
+  core.choose_put(liked, None)
+  pnb_cold_pick(core, dbs, pick_s1_topic, rounds, "5a-cold-borrow-sharing-no-liked")
+  for i in 2..<16 { ce_send(core, pcs_address(i), "overview", pnb_overview(i, sharing=false)) }
+  core.choose_put(liked, Some(base_codec::json_arr([base_codec::json_str("gpt-6-sol")])))
+  pnb_cold_pick(core, dbs, pick_s1_topic, rounds, "5b-cold-noshare-with-liked")
+  core.choose_put(liked, None)
+  pnb_cold_pick(core, dbs, pick_s1_topic, rounds, "5c-cold-noshare-no-liked")
+  dbs.dispose()
+}
+
+test "pick/newChat cache key unification: all-serving shares models_made, unserved isolates filtering" {
+  let (core, dbs) = pool_open(2)
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  // Build small realistic overview with 2 agy + 2 codex + 1 claude profiles, all serving
+  let make_ov = fn(unserved_last : Bool) -> String {
+    let ps : Array[base_codec::Json] = [
+      pnb_profile(1, 0), pnb_profile(1, 30), pnb_profile(1, 60),
+    ]
+    if unserved_last {
+      ps.push(present::cj_with(pnb_profile(1, 61), "serves", base_codec::json_bool(false)))
+    }
+    base_codec::json_stringify(base_codec::json_obj([
+      ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+      ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+      ("schedulingEnforced", base_codec::json_bool(true)),
+      ("claudeTui", base_codec::json_bool(true)),
+      ("modelSpeeds", base_codec::json_bool(true)),
+      ("accountSubsets", base_codec::json_bool(true)),
+      ("sessionRuntimeChange", base_codec::json_bool(true)),
+      ("sharing", base_codec::json_bool(true)),
+      ("updates", pnb_updates()),
+      ("profiles", base_codec::json_arr(ps)),
+      ("connects", base_codec::json_arr([])),
+      ("logins", base_codec::json_arr([])),
+      ("slackTeams", base_codec::json_arr([])),
+      ("slackUsers", base_codec::json_arr([])),
+      ("processes", base_codec::json_arr([])),
+    ]))
+  }
+  ce_send(core, addr1, "overview", make_ov(false))
+  ce_send(core, addr2, "overview", make_ov(false))
+  let nc_topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let pk_topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("new"))] }
+  let _ = ce_refreshes(core, nc_topic)
+
+  // 1) All profiles serve workspace -> newChat then pick(of="new") builds station_models only ONCE
+  core.choose.models_made.clear()
+  let r0 = core.choose.models_runs
+  let ev_nc = core.evaluate_new_chat_topic(1L, nc_topic)
+  let ev_pk = core.evaluate_pick_topic(2L, pk_topic)
+  ch_must(ev_nc is Some(protocol::CoreEvent::Value(_, _, _)), "newChat value")
+  ch_must(ev_pk is Some(protocol::CoreEvent::Value(_, _, _)), "pick value")
+  ch_must(core.choose.models_runs == r0 + 1, "newChat -> pick(new) must share models_made (runs=" + (core.choose.models_runs - r0).to_string() + ")")
+
+  // 2) Add an unserved profile -> must filter it out for workspace chats and keep separate from None key
+  ce_send(core, addr1, "overview", make_ov(true))
+  core.choose.models_made.clear()
+  let ov_u = core.choose_model_overview_or_null(addr1)
+  let served_opts = core.choose_models_of(addr1, ov_u, OPS_WS, Some(false))
+  let all_opts = core.choose_models_of(addr1, ov_u, OPS_WS, None)
+  let served_cl = present::cj_arr(present::cj_at(served_opts[0], "accounts"), "claude").length()
+  let all_cl = present::cj_arr(present::cj_at(all_opts[0], "accounts"), "claude").length()
+  ch_must(served_cl == 1 && all_cl == 2, "unserved profile excluded from workspace options but kept in None")
+
+  // 3) Byte-for-byte parity of new_chat_strip_for_times and present_pick_times
+  let raw_nc = core.with_overview_read_scope(fn() -> base_codec::Json {
+    core.workspace_docs_while(fn() -> base_codec::Json { core.choose_new_chat(OPS_WS) })
+  })
+  let clk = core.station_clock()
+  let nc_ref = present::as_shaped("NewChatView", present::present_times(raw_nc, clk), tolerant=true)
+  let nc_opt = present::as_shaped("NewChatView", present::present_times(new_chat_strip_for_times(raw_nc), clk), tolerant=true)
+  ch_must(base_codec::json_stringify(nc_opt) == base_codec::json_stringify(nc_ref), "new_chat_strip_for_times byte-for-byte parity")
+
+  let s1 = base_codec::json_obj([
+    ("key", base_codec::json_str("s1")),
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-sol")),
+    ("profile", base_codec::json_str("p30")),
+  ])
+  store::sessions_put(core.db, addr1, [s1])
+  let raw_pk = match core.with_overview_read_scope(fn() -> Result[Option[base_codec::Json], protocol::CoreError] { core.choose_pick_view(addr1, "session:s1") }) {
+    Ok(Some(v)) => v
+    _ => panic("pick view")
+  }
+  let pk_ref = present::as_shaped("PickView", present::present_times(raw_pk, clk), tolerant=true)
+  let pk_opt = present::as_shaped("PickView", present::present_pick_times(raw_pk, clk), tolerant=true)
+  ch_must(base_codec::json_stringify(pk_opt) == base_codec::json_stringify(pk_ref), "present_pick_times PickView byte-for-byte parity")
+
+  dbs.dispose()
+}
+
+fn pnb_cold_pick(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : protocol::Topic, rounds : Int, name : String) -> Unit {
+  let times : Array[Int64] = []
+  let mut extra = ""
+  let key = protocol::topic_key(topic)
+  for _r in 0..<rounds {
+    pbp_cold(core)
+    core.choose.models_made.clear()
+    core.pick_forget(key)
+    let from = dbs.ran.length()
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(30L, topic)
+    times.push(clock_monotonic_us() - t)
+    let to = dbs.ran.length()
+    guard ev is Some(protocol::CoreEvent::Value(_, v, _)) else { panic(name) }
+    let raw_s = base_codec::json_stringify(v)
+    let hash = crypto::sha256_hex(raw_s.to_bytes())
+    extra = "bytes=" + raw_s.to_bytes().length().to_string() + " hash=" + hash + " sql=" + (to - from).to_string() + " 038e=" + pcs_asked(dbs, from, to, MBB_PROFILED).to_string() +
+    " batch=" + pcs_asked(dbs, from, to, MBB_PARTS).to_string()
+  }
+  pnb_say(name, times, extra=extra)
+}

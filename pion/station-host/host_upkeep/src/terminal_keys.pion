@@ -1,0 +1,370 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "toml"
+
+// The API key a person set up for Claude Code or Codex in their terminal, and what goes with it (an endpoint of their
+// own, its model): what those run on there runs here too, with nothing asked again. It is read where they keep it, each
+// time it is needed (looking for logins, a check of its profile and the models it lists, a process starting), held in
+// memory a minute at most for the next start (host_sessions `HANDED_FALLBACK_MS`), and handed to the process in its
+// variables: never on its command line, which others here can read, nor in config.json, a log or anything told a client.
+//
+// Claude Code: `~/.claude/settings.json`'s `env` and `apiKeyHelper`, the key `~/.claude.json` keeps, or what the
+// person's shell exports. Codex: `~/.codex/auth.json`'s key, or `~/.codex/config.toml`'s model provider, its key where
+// that names it. Codex's config.toml is not linked whole into the station's home: it brings MCP servers, hooks and
+// notifications that are the terminal's own. A key Codex takes on no variable (in an address, a query parameter) is not
+// read; nor is a shell's `OPENAI_API_KEY` alone, which Codex itself runs on nowhere.
+
+/// What a process is given: variables, Claude Code's key command (`apiKeyHelper`, "" none) and Codex's `-c` settings.
+pub struct TerminalKey {
+  pub env : Array[(String, String)]
+  pub helper : String
+  pub overrides : Array[(String, String)]
+}
+
+/// The runtimes a terminal's key is read of.
+pub fn keyed_runtime(runtime : String) -> Bool { runtime == "claude" || runtime == "codex" }
+
+// A variable that is Claude Code's key by itself, or says whose cloud account it is billed to.
+let CLAUDE_KEYS : ImmArray[String] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
+
+// What else a shell exports for Claude Code that a key is of no use without.
+let CLAUDE_BESIDE : ImmArray[String] = [
+  "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID",
+  "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE",
+  "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "API_TIMEOUT_MS",
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK",
+  "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+]
+
+// Variables of settings.json that are the station's to say of a process it starts.
+let CLAUDE_STATIONS : ImmArray[String] = ["PATH", "HOME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]
+
+fn claude_shell_names() -> Array[String] {
+  let out = CLAUDE_KEYS.to_array()
+  for n in CLAUDE_BESIDE { out.push(n) }
+  out
+}
+
+fn has_claude_key(env : Array[(String, String)]) -> Bool {
+  for kv in env { if base_codec::string_in(CLAUDE_KEYS, kv.0) && kv.1.trim() != "" && kv.1 != "0" && kv.1 != "false" { return true } }
+  false
+}
+
+fn put_var(env : Array[(String, String)], name : String, value : String) -> Unit {
+  for i in 0..<env.length() { if env[i].0 == name { env[i] = (name, value); return } }
+  env.push((name, value))
+}
+
+fn key_json(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() } }
+
+/// Claude Code's settings.json (`settings`, "" none) with a key in it, its variables and key command; None for none.
+/// `~/.claude.json`'s key and a shell's come after a login (`claude_terminal_key`), this one before it, as in a terminal.
+fn claude_settings_key(settings : String) -> Option[TerminalKey] {
+  let k = claude_settings_said(settings)
+  if k.helper != "" || has_claude_key(k.env) { Some(k) } else { None }
+}
+
+fn claude_settings_said(settings : String) -> TerminalKey {
+  let j = key_json(settings)
+  let env : Array[(String, String)] = []
+  match jget(j, "env") {
+    Obj(kvs) => {
+      for kv in kvs {
+        if base_codec::string_in(CLAUDE_STATIONS, kv.0) { continue }
+        match kv.1 { Str(v) => put_var(env, kv.0, v); Num(_, _) | Bool(_) => put_var(env, kv.0, base_codec::json_stringify(kv.1)); _ => () }
+      }
+    }
+    _ => ()
+  }
+  let model = jstr(j, "model")
+  let mut names_model = false
+  for kv in env { if kv.0 == "ANTHROPIC_MODEL" { names_model = true } }
+  if model != "" && !names_model { env.push(("ANTHROPIC_MODEL", model)) }
+  TerminalKey::{ env: env, helper: jstr(j, "apiKeyHelper"), overrides: [] }
+}
+
+/// The key Claude Code runs on in this machine's terminal: settings.json's (`settings`), with what the shell exports
+/// beside it where it names no endpoint; else the one `~/.claude.json` keeps (`own`) or the shell exports (`shell`, asked
+/// only then: a shell is slow to start). settings.json's variables stand over a shell's, as Claude Code reads them.
+fn claude_terminal_key(settings : String, own : String, shell : (Array[String]) -> Array[(String, String)]) -> Option[TerminalKey] {
+  let said = claude_settings_said(settings)
+  let of_settings = said.helper != "" || has_claude_key(said.env)
+  if of_settings {
+    for kv in said.env { if kv.0 == "ANTHROPIC_BASE_URL" && kv.1.trim() != "" { return Some(said) } }
+  }
+  let env = shell(claude_shell_names())
+  if !of_settings && !has_claude_key(env) {
+    let kept = jstr(key_json(own), "primaryApiKey")
+    if kept == "" { return None }
+    put_var(env, "ANTHROPIC_API_KEY", kept)
+  }
+  for kv in said.env { put_var(env, kv.0, kv.1) }
+  Some(TerminalKey::{ ..said, env: env })
+}
+
+// The name a provider's secret is given a process by (its settings are on the command line, which others here can read).
+let CODEX_TOKEN_VAR : String = "STILLFAIL_TERMINAL_KEY"
+let CODEX_HEADER_VAR : String = "STILLFAIL_TERMINAL_HEADER_"
+
+// The variables Claude Code's key command and a provider's go to a process in: either may hold the key itself.
+let CLAUDE_HELPER_VAR : String = "STILLFAIL_TERMINAL_HELPER"
+let CODEX_AUTH_VAR : String = "STILLFAIL_TERMINAL_AUTH"
+
+// A provider's settings said on the command line as they are, none of them a secret (its address: `open_url`).
+let CODEX_PLAIN : ImmArray[String] = [
+  "name", "base_url", "env_key", "env_key_instructions", "wire_api", "requires_openai_auth", "supports_websockets", "aws",
+  "request_max_retries", "stream_max_retries", "stream_idle_timeout_ms", "websocket_connect_timeout_ms",
+]
+
+// Whether address `s` says no more than where it is: no name and password, no query a key may stand in.
+fn open_url(s : String) -> Bool { !s.contains("@") && !s.contains("?") }
+
+// A key command kept in variable `name`, run by the shell a runtime gives such a command.
+fn command_of_var(name : String, win : Bool) -> String { if win { "cmd /c \"%" + name + "%\"" } else { "eval \"$" + name + "\"" } }
+
+fn sh_word(s : String) -> String { "'" + s.split("'").join("'\\''") + "'" }
+
+// A provider's `auth` (the command that says its key) with its words in a variable; as it is where it has no words, and
+// None for one with words on Windows, where no shell takes them back out.
+fn codex_auth_command(auth : toml::TomlValue, env : Array[(String, String)], win : Bool) -> Option[toml::TomlValue] {
+  let words = match toml::get(auth, "args") { Some(Array(xs)) => xs; _ => [] }
+  if words.length() == 0 { return Some(auth) }
+  if win { return None }
+  let said = [sh_word(toml_text(auth, "command"))]
+  for x in words { said.push(sh_word(toml::as_str(x).unwrap_or(""))) }
+  env.push((CODEX_AUTH_VAR, said.join(" ")))
+  let out : Array[(String, toml::TomlValue)] = [
+    ("command", toml::TomlValue::Str("/bin/sh")),
+    ("args", toml::TomlValue::Array([toml::TomlValue::Str("-c"), toml::TomlValue::Str(command_of_var(CODEX_AUTH_VAR, false))])),
+  ]
+  for f in toml::as_table(auth).unwrap_or([]) { if f.0 != "command" && f.0 != "args" { out.push(f) } }
+  Some(toml::TomlValue::Table(out))
+}
+
+// The providers Codex knows by itself, which run on no key in its files.
+let CODEX_BUILT_IN : ImmArray[String] = ["ollama", "lmstudio", "amazon-bedrock"]
+
+// config.toml's settings that say what a provider's model is, beside the provider.
+let CODEX_BESIDE : ImmArray[String] = ["model", "model_context_window", "model_auto_compact_token_limit", "model_max_output_tokens"]
+
+fn plain_name(s : String) -> Bool {
+  if s == "" { return false }
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int()
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45) { return false }
+  }
+  true
+}
+
+fn toml_field(t : toml::TomlValue, key : String) -> Option[toml::TomlValue] { toml::get(t, key) }
+
+fn toml_text(t : toml::TomlValue, key : String) -> String {
+  match toml::get(t, key) { Some(v) => toml::as_str(v).unwrap_or(""); None => "" }
+}
+
+fn toml_true(t : toml::TomlValue, key : String) -> Bool {
+  match toml::get(t, key) { Some(v) => toml::as_bool(v) == Some(true); None => false }
+}
+
+// A value as one line of TOML, as `-c key=value` takes it (JSON's string is TOML's basic string).
+fn toml_inline(v : toml::TomlValue) -> Option[String] {
+  match v {
+    Str(s) => Some(base_codec::json_stringify(base_codec::json_str(s)))
+    Int(n) => Some(n.to_string())
+    Float(d) => Some(d.to_string())
+    Bool(b) => Some(if b { "true" } else { "false" })
+    Array(xs) => {
+      let parts : Array[String] = []
+      for x in xs { parts.push(toml_inline(x)?) }
+      Some("[" + parts.join(",") + "]")
+    }
+    Table(kvs) => {
+      let parts : Array[String] = []
+      for kv in kvs { parts.push(base_codec::json_stringify(base_codec::json_str(kv.0)) + "=" + toml_inline(kv.1)?) }
+      Some("{" + parts.join(",") + "}")
+    }
+    _ => None
+  }
+}
+
+/// Codex's own key in its auth.json (`auth`), which a sign-in replaces; "" for none.
+fn codex_auth_key(auth : String) -> String {
+  let j = key_json(auth)
+  let key = jstr(j, "OPENAI_API_KEY")
+  if key == "" || jstr(j, "auth_mode") == "apikey" { return key }
+  if jstr(jget(j, "tokens"), "access_token") != "" { "" } else { key }
+}
+
+/// What Codex runs on in this machine's terminal where that is no ChatGPT sign-in: the key in its auth.json (`auth`),
+/// which the station's home is linked to, or its config.toml's (`config`) model provider, whose key `shell` is asked for
+/// where it names a variable. None: a sign-in, nothing, or a provider whose key is nowhere to be found.
+fn codex_terminal_key(auth : String, config : String, shell : (Array[String]) -> Array[(String, String)]) -> Option[TerminalKey] {
+  let top = toml::parse(config).unwrap_or(toml::TomlValue::Table([]))
+  let picked = match toml_field(top, "profiles") {
+    Some(ps) => match toml_text(top, "profile") { "" => None; name => toml_field(ps, name) }
+    None => None
+  }
+  let set = fn(key : String) -> Option[toml::TomlValue] {
+    match picked { Some(p) => match toml_field(p, key) { Some(v) => return Some(v); None => () }; None => () }
+    toml_field(top, key)
+  }
+  let overrides : Array[(String, String)] = []
+  for key in CODEX_BESIDE { match set(key) { Some(v) => match toml_inline(v) { Some(s) => overrides.push((key, s)); None => () }; None => () } }
+  let env : Array[(String, String)] = []
+  let provider = match set("model_provider") { Some(v) => toml::as_str(v).unwrap_or(""); None => "" }
+  if provider == "" || provider == "openai" {
+    // (its address is told for it alone: beside another provider it says nothing, and may hold a key)
+    match set("openai_base_url") {
+      Some(v) => {
+        let url = toml::as_str(v).unwrap_or("")
+        if !open_url(url) { return None }
+        overrides.push(("openai_base_url", base_codec::json_stringify(base_codec::json_str(url))))
+      }
+      None => ()
+    }
+    return if codex_auth_key(auth) != "" { Some(TerminalKey::{ env, helper: "", overrides }) } else { None }
+  }
+  let table = match toml_field(top, "model_providers") { Some(ps) => toml_field(ps, provider); None => None }
+  // (a name that would not stand in a `-c` path is said by another: Codex keeps nothing of it)
+  let id = if plain_name(provider) { provider } else { "terminal" }
+  overrides.push(("model_provider", base_codec::json_stringify(base_codec::json_str(id))))
+  let from = match table {
+    Some(t) => t
+    None => return if base_codec::string_in(CODEX_BUILT_IN, provider) { Some(TerminalKey::{ env, helper: "", overrides }) } else { None }
+  }
+  if toml_true(from, "requires_openai_auth") && codex_auth_key(auth) == "" && jstr(jget(key_json(auth), "tokens"), "access_token") == "" { return None }
+  if !open_url(toml_text(from, "base_url")) { return None }
+  match toml_field(from, "query_params") {
+    Some(q) => { for kv in toml::as_table(q).unwrap_or([]) { if kv.0 != "api-version" { return None } } }
+    None => ()
+  }
+  let at = "model_providers." + id + "."
+  let headers : Array[(String, toml::TomlValue)] = []
+  let asked : Array[String] = []
+  let named = toml_text(from, "env_key")
+  if named != "" { asked.push(named) }
+  match toml_field(from, "env_http_headers") {
+    Some(hs) => { for h in toml::as_table(hs).unwrap_or([]) { headers.push(h); match toml::as_str(h.1) { Some(v) => asked.push(v); None => () } } }
+    None => ()
+  }
+  if asked.length() > 0 { for kv in shell(asked) { put_var(env, kv.0, kv.1) } }
+  if named != "" {
+    let mut found = false
+    for kv in env { if kv.0 == named && kv.1 != "" { found = true } }
+    if !found { return None }
+  }
+  for f in toml::as_table(from).unwrap_or([]) {
+    match f.0 {
+      "env_http_headers" => ()
+      "experimental_bearer_token" => if named == "" { match toml::as_str(f.1) {
+        Some(t) => { env.push((CODEX_TOKEN_VAR, t)); overrides.push((at + "env_key", "\"" + CODEX_TOKEN_VAR + "\"")) }
+        None => ()
+      } }
+      "http_headers" => {
+        for h in toml::as_table(f.1).unwrap_or([]) {
+          let name = CODEX_HEADER_VAR + headers.length().to_string()
+          env.push((name, toml::as_str(h.1).unwrap_or("")))
+          headers.push((h.0, toml::TomlValue::Str(name)))
+        }
+      }
+      "auth" => match toml_inline(codex_auth_command(f.1, env, windows())?) { Some(s) => overrides.push((at + "auth", s)); None => () }
+      _ => if f.0 == "query_params" || base_codec::string_in(CODEX_PLAIN, f.0) { match toml_inline(f.1) { Some(s) => overrides.push((at + f.0, s)); None => () } }
+    }
+  }
+  if headers.length() > 0 { match toml_inline(toml::TomlValue::Table(headers)) { Some(s) => overrides.push((at + "env_http_headers", s)); None => () } }
+  Some(TerminalKey::{ env, helper: "", overrides })
+}
+
+fn text_at(w : World, path : String) -> String { fs_read(w, path).unwrap_or("") }
+
+/// Where this machine's own Codex keeps its login and settings.
+fn codex_machine_home(w : World) -> String {
+  match env_of(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home(w) + "/.codex" }
+}
+
+/// Whether Claude Code's settings.json holds a key, before any login.
+fn claude_keyed_in_settings(w : World) -> Bool { claude_settings_key(text_at(w, user_home(w) + "/.claude/settings.json")).is_some() }
+
+/// The terminal's key of `runtime`, read now (a shell may be started: never on an actor). None: none, or no longer.
+pub fn terminal_key(w : World, stop : host_runtime::CancelToken, runtime : String) -> Option[TerminalKey] {
+  let shell = fn(names : Array[String]) -> Array[(String, String)] { shell_vars(w, stop, names) }
+  let home = user_home(w)
+  if home == "" { return None }
+  match runtime {
+    "claude" => claude_terminal_key(text_at(w, home + "/.claude/settings.json"), text_at(w, home + "/.claude.json"), shell)
+    "codex" => {
+      let codex = codex_machine_home(w)
+      codex_terminal_key(text_at(w, codex + "/auth.json"), text_at(w, codex + "/config.toml"), shell)
+    }
+    _ => None
+  }
+}
+
+// What the user's shell runs, by /bin/sh: each variable asked for that it exports, after the mark, its line ends as \001.
+let VARS_SCRIPT : String = "for n in $STILLFAIL_VARS; do eval \"v=\\${$n-}\"; if [ -n \"$v\" ]; then printf '\\n%s%s=' \"$STILLFAIL_SHELL_MARK\" \"$n\"; printf '%s' \"$v\" | tr '\\n' '\\001'; fi; done; printf '\\n'"
+
+fn parse_shell_vars(text : String, mark : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for line in text.split("\n") {
+    if !line.starts_with(mark) { continue }
+    let said = line.slice(mark.length(), line.length())
+    let eq = said.index_of("=")
+    if eq > 0 { put_var(out, said.slice(0, eq), said.slice(eq + 1, said.length()).split("\u{1}").join("\n")) }
+  }
+  out
+}
+
+/// Those of `names` the person's shell exports, else the station's own environment holds (all Windows has: its
+/// variables are every program's). A login shell first, as macOS's terminals start one, then one that is not.
+fn shell_vars(w : World, stop : host_runtime::CancelToken, names : Array[String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let asked : Array[String] = []
+  for n in names {
+    if !plain_name(n) || n.contains("-") { continue }
+    asked.push(n)
+    match env_of(w, n) { Some(v) if v != "" => out.push((n, v)); _ => () }
+  }
+  if windows() || asked.length() == 0 { return out }
+  let shell = match env_get(w, "SHELL") { Some(s) if s.starts_with("/") => s; _ => "/bin/sh" }
+  for login in [true, false] {
+    let mark = "__STILLFAIL_VAR_" + random_hex(16) + "__"
+    let args = shell_argv(shell, login, mark, "STILLFAIL_VARS_SCRIPT", VARS_SCRIPT, fn(k : String) -> Option[String] { env_get(w, k) }, more=["STILLFAIL_VARS=" + asked.join(" ")])
+    let said = match command(w, stop, args, SHELL_MS) { Ok(text) => parse_shell_vars(text, mark); Err(_) => [] }
+    for kv in said { put_var(out, kv.0, kv.1) }
+    if said.length() > 0 { break }
+  }
+  out
+}
+
+/// A terminal's key as one text, for what hands a process its login as text; nothing keeps or shows it.
+pub fn TerminalKey::to_text(self : TerminalKey) -> String {
+  let pairs = fn(xs : Array[(String, String)]) -> base_codec::Json {
+    let out : Array[base_codec::Json] = []
+    for kv in xs { out.push(base_codec::json_arr([base_codec::json_str(kv.0), base_codec::json_str(kv.1)])) }
+    base_codec::json_arr(out)
+  }
+  base_codec::json_stringify(base_codec::json_obj([("env", pairs(self.env)), ("helper", base_codec::json_str(self.helper)), ("overrides", pairs(self.overrides))]))
+}
+
+pub fn terminal_key_of_text(text : String) -> Option[TerminalKey] {
+  let j = match base_codec::json_parse(text) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+  let pairs = fn(key : String) -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    match jget(j, key) { Arr(xs) => { for x in xs { match x { Arr(kv) if kv.length() == 2 => match (kv[0], kv[1]) { (Str(a), Str(b)) => out.push((a, b)); _ => () }; _ => () } } }; _ => () }
+    out
+  }
+  Some(TerminalKey::{ env: pairs("env"), helper: jstr(j, "helper"), overrides: pairs("overrides") })
+}
+
+/// `profile`, a machine profile run on its terminal's key (`key`), with it: its own variables stand over the terminal's.
+pub fn with_terminal_key(profile : station_drivers::Profile, key : TerminalKey) -> station_drivers::Profile {
+  let env = key.env.copy()
+  if key.helper != "" { put_var(env, CLAUDE_HELPER_VAR, key.helper) }
+  for kv in profile.env { put_var(env, kv.0, kv.1) }
+  let helper = if key.helper == "" { "" } else { command_of_var(CLAUDE_HELPER_VAR, windows()) }
+  station_drivers::Profile::{ ..profile, env: env, key_command: helper, terminal_overrides: key.overrides }
+}

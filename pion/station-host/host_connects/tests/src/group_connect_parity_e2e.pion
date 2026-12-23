@@ -196,9 +196,7 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
               Some((remote_id, payload)) => {
                 next_cid += 1L
                 let cid = next_cid
-                let sm = secret_streams.lock()
-                sm.set(cid, (remote_id, payload))
-                secret_streams.unlock()
+                secret_streams.with_lock(fn(sm) { sm.set(cid, (remote_id, payload)) })
                 // Match real client/shell/src/iroh_ops.rs:870-874: iroh.accept returns {id, alpn} with NO remote field.
                 let _ = req.reply.send(host_connects::GroupShellDone::{ error: None, json: Some("{\"id\":" + cid.to_string() + ",\"alpn\":\"im-secret/1\"}"), bytes_b64: None })
               }
@@ -247,13 +245,13 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
                 let _ = req.reply.send(host_connects::GroupShellDone::{ error: Some(e), json: None, bytes_b64: None })
               }
               if req.op == "iroh.bind" {
-                let ba = bind_alpns.lock()
-                ba.clear()
-                match base_codec::json_get(args, "alpns") {
-                  Some(Arr(xs)) => { for x in xs { match x { Str(a) => ba.push(a); _ => () } } }
-                  _ => ()
-                }
-                bind_alpns.unlock()
+                bind_alpns.with_lock(fn(ba) {
+                  ba.clear()
+                  match base_codec::json_get(args, "alpns") {
+                    Some(Arr(xs)) => { for x in xs { match x { Str(a) => ba.push(a); _ => () } } }
+                    _ => ()
+                  }
+                })
                 ok_json("{\"id\":1}")
               } else if req.op == "iroh.connect" {
                 ok_json("{\"id\":2}")
@@ -265,17 +263,13 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
                 }
               } else if req.op == "conn.remoteId" {
                 let cid = gp_ji64(args, "id")
-                let sm = secret_streams.lock()
-                let r = match sm.get(cid) { Some((dev, _)) => dev; None => "" }
-                secret_streams.unlock()
+                let r = secret_streams.with_lock(fn(sm) { match sm.get(cid) { Some((dev, _)) => dev; None => "" } })
                 ok_json("{\"value\":\"" + r + "\"}")
               } else if req.op == "conn.acceptBi" {
                 let cid = gp_ji64(args, "id")
                 next_sid += 1L
                 let sid = next_sid
-                let sm = secret_streams.lock()
-                let p_opt = sm.get(cid)
-                secret_streams.unlock()
+                let p_opt = secret_streams.with_lock(fn(sm) { sm.get(cid) })
                 match p_opt {
                   Some((_, payload)) => {
                     secret_in_bufs.set(sid, payload + "\n")
@@ -330,9 +324,7 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
                   let head = match base_codec::json_parse(head_str) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
                   let method = gp_jstr(head, "method")
                   let path = gp_jstr(head, "path")
-                  let al = asked_log.lock()
-                  al.push(method + " " + path)
-                  asked_log.unlock()
+                  asked_log.with_lock(fn(al) { al.push(method + " " + path) })
                   if method == "GET" && path == "/events" {
                     sse_sid = sid
                     stream_replies.set(sid, (200, ""))
@@ -462,9 +454,9 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
         }
 
         // 1a. Verify hex-encoded im-secret/1 ALPN was advertised on iroh.bind (matching iroh_ops.rs:694 hex::decode).
-        let ba = bind_alpns.lock()
-        let has_alpn = ba.contains(base_codec::hex_encode(host_connects::GROUP_SECRET_ALPN.to_bytes()))
-        bind_alpns.unlock()
+        let has_alpn = bind_alpns.with_lock(fn(ba) {
+          ba.contains(base_codec::hex_encode(host_connects::GROUP_SECRET_ALPN.to_bytes()))
+        })
         if !has_alpn { fail_test("iroh.bind must advertise hex-encoded im-secret/1 ALPN"); return }
 
         // 1b. <= 1 MiB file: single POST /files.
@@ -478,21 +470,22 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
           Ok(_) => ()
           Err(e) => { fail_test("big.png failed: " + e); return }
         }
-        let al1 = asked_log.lock()
-        let mut saw_get_big = false
-        let mut big_froms : Array[String] = []
-        let mut big_dims_ok = true
-        for a in al1 {
-          if a == "GET /spaces/sp_team/uploads/" + big_sha { saw_get_big = true }
-          if a.starts_with("POST /spaces/sp_team/files") && a.contains("sha256=" + big_sha) {
-            big_froms.push(gp_query_param(a, "from"))
-            if !a.contains("&width=320&height=200") { big_dims_ok = false }
+        let (saw_get_big, big_froms, big_dims_ok) = asked_log.with_lock(fn(al1) {
+          let mut saw_get_big = false
+          let mut big_froms : Array[String] = []
+          let mut big_dims_ok = true
+          for a in al1 {
+            if a == "GET /spaces/sp_team/uploads/" + big_sha { saw_get_big = true }
+            if a.starts_with("POST /spaces/sp_team/files") && a.contains("sha256=" + big_sha) {
+              big_froms.push(gp_query_param(a, "from"))
+              if !a.contains("&width=320&height=200") { big_dims_ok = false }
+            }
           }
-        }
-        asked_log.unlock()
+          (saw_get_big, big_froms.to_imm(), big_dims_ok)
+        })
         let max_put = largest_put.load()
         if !saw_get_big || big_froms.length() != 3 || big_froms[0] != "0" || big_froms[1] != piece.to_string() || big_froms[2] != (piece * 2).to_string() || !big_dims_ok || max_put != piece {
-          fail_test("big.png chunked upload mismatch: froms=" + big_froms.join(",") + " max_put=" + max_put.to_string())
+          fail_test("big.png chunked upload mismatch: froms=" + big_froms.to_array().join(",") + " max_put=" + max_put.to_string())
           return
         }
 
@@ -501,16 +494,17 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
           Ok(_) => ()
           Err(e) => { fail_test("resumed.bin failed: " + e); return }
         }
-        let al2 = asked_log.lock()
-        let mut res_froms : Array[String] = []
-        for a in al2 {
-          if a.starts_with("POST /spaces/sp_team/files") && a.contains("sha256=" + resumed_sha) {
-            res_froms.push(gp_query_param(a, "from"))
+        let res_froms = asked_log.with_lock(fn(al2) {
+          let mut res_froms : Array[String] = []
+          for a in al2 {
+            if a.starts_with("POST /spaces/sp_team/files") && a.contains("sha256=" + resumed_sha) {
+              res_froms.push(gp_query_param(a, "from"))
+            }
           }
-        }
-        asked_log.unlock()
+          res_froms.to_imm()
+        })
         if res_froms.length() != 2 || res_froms[0] != (piece + 100).to_string() || res_froms[1] != (piece * 2 + 100).to_string() {
-          fail_test("resumed.bin chunk offsets mismatch: " + res_froms.join(","))
+          fail_test("resumed.bin chunk offsets mismatch: " + res_froms.to_array().join(","))
           return
         }
 
@@ -521,16 +515,12 @@ fn test_group_connect_parity_e2e(w : World, base : String) -> Result[Unit, Strin
         }
 
         // 1f. > 512 MiB sparse file -> refused BEFORE any GET/POST request.
-        let al3 = asked_log.lock()
-        let before_huge = al3.length()
-        asked_log.unlock()
+        let before_huge = asked_log.with_lock(fn(al3) { al3.length() })
         match post_file("huge.bin", "huge.bin") {
           Ok(_) => { fail_test("huge.bin > 512 MiB must be refused"); return }
           Err(e) => if !e.contains("512 MiB") { fail_test("unexpected huge.bin err: " + e); return }
         }
-        let al4 = asked_log.lock()
-        let after_huge = al4.length()
-        asked_log.unlock()
+        let after_huge = asked_log.with_lock(fn(al4) { al4.length() })
         no_pieces.store(1)
         if after_huge != before_huge {
           fail_test("huge.bin > 512 MiB must not issue any network requests")

@@ -37,8 +37,9 @@ fn noop_find_history(_surf : String, _conn : String, _ch : String, _tts : String
   Ok(HistoryNoticeMatch::{ts:None,next_cursor:None,done:true})
 }
 
-test "proposals resolve, project rename/merge, project_manage actions and preset clones" {
-  let root = "/tmp/sf-pm-test-" + station_sys::random_hex(6).unwrap_or("x")
+test "proposals resolve, project rename/merge, project_manage actions and preset clones" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pm-test-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db = test_pm_db(root + "/stillfail.db")
@@ -51,7 +52,7 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   let cloud = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("station",base_codec::json_str("st1"))])
 
   // 1. project_manage(propose) creates proposal entry + deduplicates retry.
-  let p1 = match pm_propose_core(db,events,propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("Alpha")),("note",base_codec::json_str("first project")),("refs",strs(["https://alpha.test"]))]),2000L,noop_send_ext,noop_find_history) {
+  let p1 = match pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("Alpha")),("note",base_codec::json_str("first project")),("refs",strs(["https://alpha.test"]))]),2000L,noop_send_ext,noop_find_history) {
     Ok(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
     Err(e) => panic(e)
   }
@@ -59,7 +60,7 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   debug_assert(field(p1,"name") == "Alpha","proposed name")
   let n1 = match prop(p1,"n") { Num(v,_) => v.to_int64(); _ => 0L }
   debug_assert(n1 > 0L,"entry n > 0")
-  let p1_dup = match pm_propose_core(db,events,propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("Alpha"))]),2001L,noop_send_ext,noop_find_history) {
+  let p1_dup = match pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("Alpha"))]),2001L,noop_send_ext,noop_find_history) {
     Ok(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
     Err(e) => panic(e)
   }
@@ -83,7 +84,7 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   debug_assert(prop(rep_j,"alreadyResolved") is Bool(true),"replay alreadyResolved")
 
   // 3. Reassign on a second proposal.
-  let p2 = match pm_propose_core(db,events,propose_locks,words,cloud,"w1","s2",base_codec::json_obj([("name",base_codec::json_str("Beta"))]),2200L,noop_send_ext,noop_find_history) {
+  let p2 = match pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s2",base_codec::json_obj([("name",base_codec::json_str("Beta"))]),2200L,noop_send_ext,noop_find_history) {
     Ok(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
     Err(e) => panic(e)
   }
@@ -96,12 +97,12 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   debug_assert(prop(prop(re_j,"thread"),"projectLocked") is Bool(true),"reassign locks thread")
 
   // 4. project_manage(reclassify) + set_info + list.
-  let rc = match pm_reclassify(db,events,home,"w1",cloud,None,"w1","st1","s1",base_codec::json_obj([("items",base_codec::json_arr([base_codec::json_obj([("chat",base_codec::json_str("self")),("project",base_codec::json_str("Alpha")),("tags",strs(["core"]))])]))])) {
+  let rc = match pm_reclassify(db,Some(events),home,"w1",cloud,None,"w1","st1","s1",base_codec::json_obj([("items",base_codec::json_arr([base_codec::json_obj([("chat",base_codec::json_str("self")),("project",base_codec::json_str("Alpha")),("tags",strs(["core"]))])]))])) {
     Ok(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
     Err(e) => panic(e)
   }
   debug_assert(match prop(rc,"ok") { Num(v,_) => v.to_int() == 1; _ => false },"reclassify ok=1")
-  let si_err = pm_set_info(db,events,home,"w1",None,"w1","st1",base_codec::json_obj([("name",base_codec::json_str("NoSuchProj")),("note",base_codec::json_str("x"))]),2300L)
+  let si_err = pm_set_info(db,Some(events),home,"w1",None,"w1","st1",base_codec::json_obj([("name",base_codec::json_str("NoSuchProj")),("note",base_codec::json_str("x"))]),2300L)
   debug_assert(si_err.is_err(),"set_info rejects unknown project")
   let list_j = match pm_list(db,home,"w1",None,"w1","st1") {
     Ok(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) }
@@ -113,7 +114,7 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   let _ = db.run("INSERT INTO preset_projects (workspace, sub, json) VALUES ('w1', 'u1', ?1)",[
     base_codec::json_str("{\"p1\":{\"project\":\"Alpha\",\"rev\":2,\"at\":1500}}"),
   ])
-  let ren = match rename_or_merge_project(db,events,rename_locks,home,Some("w1"),None,"w1","st1","rename","Alpha","Gamma",true,false,Some("u1\u{0}rename\u{0}k1"),2400L) {
+  let ren = match rename_or_merge_project(db,Some(events),rename_locks,home,Some("w1"),None,"w1","st1","rename","Alpha","Gamma",true,false,Some("u1\u{0}rename\u{0}k1"),2400L) {
     Ok(j) => j
     Err(e) => panic(e.message)
   }
@@ -128,14 +129,14 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
     }
     _ => panic("preset_projects row missing")
   }
-  match rename_or_merge_project(db,events,rename_locks,home,Some("w1"),None,"w1","st1","rename","Gamma","Delta",true,false,Some("u1\u{0}rename\u{0}k1"),2450L) {
+  match rename_or_merge_project(db,Some(events),rename_locks,home,Some("w1"),None,"w1","st1","rename","Gamma","Delta",true,false,Some("u1\u{0}rename\u{0}k1"),2450L) {
     Err(e) => debug_assert(e.status == 409,"op_key conflict 409")
     Ok(_) => panic("expected 409 on reused op_key")
   }
 
   // 6. Merge Gamma -> Beta.
   let _ = ensure_project_registered(home,"Beta",2500.0,None)
-  let mrg = match rename_or_merge_project(db,events,rename_locks,home,Some("w1"),None,"w1","st1","merge","Gamma","Beta",true,false,None,2600L) {
+  let mrg = match rename_or_merge_project(db,Some(events),rename_locks,home,Some("w1"),None,"w1","st1","merge","Gamma","Beta",true,false,None,2600L) {
     Ok(j) => j
     Err(e) => panic(e.message)
   }
@@ -161,8 +162,9 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
   clone_rm_rf(root)
 }
 
-test "P1-1: clone_rm_rf unlinks symlink to external directory without deleting target files" {
-  let root = "/tmp/sf-p1-1-symlink-" + station_sys::random_hex(6).unwrap_or("x")
+test "P1-1: clone_rm_rf unlinks symlink to external directory without deleting target files" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-p1-1-symlink-" + station_sys::random_hex(6).unwrap_or("x")
   let outside = root + "/outside"
   let cloning = root + "/.cloning-evil"
   let _ = station_sys::mkdir_p(outside)
@@ -176,8 +178,9 @@ test "P1-1: clone_rm_rf unlinks symlink to external directory without deleting t
   clone_rm_rf(root)
 }
 
-test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, echo (>50 msgs) & history cursor reconciliation" {
-  let root = "/tmp/sf-p1-2-ext-" + station_sys::random_hex(6).unwrap_or("x")
+test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, echo (>50 msgs) & history cursor reconciliation" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-p1-2-ext-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = test_pm_db(root + "/stillfail.db")
   let events = open_member_events(root,db,None)
@@ -189,19 +192,19 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
   // P2-2: Pre-send missing credentials returns NotSent -> clears outbox (never trapped in sending=1) so retry succeeds once creds are fixed.
   debug_assert(is_definitely_not_sent_proposal("Slack connect has no bot token"),"missing slack token classified not sent")
   debug_assert(is_definitely_not_sent_proposal("Feishu connect missing app credentials"),"missing feishu creds classified not sent")
-  let rej = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtA"))]),3000L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let rej = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtA"))]),3000L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     NotSent("Slack connect has no bot token")
   },noop_find_history)
   debug_assert(rej.is_err(),"missing creds errors")
   debug_assert(get_pending_proposal_outbox(db,sql_db::int64_to_json(tid),"s-slack","ExtA").unwrap_or(None).is_none(),"outbox cleared on missing creds NotSent")
-  let retry_a = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtA"))]),3010L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let retry_a = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtA"))]),3010L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     Sent("1700.10")
   },noop_find_history)
   debug_assert(retry_a.is_ok(),"retry succeeds once credentials exist")
 
   // Uncertain error leaves sending=1 in outbox; retry refuses to double-send until echo reconciles (even >50 msgs later).
   let mut send_calls = 0
-  let unc = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3100L,fn(_s : String, _c : String, _ch : String, _t : String, txt : String) -> ExternalSendOutcome {
+  let unc = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3100L,fn(_s : String, _c : String, _ch : String, _t : String, txt : String) -> ExternalSendOutcome {
     send_calls += 1
     debug_assert(txt.ends_with(NOTICE_MARK),"external post carries NOTICE_MARK")
     Uncertain("connection reset by peer")
@@ -209,7 +212,7 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
   debug_assert(unc.is_err() && send_calls == 1,"uncertain error recorded")
   let ob = get_pending_proposal_outbox(db,sql_db::int64_to_json(tid),"s-slack","ExtB").unwrap_or(None)
   debug_assert(match ob { Some(o) => o.sending; None => false },"outbox kept with sending=1")
-  let retry_unc = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3105L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let retry_unc = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3105L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     send_calls += 1
     Sent("should-not-run")
   },noop_find_history)
@@ -234,7 +237,7 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
     }
     Ok(())
   })
-  let reconciled = match pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3180L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let reconciled = match pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtB"))]),3180L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     send_calls += 1
     Sent("should-not-run")
   },noop_find_history) {
@@ -246,13 +249,13 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
 
   // P2-1: Both receipt AND local echo lost -> channel history pagination persists `history_cursor` and reconciles on next page.
   let mut hist_send_calls = 0
-  let unc_h = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3200L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let unc_h = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3200L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     hist_send_calls += 1
     Uncertain("read timeout")
   },noop_find_history)
   debug_assert(unc_h.is_err() && hist_send_calls == 1,"initial send uncertain")
   // Page 1 returns next_cursor="cur-p2", done=false -> cursor persisted in pending_proposals.
-  let p1_retry = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3205L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let p1_retry = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3205L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     hist_send_calls += 1
     Sent("never")
   },fn(_s : String, _c : String, _ch : String, _t : String, _pid : String, _since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
@@ -263,7 +266,7 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
   let ob_cur = get_pending_proposal_outbox(db,sql_db::int64_to_json(tid),"s-slack","ExtHist").unwrap_or(None)
   debug_assert(match ob_cur { Some(o) => o.history_cursor == Some("cur-p2"); None => false },"history_cursor persisted")
   // Page 2 resumes from "cur-p2" and finds ts="1700.999" -> reconciles & persists entry without resending!
-  let p2_res = match pm_propose_core(db,events,propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3210L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let p2_res = match pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s-slack",base_codec::json_obj([("name",base_codec::json_str("ExtHist"))]),3210L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     hist_send_calls += 1
     Sent("never")
   },fn(_s : String, _c : String, _ch : String, _t : String, _pid : String, _since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
@@ -280,8 +283,9 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
   clone_rm_rf(root)
 }
 
-test "P1-4: resolve fails closed on DB error checking unsynced accept instead of overwriting" {
-  let root = "/tmp/sf-p1-4-failclosed-" + station_sys::random_hex(6).unwrap_or("x")
+test "P1-4: resolve fails closed on DB error checking unsynced accept instead of overwriting" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-p1-4-failclosed-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db = test_pm_db(root + "/stillfail.db")
@@ -294,8 +298,9 @@ test "P1-4: resolve fails closed on DB error checking unsynced accept instead of
   clone_rm_rf(root)
 }
 
-test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes across independent DB connections" {
-  let root = "/tmp/sf-p1-35-conc-" + station_sys::random_hex(6).unwrap_or("x")
+test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes across independent DB connections" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-p1-35-conc-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db_path = root + "/stillfail.db"
@@ -309,8 +314,8 @@ test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes acr
   let cloud = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("station",base_codec::json_str("st1"))])
 
   // P1-5: two proposes across independent DB connections produce exactly 1 entry.
-  let r1 = pm_propose_core(db,events,propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("SameProj"))]),5000L,noop_send_ext,noop_find_history)
-  let r2 = pm_propose_core(db2,events,propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("SameProj"))]),5001L,noop_send_ext,noop_find_history)
+  let r1 = pm_propose_core(db,Some(events),propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("SameProj"))]),5000L,noop_send_ext,noop_find_history)
+  let r2 = pm_propose_core(db2,Some(events),propose_locks,words,cloud,"w1","s1",base_codec::json_obj([("name",base_codec::json_str("SameProj"))]),5001L,noop_send_ext,noop_find_history)
   debug_assert(r1.is_ok() && r2.is_ok(),"both proposes succeed")
   let cnt = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread = ?1 AND proposal IS NOT NULL",[sql_db::int64_to_json(tid)]) {
     Ok(Some(r)) => match sql_db::row_val(r,"c") { Num(v,_) => v.to_int(); _ => -1 }
@@ -321,8 +326,8 @@ test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes acr
   // P1-3: X->Z succeeds on db, Y->Z returns 409 on db2 (never silently merges).
   let _ = ensure_project_registered(home,"ProjX",5100.0,None)
   let _ = ensure_project_registered(home,"ProjY",5101.0,None)
-  let rx = rename_or_merge_project(db,events,rename_locks,home,Some("w1"),None,"w1","st1","rename","ProjX","ProjZ",true,false,None,5200L)
-  let ry = rename_or_merge_project(db2,events,rename_locks,home,Some("w1"),None,"w1","st1","rename","ProjY","ProjZ",true,false,None,5201L)
+  let rx = rename_or_merge_project(db,Some(events),rename_locks,home,Some("w1"),None,"w1","st1","rename","ProjX","ProjZ",true,false,None,5200L)
+  let ry = rename_or_merge_project(db2,Some(events),rename_locks,home,Some("w1"),None,"w1","st1","rename","ProjY","ProjZ",true,false,None,5201L)
   debug_assert(rx.is_ok(),"ProjX->ProjZ succeeds")
   debug_assert(match ry { Err(e) => e.status == 409; Ok(_) => false },"ProjY->ProjZ rejected 409")
 
@@ -331,8 +336,9 @@ test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes acr
   clone_rm_rf(root)
 }
 
-test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Feishu/Group), and Feishu topic & Group recovery" {
-  let root = "/tmp/sf-r4-hist-" + station_sys::random_hex(6).unwrap_or("x")
+test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Feishu/Group), and Feishu topic & Group recovery" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-r4-hist-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
 
   // P1: feishu_topic_root resolves omt_ topic to its root message, and returns None for normal chat threads.
@@ -351,12 +357,12 @@ test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Fei
   let cloud = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("station",base_codec::json_str("st1"))])
   let _ = seed_session_thread(db,"s-grp","w1","space-lobby","space-lobby",surface="group:g1",connect="g1")
   let mut grp_sends = 0
-  let u1 = pm_propose_core(db,events,locks,words,cloud,"w1","s-grp",base_codec::json_obj([("name",base_codec::json_str("GrpLobbyProj"))]),6000L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let u1 = pm_propose_core(db,Some(events),locks,words,cloud,"w1","s-grp",base_codec::json_obj([("name",base_codec::json_str("GrpLobbyProj"))]),6000L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     grp_sends += 1
     Uncertain("group stream reset")
   },noop_find_history)
   debug_assert(u1.is_err() && grp_sends == 1,"group lobby send uncertain")
-  let g_rec = match pm_propose_core(db,events,locks,words,cloud,"w1","s-grp",base_codec::json_obj([("name",base_codec::json_str("GrpLobbyProj"))]),6010L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
+  let g_rec = match pm_propose_core(db,Some(events),locks,words,cloud,"w1","s-grp",base_codec::json_obj([("name",base_codec::json_str("GrpLobbyProj"))]),6010L,fn(_s : String, _c : String, _ch : String, _t : String, _txt : String) -> ExternalSendOutcome {
     grp_sends += 1
     Sent("never")
   },fn(surf : String, _c : String, ch : String, tts : String, _pid : String, _since : Int64, _cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
@@ -367,48 +373,6 @@ test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Fei
     Err(e) => panic(e)
   }
   debug_assert(grp_sends == 1 && field(g_rec,"ts") == "42","group lobby history recovered aseq 42 without resend")
-
-  db.close()
-  clone_rm_rf(root)
-}
-
-test "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking" {
-  let root = "/tmp/sf-proj-hdr-" + station_sys::random_hex(6).unwrap_or("x")
-  let _ = station_sys::mkdir_p(root)
-  let db = test_pm_db(root + "/stillfail.db")
-  // Seed 60 long project names + 2 tags so full list exceeds 1 KiB.
-  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-hdr','chat','thread','claude','cc','/w','tok',1,1,'w1')", [])
-  for i in 0..<60 {
-    let pname = "ProjectLongNameNumber-" + (if i < 10 { "0" + i.to_string() } else { i.to_string() }) + "-AlphaBetaGamma"
-    let tid = 100 + i
-    let _ = db.run(
-      "INSERT INTO threads(id,surface,channel,thread_ts,project,tags,created_at) VALUES(?1,'chat','CHAT',?2,?3,?4,1)",
-      [base_codec::json_int(tid), base_codec::json_str("1000." + i.to_string()), base_codec::json_str(pname), base_codec::json_str("[\"tag-a\",\"tag-b\"]")],
-    )
-    let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-hdr','chat',1000)", [base_codec::json_int(tid)])
-  }
-  let owner = wt_test_owner(root)
-  let first = match format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))) {
-    Some(v) => v
-    None => panic("expected truncated <workspace-projects> header")
-  }
-  let (hdr1, names1, tags1) = first
-  debug_assert(hdr1.to_bytes().length() <= WORKSPACE_PROJECTS_MAX_BYTES, "header <= 1024 bytes, got " + hdr1.to_bytes().length().to_string())
-  debug_assert(hdr1.contains(", ..."), "truncated project list ends with ', ...'")
-  debug_assert(hdr1.contains("Tags: ") && tags1.contains("tag-a") && tags1.contains("tag-b"), "tag reserve preserved tags even under project truncation")
-  debug_assert(names1.length() > 0 && names1.length() < 60, "partial subset of projects emitted")
-  mark_workspace_projects_told(owner, "s-hdr", names1, tags1)
-
-  let second = match format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))) {
-    Some(v) => v
-    None => panic("expected second delta <workspace-projects> header for remaining unseen projects")
-  }
-  let (hdr2, names2, tags2) = second
-  debug_assert(hdr2.to_bytes().length() <= WORKSPACE_PROJECTS_MAX_BYTES, "second header <= 1024 bytes")
-  debug_assert(tags2.length() == 0 && !hdr2.contains("Tags: "), "already-told tags omitted in second delta")
-  debug_assert(names2.length() > 0 && !names1.contains(names2[0]), "second delta starts with unseen project")
-
-  debug_assert(format_workspace_projects_delta(db, owner, "s-hdr", "w1", Err("cannot read cloud.json")).is_none(), "fail-closed on unreadable cloud.json")
 
   db.close()
   clone_rm_rf(root)

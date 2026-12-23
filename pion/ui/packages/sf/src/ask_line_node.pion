@@ -59,7 +59,7 @@ pub fn ask_line_button_node(parent : view::View, label : () -> String, mark : Do
       let h = button_height()
       let out = option_type().pad_in - paint::capsule_in(option_row_corner, h)
       let side = (ask_line_disc() - mark) / 2.0
-      ui::style(row=true, h=.Fixed(h), px=room(out + side), mt=room(-out), mb=room(-out), mr=room(-out), radius=.Full, align=.ACenter)
+      ui::style(row=true, h=.Fixed(h), px=room(out + side), mt=room(-out), mb=room(-out), mr=room(-out), radius=word_key_radius(), align=.ACenter)
     }, loc="src/controls/ask_line_node.pion@ui")
     let on = fn() { live() && (lit_node(b) || b.pressed()) }
     let lit = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })

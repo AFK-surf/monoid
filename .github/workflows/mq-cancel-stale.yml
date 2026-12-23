@@ -1,0 +1,61 @@
+name: mq-cancel-stale
+
+on:
+  workflow_run:
+    workflows: [pipeline, pion-station, pion-station-main, pion-ui]
+    types: [completed]
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+concurrency:
+  group: >-
+    mq-cancel-stale-${{
+      github.event_name == 'workflow_run'
+      && format('fail-{0}', github.event.workflow_run.head_sha)
+      || 'sweep'
+    }}
+  cancel-in-progress: false
+
+jobs:
+  cancel-stale:
+    if: >-
+      github.repository_owner == 'AFK-surf' && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'merge_group' &&
+         github.event.action == 'checks_requested' &&
+         github.event.merge_group.base_ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'merge_group' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion))
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            scripts/mq-cancel-stale.py
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Cancel stale merge_group runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_GRAPHQL_URL: ${{ github.graphql_url }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_HEAD_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.workflow_run.head_sha }}
+          TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TRIGGER_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+        run: python3 scripts/mq-cancel-stale.py

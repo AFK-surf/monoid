@@ -52,7 +52,7 @@ fn MockMuxState::transport(self : MockMuxState) -> MuxTransport {
     write_stdout_line: fn(_line : String) -> Bool { true },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { 1000.to_int64() },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(ms : Int64) -> Option[host_shim::HostEvent] {
       self.wait_timeouts.push(ms)
       if self.event_head < self.events.length() {

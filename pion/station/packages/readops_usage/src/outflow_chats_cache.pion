@@ -1,0 +1,436 @@
+// The chats of `outflowChats` answers (`outflow_chats_json_cached`: what other stations read of this one every few
+// seconds as any chat here moves), kept for the process chat by chat as each was written, by the store's file and what
+// else an answer is written of (the workspace asked, its words, where its pages are, the people files and the config as
+// the caller says them: `aux`). An answer reads its scope's order every time (`outflow_chats_plan`) and writes again only
+// the chats not kept or kept at another `lastActiveAt`: a busy station's one chat written moves one chat, not the page.
+// What is kept of a chat stands while `sql_db::outflow_chats_write_gen` stays or, where it moved, while no commit told
+// since names its thread or one of the sessions it shows (`sql_db::outflow_chats_touched_since`: one that names every
+// chat lets go of all), and, past `OUTFLOW_THREADS_RECHECK_MS`, while the connection it was read on says the same
+// `PRAGMA data_version` (another process's commit). Only a chat whose answer read its own thread's and sessions' rows
+// alone is kept (`OutflowChatOut::own_only`: a latest turn about another chat's card is written every time), and only
+// where `sql_db::Db::outflow_chats_cache_gen` says one: never within a transaction but a read snapshot with nothing
+// written, of a store with no file of its own, or while a commit that may change an answer is under way.
+import "base_codec"
+import "builders_core"
+import "readops_core"
+import "sql_db"
+
+let OUTFLOW_THREADS_MAX_FILES : Int = 16
+
+let OUTFLOW_THREADS_MAX_THREADS : Int = 2048
+
+let OUTFLOW_THREADS_MAX_BYTES : Int = 16777216
+
+// Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
+let OUTFLOW_THREADS_RECHECK_MS : Int64 = 15000L
+
+/// A chat as an answer wrote it: its `lastActiveAt` (the scope's order, read every time), its object, the sessions it
+/// shows.
+struct CachedOutflowThread {
+  at : Double
+  json : String
+  members : Array[String]
+}
+
+struct OutflowThreadsFile {
+  gen : Int
+  /// The last commit told as it was read (`sql_db::outflow_chats_touched_since` asks of those after).
+  ring_seq : Int
+  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  conn : Int64
+  dv : Int64
+  ext_token : Option[(String, Int)]
+  checked_at_ms : Int64
+  /// When it was begun or last used, against the others (the oldest let go first).
+  seq : Int
+  by_thread : Map[Int64, CachedOutflowThread]
+  bytes : Int
+}
+
+let OUTFLOW_THREADS_KEPT : Mutex[Map[String, OutflowThreadsFile]] = Mutex::new(Map::new())
+
+let OUTFLOW_THREADS_SEQ : AtomicInt = AtomicInt::new(0)
+
+let OUTFLOW_THREADS_OFF : AtomicInt = AtomicInt::new(0)
+
+// What was done, for tests and measures: chats given as kept, chats written again, answers read whole without keeping.
+let OUTFLOW_THREADS_HITS : AtomicInt = AtomicInt::new(0)
+
+let OUTFLOW_THREADS_MISSES : AtomicInt = AtomicInt::new(0)
+
+let OUTFLOW_THREADS_BYPASS : AtomicInt = AtomicInt::new(0)
+
+/// Lets go of everything kept (tests).
+pub fn clear_outflow_threads_cache() -> Unit {
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every answer writes every chat as before (measures).
+pub fn set_outflow_threads_cache_off(off : Bool) -> Unit {
+  let now = OUTFLOW_THREADS_OFF.load()
+  let _ = OUTFLOW_THREADS_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// (chats given as kept, chats written again, answers read with nothing kept) since the process began.
+pub fn outflow_threads_cache_counts() -> (Int, Int, Int) {
+  (OUTFLOW_THREADS_HITS.load(), OUTFLOW_THREADS_MISSES.load(), OUTFLOW_THREADS_BYPASS.load())
+}
+
+/// How many chats are kept, and their bytes, in all (tests).
+pub fn outflow_threads_cache_size() -> (Int, Int) {
+  let mut n = 0
+  let mut b = 0
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit {
+    for k in m.keys() {
+      n = n + m[k].by_thread.length()
+      b = b + m[k].bytes
+    }
+  })
+  (n, b)
+}
+
+/// The thread `t` names, where it is an integer a double holds exactly.
+fn outflow_thread_id(t : base_codec::Json) -> Option[Int64] {
+  match t {
+    base_codec::Json::Num(d, _) if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+fn own_text(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+/// What a chat of an answer is written of besides the store: the file, the asker's workspace and what it sees, its
+/// words, where its pages are, and `aux`.
+fn outflow_threads_key(db : sql_db::Db, data : String, sep : String, plan : OutflowPlan, aux : String) -> String {
+  let sb = StringBuilder::new()
+  for part in [db.path(), data, sep, sql_db::stringify_json(plan.of.0), if plan.of.1 { "1" } else { "0" }, plan.untitled_word, plan.dm_word] {
+    sb.write_string(part)
+    sb.write_byte(0 as Byte)
+  }
+  match plan.pages {
+    Some((o, w, s)) => {
+      sb.write_string("p")
+      for part in [o, w, s] {
+        sb.write_byte(0 as Byte)
+        sb.write_string(part)
+      }
+    }
+    None => sb.write_string("-")
+  }
+  sb.write_byte(0 as Byte)
+  sb.write_string(aux)
+  sb.to_string()
+}
+
+fn own_ext_token_outflow(tok : Option[(String, Int)]) -> Option[(String, Int)] {
+  match tok {
+    Some((fk, eg)) => Some((own_text(fk), eg))
+    None => None
+  }
+}
+
+fn outflow_threads_empty(
+  gen : Int,
+  ring_seq : Int,
+  conn : Int64,
+  dv : Int64,
+  ext_token : Option[(String, Int)],
+  now_ms : Int64,
+) -> OutflowThreadsFile {
+  OutflowThreadsFile::{
+    gen,
+    ring_seq,
+    conn,
+    dv,
+    ext_token,
+    checked_at_ms: now_ms,
+    seq: OUTFLOW_THREADS_SEQ.fetch_add(1),
+    by_thread: Map::new(),
+    bytes: 0,
+  }
+}
+
+/// Whether a commit told since (`ts` its threads, `ss` its sessions) may have changed chat `t` kept as `c`.
+fn outflow_thread_touched(t : Int64, c : CachedOutflowThread, ts : Array[Int64], ss : Array[String]) -> Bool {
+  if ts.contains(t) { return true }
+  for m in c.members {
+    if ss.contains(m) { return true }
+  }
+  false
+}
+
+/// What is kept under `key` that stands at generation `gen0` (the last commit told then `ring0`): what was kept (with
+/// the seq it was kept under), less the chats the commits told since may have changed, within the window for any
+/// connection of the process and past it while the connection it was read on says the same data_version; or a new
+/// one; and whether it is other than what was kept (anything let go of, data_version looked at, or new). None where
+/// data_version cannot be read.
+fn outflow_threads_standing(
+  db : sql_db::Db,
+  key : String,
+  gen0 : Int,
+  ring0 : Int,
+  now_ms : Int64,
+) -> Option[(OutflowThreadsFile, Option[Int], Bool)] {
+  let mut hit : Option[OutflowThreadsFile] = None
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit { hit = m.get(key) })
+  let mut moved = false
+  let kept = match hit {
+    Some(f) if f.gen == gen0 => Some(f)
+    Some(f) =>
+    match sql_db::outflow_chats_touched_since(f.ring_seq) {
+      Some((now_seq, ts, ss)) => {
+        let by : Map[Int64, CachedOutflowThread] = Map::new()
+        let mut bytes = 0
+        for t in f.by_thread.keys() {
+          let c = f.by_thread[t]
+          if !outflow_thread_touched(t, c, ts, ss) {
+            by.set(t, c)
+            bytes = bytes + c.json.length()
+          }
+        }
+        moved = true
+        Some(OutflowThreadsFile::{ ..f, gen: gen0, ring_seq: now_seq, by_thread: by, bytes })
+      }
+      None => None
+    }
+    None => None
+  }
+  // (this process's commits move data_version on every other connection too, told by the ring: external
+  // writers are verified once per window via `external_unchanged`, falling back to `data_version`)
+  match kept {
+    Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OUTFLOW_THREADS_RECHECK_MS => return Some((f, Some(f.seq), moved))
+    _ => ()
+  }
+  let mut dv_read : Option[Int64] = None
+  match kept {
+    Some(f) =>
+    match f.ext_token {
+      Some((fk, eg)) =>
+      if db.external_unchanged(fk, eg) {
+        return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+      }
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+        dv_read = Some(dv0)
+        if f.conn == db.handle_id() && f.dv == dv0 {
+          return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+        }
+      }
+    }
+    None => ()
+  }
+  match db.external_write_token() {
+    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true))
+    None => {
+      let dv0 = match dv_read {
+        Some(v) => v
+        None =>
+        match db.data_version() {
+          Ok(v) => v
+          Err(_) => return None
+        }
+      }
+      Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, None, now_ms), None, true))
+    }
+  }
+}
+
+/// Keeps `f` under `key`, in place of what was kept of it (or, if none, past `OUTFLOW_THREADS_MAX_FILES` or the bytes
+/// in all, the oldest let go): only while its generation still stands, and one made from a kept one (`from` its seq)
+/// only while that is what is kept, a new one only where none of its generation begun after it was kept meanwhile.
+fn outflow_threads_keep(key : String, f : OutflowThreadsFile, from : Option[Int]) -> Unit {
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit {
+    if sql_db::outflow_chats_committing() || sql_db::outflow_chats_write_gen() != f.gen {
+      return
+    }
+    match (from, m.get(key)) {
+      (Some(seq), Some(now)) if now.seq != seq => return
+      (Some(_), None) => return
+      (None, Some(now)) if now.gen == f.gen && now.seq > f.seq => return
+      _ => ()
+    }
+    let _ = m.remove(key)
+    // (the others, the least used first, let go while too many or too large with this one)
+    while true {
+      let mut bytes = f.bytes
+      let mut threads = f.by_thread.length()
+      let mut oldest : Option[(String, Int)] = None
+      for name in m.keys() {
+        let other = m[name]
+        bytes = bytes + other.bytes
+        threads = threads + other.by_thread.length()
+        match oldest {
+          Some((_, s)) if s <= other.seq => ()
+          _ => oldest = Some((name, other.seq))
+        }
+      }
+      if m.length() < OUTFLOW_THREADS_MAX_FILES && bytes <= OUTFLOW_THREADS_MAX_BYTES && threads <= OUTFLOW_THREADS_MAX_THREADS {
+        break
+      }
+      match oldest {
+        Some((name, _)) => {
+          let _ = m.remove(name)
+        }
+        None => break
+      }
+    }
+    m.set(key, OutflowThreadsFile::{ ..f, seq: OUTFLOW_THREADS_SEQ.fetch_add(1) })
+  })
+}
+
+/// What is kept under `key` marked as used now (the least used let go first), while it is still the one kept as `seq`.
+fn outflow_threads_touch(key : String, seq : Int) -> Unit {
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit {
+    match m.get(key) {
+      Some(f) if f.seq == seq => m.set(key, OutflowThreadsFile::{ ..f, seq: OUTFLOW_THREADS_SEQ.fetch_add(1) })
+      _ => ()
+    }
+  })
+}
+
+/// `outflow_chats_json` of `ask`, the chats kept given as kept and the rest written and kept (`aux`: the people files and
+/// the config as the caller read them, which an answer reads too; `now_ms`: the caller's clock, for the window).
+pub fn outflow_chats_json_cached(
+  db : sql_db::Db,
+  client : builders_core::ShellClient,
+  data : String,
+  sep : String,
+  ask : base_codec::Json,
+  aux : String,
+  now_ms : Int64,
+) -> Result[String, readops_core::ReadError] {
+  if OUTFLOW_THREADS_OFF.load() != 0 {
+    let _ = OUTFLOW_THREADS_BYPASS.fetch_add(1)
+    return outflow_chats_json(db, client, data, sep, ask)
+  }
+  // (the generation taken before the order is read: a commit between them is told after it, never kept under it)
+  let gen_before = db.outflow_chats_cache_gen()
+  let plan = outflow_chats_plan(db, ask)?
+  let whole = fn() -> Result[String, readops_core::ReadError] {
+    let _ = OUTFLOW_THREADS_BYPASS.fetch_add(1)
+    let chats = outflow_chats_render(db, client, data, sep, plan, plan.threads)?
+    Ok(outflow_chats_answer(plan, chats))
+  }
+  if plan.threads.length() == 0 {
+    return Ok(outflow_chats_answer(plan, []))
+  }
+  let (gen0, ring0) = match gen_before {
+    Some(g) if db.outflow_chats_cache_gen() == Some(g) => g
+    _ => return whole()
+  }
+  let key = outflow_threads_key(db, data, sep, plan, aux)
+  let (base, from, moved) = match outflow_threads_standing(db, key, gen0, ring0, now_ms) {
+    Some(sf) => sf
+    None => return whole()
+  }
+  // (each chat of the plan kept at the `lastActiveAt` the order says now, or written again)
+  let missing : Array[(base_codec::Json, Double)] = []
+  for t in plan.threads {
+    let (tv, at) = t
+    match outflow_thread_id(tv) {
+      Some(id) =>
+      match base.by_thread.get(id) {
+        Some(c) if c.at == at => continue
+        _ => ()
+      }
+      None => ()
+    }
+    missing.push(t)
+  }
+  let fresh = outflow_chats_render(db, client, data, sep, plan, missing)?
+  let fresh_by : Map[String, OutflowChatOut] = Map::new()
+  for c in fresh {
+    fresh_by.set(c.id_k, c)
+  }
+  let chats : Array[OutflowChatOut] = []
+  let mut hits = 0
+  for t in plan.threads {
+    let (tv, at) = t
+    match fresh_by.get(readops_core::id_key(tv)) {
+      Some(c) => {
+        chats.push(c)
+        continue
+      }
+      None => ()
+    }
+    match outflow_thread_id(tv) {
+      Some(id) =>
+      match base.by_thread.get(id) {
+        Some(c) if c.at == at => {
+          hits = hits + 1
+          chats.push(OutflowChatOut::{ id: tv, id_k: readops_core::id_key(tv), at, json: own_text(c.json), members: c.members, own_only: true })
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let _ = OUTFLOW_THREADS_HITS.fetch_add(hits)
+  let _ = OUTFLOW_THREADS_MISSES.fetch_add(missing.length())
+  // (what was written now kept, where it read its own chat alone and the generation it was read at still stands; what
+  // was kept as it was, given whole, only marked as used)
+  let mut wrote = false
+  for c in fresh {
+    if c.own_only { wrote = true }
+  }
+  if !moved && !wrote {
+    match from {
+      Some(seq) => outflow_threads_touch(key, seq)
+      None => ()
+    }
+  } else if db.outflow_chats_cache_gen() == Some((gen0, ring0)) {
+    let by : Map[Int64, CachedOutflowThread] = Map::new()
+    let mut bytes = 0
+    for t in base.by_thread.keys() {
+      let c = base.by_thread[t]
+      by.set(t, c)
+      bytes = bytes + c.json.length()
+    }
+    for c in fresh {
+      if !c.own_only { continue }
+      match outflow_thread_id(c.id) {
+        Some(id) => {
+          match by.get(id) {
+            Some(old) => bytes = bytes - old.json.length()
+            None => ()
+          }
+          by.set(id, CachedOutflowThread::{ at: c.at, json: c.json, members: c.members })
+          bytes = bytes + c.json.length()
+        }
+        None => ()
+      }
+    }
+    let next = OutflowThreadsFile::{ ..base, by_thread: by, bytes }
+    if by.length() <= OUTFLOW_THREADS_MAX_THREADS && bytes <= OUTFLOW_THREADS_MAX_BYTES {
+      outflow_threads_keep(key, next, from)
+    } else {
+      // (too much kept: only the chats of this answer)
+      let only : Map[Int64, CachedOutflowThread] = Map::new()
+      let mut n = 0
+      for t in plan.threads {
+        match outflow_thread_id(t.0) {
+          Some(id) =>
+          match by.get(id) {
+            Some(c) => {
+              only.set(id, c)
+              n = n + c.json.length()
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      if only.length() <= OUTFLOW_THREADS_MAX_THREADS && n <= OUTFLOW_THREADS_MAX_BYTES {
+        outflow_threads_keep(key, OutflowThreadsFile::{ ..next, by_thread: only, bytes: n }, from)
+      }
+    }
+  }
+  Ok(outflow_chats_answer(plan, chats))
+}

@@ -1,0 +1,44 @@
+import "codec"
+import "settings"
+import "sfbase"
+
+// What a workspace speech plugin's voice input takes as typed (plugin_workspace_speech.pion): ports each trimmed and
+// held to `speechPorts`' spelling, the placeholder's own taken; a key's line ends let go of, one the core would refuse
+// said at once.
+
+fn pws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("plugin_workspace_speech_test: " + msg)
+  }
+}
+
+test "voice input's ports: typed as its placeholder shows them, taken" {
+  pws_must(speech_ports_tidy("8080, 9000") == "8080,9000" && speech_ports_ok(speech_ports_tidy("8080, 9000")), "the placeholder's own spelling taken")
+  pws_must(speech_ports_tidy("  8080 ,9000 \t") == "8080,9000", "spaces round each let go of")
+  pws_must(speech_ports_tidy("   ") == "", "none")
+  pws_must(!speech_ports_ok(speech_ports_tidy("8080,,9000")) && !speech_ports_ok(speech_ports_tidy("080")), "still refused where wrong")
+}
+
+test "voice input's keys: line ends let go of; too short or broken refused before the core is asked" {
+  pws_must(speech_key_tidy("sk-test-0123\r\n") == "sk-test-0123" && speech_key_ok(speech_key_tidy("sk-test-0123\r\n")), "a pasted line end let go of")
+  pws_must(!speech_key_ok("abc"), "under 4 bytes")
+  pws_must(speech_key_ok("密钥"), "4 bytes and more (UTF-8)")
+  pws_must(!speech_key_ok("ab\ncd") && !speech_key_ok("ab\rcd") && !speech_key_ok("ab\u{0}cd"), "no CR, LF or NUL inside")
+  let mut long = ""
+  for _ in 0..<8193 {
+    long = long + "x"
+  }
+  pws_must(!speech_key_ok(long) && speech_key_ok(long.slice(0, 8192)), "8192 bytes at most")
+}
+
+test "voice input's plugin: unknown till read; gone, off or not ready, no microphone; its page only the workspace in view's" {
+  pws_must(speech_plugin_usable(Option::None) is Option::None, "not read yet: unknown")
+  pws_must(speech_plugin_usable(Some(codec::Json::Null)) == Some(false), "uninstalled (the core's null): none")
+  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::False), ("state", settings::str("ready"))]))) == Some(false), "turned off")
+  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::True), ("state", settings::str("quarantined"))]))) == Some(false), "not ready")
+  pws_must(speech_plugin_usable(Some(settings::obj([("enabled", codec::Json::True), ("state", settings::str("ready"))]))) == Some(true), "on and ready")
+  let c = sfbase::SpeechChoice::{ mode: sfbase::SpeechMode::Device, plugin: "monoid.example.stt-stream", station: "ws1/st1", ports: "" }
+  pws_must(speech_plugin_page(c, "ws1") == settings::Route::Plugin("st1#monoid.example.stt-stream"), "its own page in its workspace")
+  pws_must(speech_plugin_page(c, "ws2") == settings::Route::Plugins, "another workspace in view: the plugins' page")
+  pws_must(speech_plugin_page(sfbase::SpeechChoice::{ ..c, mode: sfbase::SpeechMode::System }, "ws2") == settings::Route::Plugin("speech-dictation"), "the system's dictation's, any workspace")
+}

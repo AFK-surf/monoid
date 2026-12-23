@@ -1,0 +1,155 @@
+import "station_sys"
+// A burst of the store's changes exported while a head is large (copies.ts `#gather`, `#burstLeft`): the next pass
+// waits what is left of EXPORT_BURST_MIN_MS since the last whole one, where a deletion, a first change after a quiet, a
+// small head, the clock gone back and a pass with `more` go as before. Node holds the same in
+// station/test/replica-export-burst.test.ts.
+
+import "base_codec"
+import "station_replica"
+
+fn cb_head(files : Int) -> station_replica::Head {
+  let m : Map[String,Int64] = Map::new()
+  for i in 0..<files { m.set("f" + i.to_string(), 1L) }
+  test_head(0L, [], m)
+}
+
+fn cb_copies(tag : String, files : Int) -> (Copies, String, String) {
+  let (parent, base) = rw3_tmp("w25-burst-" + tag)
+  let c = rw20_copies(base)
+  c.heads.set("ws1", cb_head(files))
+  (c, parent, base)
+}
+
+// A pass as the copies' thread asks it as `gather_at` comes, the export answering `more` (no heads: those set stay).
+fn cb_pass(c : Copies, now : Int64, more : Bool, told : Array[base_codec::Json]) -> Unit {
+  let _ = c.pass_export_with(fn() -> Int64 { now }, fn(ask) {
+    told.push(jget(ask, "told"))
+    Ok(base_codec::json_obj([("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(more))]))
+  }, fn(_) { () })
+}
+
+let CB_READ : String = "[{\"type\":\"read\",\"viewer\":\"lin@example.com\",\"thread\":1}]"
+let CB_REMOVED : String = "[{\"type\":\"threadRemoved\",\"id\":7}]"
+
+// What the copies' thread does over `seconds` seconds from `from`: a change told each second, a pass as `gather_at`
+// comes; the times of the passes.
+fn cb_every_second(c : Copies, from : Int64, seconds : Int, told : Array[base_codec::Json]) -> Array[Int64] {
+  let at : Array[Int64] = []
+  for i in 0..<seconds {
+    let now = from + i.to_int64() * 1000L
+    if c.gather_at >= 0L && c.gather_at <= now {
+      cb_pass(c, now, false, told)
+      at.push(now)
+    }
+    c.told(CB_READ, now)
+  }
+  let end = from + seconds.to_int64() * 1000L
+  if c.gather_at >= 0L && c.gather_at <= end {
+    cb_pass(c, end, false, told)
+    at.push(end)
+  }
+  at
+}
+
+test "W25 copies: the burst's wait is the keepers' least, the heads estimated as keepers are" {
+  debug_assert(EXPORT_BURST_MIN_MS == PEER_LEVEL_MIN_MS, "EXPORT_BURST_MIN_MS")
+  debug_assert(estimated_peer_head_bytes(cb_head(300)) >= PEER_LEVEL_COALESCE_BYTES, "large")
+  debug_assert(estimated_peer_head_bytes(cb_head(2)) < PEER_LEVEL_COALESCE_BYTES, "small")
+}
+
+test "W25 copies: a large head, a change a second for 60 s, is exported 5 times, the first after GATHER_MS" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("large", 300)
+  let told : Array[base_codec::Json] = []
+  c.told(CB_READ, 0L)
+  debug_assert(c.gather_at == GATHER_MS, "the first change of the run: GATHER_MS")
+  cb_pass(c, GATHER_MS, false, told)
+  debug_assert(c.last_pass_at == GATHER_MS, "the whole pass's end kept")
+  let at = cb_every_second(c, GATHER_MS, 60, told)
+  debug_assert(at == [16000L, 31000L, 46000L, 61000L], "a pass each EXPORT_BURST_MIN_MS")
+  let mut marks = 0
+  for t in told { match jget(t, "marks") { Arr(xs) => marks = marks + xs.length(); _ => () } }
+  debug_assert(marks == 61, "every change exported")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W25 copies: a small head, a change a second for 60 s, is exported a second after each" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("small", 2)
+  let told : Array[base_codec::Json] = []
+  let at = cb_every_second(c, 0L, 60, told)
+  debug_assert(at.length() == 60, "60 passes")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W25 copies: after EXPORT_BURST_MIN_MS of quiet a change goes after GATHER_MS; less quiet, what is left of it" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("quiet", 300)
+  let told : Array[base_codec::Json] = []
+  c.last_pass_at = 1000L
+  c.told(CB_READ, 1000L + EXPORT_BURST_MIN_MS)
+  debug_assert(c.gather_at == 1000L + EXPORT_BURST_MIN_MS + GATHER_MS, "quiet: GATHER_MS")
+  cb_pass(c, c.gather_at, false, told)
+  let last = c.last_pass_at
+  c.told(CB_READ, last + EXPORT_BURST_MIN_MS - 3000L)
+  debug_assert(c.gather_at == last + EXPORT_BURST_MIN_MS, "less quiet: what is left")
+  c.gather_at = -1L
+  c.told(CB_READ, last + EXPORT_BURST_MIN_MS - 500L)
+  debug_assert(c.gather_at == last + EXPORT_BURST_MIN_MS - 500L + GATHER_MS, "never less than GATHER_MS")
+  // The clock gone back: no wait.
+  c.gather_at = -1L
+  c.told(CB_READ, last - 5000L)
+  debug_assert(c.gather_at == last - 5000L + GATHER_MS, "the clock gone back: GATHER_MS")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W25 copies: a burst waiting as the clock goes back comes GATHER_MS after the next change" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("clock-back", 300)
+  let told : Array[base_codec::Json] = []
+  c.told(CB_READ, 0L)
+  cb_pass(c, 100000L, false, told)
+  c.told(CB_READ, 101000L)
+  debug_assert(c.gather_at == 100000L + EXPORT_BURST_MIN_MS, "the burst waits")
+  c.told(CB_READ, 40000L)
+  debug_assert(c.gather_at == 40000L + GATHER_MS, "the clock gone back: GATHER_MS from now")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W25 copies: a deletion told while a burst waits goes GATHER_MS after, and is never held" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("removal", 300)
+  let told : Array[base_codec::Json] = []
+  c.told(CB_READ, 0L)
+  cb_pass(c, GATHER_MS, false, told)
+  c.told(CB_READ, 2000L)
+  debug_assert(c.gather_at == GATHER_MS + EXPORT_BURST_MIN_MS, "the burst waits")
+  c.told(CB_REMOVED, 3000L)
+  debug_assert(c.gather_at == 3000L + GATHER_MS, "the deletion: GATHER_MS")
+  cb_pass(c, c.gather_at, false, told)
+  match jget(told[1], "removedThreads") { Arr(xs) => debug_assert(xs.length() == 1, "the deletion told"); _ => panic("removedThreads") }
+  // A removal notice (`CopiesHandle::removed`) shortens it too.
+  c.told(CB_READ, 5000L)
+  debug_assert(c.gather_at > 6000L, "the burst waits again")
+  c.removal_notice("{\"key\":\"chat:x\",\"ws\":\"ws1\",\"threads\":[3]}", 5500L)
+  debug_assert(c.gather_at == 5500L + GATHER_MS, "a removal notice: GATHER_MS")
+  // A deletion told with none waiting: GATHER_MS.
+  cb_pass(c, c.gather_at, false, told)
+  c.told(CB_REMOVED, 7000L)
+  debug_assert(c.gather_at == 7000L + GATHER_MS, "a deletion just after a pass: GATHER_MS")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W25 copies: a pass answering more goes on at once; only a whole one starts the burst's wait" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = cb_copies("more", 300)
+  let told : Array[base_codec::Json] = []
+  c.told(CB_READ, 0L)
+  cb_pass(c, GATHER_MS, true, told)
+  debug_assert(c.gather_at == GATHER_MS && c.last_pass_at < 0L, "more: on at once, no whole pass yet")
+  cb_pass(c, GATHER_MS, false, told)
+  debug_assert(c.last_pass_at == GATHER_MS, "the whole one")
+  c.told(CB_READ, 2000L)
+  debug_assert(c.gather_at == GATHER_MS + EXPORT_BURST_MIN_MS, "then the burst waits")
+  let _ = remove_tree_under_root(parent, base)
+}

@@ -50,6 +50,8 @@ fn upkeep_ops_fs() -> station_ops::OpsFs {
     realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(station_sys::realpath(p).unwrap_or(p)) },
     truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
     readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] { Ok(station_sys::read_dir(p).unwrap_or([])) },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
@@ -135,7 +137,8 @@ fn read_disk_str(path : String) -> String {
   }
 }
 
-test "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback" {
+test "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback" (w : World) {
+  station_sys::set_world(w)
   let dir = config_test_dir("main")
   let path = dir + "/config.json"
 
@@ -221,7 +224,8 @@ test "parity(config-file): corrupt config refused without clobbering, unknown fi
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(config-file): UpkeepConfigDriver single-writer real disk ENOTEMPTY recovery and in-flight update_soon + update race" {
+test "parity(config-file): UpkeepConfigDriver single-writer real disk ENOTEMPTY recovery and in-flight update_soon + update race" (w : World) {
+  station_sys::set_world(w)
   let dir = config_test_dir("driver")
   let path = dir + "/config.json"
   debug_assert(station_sys::write_file_atomic(path, "{\"kept\":true}\n".to_bytes(), 384), "seed config")
@@ -261,5 +265,47 @@ test "parity(config-file): UpkeepConfigDriver single-writer real disk ENOTEMPTY 
   debug_assert(base_codec::json_get(in_mem, "team") is Some(Str("T1")) && base_codec::json_get(in_mem, "tokens") is Some(_), "both edits in memory")
 
   let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(dir)
+}
+
+test "parity(config-file): an explicit channel path uses the locked transaction and advances generation only on success" (w : World) {
+  station_sys::set_world(w)
+  let dir = config_test_dir("channel")
+  let path = dir + "/override"
+  let put = fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    base_codec::json_obj_set(fields, "updateChannel", base_codec::json_str("beta"))
+    Ok(true)
+  }
+  let before = config_generation()
+  debug_assert(station_sys::write_file_atomic(path, "[".to_bytes()), "broken override")
+  debug_assert(update_config_with(dir, read_disk_opt, put, path_override=Some(path)).is_err(), "refuse corrupt file")
+  debug_assert(config_generation() == before && read_disk_str(path) == "[", "unchanged after failure")
+  debug_assert(station_sys::write_file_atomic(path, "{\"language\":\"fr\"}".to_bytes()), "repair override")
+  debug_assert(update_config_with(dir, read_disk_opt, put, path_override=Some(path)).is_ok(), "channel write")
+  let saved = read_disk_str(path)
+  debug_assert(config_generation() == before + 1 && saved.contains("\"updateChannel\":\"beta\"") && saved.contains("\"language\":\"fr\""), "preserve siblings")
+  debug_assert(station_sys::lstat_raw(dir + "/config.json").is_none(), "no default file")
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(dir)
+}
+
+test "snapshot: a reader cannot mutate the next view and bootstrap observes the locked write" (w : World) {
+  station_sys::set_world(w)
+  let dir = config_test_dir("snapshot")
+  let path = dir + "/config.json"
+  debug_assert(station_sys::write_file_atomic(path, "{\"acceptAutoChats\":true}".to_bytes()), "enable")
+  let first = match sh_read_json(None, path) { Ok(Obj(fields)) => fields; _ => panic("first view") }
+  base_codec::json_obj_set(first, "acceptAutoChats", base_codec::json_bool(false))
+  debug_assert(bootstrap_config_accept_auto(dir), "reader mutation must stay private")
+  let result = update_config_with(dir, bootstrap_read_disk_opt, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    debug_assert(base_codec::json_obj_get(fields, "acceptAutoChats") is Some(Bool(true)), "writer sees disk")
+    base_codec::json_obj_set(fields, "acceptAutoChats", base_codec::json_bool(false))
+    Ok(true)
+  })
+  debug_assert(result.is_ok() && !bootstrap_config_accept_auto(dir), "disable takes effect on next read")
+  debug_assert(station_sys::write_file_atomic(path, "{\"acceptAutoChats\":true}".to_bytes()), "external edit")
+  debug_assert(bootstrap_config_accept_auto(dir), "replacement visible")
+  let _ = station_sys::unlink(path)
+  debug_assert(!bootstrap_config_accept_auto(dir), "missing file cannot enable")
   let _ = station_sys::rmdir(dir)
 }

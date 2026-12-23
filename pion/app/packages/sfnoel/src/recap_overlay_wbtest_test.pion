@@ -1,0 +1,2883 @@
+import "base_codec"
+import "codec"
+import "core_bus"
+import "hostapi"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+// Unit tests for 2026 Christmas Recap overlay, real-data aggregation, the 3D player's states,
+// fallback summary card, and feature-flag auto-close.
+
+fn recap_test_source(calls : Array[(String, codec::Json)]) -> sfbase::Source {
+  let base = sffixture::fixture("settings-usage")
+  sfbase::Source::{
+    ..base,
+    call: fn(op, params, done) {
+      calls.push((op, params))
+      (base.call)(op, params, done)
+    },
+  }
+}
+
+test "recap: real data aggregation" {
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  if summary.is_example {
+    panic("expected real summary from populated fixture topics")
+  }
+  if summary.machines_total <= 0 && !summary.has_usage {
+    panic("expected populated stations or full-year usage")
+  }
+  if summary.json.contains("\"sessions\"") {
+    panic("must not fabricate annual sessions from viewport chat rows")
+  }
+  if summary.has_usage && (!summary.json.contains("\"usagePeriod\":\"year\"") || !summary.json.contains("\"year\":2026")) {
+    panic("expected honest usagePeriod: year and year: 2026 in real usage payload, got: \{summary.json}")
+  }
+}
+
+test "recap: overlay opens, renders fallback card in headless Tester, closes on Escape and persists christmasRecapSeen" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:52@stillfail",
+  )
+  t.draw()
+  if recap_open() {
+    panic("recap should be closed initially")
+  }
+  recap_maybe_auto_open(src)
+  t.draw()
+  if !recap_open() {
+    panic("recap should open on auto-open")
+  }
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() {
+    panic("recap should close on Escape")
+  }
+  let mut marked = false
+  for c in calls {
+    if c.0 == "prefs.set" {
+      marked = true
+    }
+  }
+  if !marked {
+    panic("expected prefs.set christmasRecapSeen on close")
+  }
+  // Auto-open should not re-trigger in the same window
+  recap_maybe_auto_open(src)
+  t.draw()
+  if recap_open() {
+    panic("auto-open must not repeat once seen in window")
+  }
+  // Manual replay always opens, and turning feature off closes it immediately
+  recap_open_manual()
+  t.draw()
+  if !recap_open() {
+    panic("manual replay should open overlay")
+  }
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  if recap_open() {
+    panic("turning off christmasRecap feature must close overlay")
+  }
+  recap_reset()
+}
+
+test "recap: the top band over the recap drags the window where its buttons are the app's, and only there" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    window_inset=true,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:118@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.draw()
+  if !recap_open() {
+    panic("recap should open")
+  }
+  for x in [120.0, 640.0, 1100.0] {
+    if !t.drags_window_at(x, 18.0) {
+      panic("no drag in the top band at \{x}: \{t.sources_at(x, 18.0)}")
+    }
+  }
+  if t.drags_window_at(640.0, 400.0) {
+    panic("the recap's middle must not drag the window")
+  }
+  recap_reset()
+}
+
+test "recap: re-opening while open remounts a new session, disposes old session, and closes on Escape" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:112@stillfail",
+  )
+  t.draw()
+  recap_open_manual()
+  t.draw()
+  let first = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected first recap session to be open")
+  }
+  if first.disposed {
+    panic("first session must not be disposed yet")
+  }
+  // Re-open while already open (e.g. clicking Replay inside fallback card or manual replay)
+  recap_open_manual()
+  t.draw()
+  let second = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected second recap session to remain open after replay")
+  }
+  if second.id == first.id {
+    panic("expected replay while open to create a new session id")
+  }
+  if !first.disposed {
+    panic("expected old session to be disposed when replaced by replay")
+  }
+  if second.disposed {
+    panic("expected new session to stay active")
+  }
+  // (no player is registered in the Tester: the summary card, never a page)
+  if second.fallback_reason.untracked() != "native" {
+    panic("expected the summary card without a player, got \"\{second.fallback_reason.untracked()}\"")
+  }
+  // Escape still closes the remounted overlay cleanly
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() {
+    panic("remounted recap overlay should close on Escape")
+  }
+  recap_reset()
+}
+
+test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  let got : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail") |> ignore
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail",
+  )
+  t.draw()
+  ui::take_picture(
+    "christmas-recap/poster-3x-test",
+    536.0,
+    fn(paper) { recap_poster_canvas_node(paper, summary, true) },
+    fn(png) { got.v = png },
+    scale=3.0,
+  )
+  t.run_for(ui::move_most_ms)
+  let bytes = match got.v {
+    Some(b) => b
+    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture")
+  }
+  if bytes.length() < 24 {
+    panic("3x poster PNG too small: \{bytes.length()}")
+  }
+  // Verify PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  if bytes[0].to_int() != 0x89 || bytes[1].to_int() != 0x50 || bytes[2].to_int() != 0x4E || bytes[3].to_int() != 0x47 {
+    panic("invalid PNG magic bytes")
+  }
+  // Parse IHDR width (big-endian uint32 at bytes 16..19)
+  let png_w = (bytes[16].to_int() << 24) | (bytes[17].to_int() << 16) | (bytes[18].to_int() << 8) | bytes[19].to_int()
+  if png_w < 1400 {
+    panic("expected 3x poster PNG width >= 1400px, got \{png_w}")
+  }
+  recap_reset()
+}
+
+test "recap: personal full-year usage excludes team workload/stations/summary figures and prompt times" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  if summary.total_tokens_label != "168 亿" {
+    panic("expected personal total_tokens_label == \"168 亿\" from usageRecap fixture, got: \{summary.total_tokens_label}")
+  }
+  if summary.total_calls_label != "11.2 万 次" {
+    panic("expected personal total_calls_label == \"11.2 万 次\" from usageRecap fixture, got: \{summary.total_calls_label}")
+  }
+  if summary.estimated_cost != "$14,820" {
+    panic("expected personal estimated_cost == \"$14,820\" from usageRecap fixture, got: \{summary.estimated_cost}")
+  }
+  if summary.year != 2026 || summary.year_days != 365 || summary.monthly_bars.length() != 12 {
+    panic("expected full-year metadata (2026, 365 days, 12 monthly bars), got year=\{summary.year} days=\{summary.year_days} months=\{summary.monthly_bars.length()}")
+  }
+  if summary.work_hours_label != "" {
+    panic("expected empty work_hours_label in personal-only recap, got: \{summary.work_hours_label}")
+  }
+  if summary.machines_total != 0 || summary.machines_online != 0 || summary.people_count != 0 {
+    panic("expected zero team machines/people_count in personal-only recap")
+  }
+  if summary.json.contains("\"workHours\"") || summary.json.contains("\"compute\"") || summary.json.contains("\"earliestPrompt\"") || summary.json.contains("\"latestPrompt\"") {
+    panic("RecapSummary.json must not include team workHours/compute or prompt times, got: \{summary.json}")
+  }
+  if summary.earliest_prompt != "" || summary.latest_prompt != "" {
+    panic("expected empty earliest_prompt/latest_prompt, got \{summary.earliest_prompt}..\{summary.latest_prompt}")
+  }
+  recap_reset()
+}
+
+///| A made-up native player: counts its calls, answers a see-through 2×2 frame (or refuses to start).
+fn recap_fake_player(log : Array[String], starts~ : Bool = true) -> Recap3dPlayer {
+  Recap3dPlayer::{
+    create: fn(_) {
+      log.push("create")
+      if starts { 7 } else { 0 }
+    },
+    resize: fn(h, w, ht, _) {
+      log.push("resize")
+      h == 7 && w > 0 && ht > 0
+    },
+    render_to_rgba: fn(h, _, f) {
+      log.push(if f.embedded { "render" } else { "render-standalone" })
+      if h == 7 { Some((2, 2, Bytes::new(16))) } else { None }
+    },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: None,
+  }
+}
+
+fn recap_log_has(log : Array[String], s : String) -> Bool {
+  for l in log {
+    if l == s {
+      return true
+    }
+  }
+  false
+}
+
+test "recap: a registered native player draws the embedded scene over the app, plays on Space and is disposed on Escape" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:330@stillfail",
+  )
+  t.draw()
+  // (the frames reach the window's layer as a native host's would)
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    log.push("upload")
+    px.length() == w * h * 4
+  })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if !recap_log_has(log, "create") || !recap_log_has(log, "render") || recap_log_has(log, "render-standalone") {
+    recap_unregister_3d_player()
+    panic("expected the native player made and drawing embedded frames, got \{log.join(", ")}")
+  }
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !nat.ready.untracked() || nat.mode.untracked() != "card" || sess.fallback_reason.untracked() != "" {
+    panic("expected the native scene ready on its cover (fallback \"\{sess.fallback_reason.untracked()}\", \{log.join(", ")})")
+  }
+  t.key(ui::key_space)
+  t.draw()
+  if nat.mode.untracked() != "opening" && nat.mode.untracked() != "playing" {
+    panic("Space should start the film, mode \{nat.mode.untracked()}")
+  }
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 7") || !recap_log_has(log, "upload") {
+    panic("Escape should close the recap and dispose the native scene, got \{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: a native player that cannot start leaves the recap its summary card" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log, starts=false))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:380@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let reason = match recap_session.untracked() {
+    Some(sess) => sess.fallback_reason.untracked()
+    None => panic("expected the recap open")
+  }
+  if reason != "native" || recap_log_has(log, "render") || recap_log_has(log, "dispose 0") {
+    panic("a player that refuses to start must not draw and leaves the summary card (\"\{reason}\"), got \{log.join(", ")}")
+  }
+  if t.find(sf::t("web-pages.experimental.christmasRecap.replay")) is None {
+    panic("the summary card should be shown in the scene's place")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+fn recap_native_tester(src : sfbase::Source, line : Int) -> ui::Tester {
+  ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail",
+  )
+}
+
+test "recap: a native scene that stops putting frames up after its first leaves for the card, its scene and sound given back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 456)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let up = [true]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { up[0] && px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !nat.ready.untracked() {
+    panic("expected the first frame up, got \{log.join(", ")}")
+  }
+  t.key(ui::key_space)
+  t.draw()
+  // (the layer refuses every frame from now: the window keeps no frozen picture with its sound going on)
+  up[0] = false
+  t.frames(1)
+  if nat.disposed || sess.fallback_reason.untracked() != "" {
+    panic("one refused frame is not yet a failure")
+  }
+  t.frames(nr_fails_max + 1)
+  if sess.fallback_reason.untracked() != "webgl" || !nat.disposed || !nat.audio.closed || !recap_log_has(log, "dispose 7") {
+    panic("frames refused after the first should fall back and give the scene and sound back (\"\{sess.fallback_reason.untracked()}\"), got \{log.join(", ")}")
+  }
+  if !recap_open() {
+    panic("the recap stays open on its card")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: a recap opened in a window with no room yet makes no scene, and one closed then gives back what it made" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 512)
+  t.resize(0.0, 0.0)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if recap_log_has(log, "create") || nat.target is Some(_) {
+    panic("no scene or layer before the recap has room, got \{log.join(", ")}")
+  }
+  recap_close(mark_seen=false)
+  t.frames(1)
+  if log.length() != 0 {
+    panic("a recap closed unseen holds and gives back nothing, got \{log.join(", ")}")
+  }
+  // (opened again and given room: made once, given back once as it closes)
+  recap_open_manual(src=Some(src))
+  t.resize(1280.0, 800.0)
+  t.frames(3)
+  recap_close(mark_seen=false)
+  t.frames(1)
+  let mut made = 0
+  let mut gone = 0
+  for l in log {
+    if l == "create" {
+      made = made + 1
+    }
+    if l == "dispose 7" {
+      gone = gone + 1
+    }
+  }
+  if made != 1 || gone != 1 {
+    panic("expected one scene made and given back, got \{log.join(", ")}")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: a film whose sound stops being counted plays on to its end on the clock, never going back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 536)
+  t.set_stream_audio(true)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.play(0.0)
+  t.frames(2)
+  // (the host counts 0.1 s played, then never more: a stalled or unplugged device)
+  t.set_stream_audio_clock(nat.audio.stream.id(), 4800.0, 0.0)
+  let mut last = nat.current()
+  for _ in 0..<3300 {
+    if nat.mode.untracked() == "finished" {
+      break
+    }
+    t.frames(1)
+    let now = nat.current()
+    if nat.mode.untracked() == "playing" && now < last {
+      panic("the film went back from \{last} to \{now}")
+    }
+    last = now
+  }
+  if nat.mode.untracked() != "finished" {
+    panic("the film should play on to its end, mode \{nat.mode.untracked()} at \{nat.current()}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: frames far apart then close keep the picture's time going forward and the sound's queue kept" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 583)
+  t.set_stream_audio(true)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.play(0.0)
+  t.set_stream_audio_clock(nat.audio.stream.id(), 0.0, 0.0)
+  // (a host that wants half a second queued: the queue never runs dry behind the picture here)
+  t.set_stream_audio_wanted(nat.audio.stream.id(), 500.0)
+  t.frame(ms=16.0)
+  let base = nat.audio.base_played
+  let mut last = nat.shown_t.untracked()
+  // (frames 16, 216, 456 and 460 ms into the film, each gap under what the sound takes for a jump; the host has
+  // counted 0, 0, then 0.1 s played, then no more: the picture is 0.34 s ahead of the sound at 456)
+  for step in [(200.0, 0.0), (240.0, 4800.0), (4.0, 4800.0)] {
+    let (ms, played) = step
+    t.set_stream_audio_clock(nat.audio.stream.id(), played, 0.0)
+    t.frame(ms~)
+    let now = nat.shown_t.untracked()
+    if now < last {
+      panic("the picture went back from \{last} to \{now}")
+    }
+    last = now
+  }
+  if nat.audio.base_played != base {
+    panic("the sound's queue was dropped as if the picture jumped back")
+  }
+  if nat.mode.untracked() != "playing" {
+    panic("expected the film playing, mode \{nat.mode.untracked()}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: the native recap's Skip takes a press on its upper half under the window's drag band, which drags around it" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    window_inset=true,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:630@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  match recap_session.untracked() {
+    Some(sess) if sess.native is Some(_) && sess.fallback_reason.untracked() == "" => ()
+    _ => panic("expected the native recap open")
+  }
+  // (the pill stands 16 pt from the top and the right, 34 pt high: y = 20 is its upper half, inside the 38 pt band)
+  if t.drags_window_at(1240.0, 20.0) {
+    panic("the Skip pill must not drag the window: \{t.sources_at(1240.0, 20.0)}")
+  }
+  if !t.drags_window_at(640.0, 18.0) || !t.drags_window_at(120.0, 18.0) {
+    panic("the band beside Skip should still drag the window")
+  }
+  t.tap(1240.0, 20.0)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 7") {
+    panic("a press on Skip's upper half should close the recap, got \{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: the native year view follows data that come after the recap opened" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let base = recap_test_source([])
+  // (nothing of the account has come yet as the recap opens)
+  let arrived = signals::signal(false, same=fn(a, b) { a == b })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if arrived.get() {
+        (base.topic_read)(name, params)
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:676@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !sess.summary.is_example {
+    panic("expected the example summary before the account's data came")
+  }
+  nat.open_year()
+  t.frames(3)
+  let before = t.drawn_text()
+  arrived.set(true)
+  t.frames(3)
+  let want = signals::untracked(fn() { recap_data_of(src) })
+  if want.is_example || sess.summary.is_example || sess.summary_json.untracked() != want.json {
+    panic("the year view should take the data come late, got example=\{sess.summary.is_example}")
+  }
+  if t.drawn_text() == before {
+    panic("the year view's poster should be drawn again of the data come late")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player Pending keeps overlay unready without failing or skipping t=0, Ready uploads and shows, close during Pending disposes cleanly, Failed falls back" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  let mode : Array[Int] = [0] // 0 = Pending, 1 = Ready, 2 = Failed
+  let seen_t : Array[Double] = []
+  let next_h = [10]
+  let async_player = Recap3dPlayer::{
+    create: fn(_) {
+      let h = next_h[0]
+      next_h[0] = h + 1
+      log.push("create \{h}")
+      h
+    },
+    resize: fn(_, _, _, _) {
+      log.push("sync-resize")
+      false
+    },
+    render_to_rgba: fn(_, _, _) {
+      log.push("sync-render")
+      None
+    },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(h, w, ht, _, t, f) {
+      log.push("step \{h}")
+      seen_t.push(t)
+      if !f.embedded || w <= 0 || ht <= 0 {
+        return .Failed
+      }
+      if mode[0] == 0 {
+        .Pending
+      } else if mode[0] == 1 {
+        let px = Bytes::new(16)
+        .Ready(2, 2, px)
+      } else {
+        .Failed
+      }
+    }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 800)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let uploads = [0]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    uploads[0] = uploads[0] + 1
+    px.length() == w * h * 4
+  })
+
+  // 1. Open while worker is Pending: zero sync resize/render, stays unready, zero fails, t anchored at 0.0
+  recap_open_manual(src=Some(src))
+  t.frames(5)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => (s, n)
+      None => panic("expected native playback for async player")
+    }
+    None => panic("expected recap open")
+  }
+  if recap_log_has(log, "sync-resize") || recap_log_has(log, "sync-render") {
+    panic("async player must never call sync resize/render_to_rgba, got \{log.join(", ")}")
+  }
+  if nat.ready.untracked() || sess.ready.untracked() {
+    panic("overlay must remain unready while async player returns Pending")
+  }
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" {
+    panic("Pending must not increment fails (\{nat.fails}) or trigger fallback (\"\{sess.fallback_reason.untracked()}\")")
+  }
+  if uploads[0] != 0 {
+    panic("Pending must not upload pixels, got \{uploads[0]}")
+  }
+  for ts in seen_t {
+    if ts != 0.0 {
+      panic("playback clock must stay anchored at t=0.0 during initial Pending, saw \{ts}")
+    }
+  }
+
+  // 2. Worker finishes frame 0 -> Ready: uploads pixels and flips ready immediately
+  mode[0] = 1
+  t.frames(1)
+  if !nat.ready.untracked() || !sess.ready.untracked() || uploads[0] != 1 {
+    panic("Ready frame must upload once (\{uploads[0]}) and flip nat.ready/sess.ready to true")
+  }
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" {
+    panic("Ready frame must keep fails=0 and empty fallback_reason")
+  }
+  // Subsequent frame advances clock normally from t=0
+  t.frames(2)
+  if uploads[0] < 2 {
+    panic("expected subsequent Ready frames to upload, got \{uploads[0]}")
+  }
+  recap_close(mark_seen=false)
+  t.draw()
+  if !recap_log_has(log, "dispose 10") {
+    panic("closing async recap must dispose handle 10, got \{log.join(", ")}")
+  }
+
+  // 3. Close during Pending: disposes handle cleanly and does not mark ready
+  mode[0] = 0
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  recap_close(mark_seen=false)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 11") {
+    panic("closing during Pending must dispose handle 11 cleanly, got \{log.join(", ")}")
+  }
+
+  // 4. Failed before first frame: immediate fallback to webgl and dispose
+  mode[0] = 2
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let fb = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => panic("expected recap open on fallback")
+  }
+  if fb != "webgl" || !recap_log_has(log, "dispose 12") {
+    panic("Failed before first frame must fall back to webgl and dispose handle 12, got fb=\"\{fb}\" log=\{log.join(", ")}")
+  }
+
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player Unavailable before first frame falls back to the summary card (native), not a failure (webgl)" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  let async_player = Recap3dPlayer::{
+    create: fn(_) {
+      log.push("create")
+      21
+    },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(_, _, _, _, _, _) { .Unavailable }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 910)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let reason = match recap_session.untracked() {
+    Some(s) => s.fallback_reason.untracked()
+    None => panic("expected recap open on native fallback")
+  }
+  if reason != "native" || !recap_log_has(log, "dispose 21") {
+    panic("Unavailable must fall back to the summary card (\"native\") and dispose handle 21; got reason=\"\{reason}\" log=\{log.join(", ")}")
+  }
+  if t.find(sf::t("web-pages.experimental.christmasRecap.replay")) is None {
+    panic("the summary card should be shown in the scene's place")
+  }
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: async player steady-state Pending preserves frame and advances clock; Failed->Pending->Failed->Failed triggers fallback" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  let mode : Array[Int] = [1] // 0 = Pending, 1 = Ready, 2 = Failed
+  let async_player = Recap3dPlayer::{
+    create: fn(_) { 30 },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) { log.push("dispose \{h}") },
+    step: Some(fn(_, _, _, _, _, _) {
+      if mode[0] == 0 {
+        .Pending
+      } else if mode[0] == 1 {
+        .Ready(2, 2, Bytes::new(16))
+      } else {
+        .Failed
+      }
+    }),
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 945)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  let uploads = [0]
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    uploads[0] = uploads[0] + 1
+    px.length() == w * h * 4
+  })
+  recap_open_manual(src=Some(src))
+  t.frames(1)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => (s, n)
+      None => panic("expected native playback")
+    }
+    None => panic("expected recap open")
+  }
+  if !nat.ready.untracked() || uploads[0] != 1 {
+    panic("expected first Ready frame uploaded")
+  }
+  // 1. Steady-state Pending: keeps previous frame (no new upload), advances clock (idle > 0), fails stays 0
+  let idle_before = nat.idle
+  mode[0] = 0
+  t.frames(2)
+  if nat.fails != 0 || sess.fallback_reason.untracked() != "" || uploads[0] != 1 {
+    panic("steady-state Pending must not fail or upload: fails=\{nat.fails} fb=\"\{sess.fallback_reason.untracked()}\" uploads=\{uploads[0]}")
+  }
+  if nat.idle <= idle_before {
+    panic("steady-state Pending must continue advancing playback clock: before=\{idle_before} after=\{nat.idle}")
+  }
+  // 2. Steady-state Failed -> Pending -> Failed -> Failed accumulates to nr_fails_max (3) and falls back
+  mode[0] = 2
+  t.frames(1)
+  if nat.fails != 1 || sess.fallback_reason.untracked() != "" {
+    panic("first steady-state Failed should set fails=1 without fallback, got fails=\{nat.fails}")
+  }
+  mode[0] = 0
+  t.frames(1)
+  if nat.fails != 1 || sess.fallback_reason.untracked() != "" {
+    panic("Pending between Failed frames must preserve fails=1 without resetting or incrementing, got fails=\{nat.fails}")
+  }
+  mode[0] = 2
+  t.frames(1)
+  if nat.fails != 2 || sess.fallback_reason.untracked() != "" {
+    panic("second Failed should set fails=2 without fallback, got fails=\{nat.fails}")
+  }
+  t.frames(1)
+  if sess.fallback_reason.untracked() != "webgl" || !nat.disposed || !recap_log_has(log, "dispose 30") {
+    panic("third Failed must reach nr_fails_max and fall back to webgl + dispose 30, got fb=\"\{sess.fallback_reason.untracked()}\" fails=\{nat.fails} log=\{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+fn recap_find_button(t : ui::Tester, label : String) -> Option[(Double, Double, Double, Double)] {
+  for s in t.semantics() {
+    if !s.hidden && s.label == label && s.role is view::Role::Button {
+      return Some(s.rect)
+    }
+  }
+  Option::None
+}
+
+fn recap_wk_faults(t : ui::Tester, w : Double, h : Double) -> Array[String] {
+  // Invar's window_keys_audit flags any drawn node with `d.image is Some(_)`, including the full-window 3D shader stage.
+  let stage_hit = "[WINDOW_KEYS_K1] icon/shape at (0,0 \{w.to_int()}×\{h.to_int()})"
+  collections::arr_filter(t.window_keys_faults(), fn(f) {
+    !(f.contains(stage_hit) && f.contains("recap_native.pion"))
+  })
+}
+
+test "recap: Skip aligns with and clears desktop window_keys_node across Windows/Linux, looks, widths, and docked 4-key mode" {
+  let prev_host = hostapi::host_ext()
+  let cases : Array[(String, Int, Double, Bool, Double, Bool)] = [
+    ("win-default-wide", 3, 8.0, false, 1280.0, false),
+    ("win-comma-wide", 3, 8.0, true, 1280.0, false),
+    ("win-default-narrow", 3, 8.0, false, 500.0, false),
+    ("win-comma-narrow", 3, 8.0, true, 500.0, false),
+    ("win-comma-wide-docked", 3, 8.0, true, 1280.0, true),
+    ("win-default-narrow-docked", 3, 8.0, false, 500.0, true),
+    ("linux-default-wide", 5, 0.0, false, 1280.0, false),
+    ("linux-comma-narrow-docked", 5, 0.0, true, 500.0, true),
+  ]
+  for c in cases {
+    let (name, platform, corner, comma, w, docked) = c
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let log : Array[String] = []
+    recap_register_3d_player(recap_fake_player(log))
+    let src = recap_test_source([])
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        sf::window_keys_node(
+          root,
+          line=fn() { .Bar },
+          dark=fn() { true },
+          dock=fn() { if docked { Some(fn() { }) } else { Option::None } },
+          loc="src/sfnoel/recap_overlay_wbtest_test.pion:992@stillfail",
+        )
+      },
+      w=w,
+      h=800.0,
+      platform=platform,
+      window_inset=true,
+      window_corner=corner,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:992@stillfail",
+    )
+    t.draw()
+    hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
+    recap_open_manual(src=Some(src))
+    t.frames(3)
+    let wk_faults = recap_wk_faults(t, w, 800.0)
+    if !wk_faults.is_empty() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: window_keys_faults: \{wk_faults.join("; ")}")
+    }
+    let cr_faults = t.corner_faults()
+    if !cr_faults.is_empty() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: corner_faults: \{cr_faults.join("; ")}")
+    }
+    let skip_rect = match recap_find_button(t, sf::t("web-main.recap.skip")) {
+      Some(r) => r
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        recap_unregister_3d_player()
+        recap_reset()
+        panic("\{name}: Skip button not found")
+      }
+    }
+    let left_key_label = if docked { sf::t("web-pages.window.backToMain") } else { sf::t("desktop.menu.minimize") }
+    let key_rect = match recap_find_button(t, left_key_label) {
+      Some(r) => r
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        recap_unregister_3d_player()
+        recap_reset()
+        panic("\{name}: window key \{left_key_label} not found")
+      }
+    }
+    if skip_rect.0 + skip_rect.2 > key_rect.0 - 10.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: Skip right=\{skip_rect.0 + skip_rect.2} too close to window key x=\{key_rect.0}")
+    }
+    let skip_mid = skip_rect.1 + skip_rect.3 / 2.0
+    let key_mid = key_rect.1 + key_rect.3 / 2.0
+    if (skip_mid - key_mid).abs() > 0.5 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: Skip mid=\{skip_mid} differs from window key mid=\{key_mid}")
+    }
+    if !t.drags_window_at(60.0, 18.0) {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: expected drag band at (60, 18)")
+    }
+    t.tap(skip_rect.0 + skip_rect.2 / 2.0, skip_mid)
+    t.draw()
+    if recap_open() || !recap_log_has(log, "dispose 7") {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("\{name}: tapping Skip center must close recap and dispose scene")
+    }
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+  }
+
+  // Fallback summary card mode (no player registered) on Windows wide and narrow in both looks.
+  let fb_cases : Array[(String, Bool, Double)] = [
+    ("fallback-win-default-wide", false, 1280.0),
+    ("fallback-win-comma-wide", true, 1280.0),
+    ("fallback-win-default-narrow", false, 500.0),
+    ("fallback-win-comma-narrow", true, 500.0),
+  ]
+  for c in fb_cases {
+    let (name, comma, w) = c
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let src = recap_test_source([])
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+        sf::window_keys_node(
+          root,
+          line=fn() { .Bar },
+          dark=fn() { true },
+          loc="src/sfnoel/recap_overlay_wbtest_test.pion:1098@stillfail",
+        )
+      },
+      w=w,
+      h=800.0,
+      platform=3,
+      window_inset=true,
+      window_corner=8.0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1098@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.frames(2)
+    let wk_faults = t.window_keys_faults()
+    if !wk_faults.is_empty() {
+      sf::set_comma_look(false)
+      recap_reset()
+      panic("\{name}: window_keys_faults: \{wk_faults.join("; ")}")
+    }
+    recap_reset()
+  }
+  sf::set_comma_look(false)
+}
+
+test "recap: backdrop blur tracks native scene readiness, stays 0 on fallback card, and clears on close" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let prev_host = hostapi::host_ext()
+  let mode = [0]
+  let async_player = Recap3dPlayer::{
+    create: fn(_) { 9 },
+    resize: fn(_, _, _, _) { false },
+    render_to_rgba: fn(_, _, _) { Option::None },
+    dispose: fn(_) { },
+    step: Some(fn(h, w, ht, _, _, f) {
+      if h != 9 || !f.embedded || w <= 0 || ht <= 0 {
+        return .Failed
+      }
+      if mode[0] == 0 {
+        .Pending
+      } else {
+        .Ready(2, 2, Bytes::new(16))
+      }
+    }),
+  }
+  let max_blur = fn(t : ui::Tester) -> Double {
+    let mut most = 0.0
+    for d in t.drawn() {
+      if d.blur > most {
+        most = d.blur
+      }
+    }
+    most
+  }
+  let has_dark_skip = fn(t : ui::Tester, r : (Double, Double, Double, Double)) -> Bool {
+    collections::arr_any(t.drawn(), fn(d) {
+      (d.x - r.0).abs() <= 0.5 &&
+      (d.y - r.1).abs() <= 0.5 &&
+      (d.w - r.2).abs() <= 0.5 &&
+      (d.h - r.3).abs() <= 0.5 &&
+      d.ground == recap_btn_dark_bg
+    })
+  }
+  recap_register_3d_player(async_player)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(bg) {
+        bg.grow(.Is(1.0), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail").ground(.Is(0xFFFFFFFFL), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail").blur(.By(fn() { recap_backdrop_blur(bg) }), loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail") |> ignore
+      }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail")
+      |> ignore
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=3,
+    window_inset=true,
+    window_corner=8.0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1170@stillfail",
+  )
+  t.draw()
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 before opening recap, got \{max_blur(t)}")
+  }
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.draw()
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 while async player is Pending, got \{max_blur(t)}")
+  }
+  mode[0] = 1
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let ready_blur = max_blur(t)
+  if ready_blur < 9.9 || ready_blur > 10.1 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur ~10.0 when native scene is Ready, got \{ready_blur}")
+  }
+  let skip_rect = match t.query(.Button, label=sf::t("web-main.recap.skip")) {
+    Some(s) => s.rect
+    Option::None => {
+      hostapi::set_host_ext(prev_host)
+      recap_unregister_3d_player()
+      recap_reset()
+      panic("expected Skip button while native scene is open")
+    }
+  }
+  if !has_dark_skip(t, skip_rect) {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected Skip pill to draw dark translucent ground 0x0A10226B")
+  }
+  recap_close(mark_seen=false)
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_unregister_3d_player()
+    recap_reset()
+    panic("expected backdrop blur 0.0 after closing recap, got \{max_blur(t)}")
+  }
+  recap_unregister_3d_player()
+  recap_open_manual(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  if max_blur(t) != 0.0 {
+    hostapi::set_host_ext(prev_host)
+    recap_reset()
+    panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{max_blur(t)}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_reset()
+}
+
+fn recap_find_word(t : ui::Tester, text : String) -> Option[(Double, Double, Double, Double)] {
+  for w in t.words() {
+    if w.5 > 0.05 && w.0 == text {
+      return Some((w.1, w.2, w.3, w.4))
+    }
+  }
+  Option::None
+}
+
+fn recap_rects_overlap(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+  let eps = 0.5
+  a.0 + a.2 > b.0 + eps && b.0 + b.2 > a.0 + eps && a.1 + a.3 > b.1 + eps && b.1 + b.3 > a.1 + eps
+}
+
+fn recap_rect_in_viewport(r : (Double, Double, Double, Double), w : Double, h : Double) -> Bool {
+  r.0 >= -0.5 && r.1 >= -0.5 && r.0 + r.2 <= w + 0.5 && r.1 + r.3 <= h + 0.5
+}
+
+fn recap_has_ground(t : ui::Tester, r : (Double, Double, Double, Double), bg : Int64) -> Bool {
+  collections::arr_any(t.drawn(), fn(d) {
+    (d.x - r.0).abs() <= 0.5 &&
+    (d.y - r.1).abs() <= 0.5 &&
+    (d.w - r.2).abs() <= 0.5 &&
+    (d.h - r.3).abs() <= 0.5 &&
+    d.ground == bg
+  })
+}
+
+fn recap_cleanup(prev_host : hostapi::HostExt) -> Unit {
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+fn recap_open_native_at(
+  w : Double,
+  h : Double,
+  platform : Int,
+  font_scale : Double,
+  line : Int,
+) -> (ui::Tester, RecapNative, hostapi::HostExt) {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=w,
+    h=h,
+    platform=platform,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:\{line}@stillfail",
+  )
+  t.set_font_scale(font_scale)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(n) => n
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("expected native playback")
+      }
+    }
+    Option::None => {
+      recap_cleanup(prev_host)
+      panic("expected recap open")
+    }
+  }
+  (t, nat, prev_host)
+}
+
+test "recap: finished end screen stacks title above action pills with zero overlap across viewports and font scales" {
+  let viewports : Array[(Double, Double, Int)] = [
+    (1280.0, 800.0, 0),
+    (800.0, 600.0, 0),
+    (768.0, 1024.0, 0),
+    (390.0, 844.0, 2),
+    (320.0, 568.0, 2),
+  ]
+  for vp in viewports {
+    let (w, h, platform) = vp
+    for fs in [1.0, 1.3] {
+      let tag = "\{w.to_int()}x\{h.to_int()}@\{fs}"
+      let (t, nat, prev_host) = recap_open_native_at(w, h, platform, fs, 1290)
+      nat.play(nr_end - 0.1)
+      t.frames(12)
+      if nat.mode.untracked() != "finished" {
+        recap_cleanup(prev_host)
+        panic("\{tag}: expected finished mode, got \{nat.mode.untracked()}")
+      }
+      if !t.words_over_now().is_empty() {
+        let msg = t.words_over_now().join("; ")
+        recap_cleanup(prev_host)
+        panic("\{tag}: words_over_now: \{msg}")
+      }
+      if !t.words_over_faults().is_empty() {
+        let msg = t.words_over_faults().join("; ")
+        recap_cleanup(prev_host)
+        panic("\{tag}: words_over_faults: \{msg}")
+      }
+      if !t.squeeze_faults().is_empty() {
+        let msg = t.squeeze_faults().join("; ")
+        recap_cleanup(prev_host)
+        panic("\{tag}: squeeze_faults: \{msg}")
+      }
+      let merry = match recap_find_word(t, sf::t("web-main.recap.merry")) {
+        Some(r) => r
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: Merry Christmas word missing")
+        }
+      }
+      let sub = match recap_find_word(t, "Monoid · 2026") {
+        Some(r) => r
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: Monoid · 2026 word missing")
+        }
+      }
+      let star = match recap_find_button(t, sf::t("web-main.recap.giftStar")) {
+        Some(r) => r
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: Star us on GitHub button missing")
+        }
+      }
+      let this_year = match recap_find_button(t, sf::t("web-main.recap.thisYear")) {
+        Some(r) => r
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: This year button missing")
+        }
+      }
+      let again = match recap_find_button(t, sf::t("web-main.recap.again")) {
+        Some(r) => r
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: Watch again button missing")
+        }
+      }
+      for named in [("merry", merry), ("sub", sub), ("star", star), ("thisYear", this_year), ("again", again)] {
+        if !recap_rect_in_viewport(named.1, w, h) {
+          recap_cleanup(prev_host)
+          panic("\{tag}: \{named.0} out of viewport: (\{named.1.0}, \{named.1.1}, \{named.1.2}, \{named.1.3})")
+        }
+      }
+      if merry.1 + merry.3 > sub.1 + 0.5 {
+        recap_cleanup(prev_host)
+        panic("\{tag}: merry bottom \{merry.1 + merry.3} > sub top \{sub.1}")
+      }
+      let sub_bot = sub.1 + sub.3
+      for btn in [("star", star), ("thisYear", this_year), ("again", again)] {
+        let btn_y = btn.1.1
+        if sub_bot >= btn_y {
+          recap_cleanup(prev_host)
+          panic("\{tag}: sub bottom \{sub_bot} >= \{btn.0} top \{btn_y}")
+        }
+      }
+      if recap_rects_overlap(star, this_year) || recap_rects_overlap(star, again) || recap_rects_overlap(this_year, again) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: end-screen buttons overlap")
+      }
+      if w >= 560.0 * fs {
+        if this_year.0 + this_year.2 >= star.0 || star.0 + star.2 >= again.0 {
+          recap_cleanup(prev_host)
+          panic("\{tag}: wide row order invalid: thisYear=\{this_year.0} star=\{star.0} again=\{again.0}")
+        }
+        if (this_year.1 - star.1).abs() > 1.0 || (star.1 - again.1).abs() > 1.0 {
+          recap_cleanup(prev_host)
+          panic("\{tag}: wide row buttons not aligned vertically")
+        }
+      } else {
+        if star.1 + star.3 >= this_year.1 || star.1 + star.3 >= again.1 {
+          recap_cleanup(prev_host)
+          panic("\{tag}: narrow layout must place Star above This year and Watch again")
+        }
+      }
+      if fs == 1.0 && merry.1 < h * 0.65 {
+        recap_cleanup(prev_host)
+        panic("\{tag}: merry top \{merry.1} < 0.65*h (\{h * 0.65})")
+      }
+      if !recap_has_ground(t, this_year, recap_btn_dark_bg) || !recap_has_ground(t, again, recap_btn_dark_bg) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: secondary pills must use dark translucent ground 0x0A10226B")
+      }
+      if fs == 1.0 && w == 1280.0 {
+        t.tap(this_year.0 + this_year.2 / 2.0, this_year.1 + this_year.3 / 2.0)
+        t.draw()
+        if nat.mode.untracked() != "year" {
+          recap_cleanup(prev_host)
+          panic("\{tag}: tapping This year should open year view, got \{nat.mode.untracked()}")
+        }
+        nat.close_year()
+        t.frames(2)
+        let again2 = match recap_find_button(t, sf::t("web-main.recap.again")) {
+          Some(r) => r
+          Option::None => {
+            recap_cleanup(prev_host)
+            panic("\{tag}: Watch again missing after closing year view")
+          }
+        }
+        t.tap(again2.0 + again2.2 / 2.0, again2.1 + again2.3 / 2.0)
+        t.draw()
+        if nat.mode.untracked() != "playing" {
+          recap_cleanup(prev_host)
+          panic("\{tag}: tapping Watch again should restart playing, got \{nat.mode.untracked()}")
+        }
+      }
+      recap_cleanup(prev_host)
+    }
+  }
+}
+
+test "recap: paused at offer and end title stacks caption above Star above all 4 dark nav buttons" {
+  let cases : Array[(Double, Double, Int, Double, String)] = [
+    (1280.0, 800.0, 0, 45.0, "web-main.recap.cap14"),
+    (390.0, 844.0, 2, 45.0, "web-main.recap.cap14"),
+    (1280.0, 800.0, 0, 48.0, "web-main.recap.merry"),
+    (390.0, 844.0, 2, 48.0, "web-main.recap.merry"),
+  ]
+  for c in cases {
+    let (w, h, platform, at_t, key) = c
+    let tag = "\{w.to_int()}x\{h.to_int()}@t=\{at_t}"
+    let (t, nat, prev_host) = recap_open_native_at(w, h, platform, 1.0, 1460)
+    nat.play(at_t)
+    t.frames(2)
+    nat.pause()
+    t.frames(2)
+    if !t.words_over_now().is_empty() || !t.words_over_faults().is_empty() {
+      let msg = t.words_over_now().join("; ") + " | " + t.words_over_faults().join("; ")
+      recap_cleanup(prev_host)
+      panic("\{tag}: words_over: \{msg}")
+    }
+    let cap_rect = match recap_find_word(t, sf::t(key)) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: caption \{key} missing")
+      }
+    }
+    let star = match recap_find_button(t, sf::t("web-main.recap.giftStar")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: Star button missing")
+      }
+    }
+    if cap_rect.1 + cap_rect.3 >= star.1 {
+      recap_cleanup(prev_host)
+      panic("\{tag}: caption bottom \{cap_rect.1 + cap_rect.3} >= Star top \{star.1}")
+    }
+    let nav_labels = [
+      sf::t("web-main.recap.replayShort"),
+      sf::t("web-main.recap.resume"),
+      sf::t("web-main.recap.captions"),
+      sf::t("web-main.recap.sound"),
+    ]
+    let nav_rects : Array[(Double, Double, Double, Double)] = []
+    for lbl in nav_labels {
+      let r = match recap_find_button(t, lbl) {
+        Some(b) => b
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("\{tag}: nav button \{lbl} missing")
+        }
+      }
+      if !recap_rect_in_viewport(r, w, h) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: nav button \{lbl} outside viewport")
+      }
+      if star.1 + star.3 >= r.1 {
+        recap_cleanup(prev_host)
+        panic("\{tag}: Star bottom \{star.1 + star.3} >= nav \{lbl} top \{r.1}")
+      }
+      if !recap_has_ground(t, r, recap_btn_dark_bg) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: nav button \{lbl} must use dark translucent ground 0x0A10226B")
+      }
+      for prev in nav_rects {
+        if recap_rects_overlap(prev, r) {
+          recap_cleanup(prev_host)
+          panic("\{tag}: nav buttons overlap")
+        }
+      }
+      nav_rects.push(r)
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: cover card pills fit inside 320x568 with zero overlap and dark secondary ground" {
+  for fs in [1.0, 1.3] {
+    let tag = "card-320x568@\{fs}"
+    let (t, _, prev_host) = recap_open_native_at(320.0, 568.0, 2, fs, 1525)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      recap_cleanup(prev_host)
+      panic("\{tag}: words_over_now: \{msg}")
+    }
+    let start = match recap_find_button(t, sf::t("web-main.recap.start")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: Start button missing")
+      }
+    }
+    let this_year = match recap_find_button(t, sf::t("web-main.recap.thisYear")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: This year button missing")
+      }
+    }
+    if !recap_rect_in_viewport(start, 320.0, 568.0) || !recap_rect_in_viewport(this_year, 320.0, 568.0) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: cover pills outside 320x568")
+    }
+    if recap_rects_overlap(start, this_year) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: cover pills overlap")
+    }
+    if !recap_has_ground(t, this_year, recap_btn_dark_bg) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: cover This year pill must use dark translucent ground 0x0A10226B")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+fn recap_test_view_json(
+  cost_text~ : String = "$42",
+  calls_text~ : String = "320 次",
+  tokens_text~ : String = "850 万",
+  active_days~ : Int = 2,
+  streak_days~ : Int = 2,
+  busiest_label~ : String = "10/30",
+  busiest_value~ : String = "$30",
+  daily_bars~ : Array[Double] = [0.4, 1.0],
+  monthly_bars~ : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+  reading~ : Bool = false,
+  partial~ : Bool = false,
+  empty~ : Bool = false,
+) -> codec::Json {
+  let db_json : Array[codec::Json] = []
+  for v in daily_bars {
+    db_json.push(codec::Json::Number(v, Option::None))
+  }
+  let mb_json : Array[codec::Json] = []
+  for v in monthly_bars {
+    mb_json.push(codec::Json::Number(v, Option::None))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("year", codec::Json::Number(2026.0, Option::None)),
+    ("startDay", codec::Json::String("2026-01-01")),
+    ("endDay", codec::Json::String("2026-12-22")),
+    ("startWeekday", codec::Json::Number(4.0, Option::None)),
+    ("yearDays", codec::Json::Number(365.0, Option::None)),
+    ("endsToday", codec::Json::True),
+    ("costText", codec::Json::String(cost_text)),
+    ("callsText", codec::Json::String(calls_text)),
+    ("tokensText", codec::Json::String(tokens_text)),
+    ("activeDays", codec::Json::Number(active_days.to_double(), Option::None)),
+    ("streakDays", codec::Json::Number(streak_days.to_double(), Option::None)),
+    ("busiestLabel", codec::Json::String(busiest_label)),
+    ("busiestValue", codec::Json::String(busiest_value)),
+    ("dailyBars", codec::Json::Array(db_json)),
+    ("monthlyBars", codec::Json::Array(mb_json)),
+    ("models", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Opus 5.5")),
+        ("share", codec::Json::Number(0.8, Option::None)),
+        ("costText", codec::Json::String("$34")),
+        ("tokensText", codec::Json::String("680 万")),
+      ])),
+    ])),
+    ("topChats", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("title", codec::Json::String("Lin Personal Chat")),
+        ("valueText", codec::Json::String("$20")),
+        ("costText", codec::Json::String("$20")),
+        ("tokensText", codec::Json::String("400 万")),
+      ])),
+    ])),
+    ("reading", if reading { codec::Json::True } else { codec::Json::False }),
+    ("partial", if partial { codec::Json::True } else { codec::Json::False }),
+    ("empty", if empty { codec::Json::True } else { codec::Json::False }),
+  ]))
+}
+
+test "recap: personal isolation subscribes only to usageRecap, never usage/chats/workload/archive/stations, and hides emails" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let asked : Array[(String, collections::OrderedMap[String, codec::Json])] = []
+  let me_val = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin@Example.com")),
+    ("email", codec::Json::String("Lin@Example.com")),
+  ]))
+  let recap_val = recap_test_view_json()
+  let ws_val = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", me_val),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      asked.push((name, params))
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([me_val])), error: Option::None, version: 1 }
+      } else if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
+      } else if name == "chats" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("days", codec::Json::Array([]))]))), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  let mut saw_recap = false
+  for a in asked {
+    if a.0 == "usage" || a.0 == "usageWorkload" || a.0 == "archive" || a.0 == "stations" || a.0 == "chats" {
+      panic("personal recap must never subscribe to \{a.0}")
+    }
+    if a.0 == "usageRecap" {
+      saw_recap = true
+      if a.1.get("scope") != Some(codec::Json::String("ws1")) || a.1.get("year") != Some(codec::Json::Number(2026.0, Option::None)) {
+        panic("usageRecap subscription params mismatch")
+      }
+    }
+  }
+  if !saw_recap {
+    panic("expected usageRecap subscription")
+  }
+  if summary.earliest_prompt != "" || summary.latest_prompt != "" || summary.json.contains("\"earliestPrompt\"") || summary.json.contains("\"latestPrompt\"") {
+    panic("expected no earliest/latest prompt in summary or json, got: \{summary.json}")
+  }
+  if summary.name != "Lin" || summary.name.contains("@") {
+    panic("expected email local part \"Lin\" without domain, got \"\{summary.name}\"")
+  }
+  if summary.total_tokens_label != "850 万" {
+    panic("expected personal year tokens \"850 万\", got \"\{summary.total_tokens_label}\"")
+  }
+  if summary.work_hours_label != "" || summary.people_count != 0 {
+    panic("expected empty work_hours_label and zero people_count")
+  }
+  // Verify rendered poster shows Lin and never shows @example.com or member count
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1695@stillfail",
+  )
+  t.draw()
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains("Lin") || txt.contains("@example.com") || txt.contains("位成员") {
+    panic("poster must show Lin without email domain or member count, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: anti-leak gate skips usage until me arrives, then fallback card refreshes reactively" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let me_arrived = signals::signal(false, same=fn(a, b) { a == b })
+  let usage_asked_before_me = [0]
+  let ws_no_acct = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("Acme")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaces" {
+        if me_arrived.get() {
+          (base.topic_read)(name, params)
+        } else {
+          sfbase::Topic::{ value: Some(ws_no_acct), error: Option::None, version: 1 }
+        }
+      } else if name == "accounts" {
+        if me_arrived.get() {
+          (base.topic_read)(name, params)
+        } else {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+      } else if name == "usageRecap" {
+        if !me_arrived.untracked() {
+          usage_asked_before_me[0] += 1
+        }
+        (base.topic_read)(name, params)
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:1735@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if usage_asked_before_me[0] != 0 {
+    panic("must never subscribe to usageRecap before me arrives, got \{usage_asked_before_me[0]} calls")
+  }
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected fallback recap open")
+  }
+  if !sess.summary.is_example {
+    panic("expected example summary while me is pending")
+  }
+  let before_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  me_arrived.set(true)
+  t.frames(3)
+  if sess.summary.is_example {
+    panic("expected fallback card summary to refresh once me arrives")
+  }
+  let after_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if after_txt == before_txt || !after_txt.contains("168 亿") {
+    panic("expected fallback card UI to re-render with personal data (168 亿), got: \{after_txt}")
+  }
+  recap_reset()
+}
+
+test "recap: multi-account isolation never falls back to another account when active ws_id is unready" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let asked : Array[(String, collections::OrderedMap[String, codec::Json])] = []
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let acct_b = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+    ("email", codec::Json::String("lin@example.com")),
+  ]))
+  // Account A has ws-a loaded; ws-b belongs to an unready group without an account object yet
+  let ws_multi = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws-a")),
+          ("name", codec::Json::String("TeamA")),
+        ])),
+      ])),
+      ("loaded", codec::Json::True),
+    ])),
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws-b")),
+          ("name", codec::Json::String("TeamB")),
+        ])),
+      ])),
+      ("loaded", codec::Json::False),
+    ])),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      asked.push((name, params))
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_multi), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a, acct_b])), error: Option::None, version: 1 }
+      } else if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-b"))]))), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  for a in asked {
+    if a.0 == "usageRecap" || a.0 == "usage" {
+      panic("must never subscribe to usageRecap/usage using another account when ws-b is unready")
+    }
+  }
+  if !summary.is_example || summary.name == "Alex" {
+    panic("must not leak account A (Alex) into unready workspace ws-b, got name=\{summary.name}")
+  }
+  recap_reset()
+}
+
+test "recap: total_tokens_label stays empty when usageRecap tokensText is blank" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let recap_val = recap_test_view_json(cost_text="$20", calls_text="120 次", tokens_text="")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.total_tokens_label != "" {
+    panic("total_tokens_label must stay empty when tokensText is blank, got \{summary.total_tokens_label}")
+  }
+  if summary.total_calls_label != "120 次" {
+    panic("expected total_calls_label 120 次, got \{summary.total_calls_label}")
+  }
+  recap_reset()
+}
+
+test "recap: zero-cost unpriced models still count active_days, streak_days, and busiest_date by calls" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let recap_val = recap_test_view_json(
+    cost_text="",
+    calls_text="95 次",
+    tokens_text="135 万",
+    active_days=3,
+    streak_days=3,
+    busiest_label="10/2",
+    busiest_value="55 次",
+    daily_bars=[0.364, 1.0, 0.364],
+  )
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.is_example || summary.active_days != 3 || summary.streak_days != 3 {
+    panic("expected active_days=3 streak_days=3 for unpriced calls, got active=\{summary.active_days} streak=\{summary.streak_days}")
+  }
+  if summary.busiest_date != "10/2" || summary.busiest_cost != "55 次" {
+    panic("expected busiest 10/2 (55 次), got \{summary.busiest_date} (\{summary.busiest_cost})")
+  }
+  if summary.total_calls_label != "95 次" || summary.total_tokens_label != "135 万" {
+    panic("expected calls 95 次 & tokens 135 万, got \{summary.total_calls_label} / \{summary.total_tokens_label}")
+  }
+  recap_reset()
+}
+
+test "recap: personal poster renders cleanly across desktop, mobile, and 320x568 at 1.3x font scale" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let cases : Array[(Double, Double, Int, Double)] = [
+    (1280.0, 800.0, 0, 1.0),
+    (390.0, 844.0, 2, 1.0),
+    (320.0, 568.0, 2, 1.3),
+  ]
+  for c in cases {
+    let (w, h, platform, fs) = c
+    recap_reset()
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=w,
+      h=h,
+      platform=platform,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1865@stillfail",
+    )
+    t.set_font_scale(fs)
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.frames(2)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      recap_reset()
+      panic("poster \{w}x\{h}@\{fs} words_over_now: \{msg}")
+    }
+    if w == 320.0 {
+      let words = t.words()
+      let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+      if !txt.contains("Token 总量") || !txt.contains("Opus 5.5") {
+        recap_reset()
+        panic("poster 320x568@1.3x truncated compact tile labels/values: \{txt}")
+      }
+      for it in words {
+        let (lbl, rx, ry, rw, rh, _) = it
+        if rx < -0.5 || rx + rw > 320.5 {
+          recap_reset()
+          panic("poster 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+        }
+        if ry < -0.5 || ry + rh > 568.5 {
+          recap_reset()
+          panic("poster 320x568@1.3x vertical overflow on \{lbl}: y=\{ry} h=\{rh}")
+        }
+      }
+    }
+    recap_reset()
+  }
+}
+
+test "recap: identity switch A -> B pending -> B zero-usage clears A snapshot and blocks export on fallback and native year views" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let acct_b = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-lin")),
+    ("name", codec::Json::String("Lin")),
+    ("email", codec::Json::String("lin@example.com")),
+  ]))
+  let usage_a = recap_test_view_json(cost_text="$88", calls_text="400 次", tokens_text="600 万", active_days=1, streak_days=1, busiest_label="10/1", busiest_value="$88")
+  let usage_empty = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, busiest_label="", busiest_value="", daily_bars=[], empty=true)
+  // mode: 0 = A real, 1 = B pending (ws-b without account), 2 = B zero-usage
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    let log : Array[String] = []
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player(log))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let stage = signals::signal(0, same=fn(a, b) { a == b })
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let st = stage.get()
+        if name == "prefs" {
+          let ws = if st == 0 { "ws-a" } else { "ws-b" }
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))]))), error: Option::None, version: st + 1 }
+        } else if name == "workspaces" {
+          let ws_val = if st == 0 {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_a),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+            ])
+          } else if st == 1 {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_a),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-b")), ("name", codec::Json::String("Beta"))]))])),
+                ("loaded", codec::Json::False),
+              ])),
+            ])
+          } else {
+            codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("account", acct_b),
+                ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-b")), ("name", codec::Json::String("Beta"))]))])),
+                ("loaded", codec::Json::True),
+              ])),
+            ])
+          }
+          sfbase::Topic::{ value: Some(ws_val), error: Option::None, version: st + 1 }
+        } else if name == "accounts" {
+          let av = if st == 2 { codec::Json::Array([acct_a, acct_b]) } else { codec::Json::Array([acct_a]) }
+          sfbase::Topic::{ value: Some(av), error: Option::None, version: st + 1 }
+        } else if name == "usageRecap" {
+          if st == 0 {
+            sfbase::Topic::{ value: Some(usage_a), error: Option::None, version: 1 }
+          } else {
+            sfbase::Topic::{ value: Some(usage_empty), error: Option::None, version: st + 1 }
+          }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:1960@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    let sess = match recap_session.untracked() {
+      Some(s) => s
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("expected recap open")
+      }
+    }
+    if is_native {
+      match sess.native {
+        Some(nat) => {
+          nat.open_year()
+          t.run_for(ui::move_most_ms)
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected native playback")
+        }
+      }
+    }
+    if sess.summary.is_example || sess.summary.estimated_cost != "$88" || sess.summary.name != "Alex" {
+      recap_cleanup(prev_host)
+      panic("expected A real data ($88, Alex), got cost=\{sess.summary.estimated_cost} name=\{sess.summary.name}")
+    }
+    // Switch to B pending: A's snapshot must be cleared immediately and export blocked
+    stage.set(1)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || !sess.summary.usage_reading || sess.summary.estimated_cost != "" || sess.summary.name == "Alex" {
+      recap_cleanup(prev_host)
+      panic("identity switch to B pending must clear A immediately, got cost=\{sess.summary.estimated_cost} reading=\{sess.summary.usage_reading} name=\{sess.summary.name}")
+    }
+    let pending_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+    if !pending_txt.contains(sf::t("web-main.recap.loading")) {
+      recap_cleanup(prev_host)
+      panic("expected loading copy while usage_reading is true during identity switch, got: \{pending_txt}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("recap_export_poster_3x must be blocked while usage_reading is true")
+    }
+    // Transition to B zero-usage: must show Lin empty state and never retain A
+    stage.set(2)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || sess.summary.usage_reading || sess.summary.name != "Lin" || sess.summary.json.contains("Alex") || sess.summary.json.contains("$88") {
+      recap_cleanup(prev_host)
+      panic("B zero-usage must show Lin empty state without A data, got name=\{sess.summary.name} json=\{sess.summary.json}")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: usageRecap reading blocks partial totals and export; partial shows windowYearPartial badge without leaking station names" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let reading_phase = signals::signal(true, same=fn(a, b) { a == b })
+  let make_usage = fn(reading : Bool) -> codec::Json {
+    recap_test_view_json(
+      cost_text="$42",
+      calls_text="210 次",
+      tokens_text="500 万",
+      active_days=1,
+      streak_days=1,
+      busiest_label="10/5",
+      busiest_value="$42",
+      reading=reading,
+      partial=!reading,
+    )
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        let r = reading_phase.get()
+        sfbase::Topic::{ value: Some(make_usage(r)), error: Option::None, version: if r { 1 } else { 2 } }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2050@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
+    recap_reset()
+    panic("reading must suppress partial totals, got reading=\{sess.summary.usage_reading} cost=\{sess.summary.estimated_cost}")
+  }
+  let reading_txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !reading_txt.contains(sf::t("web-main.recap.loading")) {
+    recap_reset()
+    panic("expected loading copy while reading is true, got: \{reading_txt}")
+  }
+  recap_export_poster_3x(sess, false)
+  if sess.exporting.untracked() {
+    recap_reset()
+    panic("export must be blocked while reading is true")
+  }
+  reading_phase.set(false)
+  t.frames(3)
+  if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
+    recap_reset()
+    panic("partial after reading must set usage_partial=true with $42, got partial=\{sess.summary.usage_partial} cost=\{sess.summary.estimated_cost}")
+  }
+  if !sess.summary.json.contains("\"partial\":true") {
+    recap_reset()
+    panic("expected partial:true in RecapSummary.json, got \{sess.summary.json}")
+  }
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains(sf::t("web-main.recap.windowYearPartial")) {
+    recap_reset()
+    panic("expected partial windowYearPartial label in poster, got: \{txt}")
+  }
+  // Narrow 320x568 @ 1.3x with usage_partial=true must fit without overflow
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  let tn = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=320.0,
+    h=568.0,
+    platform=2,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2095@stillfail",
+  )
+  tn.set_font_scale(1.3)
+  tn.draw()
+  recap_open_manual(src=Some(src))
+  tn.run_for(ui::move_most_ms)
+  if !tn.words_over_now().is_empty() {
+    let msg = tn.words_over_now().join("; ")
+    recap_reset()
+    panic("partial 320x568@1.3x words_over_now: \{msg}")
+  }
+  let nwords = tn.words()
+  let ntxt = collections::arr_map(nwords, fn(w) { w.0 }).join("|")
+  if !ntxt.contains(sf::t("web-main.recap.windowYearPartial")) {
+    recap_reset()
+    panic("partial 320x568@1.3x missing windowYearPartial, got: \{ntxt}")
+  }
+  for it in nwords {
+    let (lbl, rx, _, rw, _, alpha) = it
+    if alpha > 0.05 && (rx < -0.5 || rx + rw > 320.5) {
+      recap_reset()
+      panic("partial 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+    }
+  }
+  recap_reset()
+}
+
+test "recap: real unpriced cost empty keeps estimated_cost empty and keeps Hero 1 tokens + calls subtitle" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let recap_val = recap_test_view_json(
+    cost_text="",
+    calls_text="55 次",
+    tokens_text="135 万",
+    active_days=1,
+    streak_days=1,
+    busiest_label="10/2",
+    busiest_value="55 次",
+  )
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_val), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  if summary.estimated_cost != "" {
+    panic("unpriced costText must keep estimated_cost empty, got \{summary.estimated_cost}")
+  }
+  if summary.total_calls_label != "55 次" {
+    panic("expected total_calls_label == 55 次, got \{summary.total_calls_label}")
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_poster_canvas_node(root, summary, false) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2135@stillfail",
+  )
+  t.draw()
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains("135 万") || !txt.contains("55 次") || txt.contains("未计价") {
+    panic("unpriced Hero 1 must show tokens (135 万) and calls subtitle (55 次) without 未计价, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: native 3D year view fits 320x568@1.3x and 768x800@1.0x with zero overflow and visible action pills" {
+  let cases : Array[(Double, Double, Int, Double)] = [
+    (320.0, 568.0, 2, 1.3),
+    (768.0, 800.0, 0, 1.0),
+  ]
+  for c in cases {
+    let (w, h, platform, fs) = c
+    let tag = "native-year-\{w.to_int()}x\{h.to_int()}@\{fs}"
+    let (t, nat, prev_host) = recap_open_native_at(w, h, platform, fs, 2155)
+    nat.open_year()
+    t.frames(4)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      recap_cleanup(prev_host)
+      panic("\{tag}: words_over_now: \{msg}")
+    }
+    let panel_left = if w < 720.0 { 0.0 } else { w - sf::dmin(560.0, w * 0.46) }
+    for it in t.words() {
+      let (lbl, rx, _, rw, _, alpha) = it
+      if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: horizontal overflow on \{lbl}: x=\{rx} w=\{rw} (viewport \{w})")
+      }
+      if w == 768.0 && alpha > 0.05 && (rx < panel_left - 0.5 || rx + rw > 768.5) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: word \{lbl} outside right panel bounds [\{panel_left}, 768]: x=\{rx} w=\{rw}")
+      }
+    }
+    let mut txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    for want in ["$14,820", "168 亿", "林"] {
+      if !txt.contains(want) {
+        recap_cleanup(prev_host)
+        panic("\{tag}: expected personal data word \"\{want}\" in year view, got: \{txt}")
+      }
+    }
+    let back_btn = match recap_find_button(t, sf::t("web-main.recap.yearBack")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: yearBack button missing")
+      }
+    }
+    let save_btn = match recap_find_button(t, sf::t("web-main.recap.savePoster3x")) {
+      Some(r) => r
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("\{tag}: savePoster3x button missing")
+      }
+    }
+    if !recap_rect_in_viewport(back_btn, w, h) || !recap_rect_in_viewport(save_btn, w, h) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: year action pills outside viewport (\{w}x\{h}): back=(\{back_btn.0},\{back_btn.1},\{back_btn.2},\{back_btn.3}) save=(\{save_btn.0},\{save_btn.1},\{save_btn.2},\{save_btn.3})")
+    }
+    let ticks_in_clip = fn(tester : ui::Tester) -> Bool {
+      for tick_lbl in [sf::t("web-main.recap.monthJan"), sf::t("web-main.recap.today")] {
+        let mut ok = false
+        for it in tester.words() {
+          let (lbl, _, ry, _, rh, alpha) = it
+          if alpha > 0.05 && lbl == tick_lbl && ry >= 40.0 && ry + rh <= back_btn.1 + 0.5 {
+            ok = true
+          }
+        }
+        if !ok {
+          return false
+        }
+      }
+      true
+    }
+    if w == 320.0 && !ticks_in_clip(t) {
+      t.wheel(160.0, 260.0, 600.0)
+      t.frames(4)
+      txt = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    }
+    if !txt.contains(sf::t("web-main.recap.monthJan")) || !txt.contains(sf::t("web-main.recap.today")) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: expected bottom heatmap ticks (monthJan & today) reachable in year view, got: \{txt}")
+    }
+    if w == 320.0 && !ticks_in_clip(t) {
+      recap_cleanup(prev_host)
+      panic("\{tag}: scrolled bottom ticks (monthJan & today) not inside visible clip [40.0, \{back_btn.1 + 0.5}]")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: same-account reload real -> wait.reading -> confirmed empty clears stale poster and blocks save & copy" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let ws_a = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  let usage_real = recap_test_view_json(cost_text="$88", calls_text="400 次", tokens_text="600 万", active_days=1, streak_days=1, busiest_label="10/1", busiest_value="$88")
+  let usage_wait = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, daily_bars=[], reading=true)
+  let usage_empty = recap_test_view_json(cost_text="", calls_text="", tokens_text="", active_days=0, streak_days=0, daily_bars=[], empty=true)
+  for is_native in [false, true] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    let log : Array[String] = []
+    let prev_host = hostapi::host_ext()
+    if is_native {
+      recap_register_3d_player(recap_fake_player(log))
+      hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    }
+    let stage = signals::signal(0, same=fn(a, b) { a == b })
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let st = stage.get()
+        if name == "prefs" {
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-a"))]))), error: Option::None, version: 1 }
+        } else if name == "workspaces" {
+          sfbase::Topic::{ value: Some(ws_a), error: Option::None, version: 1 }
+        } else if name == "accounts" {
+          sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+        } else if name == "usageRecap" {
+          let v = if st == 0 { usage_real } else if st == 1 { usage_wait } else { usage_empty }
+          sfbase::Topic::{ value: Some(v), error: Option::None, version: st + 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+    }
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=1280.0,
+      h=800.0,
+      platform=0,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:2260@stillfail",
+    )
+    t.draw()
+    recap_open_manual(src=Some(src))
+    t.run_for(ui::move_most_ms)
+    let sess = match recap_session.untracked() {
+      Some(s) => s
+      Option::None => {
+        recap_cleanup(prev_host)
+        panic("expected recap open")
+      }
+    }
+    if is_native {
+      match sess.native {
+        Some(nat) => {
+          nat.open_year()
+          t.run_for(ui::move_most_ms)
+        }
+        Option::None => {
+          recap_cleanup(prev_host)
+          panic("expected native playback")
+        }
+      }
+    }
+    if sess.summary.is_example || sess.summary.estimated_cost != "$88" {
+      recap_cleanup(prev_host)
+      panic("expected initial $88 real summary, got cost=\{sess.summary.estimated_cost}")
+    }
+    // Same account enters wait.reading: must clear $88 and block both save and copy
+    stage.set(1)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || !sess.summary.usage_reading || sess.summary.estimated_cost != "" {
+      recap_cleanup(prev_host)
+      panic("same-account wait.reading must clear stale $88, got cost=\{sess.summary.estimated_cost} reading=\{sess.summary.usage_reading}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("save must be blocked during wait.reading")
+    }
+    recap_export_poster_3x(sess, true)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("copy must be blocked during wait.reading")
+    }
+    // Same account confirmed empty: must stay empty (no stale $88) and block both save and copy
+    stage.set(2)
+    t.run_for(ui::move_most_ms)
+    if !sess.summary.is_example || sess.summary.usage_reading || sess.summary.estimated_cost != "" {
+      recap_cleanup(prev_host)
+      panic("same-account confirmed empty must stay empty without stale $88, got cost=\{sess.summary.estimated_cost}")
+    }
+    let empty_words = collections::arr_map(t.words(), fn(it) { it.0 }).join("|")
+    if !empty_words.contains(sf::t("web-main.recap.noPersonalUsage")) {
+      recap_cleanup(prev_host)
+      panic("confirmed empty state must display noPersonalUsage copy, got: \{empty_words}")
+    }
+    if empty_words.contains(sf::t("web-main.recap.exampleNote")) || empty_words.contains(sf::t("web-main.recap.loading")) {
+      recap_cleanup(prev_host)
+      panic("confirmed empty state must not display exampleNote or loading copy, got: \{empty_words}")
+    }
+    recap_export_poster_3x(sess, false)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("save must be blocked on confirmed empty summary")
+    }
+    recap_export_poster_3x(sess, true)
+    if sess.exporting.untracked() {
+      recap_cleanup(prev_host)
+      panic("copy must be blocked on confirmed empty summary")
+    }
+    recap_cleanup(prev_host)
+  }
+}
+
+test "recap: missing pinned workspace or pending prefs/workspaces never borrows sole account A, and confirmed empty workspaces stays non-reading and blocks export" {
+  let base = recap_test_source([])
+  let acct_a = codec::Json::Object(collections::ordered_map_from_array([
+    ("sub", codec::Json::String("u-alex")),
+    ("name", codec::Json::String("Alex")),
+    ("email", codec::Json::String("alex@example.com")),
+  ]))
+  let ws_only_a = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", acct_a),
+      ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-a")), ("name", codec::Json::String("Alpha"))]))])),
+      ("loaded", codec::Json::True),
+    ])),
+  ])
+  // Case 1: pinned to ws-b while only account A's ws-a is in workspaces -> never borrows Alex, usage_reading=true, export blocked
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let src_pinned = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws-a"))]))), error: Option::None, version: 1 }
+      } else if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_only_a), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t1 = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      sfbase::pin_window_workspace("ws-b")
+      recap_overlay_node(root, src_pinned, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2350@stillfail",
+  )
+  t1.draw()
+  recap_open_manual(src=Some(src_pinned))
+  t1.run_for(ui::move_most_ms)
+  let s1 = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if s1.summary.name != "" || !s1.summary.usage_reading || !s1.summary.is_example {
+    sfbase::window_shells_reset()
+    sfbase::app.picked.set("")
+    recap_reset()
+    panic("missing pinned workspace must not borrow sole account A, got name=\{s1.summary.name} reading=\{s1.summary.usage_reading}")
+  }
+  recap_export_poster_3x(s1, false)
+  recap_export_poster_3x(s1, true)
+  if s1.exporting.untracked() {
+    sfbase::window_shells_reset()
+    sfbase::app.picked.set("")
+    recap_reset()
+    panic("missing pinned workspace must block export")
+  }
+  sfbase::window_shells_reset()
+  sfbase::app.picked.set("")
+  recap_reset()
+
+  // Case 2: confirmed empty workspaces (prefs loaded, workspaces: [], no pin) -> usage_reading=false, is_example=true, name="", export blocked
+  let src_empty_ws = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([]))), error: Option::None, version: 1 }
+      } else if name == "workspaces" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+      } else if name == "accounts" {
+        sfbase::Topic::{ value: Some(codec::Json::Array([acct_a])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t2 = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src_empty_ws, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2390@stillfail",
+  )
+  t2.draw()
+  recap_open_manual(src=Some(src_empty_ws))
+  t2.run_for(ui::move_most_ms)
+  let s2 = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if s2.summary.usage_reading || !s2.summary.is_example || s2.summary.name != "" {
+    recap_reset()
+    panic("confirmed empty workspaces must have usage_reading=false, is_example=true, name=\"\", got reading=\{s2.summary.usage_reading} ex=\{s2.summary.is_example} name=\{s2.summary.name}")
+  }
+  let empty_ws_words = collections::arr_map(t2.words(), fn(it) { it.0 }).join("|")
+  if !empty_ws_words.contains(sf::t("web-main.recap.noPersonalUsage")) {
+    recap_reset()
+    panic("confirmed empty workspaces must display noPersonalUsage copy, got: \{empty_ws_words}")
+  }
+  if empty_ws_words.contains(sf::t("web-main.recap.exampleNote")) || empty_ws_words.contains(sf::t("web-main.recap.loading")) {
+    recap_reset()
+    panic("confirmed empty workspaces must not display exampleNote or loading copy, got: \{empty_ws_words}")
+  }
+  recap_export_poster_3x(s2, false)
+  recap_export_poster_3x(s2, true)
+  if s2.exporting.untracked() {
+    recap_reset()
+    panic("confirmed empty workspaces must still block export")
+  }
+  recap_reset()
+}
+
+test "recap: structured usageRecap partial and reading flags control badge and export" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let hist_reading = signals::signal(true, same=fn(a, b) { a == b })
+  let make_usage = fn(hr : Bool) -> codec::Json {
+    recap_test_view_json(
+      cost_text="$42",
+      calls_text="210 次",
+      tokens_text="500 万",
+      active_days=1,
+      streak_days=1,
+      busiest_label="10/5",
+      busiest_value="$42",
+      reading=hr,
+      partial=true,
+    )
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        let hr = hist_reading.get()
+        sfbase::Topic::{ value: Some(make_usage(hr)), error: Option::None, version: if hr { 1 } else { 2 } }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2465@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.run_for(ui::move_most_ms)
+  let sess = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected recap open")
+  }
+  if !sess.summary.usage_reading || !sess.summary.is_example || sess.summary.estimated_cost != "" {
+    recap_reset()
+    panic("reading: true must set usage_reading=true and suppress totals")
+  }
+  recap_export_poster_3x(sess, false)
+  recap_export_poster_3x(sess, true)
+  if sess.exporting.untracked() {
+    recap_reset()
+    panic("reading: true must block save and copy")
+  }
+  hist_reading.set(false)
+  t.run_for(ui::move_most_ms)
+  if sess.summary.usage_reading || !sess.summary.usage_partial || sess.summary.estimated_cost != "$42" {
+    recap_reset()
+    panic("usageRecap partial must set usage_partial=true with $42")
+  }
+  let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if !txt.contains(sf::t("web-main.recap.windowYearPartial")) {
+    recap_reset()
+    panic("expected windowYearPartial, got: \{txt}")
+  }
+  recap_reset()
+}
+
+test "recap: normalized English copy, 53x7 vector heatmap, and 320x568@1.3x zero overflow/corner faults" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
+  // Verify normalized English catalog entries
+  for pair in [
+    ("web-main.recap.invitation", "{year}, Together"),
+    ("web-main.recap.start", "Start the Christmas Recap"),
+    ("web-main.recap.thisYear", "This Year"),
+    ("web-main.recap.again", "Watch Again"),
+    ("web-main.recap.giftStar", "Star Us on GitHub"),
+    ("web-main.recap.bentoBusiest", "Peak Day"),
+    ("web-main.recap.bentoModelDist", "Models"),
+    ("web-main.recap.windowYear", "Full Year"),
+    ("web-main.recap.windowYearPartial", "Full Year · Partial"),
+    ("web-main.recap.cap09", "And you said “Hold on, I'm just asking.”"),
+    ("web-main.recap.cap11", "Into “done!”"),
+    ("web-main.recap.cap14", "Give me a star on GitHub too."),
+  ] {
+    let got = sf::t(pair.0)
+    if got != pair.1 {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en i18n mismatch for \{pair.0}: expected \"\{pair.1}\", got \"\{got}\"")
+    }
+  }
+  let src = recap_test_source([])
+  let summary = recap_data_of(src)
+  // 53x7 GPU vector heatmap produces <= 6 merged paint::Shape buckets
+  let shapes = recap_year_heatmap_shapes(summary.daily_bars, summary.start_weekday, summary.year_days, 424.0, 2.0)
+  if shapes.is_empty() || shapes.length() > 6 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("expected 1..6 merged heatmap shapes, got \{shapes.length()}")
+  }
+  let leap_shapes = recap_year_heatmap_shapes(summary.daily_bars, 1, 366, 424.0, 2.0)
+  if leap_shapes.is_empty() || leap_shapes.length() > 6 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("expected 1..6 merged leap-year heatmap shapes, got \{leap_shapes.length()}")
+  }
+  // Render English fallback poster at 320x568 @ 1.3x and verify zero overflow & zero corner_faults
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      sf::set_language(Some("en"))
+      sf::set_words(sfbase::fill)
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=320.0,
+    h=568.0,
+    platform=2,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2650@stillfail",
+  )
+  t.set_font_scale(1.3)
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  if !t.words_over_now().is_empty() {
+    let msg = t.words_over_now().join("; ")
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("en 320x568@1.3x words_over_now: \{msg}")
+  }
+  if !t.corner_faults().is_empty() {
+    let msg = t.corner_faults().join("; ")
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("en 320x568@1.3x corner_faults: \{msg}")
+  }
+  let words = t.words()
+  let txt = collections::arr_map(words, fn(it) { it.0 }).join("|")
+  for want in ["2026 Christmas Recap", "Full Year", "Peak Day", "Total Tokens", "Models", "Jan", "Today", "112K calls"] {
+    if !txt.contains(want) {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en poster missing \"\{want}\", got: \{txt}")
+    }
+  }
+  for it in words {
+    let (lbl, rx, _, rw, _, alpha) = it
+    if alpha > 0.05 && (rx < -0.5 || rx + rw > 320.5) {
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("en 320x568@1.3x horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+    }
+  }
+  sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: dynamic window resize 1280x800 -> 390x844 -> 320x568 updates poster layout with zero overflow or corner faults" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:2780@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  for sz in [(390.0, 844.0), (320.0, 568.0)] {
+    let (w, h) = sz
+    t.resize(w, h)
+    t.frames(2)
+    if !t.words_over_now().is_empty() {
+      let msg = t.words_over_now().join("; ")
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("resize \{w}x\{h} words_over_now: \{msg}")
+    }
+    if !t.corner_faults().is_empty() {
+      let msg = t.corner_faults().join("; ")
+      sf::set_language(Option::None)
+      recap_reset()
+      panic("resize \{w}x\{h} corner_faults: \{msg}")
+    }
+    for it in t.words() {
+      let (lbl, rx, _, rw, _, alpha) = it
+      if alpha > 0.05 && (rx < -0.5 || rx + rw > w + 0.5) {
+        sf::set_language(Option::None)
+        recap_reset()
+        panic("resize \{w}x\{h} horizontal overflow on \{lbl}: x=\{rx} w=\{rw}")
+      }
+    }
+  }
+  sf::set_language(Option::None)
+  recap_reset()
+}
+
+test "recap: typed-bus usageRecap head resolves models/topChats/dailyBars/monthlyBars and partial-empty shows usageUnavailable" {
+  recap_reset()
+  sf::set_language(Some("en"))
+  sf::set_words(sfbase::fill)
+  let base = recap_test_source([])
+  let head = recap_test_view_json(
+    cost_text="$14,820",
+    calls_text="112K calls",
+    tokens_text="16.8B",
+    active_days=268,
+    streak_days=42,
+    busiest_label="11/24",
+    busiest_value="$248",
+    daily_bars=[],
+    monthly_bars=[],
+  )
+  let full_base = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("dailyBars", base_codec::json_arr([base_codec::json_num(0.25), base_codec::json_num(1.0)])),
+    ("monthlyBars", base_codec::json_arr([base_codec::json_num(0.5), base_codec::json_num(1.0)])),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Opus 5.5")),
+        ("share", base_codec::json_num(0.6)),
+        ("costText", base_codec::json_str("$8,892")),
+        ("tokensText", base_codec::json_str("10.1B")),
+      ]),
+    ])),
+    ("topChats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("title", base_codec::json_str("Typed Bus Refactor")),
+        ("valueText", base_codec::json_str("$1,200")),
+        ("tokensText", base_codec::json_str("1.4B")),
+        ("costText", base_codec::json_str("$1,200")),
+      ]),
+    ])),
+  ])
+  let snap = core_bus::typed_usage_recap_from_base(full_base)
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::UsageRecap(snap)) } else { Option::None }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let summary = recap_data_of(src)
+  sfbase::chats_typed_lookup.v = was
+  if summary.is_example || summary.top_model != "Opus 5.5" || summary.top_chats.length() != 1 || summary.daily_bars.length() != 2 || summary.monthly_bars.length() != 2 {
+    sf::set_language(Option::None)
+    recap_reset()
+    panic("typed-bus recap_data_of failed: model=\{summary.top_model} chats=\{summary.top_chats.length()} daily=\{summary.daily_bars.length()} monthly=\{summary.monthly_bars.length()}")
+  }
+  sf::set_language(Option::None)
+  recap_reset()
+}

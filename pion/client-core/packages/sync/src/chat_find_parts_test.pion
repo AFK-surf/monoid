@@ -1,4 +1,4 @@
-// A page's search that few or no chats take (`zzz`) walks `chat_find` in bounded parts (`cc_chat_find.pion`
+// A page's search that no chat takes despite common terms (`alpha beta`) walks `chat_find` in bounded parts (`cc_chat_find.pion`
 // `chat_find_parts`): at most `CHAT_FIND_WALK_PARTS` as it is asked and each turn after, its page answered with what it
 // took so far as `reading` and said again once walked; the next letter typed drops the walk before it, and a page let go
 // of stops its walk. With `CHAT_FIND_BENCH=1`: how long `chat.send` waits on a turn while such a search walks 10,000
@@ -73,13 +73,64 @@ fn cfp_alone(core : ClientCore, id : Int, q : String) -> Int {
   cfp_parts(core) - p0
 }
 
+/// A core over real SQLite whose workspace lists its two stations, with `n` chats whose titles split evenly between
+/// `"alpha"` and `"beta"` (and `"gamma"` / `"delta"` in `rest`) so a disjoint pair like `"alpha beta"` has `n/2`
+/// candidates in `chat_find_gram` and walks in bounded parts.
+fn cfp_core_disjoint(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, n : Int, tied_la : Option[Int] = None) -> ClientCore {
+  let core = cfp_core(rt, s, name, 0)
+  // The account has no chats or moves. Insert in input order with the same derived columns
+  // and triggers as sql_chat_upsert, without preparing the statement for every row.
+  let names : Array[String] = []
+  let exprs : Array[String] = []
+  for col in store::chat_columns("r.value") {
+    names.push(col.0)
+    exprs.push(col.1)
+  }
+  let insert = "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, " +
+  names.join(", ") + ") SELECT CASE WHEN (?1 + r.key) % 2 = 0 THEN ?2 ELSE ?3 END, 'c-' || (?1 + r.key), 0, ?1 + r.key, ?1 + r.key, 'c-' || (?1 + r.key), " +
+  "NULL, json_extract(r.value, '$.lastActiveAt'), NULL, 0, 0, 0, NULL, 0, 0, r.value, NULL, 0, 0, 7, " +
+  exprs.join(", ") + " FROM json_each(?4) AS r ORDER BY r.key"
+  let docs : Array[String] = []
+  mt_run(core.db, "BEGIN")
+  for i in 0..<n {
+    let id = "c-" + i.to_string()
+    let title = if i % 2 == 0 { "alpha topic " + i.to_string() } else { "beta topic " + i.to_string() }
+    let tag = if i % 2 == 0 { "gamma" } else { "delta" }
+    let la = match tied_la { Some(v) => v; None => 1000 + i }
+    let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"tags\":[\"" + tag + "\"],\"lastActiveAt\":" + la.to_string() + "}"
+    docs.push(doc)
+    if docs.length() == 256 || i + 1 == n {
+      mt_run(core.db, insert, params=[
+        base_codec::json_int(i + 1 - docs.length()), base_codec::json_str(CF_WS + "/maple"), base_codec::json_str(CF_WS + "/cedar"),
+        base_codec::json_str("[" + docs.join(",") + "]"),
+      ])
+      docs.clear()
+    }
+  }
+  mt_run(core.db, "COMMIT")
+  let _ = cf_made(core)
+  core
+}
+
+test "chat_find parts: a 0-hit query (zzz) short-circuits in O(1) without walking in parts" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core(rt, s, "acct-parts-zero", 3000)
+  let p0 = cfp_parts(core)
+  let first = cfp_wire(core, cfp_menu(70, "zzz"))
+  cf_must(!first.contains("\"reading\":true"), "0-hit query finishes immediately: " + first)
+  cf_must(cfp_parts(core) == p0, "0 walk parts for 0-hit query: " + (cfp_parts(core) - p0).to_string())
+  cf_must(core.station_searches.find_walks.length() == 0, "no background walk left")
+  core.stop()
+}
+
 test "chat_find parts: a search nothing takes walks the chats in bounded parts while its page is shown, said again once walked" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let n = 3000
-  let core = cfp_core(rt, s, "acct-parts", n)
+  let n = 4000
+  let core = cfp_core_disjoint(rt, s, "acct-parts", n)
   let p0 = cfp_parts(core)
-  let first = cfp_wire(core, cfp_menu(71, "zzz"))
+  let first = cfp_wire(core, cfp_menu(71, "alpha beta"))
   cf_must(first.contains("\"reading\":true"), "answered in part, as reading: " + first)
   cf_must(cfp_parts(core) - p0 == CHAT_FIND_WALK_PARTS, "walks at most its parts as asked: " + (cfp_parts(core) - p0).to_string())
   let _ = core.drain_pending_wire_events()
@@ -95,53 +146,52 @@ test "chat_find parts: a search nothing takes walks the chats in bounded parts w
     cf_must(turns < 100, "the walk ends")
   }
   let walked = cfp_parts(core) - p0
+  // (high-freq `alpha` and `beta` both > 64 -> routes to `chat_find_recent`, walking all n rows in parts of 512)
   cf_must(walked >= cfp_whole(n) && walked <= 2 * cfp_whole(n), "every row passed once: " + walked.to_string() + " parts, " + cfp_whole(n).to_string() + " at least")
   cf_must(said.length() == 1 && !said[0].contains("\"reading\":true"), "said again once walked, whole: " + said.join(" | "))
   // (asked again as nothing changed: what it found kept, nothing walked)
   let p1 = cfp_parts(core)
-  let again = cfp_wire(core, cfp_menu(72, "zzz"))
+  let again = cfp_wire(core, cfp_menu(72, "alpha beta"))
   cf_must(cfp_parts(core) == p1 && !again.contains("\"reading\":true"), "kept: " + again)
-  // (a word only an old chat has: found once walked to it)
+  // (a word only an old chat has: found via gram index immediately)
   let _ = cfp_wire(core, cfp_drop(71))
   let _ = cfp_wire(core, cfp_drop(72))
   let rare = cfp_wire(core, cfp_menu(73, "1234"))
-  cf_must(!rare.contains("c-1234") || !rare.contains("\"reading\":true"), "in part: " + rare)
   let _ = core.drain_pending_wire_events()
   while core.chat_find_turn() {}
   let told = cfp_told(core, 73)
   let last = if told.length() > 0 { told[told.length() - 1] } else { rare }
-  cf_must(last.contains("c-1234") && !last.contains("\"reading\":true"), "found once walked: " + last)
+  cf_must(last.contains("c-1234") && !last.contains("\"reading\":true"), "found: " + last)
   core.stop()
 }
 
-test "chat_find parts: typing z, zz, zzz walks the table for the last alone; a menu let go of stops its walk" {
+test "chat_find parts: typing progressive disjoint queries walks for the last alone; a menu let go of stops its walk" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let n = 3000
-  let core = cfp_core(rt, s, "acct-parts-typed", n)
-  let alone = cfp_alone(core, 80, "zzzzz")
-  // (each letter a turn after the one before, as typing gives the core's thread)
+  let n = 4000
+  let core = cfp_core_disjoint(rt, s, "acct-parts-typed", n)
+  let alone = cfp_alone(core, 80, "alpha beta")
+  // (each refinement a turn after the one before, as typing gives the core's thread)
   let p0 = cfp_parts(core)
-  let _ = cfp_wire(core, cfp_menu(81, "z"))
+  let _ = cfp_wire(core, cfp_menu(81, "alpha b"))
   let _ = core.chat_find_turn()
   let _ = cfp_wire(core, cfp_drop(81))
-  let _ = cfp_wire(core, cfp_menu(82, "zz"))
+  let _ = cfp_wire(core, cfp_menu(82, "alpha be"))
   let _ = core.chat_find_turn()
   let _ = cfp_wire(core, cfp_drop(82))
-  let _ = cfp_wire(core, cfp_menu(83, "zzz"))
+  let _ = cfp_wire(core, cfp_menu(83, "alpha bet"))
   cf_must(core.station_searches.find_walks.length() == 1, "one walk at a time: " + core.station_searches.find_walks.length().to_string())
   let early = cfp_parts(core) - p0
   let _ = core.drain_pending_wire_events()
   while core.chat_find_turn() {}
-  let told_z = cfp_told(core, 81)
+  let told_first = cfp_told(core, 81)
   let walked = cfp_parts(core) - p0
-  // (z and zz: their parts as asked and one turn's each, never more; zzz: the table once)
-  cf_must(early == 5 * CHAT_FIND_WALK_PARTS, "the letters before walked only as typed: " + early.to_string())
-  cf_must(walked - early + CHAT_FIND_WALK_PARTS == alone, "the last walks the table once: " + walked.to_string() + " parts, alone " + alone.to_string())
-  cf_must(told_z.length() == 0, "nothing said of the letters before")
+  cf_must(early == 5 * CHAT_FIND_WALK_PARTS, "the queries before walked only as typed: " + early.to_string())
+  cf_must(walked - early + CHAT_FIND_WALK_PARTS == alone, "the last walks the driving gram once: " + walked.to_string() + " parts, alone " + alone.to_string())
+  cf_must(told_first.length() == 0, "nothing said of the queries before")
   // (the menu closed as its walk goes: the walk stops at the next turn)
   let _ = cfp_wire(core, cfp_drop(83))
-  let _ = cfp_wire(core, cfp_menu(84, "zzzz"))
+  let _ = cfp_wire(core, cfp_menu(84, "alpha beta"))
   let _ = cfp_wire(core, cfp_drop(84))
   let p1 = cfp_parts(core)
   let more = core.chat_find_turn()
@@ -152,9 +202,9 @@ test "chat_find parts: typing z, zz, zzz walks the table for the last alone; a m
 test "chat_find parts: two concurrent active queries in the same scope both finish without cancelling each other" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cfp_core(rt, s, "acct-parts-concurrent", 3000)
-  let a0 = cfp_wire(core, cfp_menu(91, "zzz"))
-  let b0 = cfp_wire(core, cfp_menu(92, "yyy"))
+  let core = cfp_core_disjoint(rt, s, "acct-parts-concurrent", 4000)
+  let a0 = cfp_wire(core, cfp_menu(91, "alpha beta"))
+  let b0 = cfp_wire(core, cfp_menu(92, "gamma delta"))
   cf_must(a0.contains("\"reading\":true") && b0.contains("\"reading\":true"), "both begin partial: a=" + a0 + " b=" + b0)
   cf_must(core.station_searches.find_walks.length() == 2, "both walks stay active: " + core.station_searches.find_walks.length().to_string())
   let _ = core.drain_pending_wire_events()
@@ -176,14 +226,8 @@ test "chat_find parts: a walk turn's SQLite steps stay bounded when many chats s
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let steps_of = fn(n : Int) -> Int64 {
-    let core = cfp_core(rt, s, "acct-parts-tie-" + n.to_string(), 0)
-    let _ = core.db.exec("BEGIN")
-    for i in 0..<n {
-      cfp_message(core, if i % 2 == 0 { CF_WS + "/maple" } else { CF_WS + "/cedar" }, i, 1000)
-    }
-    let _ = core.db.exec("COMMIT")
-    let _ = cf_made(core)
-    let _ = cfp_wire(core, cfp_menu(91, "zzz"))
+    let core = cfp_core_disjoint(rt, s, "acct-parts-tie-" + n.to_string(), n, tied_la=Some(1000))
+    let _ = cfp_wire(core, cfp_menu(91, "alpha beta"))
     let _ = cw_meter(s, "chat_find")
     let mut peak = 0L
     for _ in 0..<3 {
@@ -194,8 +238,8 @@ test "chat_find parts: a walk turn's SQLite steps stay bounded when many chats s
     core.stop()
     peak
   }
-  let s1 = steps_of(1500)
-  let s3 = steps_of(4500)
+  let s1 = steps_of(3000)
+  let s3 = steps_of(9000)
   cf_must(s1 > 0L && s3 <= s1 + s1 / 5L, "tied last_active turn steps stay flat at 3x: " + s1.to_string() + " -> " + s3.to_string())
 }
 
@@ -212,76 +256,96 @@ fn cfp_dist(xs : Array[Int64]) -> String {
   " max=" + cfp_pct(xs, 100).to_string()
 }
 
-fn cfp_send(core : ClientCore, k : Int) -> String {
-  cfp_wire(core, "{\"id\":" + (5000 + k).to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"thread\":7,\"text\":\"hi " + k.to_string() + "\",\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+fn cfp_send(core : ClientCore, k : Int, mention : Bool, compose : Bool) -> Unit {
+  let station = CF_WS + "/maple"
+  let key = station + ":c-6"
+  let body = if mention { "hi [标题](https://app.still.fail/w/ws-find/s/maple/chats/c-2)" } else { "hi 标题" }
+  let text = if compose {
+    let reply = cfp_wire(core, "{\"id\":4001,\"call\":\"composer.text\",\"params\":{\"key\":\"" + key + "\",\"text\":\"" + body + "\",\"encoding\":1}}")
+    cf_must(reply.contains("\"ok\""), "text: " + reply)
+    let taken = cs_take(core, 4002, key, station)
+    let actual = present::cj_text(taken, "text").unwrap_or("")
+    cf_must(actual == body, "composer.take: " + actual)
+    actual
+  } else { body }
+  let said = cfp_wire(core, "{\"id\":" + (5000 + k).to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + station + "\",\"thread\":6,\"text\":\"" + text + "\",\"serialized\":true,\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+  cf_must(said.contains("\"ok\""), "send: " + said)
 }
 
 fn cfp_discard(core : ClientCore, k : Int) -> Unit {
-  let _ = cfp_wire(core, "{\"id\":" + (9000 + k).to_string() + ",\"call\":\"chat.discard\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"clientKey\":\"ck-" + k.to_string() + "\"}}")
+  let reply = cfp_wire(core, "{\"id\":" + (9000 + k).to_string() + ",\"call\":\"chat.discard\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"thread\":6,\"id\":\"ck-" + k.to_string() + "\"}}")
+  cf_must(reply.contains("\"ok\"") && core.local_outbox.queued_messages.length() == 0, "discard left a queued send: " + reply)
 }
 
-test "chat_find parts bench (CHAT_FIND_BENCH=1): chat.send while a search nothing takes walks 10,000 and 100,000 chats" {
-  if !cw_bench_on() {
-    return
-  }
+/// Clear a finished walk before asking again so neither a cached miss nor an empty gram is timed.
+fn cfp_start_disjoint(core : ClientCore, id : Int) -> Unit {
+  core.station_searches.find_kept.clear()
+  core.station_searches.find_kept_order.clear()
+  let first = cfp_wire(core, cfp_menu(id, "alpha beta"))
+  cf_must(first.contains("\"reading\":true") && core.station_searches.find_walks.length() > 0, "expected a live walk: " + first)
+}
+
+test "chat_find parts bench: send behind a live disjoint walk" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  for n in [10000, 100000] {
-    let core = cfp_core(rt, s, "acct-parts-bench-" + n.to_string(), n)
-    // (alone: a send with nothing else on the thread; discarded after each sample so the outbox stays 1 message)
-    let alone : Array[Int64] = []
-    for k in 0..<200 {
-      let t = clock_monotonic_us()
-      let _ = cfp_send(core, k)
-      alone.push(clock_monotonic_us() - t)
-      cfp_discard(core, k)
-      let _ = rt.run_ready()
-    }
-    // (a send coming as a turn of the walk begins waits for that turn, then is answered: the worst it waits)
-    let waits : Array[Int64] = []
-    let turns : Array[Int64] = []
-    let sends : Array[Int64] = []
-    let asks : Array[Int64] = []
-    let mut q = "zzz"
+  let bench = cw_bench_on()
+  let sizes = if bench { [10000, 100000] } else { [1000] }
+  for n in sizes {
+    let core = cfp_core_disjoint(rt, s, "acct-parts-bench-" + n.to_string(), n)
     let mut id = 100
-    let t = clock_monotonic_us()
-    let _ = cfp_wire(core, cfp_menu(id, q))
-    asks.push(clock_monotonic_us() - t)
-    let mut said = ""
-    // (what SQLite steps a turn of the walk takes: the same whatever the chats, if its parts are bounded)
-    let turn_steps : Array[Int64] = []
-    let _ = cw_meter(s, "chat_find")
-    for k in 0..<400 {
-      let t0 = clock_monotonic_us()
-      let more = core.chat_find_turn()
-      let t1 = clock_monotonic_us()
-      said = cfp_send(core, 1000 + k)
-      let t2 = clock_monotonic_us()
-      let (st, _, _, _) = cw_meter(s, "chat_find")
-      turn_steps.push(st)
-      turns.push(t1 - t0)
-      sends.push(t2 - t1)
-      waits.push(t2 - t0)
-      cfp_discard(core, 1000 + k)
-      let _ = rt.run_ready()
-      let _ = core.drain_pending_wire_events()
-      if !more {
-        // (walked: the next letter typed, walked afresh)
-        let _ = cfp_wire(core, cfp_drop(id))
-        id += 1
-        q = q + "z"
-        let a = clock_monotonic_us()
-        let _ = cfp_wire(core, cfp_menu(id, q))
-        asks.push(clock_monotonic_us() - a)
-        let _ = cw_meter(s, "chat_find")
+    let mut k = 0
+    for compose in [false, true] {
+      for mention in [false, true] {
+        let label = "send n=" + n.to_string() + " compose=" + compose.to_string() + " mention=" + mention.to_string()
+        let alone = CwSamples::new()
+        let turns = CwSamples::new()
+        let waits = CwSamples::new()
+        let sends = CwSamples::new()
+        for busy in [false, true] {
+          for _ in 0..<(if bench { 200 } else { 2 }) {
+            k += 1
+            if busy && core.station_searches.find_walks.length() == 0 {
+              let _ = cfp_wire(core, cfp_drop(id))
+              id += 1
+              cfp_start_disjoint(core, id)
+            }
+            let _ = cw_meter(s, "")
+            let mut turn_us = 0L
+            let mut turn_steps = 0L
+            if busy {
+              let before = cfp_parts(core)
+              let t0 = clock_monotonic_us()
+              let _ = core.chat_find_turn()
+              turn_us = clock_monotonic_us() - t0
+              turn_steps = cw_meter(s, "").0
+              cf_must(cfp_parts(core) > before && turn_steps > 0L, "empty walk turn")
+              turns.add(turn_us, turn_steps)
+            }
+            let t = clock_monotonic_us()
+            cfp_send(core, k, mention, compose)
+            let us = clock_monotonic_us() - t
+            let steps = cw_meter(s, "").0
+            if busy {
+              // Sum matched samples, excluding the meter read between the turn and the send.
+              waits.add(turn_us + us, turn_steps + steps)
+              sends.add(us, steps)
+            } else { alone.add(us, steps) }
+            cfp_discard(core, k)
+            let _ = rt.run_ready()
+            let _ = core.drain_pending_wire_events()
+          }
+          if busy {
+            let _ = cfp_wire(core, cfp_drop(id))
+            let _ = core.chat_find_turn()
+            cf_must(core.station_searches.find_walks.length() == 0, "walk still active after drop")
+          }
+        }
+        alone.report(label + " alone")
+        turns.report(label + " turn")
+        sends.report(label + " after")
+        waits.report(label + " total")
       }
     }
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send alone us " + cfp_dist(alone))
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send behind alone us " + cfp_dist(sends))
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send behind a walk's turn us " + cfp_dist(waits))
-    cw_say("chat_find parts bench n=" + n.to_string() + " walk turn sqlite steps " + cfp_dist(turn_steps))
-    cw_say("chat_find parts bench n=" + n.to_string() + " walk turn us " + cfp_dist(turns) + " ask us " + cfp_dist(asks) + " walks=" + (id - 99).to_string())
-    cw_say("chat_find parts bench n=" + n.to_string() + " chat.send said: " + said.slice(0, if said.length() < 120 { said.length() } else { 120 }))
     core.stop()
   }
 }
@@ -292,7 +356,7 @@ fn cfp_message(core : ClientCore, station : String, n : Int, ts : Int) -> Unit {
   let doc = cf_doc(n, id, n)
   let at = doc.index_of("\"lastActiveAt\":")
   let json = doc.slice(0, at) + "\"lastActiveAt\":" + ts.to_string() + "}"
-  match core.db.run(sql_chat_upsert(), params=[
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(ts),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

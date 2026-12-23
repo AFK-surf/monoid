@@ -32,6 +32,7 @@ fn dk_parse(t : String) -> base_codec::Json {
 
 /// A core over the account database of `s`, opened as the app opens it (`open_account_db`: migrations, its indexes).
 fn dk_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st : FileStation) -> ClientCore {
+  seed_empty_account(s, DK_ACCT)
   let h = match store::open_account_db(s.sh, DK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("dirty db: open: " + e.message)
@@ -261,6 +262,7 @@ fn dk_spoiled(spoil : String) -> (ClientCore, sqlite_shell::SqliteShell, effect:
 }
 
 test "dirty db: a clean account reopened on real SQLite answers every page" {
+  check_empty_account()
   let seen = dk_clean()
   for k in seen.keys() {
     let v = seen.get(k).unwrap_or("")

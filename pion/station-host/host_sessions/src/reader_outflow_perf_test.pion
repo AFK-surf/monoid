@@ -7,6 +7,7 @@ import "readops_usage"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn rop_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -25,13 +26,12 @@ fn rop_first_diff(a : String, b : String) -> String {
   "diff at byte " + at.to_string() + " (len_a=" + ab.length().to_string() + " len_b=" + bb.length().to_string() + ")"
 }
 
-test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byte with O(1) queries across all edge cases" {
-  let base = "/tmp/host-sessions-rop-chats-" + clock_monotonic_us().to_string()
+test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byte with O(1) queries across all edge cases" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-chats-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  rop_assert(station_store::init_schema(db, 1).is_ok(), "init")
-  rop_assert(read_indexes(db).is_ok(), "read_indexes")
+  let db = mb_c_db()
   rop_assert(builders_index::outflow_install(db).is_ok(), "outflow_install")
   rop_assert(
     db.exec("INSERT OR REPLACE INTO outflow_chat_progress(id, cursor, last, done) VALUES(1, NULL, NULL, 1)").is_ok(),
@@ -483,8 +483,9 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-outflow-perf: outflow_usage_json matches outflow_usage byte-for-byte across tz, fast, models, and empty span" {
-  let base = "/tmp/host-sessions-rop-usage-" + clock_monotonic_us().to_string()
+test "reader-outflow-perf: outflow_usage_json matches outflow_usage byte-for-byte across tz, fast, models, and empty span" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-usage-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -584,8 +585,9 @@ test "reader-outflow-perf: sql_db write_json_num and RowCursor double/is_truthy 
   db.close()
 }
 
-test "reader-outflow-perf: unready merged edit index falls back to first_text (title & 503 pending parity)" {
-  let base = "/tmp/host-sessions-rop-unready-" + clock_monotonic_us().to_string()
+test "reader-outflow-perf: unready merged edit index falls back to first_text (title & 503 pending parity)" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-unready-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let client = builders_core::ShellClient::new()
@@ -663,13 +665,12 @@ test "reader-outflow-perf: unready merged edit index falls back to first_text (t
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop keep VM steps linear" {
-  let base = "/tmp/host-sessions-rop-vm-" + clock_monotonic_us().to_string()
+test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop keep VM steps linear" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-vm-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
-  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  rop_assert(station_store::init_schema(db, 1).is_ok(), "init vm")
-  rop_assert(read_indexes(db).is_ok(), "read_indexes vm")
+  let db = mb_c_db()
   rop_assert(builders_index::outflow_install(db).is_ok(), "outflow_install vm")
   rop_assert(
     db.exec("INSERT OR REPLACE INTO outflow_chat_progress(id, cursor, last, done) VALUES(1, NULL, NULL, 1)").is_ok(),
@@ -734,7 +735,8 @@ test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop
       if sql.contains("CROSS JOIN reads r") {
         reads_vm = reads_vm + vm
       }
-      if sql.contains("top_p(thread, author, rn)") {
+      // (every read of the page's `thread_people` rows but the `slack:` authors past row 64)
+      if sql.contains("thread_people") && !sql.contains("'slack:'") {
         people_vm = people_vm + vm
       }
     }),
@@ -747,8 +749,9 @@ test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop
   rop_assert(fast_out.contains("\"wide-c\""), "expected wide-c router connect")
   // Paired (viewer, thread) seek takes ~1,400 VM steps for 101 pairs vs >64,000 for Cartesian IN x IN.
   rop_assert(reads_vm > 0 && reads_vm < 8000, "paired reads lookup must stay linear (<8000 VM steps for 101 pairs), got " + reads_vm.to_string())
-  // Recursive keyset top-64 stops at 64 rows on the 2,048-author thread (~8,000 VM steps total vs >70,000 window scan).
-  rop_assert(people_vm > 0 && people_vm < 30000, "wide thread_people must early-stop at 64 rows (<30000 VM steps), got " + people_vm.to_string())
+  // The walk stops at its limit (469 rows) inside the 2,048-author thread and the capped read stops at 64 rows there
+  // (~7,900 steps in all vs >70,000 for a window scan).
+  rop_assert(people_vm > 0 && people_vm < 12000, "wide thread_people must early-stop at 64 rows (<12000 VM steps), got " + people_vm.to_string())
 
   db.close()
   host_native::release_shell()
@@ -771,8 +774,9 @@ fn rop_seed_chats(db : sql_db::Db, first : Int, n : Int) -> Unit {
   rop_assert(db.exec("COMMIT").is_ok(), "commit seed")
 }
 
-test "reader-outflow-perf: a keyed outflowChats reads as many statements and rows for 2 chats of 40 as of 400" {
-  let base = "/tmp/host-sessions-rop-keyed-" + clock_monotonic_us().to_string()
+test "reader-outflow-perf: a keyed outflowChats reads as many statements and rows for 2 chats of 40 as of 400" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-keyed-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let client = builders_core::ShellClient::new()
@@ -811,6 +815,85 @@ test "reader-outflow-perf: a keyed outflowChats reads as many statements and row
   rop_assert(s400 == s40, "statements grow with the chats not asked: " + s40.to_string() + " vs " + s400.to_string())
   rop_assert(r400 == r40, "rows grow with the chats not asked: " + r40.to_string() + " vs " + r400.to_string())
   rop_assert(r40 <= 40, "a keyed read of 2 chats reads at most 40 rows, read " + r40.to_string())
+  host_native::release_shell()
+  let _ = station_sys::rmdir(base)
+}
+
+test "reader-outflow-perf: batch members seek each thread once and keep SQLite join order" (w : World) {
+  host_shim::set_world(w)
+  let base = station_sys::tmpdir() + "/host-sessions-rop-members-" + clock_monotonic_us().to_string()
+  rop_assert(station_sys::mkdir_p(base), "mkdir")
+  rop_assert(host_native::acquire_shell(base), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let db = mb_c_db()
+  rop_assert(builders_index::outflow_install(db).is_ok(), "outflow_install")
+  rop_assert(db.exec("INSERT OR REPLACE INTO outflow_chat_progress(id, cursor, last, done) VALUES(1, NULL, NULL, 1)").is_ok(), "progress")
+  rop_seed_chats(db, 1, 50)
+  // The same thread comes from both scopes. A temporary copy lets us test NULL
+  // without changing the store's NOT NULL constraint. The index puts k-2 before k-9.
+  rop_assert(db.exec(
+    "UPDATE sessions SET model = key;\nUPDATE outflow_chat_order SET dirty=0;\nINSERT OR REPLACE INTO outflow_chat_order(scope,thread,at,dirty) SELECT 'H',thread,at,dirty FROM outflow_chat_order WHERE scope='WWS1' AND thread=50;\nCREATE TEMP TABLE thread_sessions(thread INTEGER, session TEXT, connect TEXT, joined_at INTEGER, left_at INTEGER, PRIMARY KEY(thread,session));\nINSERT INTO temp.thread_sessions(thread,session,connect,joined_at) SELECT thread,session,connect,joined_at FROM main.thread_sessions;\nINSERT INTO temp.thread_sessions(rowid,thread,session,connect,joined_at) VALUES\n  (9007199254740992,50,'k-9','ember',-1),(9007199254740993,50,'k-2','ember',-1),(60,50,'k-7','ember',NULL);",
+  ).is_ok(), "seed unordered members")
+  let request = fn(limit : Int) -> base_codec::Json {
+    base_codec::json_obj([("args", base_codec::json_obj([
+      ("since", base_codec::json_int(0)),
+      ("ws", base_codec::json_obj([("workspace", base_codec::json_str("WS1")), ("home", base_codec::json_bool(true))])),
+      ("limit", base_codec::json_int(limit)),
+    ]))])
+  }
+  let fast = fn(limit : Int) -> String {
+    match readops_usage::outflow_chats_json(db, client, base, "/", request(limit)) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+  }
+  let objects = fn(limit : Int) -> String {
+    match readops_usage::outflow_chats(db, client, base, "/", request(limit)) { Ok(j) => sql_db::stringify_json(j); Err(e) => panic(read_err(e)) }
+  }
+  // At limit 1 the object path still uses SQLite ORDER BY joined_at, rowid.
+  let reference = objects(1)
+  rop_assert(reference.contains("\"thread\":50") && fast(1) == reference, "single thread parity: " + reference)
+  let queries : Array[(String, Array[base_codec::Json], Int)] = []
+  let lookups : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], count : Int, vm : Int) -> Unit {
+    if sql.contains("CROSS JOIN threads t") || sql.contains("CROSS JOIN sessions s") {
+      rop_assert(count == 50, "expected one row per distinct key: " + sql)
+      lookups.push((sql, params))
+    }
+    if sql.contains("CROSS JOIN thread_sessions ts") {
+      rop_assert(count == 53, "duplicate thread or missing member: " + count.to_string())
+      queries.push((sql, params, vm))
+    }
+  }))
+  let page = fast(50)
+  let other = objects(50)
+  db.set_query_observer(None)
+  rop_assert(page == other && !page.contains("_rowid"), "batch parity: " + rop_first_diff(page, other))
+  rop_assert(lookups.length() == 4, "one thread and one session lookup per batch")
+  for lookup in lookups {
+    let (sql, params) = lookup
+    let plan = rpl_plan(db, sql, params)
+    let seek = if sql.contains("CROSS JOIN threads t") { "SEARCH t USING INTEGER PRIMARY KEY" } else { "SEARCH s USING INDEX sqlite_autoindex_sessions_1" }
+    rop_assert(plan.contains("SCAN j VIRTUAL TABLE") && plan.contains(seek) && !plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE"), plan)
+  }
+  rop_assert(queries.length() == 2, "one member query per batch")
+  for query in queries {
+    let (sql, params, vm) = query
+    let plan = rpl_plan(db, sql, params)
+    rop_assert(plan.contains("sqlite_autoindex_thread_sessions_1") && !plan.contains("LIST SUBQUERY") && !plan.contains("USE TEMP B-TREE"), plan)
+    let cols = if sql.contains("ts.*") { "*" } else { "thread, session, connect" }
+    let old = "SELECT " + cols + " FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid"
+    let mut before = 0
+    db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, steps : Int) -> Unit { before = steps }))
+    let rows = match db.all(old, params) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    db.set_query_observer(None)
+    rop_assert(vm > 0 && vm * 2 < before, "member VM steps: " + vm.to_string() + " vs " + before.to_string())
+    let agents : Array[String] = []
+    for row in rows {
+      if sql_db::row_int(row, "thread") == 50 {
+        agents.push("{\"runtime\":\"claude\",\"model\":" + sql_db::stringify_json(sql_db::row_val(row, "session")) + "}")
+      }
+    }
+    rop_assert(agents.length() == 4 && page.contains("\"agents\":[" + agents.join(",") + "]"), "member order: " + agents.join(","))
+  }
+  db.close()
   host_native::release_shell()
   let _ = station_sys::rmdir(base)
 }

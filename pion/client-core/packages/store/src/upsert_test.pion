@@ -1,0 +1,76 @@
+// The guarded upsert's text, exactly: one row, many rows, no columns to compare, several keys and columns.
+
+fn up_must_eq(got : String, want : String, what : String) -> Unit {
+  if got != want {
+    panic("guarded upsert: " + what + "\n got: " + got + "\nwant: " + want)
+  }
+}
+
+test "guarded upsert: one row compares each column with IS NOT" {
+  up_must_eq(
+    sql_guarded_upsert("meta", ["key"], ["value"]),
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value",
+    "meta",
+  )
+  up_must_eq(sql_meta_put(), sql_guarded_upsert("meta", ["key"], ["value"]), "sql_meta_put")
+}
+
+test "guarded upsert: many rows bind every row in order" {
+  up_must_eq(
+    sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=3),
+    "INSERT INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?) ON CONFLICT(workspace, key) DO UPDATE SET json = excluded.json WHERE workspace_pref.json IS NOT excluded.json",
+    "three rows",
+  )
+  up_must_eq(sql_pref_put(), sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"]), "sql_pref_put")
+  up_must_eq(heard_put_many_sql(3), sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=3), "heard batch")
+  up_must_eq(sql_shared_mark_put_many(1), sql_shared_mark_put(), "one mark is the single put")
+  up_must_eq(
+    sql_shared_mark_put_many(2),
+    "INSERT INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?), (?, ?, ?, ?) ON CONFLICT(station, kind, k) DO UPDATE SET v = excluded.v WHERE shared_mark.v IS NOT excluded.v",
+    "two marks",
+  )
+}
+
+test "guarded upsert: no columns leaves a kept row as it is" {
+  up_must_eq(
+    sql_guarded_upsert("seen", ["station", "id"], []),
+    "INSERT INTO seen (station, id) VALUES (?, ?) ON CONFLICT(station, id) DO NOTHING",
+    "one row",
+  )
+  up_must_eq(
+    sql_guarded_upsert("seen", ["id"], [], rows=2),
+    "INSERT INTO seen (id) VALUES (?), (?) ON CONFLICT(id) DO NOTHING",
+    "two rows",
+  )
+}
+
+test "guarded upsert: several keys and columns, a nullable one included" {
+  up_must_eq(
+    sql_sync_tag_put(),
+    "INSERT INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?) ON CONFLICT(station, kind) DO UPDATE SET etag = excluded.etag, scope = excluded.scope WHERE sync_tag.etag IS NOT excluded.etag OR sync_tag.scope IS NOT excluded.scope",
+    "sync_tag",
+  )
+  up_must_eq(
+    sql_account_doc_put(),
+    "INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed WHERE account_doc.json IS NOT excluded.json OR account_doc.confirmed IS NOT excluded.confirmed",
+    "account_doc",
+  )
+  up_must_eq(
+    sql_workspace_put(),
+    "INSERT INTO workspace (id, json, confirmed) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, confirmed = excluded.confirmed WHERE workspace.json IS NOT excluded.json OR workspace.confirmed IS NOT excluded.confirmed",
+    "workspace",
+  )
+  up_must_eq(
+    sql_draft_put(),
+    "INSERT INTO draft (station, chat, json) VALUES (?, ?, ?) ON CONFLICT(station, chat) DO UPDATE SET json = excluded.json WHERE draft.json IS NOT excluded.json",
+    "draft",
+  )
+}
+
+test "guarded upsert parts surround a batch with or without updates" {
+  let (head, tail) = sql_guarded_upsert_parts("t", ["k"], ["v"])
+  up_must_eq(head + "(?, ?), (?, ?)" + tail, sql_guarded_upsert("t", ["k"], ["v"], rows=2), "batch")
+  let (keys, ignore) = sql_guarded_upsert_parts("t", ["k"], [])
+  up_must_eq(keys, "INSERT INTO t (k) VALUES ", "keys")
+  up_must_eq(ignore, " ON CONFLICT(k) DO NOTHING", "nothing")
+}

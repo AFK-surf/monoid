@@ -1,7 +1,7 @@
-// Pure-Pion Wasm32 core bridge (`apps/mbui/src/core/js.mbt` parity).
-// The engine's side in a browser is the page's `globalThis.__mbcore` (still.fail's `web/src/mbui/core.ts`, the web's
+// Pure-Pion Wasm32 core bridge (`core/js.mbt` parity).
+// The engine's side in a browser is the page's `globalThis.__mbcore` (still.fail's `web/src/app/core.ts`, the web's
 // core worker behind it), reached through `pion_rt.mb_core_web_*` imports that `pion/app/web/pion_mbcore_bridge.mjs`
-// supplies; what the worker says back is posted on mbui's queue channel "core" (`globalThis.__mbhost.post`), taken by
+// supplies; what the worker says back is posted on Invar's queue channel "core" (`globalThis.__mbhost.post`), taken by
 // `host_web` as a frame begins. A page without `__mbcore` (headless runs, tests) answers `start` false, as js.mbt does.
 // Zero native `pion_mbc_*` imports (`.github/workflows/pion-ui.yml` gate).
 
@@ -63,6 +63,11 @@ fn ffi_send_bytes(json : String, bytes : Bytes) -> Unit {
   )
 }
 
+/// The web's core runs in a worker of its own (no memory shared): every frame comes as JSON, never on a bus.
+fn bus_supported() -> Bool {
+  false
+}
+
 fn ffi_stop() -> Unit {
   web_core_stop()
 }
@@ -91,6 +96,10 @@ fn ffi_wall_ms() -> Double {
 }
 
 fn ffi_screen_ack(_call : Double, _ts : Double) -> Int {
+  0
+}
+
+fn ffi_screen_ack_wait(_call : Double, _ts : Double, _wait_us : Int64) -> Int {
   0
 }
 

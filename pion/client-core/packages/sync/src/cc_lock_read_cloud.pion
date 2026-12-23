@@ -6,11 +6,15 @@
 
 import "base_codec"
 import "form"
+import "lock"
+import "views"
 
 /// `read`: the stations, then the cloud where no station's word counted (none asked, none reached, none of today's);
 /// never where what it was asked under went (the account, the workspace theirs, a lock ended here meanwhile), and never
 /// after one answered or what it brought could not be written.
-fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
+/// `held_at`: the head a view said, the cloud not read where no station's word counted but the lock is held that far
+/// by then (pulled meanwhile as the cloud told of it): nothing more to read of it.
+fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None, notify_obs : Bool = false) -> Unit {
   let f = self.lock_read_fence(ws)
   let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
@@ -21,25 +25,49 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
     if out.got {
       // (the cloud's view saying a head on the root held, on, past what the stations brought (they lag behind a
       // device that committed by the cloud's CAS): that head pulled of the cloud and checked here; never another
-      // root, never a lock ended or off)
-      if self.lock_cloud_ahead(ws) {
-        self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
-          k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
-        })
-      } else {
-        k(out)
-      }
+      // root, never a lock ended or off; looked at once the cloud's chain pulled as it told of it is held)
+      self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
+        // (what it was asked under gone while it waited: nothing more read)
+        if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+          return
+        }
+        if self.lock_cloud_ahead(ws) {
+          self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+            k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
+          })
+        } else {
+          k(out)
+        }
+      })
       return
     }
     if !out.cloud {
       k(out)
       return
     }
-    // (the stations' failure kept beside the cloud's, the wait it asks for first)
-    self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
-      k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
-    })
-  })
+    let cloud_read = fn() -> Unit {
+      // (the stations' failure kept beside the cloud's, the wait it asks for first)
+      self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+        k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
+      })
+    }
+    match held_at {
+      // (held that far, or once the pull of the cloud's chain out is held: nothing more to read)
+      Some(h) => self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
+        if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+          return
+        }
+        if self.lock_held_at(ws, h) {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+        } else {
+          cloud_read()
+        }
+      })
+      None => cloud_read()
+    }
+  }, notify_obs=notify_obs)
 }
 
 /// Whether the workspace view says a head of the lock held, on, that the chain held does not reach (`hasHead`).
@@ -57,7 +85,8 @@ fn ClientCore::lock_cloud_ahead(self : ClientCore, ws : String) -> Bool {
     None => return false
   }
   if says.genesis != held.genesis {
-    return false
+    // (a moved chain held and the cloud's another: maybe the linear one an owner said follows it, `movedReturn`)
+    return was.moved || views::moved_root(was.entries).is_some()
   }
   if says.seq >= 0 && says.seq < was.entries.length() && lock_entry_seq(was.entries[says.seq]) == says.seq && lock_entry_hash(was.entries[says.seq], native_lock_crypto()) == says.hash {
     return false
@@ -130,6 +159,12 @@ fn ClientCore::read_lock_said_now(self : ClientCore, ws : String, says : String,
     self.pair_workspace_read_ended(ws, token)
     return
   }
+  // (held that far by now, pulled as the cloud told of it while the stations were dialed: nothing to read)
+  if self.lock_held_at(ws, says) {
+    self.pair_workspace_read_ended(ws, token)
+    return
+  }
+  let held_at = if says != "" { Some(says) } else { None }
   self.read_lock_k(ws, fn(out : LockReadOut) -> Unit {
     if out.err.is_some() || (!out.got && self.held_lock_of(ws).is_none()) {
       if at.get(ws) == Some(says) {
@@ -143,20 +178,31 @@ fn ClientCore::read_lock_said_now(self : ClientCore, ws : String, says : String,
       self.lock_limited_later("lock/" + ws)
     }
     self.pair_workspace_read_ended(ws, token)
-  })
+  }, held_at=held_at)
+}
+
+/// `go` once the cloud's chain of `ws` pulled as the cloud told of it (`pull_workspace_lock`) is held, at once where
+/// none is out: a read of the cloud begun beside that pull would read the same head again.
+/// `go` is told whether that pull brought the cloud's chain (true where none was out: nothing to wait for).
+fn ClientCore::after_ws_pull(self : ClientCore, ws : String, go : (Bool) -> Unit) -> Unit {
+  match self.lock_writes.ws_pull_waiters.get(ws) {
+    Some(xs) => xs.push(go)
+    None => go(true)
+  }
+}
+
+/// Whether the lock held of `ws` is at the head `says` or went on past it (a view's word; "" is none, never held).
+fn ClientCore::lock_held_at(self : ClientCore, ws : String, says : String) -> Bool {
+  self.workspace_lock_has_hash(ws, says)
 }
 
 /// `cloudSays` of the workspace view kept now: its `lock`'s hash ("" for one with none), None where it has no `lock`.
 fn ClientCore::lock_view_cloud_says(self : ClientCore, ws : String) -> Option[String] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "lock") {
-        Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
-        None => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "lock") {
+      Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
+      None => None
     }
     _ => None
   }
@@ -173,6 +219,8 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
     k(nothing)
     return
   }
+  // (its number as a read of a return, given as it begins: `WaitingReturn.gen`)
+  let gen = self.moved_return_gen_next(ws)
   // (what follows what is held, when it is the same lock; all of it otherwise: `/lock?after=<head held's seq, or -1>`)
   let after = match self.lock_was(ws).head {
     Some(h) => h.seq
@@ -218,7 +266,12 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
     }
     match was.head {
       Some(h) => if active && h.genesis != head.genesis {
-        k(nothing)
+        // (but a moved chain held, and the cloud's a linear one an owner said follows it: taken, checked here alone)
+        if views::moved_root(was.entries).is_some() {
+          self.read_lock_moved_return_k(f, ends, gen, h, was.entries, k)
+        } else {
+          k(nothing)
+        }
         return
       }
       None => ()
@@ -260,6 +313,287 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
     }
     self.read_lock_cloud_take(f, active, head, more, k)
   })
+}
+
+/// The next number of a read of `ws` that may read a return (`views/lock.ts` `returnGens`), given as the read begins,
+/// before the cloud is asked anything.
+fn ClientCore::moved_return_gen_next(self : ClientCore, ws : String) -> Int {
+  let part = self.lock_read_part(ws)
+  part.moved_return_gen = part.moved_return_gen + 1
+  part.moved_return_gen
+}
+
+/// A return read and not taken yet (`views/lock.ts` `WaitingReturn`): the cloud's chain and what came with it, for the
+/// moved chain held then (`held`) on `sub`'s account. Tried again as a log or body is kept here or the person's own lock
+/// moves on (`moved_return_again`), never on a timer; let go once what is held is another or the account is.
+struct WaitingReturn {
+  sub : String
+  held : LockHeadSaid
+  head : LockHeadSaid
+  entries : Array[form::Json]
+  body : Option[form::Json]
+  log : Option[form::Json]
+  // (the number of its read, given before the cloud was asked: an answer come late never puts its return over one of
+  // a read begun after it)
+  gen : Int
+}
+
+/// `movedReturn` (`views/lock.ts`): the moved chain held (`held`, `old`) and the cloud's chain of another genesis, read
+/// whole with what the cloud keeps of its return (`movedReturn {from, body, log?}`, an owner's `succeed` and their log,
+/// trusted for nothing), pinned in place of the moved one only where it checks out by itself and
+/// `lock::moved_return_ok` takes it with the logs and bodies held here and the owner's log carried, read beside them
+/// for this once (`moved_with_log`): no pairing again, every key kept. Refused, this person's own log read once and
+/// tried again, then kept waiting (`WaitingReturn`); nothing changes meanwhile, the moved chain still held.
+/// `gen` is the read's number, given as it began (`moved_return_gen_next`).
+fn ClientCore::read_lock_moved_return_k(self : ClientCore, f : LockReadFence, ends : Int, gen : Int, held : LockHeadSaid, old : Array[form::Json], k : (LockReadOut) -> Unit) -> Unit {
+  let _ = old
+  let ws = f.ws
+  let nothing = LockReadOut::{ got: false, err: None, cloud: false }
+  let stands = fn() -> Bool { self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends }
+  self.cloud_lock_req_k(f.sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, stands, fn(step : CloudLockStep) -> Unit {
+    if !stands() {
+      k(nothing)
+      return
+    }
+    let j = match step {
+      CloudLockStep::Done(j) => j
+      CloudLockStep::Refused(err, _, _) => {
+        k(LockReadOut::{ got: false, err: Some(err.code), cloud: false })
+        return
+      }
+    }
+    let head = match classify_station_lock_reply(j) {
+      StationLockReply::Head(h) => match lock_head_said_of(h) {
+        Some(x) => x
+        None => {
+          k(nothing)
+          return
+        }
+      }
+      _ => {
+        k(nothing)
+        return
+      }
+    }
+    let entries = match cloud_lock_entries_of(j) {
+      Some(es) => es
+      None => {
+        k(nothing)
+        return
+      }
+    }
+    let c = native_lock_crypto()
+    match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
+      Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
+        k(nothing)
+        return
+      }
+      None => {
+        k(nothing)
+        return
+      }
+    }
+    let (body, log) : (Option[form::Json], Option[form::Json]) = match base_codec::json_get(j, "movedReturn") {
+      Some(mr) => match base_codec::json_get(mr, "from") {
+        Some(base_codec::Json::Str(from)) if from == held.genesis => (
+          match base_codec::json_get(mr, "body") { Some(b) => Some(codec_to_form(b)); None => None },
+          match base_codec::json_get(mr, "log") { Some(l) => Some(codec_to_form(l)); None => None },
+        )
+        _ => (None, None)
+      }
+      None => (None, None)
+    }
+    let waiting = WaitingReturn::{ sub: f.sub, held: held, head: head, entries: entries, body: body, log: log, gen: gen }
+    // (never over a return of a read begun after this one, nor one of the same chain gone further)
+    let keep = fn() -> Unit {
+      let p = self.lock_read_part(ws)
+      match p.moved_return {
+        Some(x) if x.gen > waiting.gen || (x.head.genesis == waiting.head.genesis && x.entries.length() > waiting.entries.length()) => ()
+        _ => p.moved_return = Some(waiting)
+      }
+    }
+    match self.try_moved_return(ws, waiting) {
+      MovedTry::Applied(out) => {
+        k(out)
+        return
+      }
+      MovedTry::Stale => {
+        k(nothing)
+        return
+      }
+      MovedTry::Failed(msg) => {
+        keep()
+        k(LockReadOut::{ got: false, err: Some(msg), cloud: false })
+        return
+      }
+      MovedTry::Waiting => ()
+    }
+    self.personal_refresh_k(self.personal_fence(), None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      if !stands() {
+        k(nothing)
+        return
+      }
+      match self.try_moved_return(ws, waiting) {
+        MovedTry::Applied(out) => k(out)
+        MovedTry::Stale => k(nothing)
+        MovedTry::Failed(msg) => {
+          keep()
+          k(LockReadOut::{ got: false, err: Some(msg), cloud: false })
+        }
+        MovedTry::Waiting => {
+          keep()
+          k(nothing)
+        }
+      }
+    })
+  })
+}
+
+/// The person logs held of `ws` with the owner's log carried beside a succession for this once, never kept: one of a
+/// genesis none held has added, one going on from the one held of its genesis read in its place, any other (shorter,
+/// or parting: a cloud hiding a later `off`, `device.remove` or `chain.retire`) changing nothing (`withLog`).
+fn moved_with_log(chains : Array[(String, Array[form::Json])], log : Option[form::Json]) -> Array[Array[form::Json]] {
+  let out : Array[Array[form::Json]] = []
+  for l in chains {
+    out.push(l.1)
+  }
+  let given = match log {
+    Some(form::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return out
+  }
+  for e in given {
+    match e {
+      form::Json::Obj(_) => ()
+      _ => return out
+    }
+  }
+  let c = native_lock_crypto()
+  let g = lock_entry_hash(given[0], c)
+  for i in 0..<out.length() {
+    let kept = out[i]
+    if kept.length() > 0 && lock_entry_hash(kept[0], c) == g {
+      if given.length() > kept.length() {
+        let mut same = true
+        for x in 0..<kept.length() {
+          if lock_entry_hash(kept[x], c) != lock_entry_hash(given[x], c) {
+            same = false
+            break
+          }
+        }
+        if same {
+          out[i] = given
+        }
+      }
+      return out
+    }
+  }
+  out.push(given)
+  out
+}
+
+/// What a try of a return waiting came to (`tryReturn`'s): held in its place, its moved chain no longer what is held
+/// (or its account not this core's now), the rules refusing it still, or the write of it failing (tried again).
+enum MovedTry {
+  Applied(LockReadOut)
+  Stale
+  Waiting
+  Failed(String)
+}
+
+/// Which return a slot holds, as told apart: its moved head and the cloud's head (None: none waits).
+fn mr_key(w : Option[WaitingReturn]) -> Option[(String, String)] {
+  match w {
+    Some(x) => Some((x.held.hash, x.head.hash))
+    None => None
+  }
+}
+
+/// `waiting` checked with what is held now and, where the rules take it, held in place of the moved chain in one write
+/// (`swap_from`, its old actions waiting let go of); where another read already swapped in its successor, held as any
+/// chain of the lock held is (`hold_cloud_chain`). Let go of (where it is the one waiting) once applied or stale; a
+/// write that failed leaves it waiting, tried again as the next log, body or own lock comes.
+fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : WaitingReturn) -> MovedTry {
+  let let_go = fn() -> Unit {
+    let p = self.lock_read_part(ws)
+    if mr_key(p.moved_return) == mr_key(Some(waiting)) {
+      p.moved_return = None
+    }
+  }
+  let was = self.lock_was(ws)
+  if waiting.sub != self.membership.effective_sub() {
+    let_go()
+    return MovedTry::Stale
+  }
+  match was.head {
+    // (still the moved chain it was read for: checked below and swapped in one step)
+    Some(h) if h.hash == waiting.held.hash && h.genesis == waiting.held.genesis => ()
+    // (another read swapped in the same successor meanwhile: this one goes the way of any chain of the lock held, on
+    // from it where it is longer, nothing where it is behind)
+    Some(h) if h.genesis == waiting.head.genesis && !was.off => {
+      return match self.hold_cloud_chain(ws, waiting.entries) {
+        Ok(_) => {
+          let_go()
+          MovedTry::Applied(LockReadOut::{ got: true, err: None, cloud: false })
+        }
+        Err(msg) => MovedTry::Failed(msg)
+      }
+    }
+    _ => {
+      let_go()
+      return MovedTry::Stale
+    }
+  }
+  let c = self.verified_lock_crypto()
+  let logs = match self.moved_logs_of(ws, false) {
+    Ok(ls) => ls
+    Err(_) => return MovedTry::Waiting
+  }
+  let bodies = match self.moved_bodies_held(ws) {
+    Ok(bs) => bs.copy()
+    Err(_) => return MovedTry::Waiting
+  }
+  match waiting.body {
+    Some(b) => bodies.push(b)
+    None => ()
+  }
+  match lock::moved_return_ok(ws, was.entries, waiting.entries, moved_with_log(logs, waiting.log), bodies, (self.rt.now() / 1000L).to_double(), c) {
+    Ok(_) => ()
+    Err(_) => return MovedTry::Waiting
+  }
+  match self.apply_lock_chain_for_workspace(ws, waiting.entries, waiting.head.genesis, emit_rejected=false, from_station=true, swap_from=Some((waiting.held.genesis, waiting.held.hash))) {
+    Ok(_) => {
+      let_go()
+      self.lock_writes.returned_to.set(ws, waiting.head.genesis)
+      let p = self.lock_read_part(ws)
+      for i in 0..<waiting.entries.length() {
+        p.shown.set(lock_entry_hash(waiting.entries[i], c), true)
+      }
+      MovedTry::Applied(LockReadOut::{ got: true, err: None, cloud: false })
+    }
+    Err(msg) => MovedTry::Failed(msg)
+  }
+}
+
+/// A return waiting in `ws` (`moved_return`) tried again: a log or body was kept, or the person's own lock moved on.
+fn ClientCore::moved_return_again(self : ClientCore, ws : String) -> Unit {
+  match self.lock_writes.reads.get(ws) {
+    Some(p) => match p.moved_return {
+      Some(w) => {
+        match self.try_moved_return(ws, w) {
+          _ => ()
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+}
+
+/// Every return waiting tried again (the person's own lock moved on).
+fn ClientCore::moved_returns_again(self : ClientCore) -> Unit {
+  for ws in self.lock_writes.reads.keys() {
+    self.moved_return_again(ws)
+  }
 }
 
 /// The cloud's chain of `f.ws` read whole (`/lock`), then taken as `read_lock_cloud_take` takes it: of the head it says
@@ -319,7 +653,7 @@ fn ClientCore::read_lock_cloud_take(self : ClientCore, f : LockReadFence, active
   let nothing = LockReadOut::{ got: false, err: None, cloud: false }
   let c = native_lock_crypto()
   // (checked before anything is held: the workspace's, every signature, its head its own)
-  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double()) {
+  match verified_workspace_chain(ws, entries, (self.rt.now() / 1000L).to_double(), c=self.verified_lock_crypto()) {
     Some(g) => if g != head.genesis || entries.length() != head.seq + 1 || lock_entry_hash(entries[entries.length() - 1], c) != head.hash {
       k(nothing)
       return

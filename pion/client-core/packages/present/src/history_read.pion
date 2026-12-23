@@ -1,0 +1,242 @@
+// One synchronous projection. Parsed argument trees (including repaired, truncated inputs)
+// and cleaned thoughts die with this read, never with the session's last subscriber.
+import "base_codec"
+import "regex"
+
+struct HistoryCall {
+  raw : Option[base_codec::Json]
+  pair : (String, Option[base_codec::Json])
+  name : String
+}
+
+struct HistoryRead {
+  timeline : Array[base_codec::Json]
+  calls : Map[Int, HistoryCall]
+  thoughts : Map[Int, String]
+}
+
+fn HistoryRead::new(timeline : Array[base_codec::Json]) -> HistoryRead {
+  HistoryRead::{ timeline, calls: Map::new(), thoughts: Map::new() }
+}
+
+fn HistoryRead::call(self : HistoryRead, i : Int) -> HistoryCall {
+  match self.calls.get(i) {
+    Some(c) => c
+    None => {
+      let e = self.timeline[i]
+      let raw = act_args(hw_s(e, "text"))
+      let pair = unwrap_mcp_call(hw_s(e, "tool"), raw)
+      let c = HistoryCall::{ raw, pair, name: tool_name(pair.0) }
+      self.calls.set(i, c)
+      c
+    }
+  }
+}
+
+fn HistoryRead::thought(self : HistoryRead, i : Int) -> String {
+  match self.thoughts.get(i) {
+    Some(t) => t
+    None => {
+      let t = clean_thought_text(hw_s(self.timeline[i], "text"))
+      self.thoughts.set(i, t)
+      t
+    }
+  }
+}
+
+// A non-agent user entry closes waiting marks, separates groups and stops echo folding.
+// Pairing can still cross it in either direction. Remember both call and result ids,
+// including orphans: a later call can claim an earlier result. A script can acquire
+// more children even across a user entry. No held post may be left of the cut.
+struct HistoryPrefix {
+  segment : TimelineSegment
+  lang : String
+  base : Int
+  start : Int
+  ids : Map[String, Bool]
+  keys : Array[Int]
+  last_turn : Option[Double]
+}
+
+fn HistoryPrefix::independent(self : HistoryPrefix, timeline : Array[base_codec::Json]) -> Bool {
+  let mut has_call = false
+  for i in self.start..<timeline.length() {
+    let e = timeline[i]
+    let kind = hw_s(e, "kind")
+    if kind != "tool_call" && kind != "tool_result" { continue }
+    match hw_str(e, "callId") {
+      Some(id) => {
+        if self.ids.contains(id) { return false }
+        let hash = id.index_of("#")
+        if hash > 0 && self.ids.contains(id.slice(0, hash)) { return false }
+      }
+      None => if kind == "tool_result" && !has_call { return false }
+    }
+    if kind == "tool_call" { has_call = true }
+  }
+  true
+}
+
+fn history_prefix(memo : Option[HistoryMemo], log : Option[TimelineLog], base : Int, timeline : Array[base_codec::Json],
+  cx : HistoryContext, known : ActKnown) -> Option[HistoryPrefix] {
+  let m = match memo { Some(x) => x; None => return None }
+  let source = match log { Some(x) => x; None => return None }
+  let p = match m.prefix { Some(x) => x; None => return None }
+  if !physical_equal(p.segment, source.segment) || p.base != base || p.lang != cx.lang || !p.independent(timeline) {
+    return None
+  }
+  for key in p.keys {
+    match m.items.get(key) {
+      Some(item) if item.inputs.current(cx, Some(known)) => ()
+      _ => return None
+    }
+  }
+  Some(p)
+}
+
+// A prefix is advanced only after the entire suffix has been paired. Never split
+// a cross-boundary pair, even on the projection which first establishes the cut.
+fn history_checkpoint(prefix : Option[HistoryPrefix], segment : TimelineSegment, lang : String,
+  base : Int, start : Int, timeline : Array[base_codec::Json], items : Array[ItemAt], last_turn : Option[Double]) -> Option[HistoryPrefix] {
+  let ids = match prefix { Some(p) => p.ids; None => Map::new() }
+  let keys = match prefix { Some(p) => p.keys; None => [] }
+  let from = match prefix { Some(p) => p.start; None => 0 }
+  for i in from..<start {
+    let e = timeline[i]
+    let kind = hw_s(e, "kind")
+    if kind == "tool_call" || kind == "tool_result" {
+      match hw_str(e, "callId") { Some(id) => ids.set(id, true); None => () }
+    }
+  }
+  for it in items {
+    if it.first >= start { break }
+    keys.push(base + it.first)
+  }
+  let p = HistoryPrefix::{ segment, lang, base, start, ids, keys, last_turn }
+  if p.independent(timeline) { Some(p) } else { None }
+}
+
+let g_hi_read_only : regex::Regex = ts_re("^(?:rg|grep|egrep|fgrep|find|ls|cat|head|tail|wc|sed" + TS_S + "+-n|awk|stat|file|which|type|pwd|echo|ps|lsof)(?-u:\\b)")
+
+let g_hi_git_read : regex::Regex = ts_re("^git" + TS_S + "+(?:status|log|diff|show|grep|ls-files|ls-tree|branch|rev-parse|remote|tag|blame)(?-u:\\b)")
+
+let g_hi_gh_read : regex::Regex = ts_re(
+  "^gh" + TS_S + "+(?:pr" + TS_S + "+(?:view|checks|list|diff|status)|issue" + TS_S + "+(?:view|list)|run" + TS_S +
+  "+(?:view|list))(?-u:\\b)",
+)
+
+let g_hi_script_read : regex::Regex = ts_re("^(?:node|python3?)" + TS_S + "+" + TS_DOT + "*(?:-[ec])(?-u:\\b)")
+
+let g_hi_script_write : regex::Regex = ts_re("(?:writeFileSync|appendFileSync|rmSync|unlinkSync|\\.write\\()")
+
+let g_hi_not_posted : regex::Regex = ts_re("(?-u:\\b)Not posted: (?s:.)*?(?-u:\\b)Held as (held-[0-9]+)(?-u:\\b)")
+
+let g_hi_not_posted_any : regex::Regex = ts_re("(?-u:\\b)Not posted: ")
+
+let g_hi_spaces : regex::Regex = ts_re(TS_S + "+")
+
+let g_hi_at_lead : regex::Regex = ts_re("^@")
+
+fn hi_join_strings(xs : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  for p in xs {
+    match p {
+      base_codec::Json::Str(s) => parts.push(s)
+      _ => ()
+    }
+  }
+  hw_join(parts, " ")
+}
+
+/// `itemsOf`'s `isReadOnlyCommand`: a command that only looks.
+fn hi_read_only_command(name : String, a : Option[base_codec::Json]) -> Bool {
+  if name == "manage_task" || name == "sleep" || name == "get_output" || name == "command_status" || name == "wait" || name == "job_output" {
+    return true
+  }
+  if name == "write_stdin" {
+    return match hs_arg_str(a, "chars") { Some(c) => c.length() == 0; None => true }
+  }
+  let raw = match hs_arg_str(a, "command") {
+    Some(c) => c
+    None =>
+    match hs_arg_str(a, "cmd") {
+      Some(c) => c
+      None =>
+      match hs_arg_str(a, "CommandLine") {
+        Some(c) => c
+        None => {
+          let arr_of = fn(k : String) -> Option[Array[base_codec::Json]] {
+            match a {
+              Some(o) => match hs_arg(o, k) { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+              None => None
+            }
+          }
+          match arr_of("command") {
+            Some(xs) => hi_join_strings(xs)
+            None => match arr_of("cmd") { Some(xs) => hi_join_strings(xs); None => name }
+          }
+        }
+      }
+    }
+  }
+  let cmd = summary_command(raw)
+  if cmd.length() == 0 {
+    return false
+  }
+  if g_hi_read_only.is_match(cmd) || g_hi_git_read.is_match(cmd) || g_hi_gh_read.is_match(cmd) {
+    return true
+  }
+  g_hi_script_read.is_match(cmd) && !g_hi_script_write.is_match(raw)
+}
+
+/// `itemsOf`'s `phaseOf`: whether a call explores or acts.
+fn hi_phase_of(call : HistoryCall) -> Option[String] {
+  let (unwrapped_tool, a) = call.pair
+  let name = call.name
+  if name == "station_task" {
+    let act = hs_arg_str(a, "action")
+    return Some(if act == Some("prepare") || act == Some("start") { "act" } else { "explore" })
+  }
+  if name == "job_start" {
+    return Some("act")
+  }
+  if name == "job_list" || name == "job_log" || name == "station_list" || name == "device_list" || name == "adb_devices" || name == "screen" {
+    return Some("explore")
+  }
+  let k = kind_of(unwrapped_tool, a)
+  if k == "read" || k == "search" || k == "web" || k == "thread" {
+    return Some("explore")
+  }
+  if k == "command" {
+    return Some(if hi_read_only_command(name, a) { "explore" } else { "act" })
+  }
+  if k == "edit" || k == "agent" {
+    return Some("act")
+  }
+  None
+}
+
+/// `waitEnd`: where a waiting mark's wait is over, -1 while nothing has.
+fn hi_wait_end(read : HistoryRead, mark : Int) -> Int {
+  let timeline = read.timeline
+  let mut j = mark + 1
+  while j < timeline.length() {
+    let e = timeline[j]
+    if hw_is(e, "subagent", true) {
+      j += 1
+      continue
+    }
+    let kind = hw_s(e, "kind")
+    let posting = if kind == "tool_call" {
+      let call = read.call(j)
+      call.name == "chat_post" && hs_arg_str(call.pair.1, "kind").is_none()
+    } else {
+      false
+    }
+    if kind == "user" || (kind == "tool_call" && !posting) {
+      return j
+    }
+    j += 1
+  }
+  -1
+}

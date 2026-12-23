@@ -1,0 +1,46 @@
+import "core"
+import "hostapi"
+import "sfbase"
+import "signals"
+import "ui"
+
+///|
+test "Network wake defers a synchronous update before client.wake returns" {
+  sfbase::reset()
+  let t = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, loc="src/stillfail/network_wake_wbtest_test.pion:1@stillfail")
+  let now = signals::ref_new(1000.0)
+  core::serve(fn(_) { }, clock=fn() { now.v }) |> ignore
+  core::set_drag_flush_scheduler(Some(fn(_, _) { }))
+  core::receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}", None)
+  let sub = core::subscribe("chats")
+  let id = core::sub_id("chats")
+  let send = fn(n : Int) {
+    core::receive("{\"id\":\{id},\"value\":{\"n\":\{n}},\"conn\":7,\"authGen\":2}", None)
+  }
+  send(1)
+  let woke = signals::ref_new(false)
+  let src = sfbase::made_source(call=fn(name, params, _) {
+    if name == "client.wake" && params.stringify().contains("\"network\":true") {
+      send(2)
+      woke.v = core::has_drag_deferred()
+    }
+  })
+  sfbase::attend(src, "", false)
+  reports_wake_hooks()
+  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.frame()
+  if !woke.v { panic("wake applied its reply immediately") }
+  now.v = 1350.0
+  core::drag_flush_tick()
+  if !core::has_drag_deferred() { panic("short quiet window") }
+  now.v = 1351.0
+  core::drag_flush_tick()
+  if core::has_drag_deferred() { panic("long quiet window") }
+  core::unsubscribe(sub)
+  core::set_drag_flush_scheduler(None)
+  core::serve_end()
+  sfbase::set_on_network(None)
+  sfbase::set_on_shown(None)
+  t.dispose()
+  sfbase::reset()
+}

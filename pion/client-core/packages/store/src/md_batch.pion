@@ -1,0 +1,186 @@
+// Writes within a single station's flush. Unverified tables use the original statements in order.
+import "base_codec"
+import "sql"
+
+pub fn sql_md_touch_many() -> String {
+  "UPDATE md_kept SET used = ?1 WHERE station = ?2 AND key IN (SELECT value FROM json_each(?3))"
+}
+
+pub fn sql_md_drop_many() -> String {
+  "DELETE FROM md_kept WHERE station = ?1 AND key IN (SELECT value FROM json_each(?2))"
+}
+
+// Six parameters per tree, at most 192 parameters per statement.
+let MD_PUT_CHUNKS : Array[(Int, String)] = [
+  (32, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)"),
+  (8, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)"),
+  (4, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)"),
+  (2, "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)"),
+  (1, sql_md_put()),
+]
+
+pub fn is_md_put_sql(stmt : String) -> Bool {
+  for chunk in MD_PUT_CHUNKS {
+    if stmt == chunk.1 { return true }
+  }
+  false
+}
+
+// A timestamp touches the keys. None drops them.
+fn md_write_keys(b : sql::Burst, station : sql::SqlParam, keys : Array[String], at : Option[Int64]) -> sql::SqlResult[Unit] {
+  let mut i = 0
+  while i < keys.length() {
+    let end = if i + MD_MANY < keys.length() { i + MD_MANY } else { keys.length() }
+    let single = end == i + 1
+    let key = if single {
+      keys[i]
+    } else {
+      let values : Array[base_codec::Json] = []
+      for j in i..<end { values.push(base_codec::json_str(keys[j])) }
+      base_codec::json_stringify(base_codec::json_arr(values))
+    }
+    let result = match at {
+      Some(t) => b.run_typed(if single { sql_md_touch() } else { sql_md_touch_many() }, params=[sql::SqlParam::Int64(t), station, sql::SqlParam::Text(key)])
+      None => b.run_typed(if single { sql_md_drop() } else { sql_md_drop_many() }, params=[station, sql::SqlParam::Text(key)])
+    }
+    if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    i = end
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn flush_md_touches_in_burst(b : sql::Burst, station : sql::SqlParam, touches : Array[(String, Int64)], put_keys : Map[String, Bool], batch_ok : Bool) -> sql::SqlResult[Unit] {
+  if touches.length() < 2 || !batch_ok {
+    for pair in touches {
+      let (tk, tat) = pair
+      if put_keys.get(tk).is_none() {
+        match b.run_typed(sql_md_touch(), params=[sql::SqlParam::Int64(tat), station, sql::SqlParam::Text(tk)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    return sql::SqlResult::Ok(())
+  }
+  let group : Map[Int64, Array[String]] = Map::new()
+  let order : Array[Int64] = []
+  // The pending map supplied the final timestamp for every occurrence of a key.
+  let seen : Map[String, Bool] = Map::new()
+  for pair in touches {
+    let (tk, tat) = pair
+    if put_keys.contains(tk) || seen.contains(tk) { continue }
+    seen.set(tk, true)
+    match group.get(tat) {
+      Some(keys) => keys.push(tk)
+      None => {
+        order.push(tat)
+        group.set(tat, [tk])
+      }
+    }
+  }
+  for tat in order {
+    match md_write_keys(b, station, group.get(tat).unwrap_or([]), Some(tat)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn md_write_segment(b : sql::Burst, station : sql::SqlParam, puts : Array[MdPut], start : Int, end : Int) -> sql::SqlResult[Unit] {
+  let mut i = start
+  for chunk in MD_PUT_CHUNKS {
+    while end - i >= chunk.0 {
+      let params : Array[sql::SqlParam] = []
+      for j in i..<(i + chunk.0) {
+        let p = puts[j]
+        params.push(station)
+        params.push(sql::SqlParam::Text(p.key))
+        params.push(sql::SqlParam::Text(p.of_))
+        params.push(sql::SqlParam::Int(p.resolve_json().length()))
+        params.push(sql::SqlParam::Int64(p.at))
+        params.push(sql::SqlParam::Text(p.resolve_json()))
+      }
+      match b.run_typed(chunk.1, params=params) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      i += chunk.0
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn flush_md_puts_in_burst(b : sql::Burst, station : sql::SqlParam, puts : Array[MdPut], sizes : Map[String, Int], initial : Int, batch_ok : Bool) -> sql::SqlResult[Int] {
+  let mut size = initial
+  if puts.length() < 2 || !batch_ok {
+    for i in 0..<puts.length() {
+      let p = puts[i]
+      let was = sizes.get(p.key).unwrap_or(0)
+      match p.replaces {
+        Some(r) => {
+          if r != p.key {
+            let old = sizes.get(r).unwrap_or(0)
+            match b.run_typed(sql_md_drop(), params=[station, sql::SqlParam::Text(r)]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+            sizes.remove(r)
+            size -= old
+          }
+        }
+        None => ()
+      }
+      let psize = p.resolve_json().length()
+      match b.run_typed(sql_md_put(), params=[
+        station,
+        sql::SqlParam::Text(p.key),
+        sql::SqlParam::Text(p.of_),
+        sql::SqlParam::Int(psize),
+        sql::SqlParam::Int64(p.at),
+        sql::SqlParam::Text(p.resolve_json()),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      sizes.set(p.key, psize)
+      size += psize - was
+    }
+    return sql::SqlResult::Ok(size)
+  }
+  let mut i = 0
+  while i < puts.length() {
+    let start = i
+    let drops : Array[String] = []
+    let pending : Map[String, Bool] = Map::new()
+    // A delete may move before earlier inserts only if none writes its key.
+    // Keep the accounting in input order, including repeated replacements.
+    while i < puts.length() {
+      let p = puts[i]
+      if pending.contains(p.key) { break }
+      match p.replaces {
+        Some(r) if r != p.key => {
+          if pending.contains(r) { break }
+          drops.push(r)
+          size -= sizes.get(r).unwrap_or(0)
+          sizes.remove(r)
+        }
+        _ => ()
+      }
+      let bytes = p.resolve_json().length()
+      size += bytes - sizes.get(p.key).unwrap_or(0)
+      sizes.set(p.key, bytes)
+      i += 1
+      pending.set(p.key, true)
+    }
+    match md_write_keys(b, station, drops, None) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    match md_write_segment(b, station, puts, start, i) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(size)
+}

@@ -135,12 +135,18 @@ fn ClientCore::cloud_lock_req_k(
     return
   }
   let answered = [false]
+  // (a lock POST kept as out till its answer is taken: the head it moves the cloud to, told first, is not read back)
+  let echo = self.lock_echo_begin(sub, method, path, body)
   let finish = fn(step : CloudLockStep) -> Unit {
     if answered[0] {
       return
     }
     answered[0] = true
     k(step)
+    match echo {
+      Some(n) => self.lock_echo_end(n)
+      None => ()
+    }
   }
   let silent = self.cloud_silent()
   let deadline = self.rt.fork_quiet_named("cloud-lock-deadline", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -186,7 +192,12 @@ fn cloud_lock_entries_of(j : base_codec::Json) -> Option[Array[form::Json]] {
 
 /// A chain the cloud gave, as a station checks it (`verifiedWorkspaceChain`): every entry of `ws`, folded strictly
 /// by the rules at `now` (seconds). Its genesis hash, None where it does not hold.
-pub fn verified_workspace_chain(ws : String, entries : Array[form::Json], now : Double) -> Option[String] {
+pub fn verified_workspace_chain(
+  ws : String,
+  entries : Array[form::Json],
+  now : Double,
+  c : lock::Crypto = native_lock_crypto(),
+) -> Option[String] {
   if entries.length() == 0 {
     return None
   }
@@ -196,7 +207,7 @@ pub fn verified_workspace_chain(ws : String, entries : Array[form::Json], now : 
       _ => return None
     }
   }
-  match lock::fold(entries, Some(now), native_lock_crypto()) {
+  match lock::fold(entries, Some(now), c) {
     Ok(st) => if st.ws == ws { Some(st.genesis) } else { None }
     Err(_) => None
   }
@@ -292,7 +303,7 @@ fn ClientCore::held_lock_of(self : ClientCore, ws : String) -> Option[(String, S
 /// way a chain is held (`apply_lock_chain_for_workspace`: root pinned, fork choice, never behind). Nothing is said on
 /// a refusal (`LockRejected`): the cloud's chain is only what a write learns.
 fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[form::Json]) -> Result[Unit, String] {
-  let genesis = match verified_workspace_chain(ws, entries, self.rt.now().to_double() / 1000.0) {
+  let genesis = match verified_workspace_chain(ws, entries, self.rt.now().to_double() / 1000.0, c=self.verified_lock_crypto()) {
     Some(g) => g
     None => return Ok(())
   }
@@ -438,7 +449,7 @@ fn ClientCore::commit_workspace_lock_k(
     for entry in entries {
       arr.push(form_to_codec(entry))
     }
-    let body = base_codec::json_obj([("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))])
+    let body = base_codec::json_obj([("entries", base_codec::json_arr(arr))])
     self.cloud_lock_rate_limited_k(fence, "POST", path, Some(body), deadline, pk, extra_may_send=extra_may_send)
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
@@ -477,7 +488,7 @@ fn ClientCore::commit_workspace_lock_k(
           return
         }
       }
-      let g = match verified_workspace_chain(ws, got, now_secs()) {
+      let g = match verified_workspace_chain(ws, got, now_secs(), c=self.verified_lock_crypto()) {
         Some(x) => x
         None => {
           vk(false)
@@ -518,7 +529,7 @@ fn ClientCore::commit_workspace_lock_k(
         return
       }
     }
-    let cg = match verified_workspace_chain(ws, cloud_entries, now_secs()) {
+    let cg = match verified_workspace_chain(ws, cloud_entries, now_secs(), c=self.verified_lock_crypto()) {
       Some(g) => g
       None => {
         k(LockCommit::Failed(err))

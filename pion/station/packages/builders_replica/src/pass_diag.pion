@@ -1,0 +1,104 @@
+// What one export pass spent its time on and counted (`Exporter::pass`), said beside its answer, never in it (run.pion
+// `answer_envelope`), for the station's `replica.export` span and slow-pass line (runner.ts `passDiagOf`). Only whole
+// milliseconds of the monotonic clock (`host_shim::now_ms`, never below 0), counts, byte totals, flags and how the
+// transcripts were looked at: never a path, a name or an id. Telemetry alone: nothing the export does reads it.
+//
+// The phases do not overlap. `db`: the store read up to the transcripts. `trSql`: the transcripts' SQL outside packing
+// (the chunk refs read, the sessions read, the path rows asked, the rows written, the rows of files gone deleted).
+// `trPack`: `pack_transcript` whole, its chunk rows read and written too. `trDiscover`: the rest of the transcripts'
+// time (finding them, looking at what is gone). `fold`: the folds. `write`: the rest of writing the heads. `gc`: the
+// manifest and chunk GC. Together they cover `pass_in`, not the transaction around it, `empty` or the answer's IPC.
+
+pub struct PassDiag {
+  /// `"none"` (no transcripts looked at), `"sweep"` (`export_transcripts`), `"sessions"` (`export_transcript_sessions`).
+  mut tr_mode : String
+  mut db_ms : Int64
+  mut tr_discover_ms : Int64
+  mut tr_sql_ms : Int64
+  mut tr_pack_ms : Int64
+  mut write_ms : Int64
+  mut fold_ms : Int64
+  mut gc_ms : Int64
+  /// The transcripts cut short by the pass's budget (of files, bytes or deletions), nothing else.
+  mut tr_trunc : Bool
+  /// Gone on with where a pass before cut short (a look at the sessions told, or a sweep's workspace).
+  mut tr_resume : Bool
+  mut tr_sealed_hits : Int
+  mut tr_sealed_count : Int
+  mut tr_pack_failed : Int
+  mut tr_files_packed : Int
+  mut tr_bytes_read : Int64
+  /// Chunks found made before (their rows), and chunk files written (one already in `chunks/` is not).
+  mut tr_chunks_cached : Int
+  mut tr_chunks_written : Int
+  mut tr_looks : Int
+  mut tr_rows_asked : Int
+}
+
+pub fn PassDiag::new() -> PassDiag {
+  PassDiag::{
+    tr_mode: "none",
+    db_ms: 0L,
+    tr_discover_ms: 0L,
+    tr_sql_ms: 0L,
+    tr_pack_ms: 0L,
+    write_ms: 0L,
+    fold_ms: 0L,
+    gc_ms: 0L,
+    tr_trunc: false,
+    tr_resume: false,
+    tr_sealed_hits: 0,
+    tr_sealed_count: 0,
+    tr_pack_failed: 0,
+    tr_files_packed: 0,
+    tr_bytes_read: 0L,
+    tr_chunks_cached: 0,
+    tr_chunks_written: 0,
+    tr_looks: 0,
+    tr_rows_asked: 0,
+  }
+}
+
+/// The milliseconds from `t0` to `t1`; none where a clock says it went back.
+pub fn diag_span(t0 : Int64, t1 : Int64) -> Int64 {
+  if t1 > t0 { t1 - t0 } else { 0L }
+}
+
+/// The milliseconds since `t0` (`host_shim::now_ms`).
+pub fn diag_since(t0 : Int64) -> Int64 {
+  diag_span(t0, host_shim::now_ms())
+}
+
+fn diag_count(n : Int) -> js_json::JValue {
+  jval_num((if n > 0 { n } else { 0 }).to_double())
+}
+
+fn diag_n64(n : Int64) -> js_json::JValue {
+  jval_num((if n > 0L { n } else { 0L }).to_double())
+}
+
+/// As said on the wire (runner.ts `ReplicaPassDiag`).
+pub fn PassDiag::json(self : PassDiag) -> js_json::JValue {
+  let mode = if self.tr_mode == "sweep" || self.tr_mode == "sessions" { self.tr_mode } else { "none" }
+  jval_obj([
+    ("trMode", jval_str(mode)),
+    ("dbMs", diag_n64(self.db_ms)),
+    ("trDiscoverMs", diag_n64(self.tr_discover_ms)),
+    ("trSqlMs", diag_n64(self.tr_sql_ms)),
+    ("trPackMs", diag_n64(self.tr_pack_ms)),
+    ("writeMs", diag_n64(self.write_ms)),
+    ("foldMs", diag_n64(self.fold_ms)),
+    ("gcMs", diag_n64(self.gc_ms)),
+    ("trTrunc", jval_bool(self.tr_trunc)),
+    ("trResume", jval_bool(self.tr_resume)),
+    ("trSealedHits", diag_count(self.tr_sealed_hits)),
+    ("trSealedCount", diag_count(self.tr_sealed_count)),
+    ("trPackFailed", diag_count(self.tr_pack_failed)),
+    ("trFilesPacked", diag_count(self.tr_files_packed)),
+    ("trBytesRead", diag_n64(self.tr_bytes_read)),
+    ("trChunksCached", diag_count(self.tr_chunks_cached)),
+    ("trChunksWritten", diag_count(self.tr_chunks_written)),
+    ("trLooks", diag_count(self.tr_looks)),
+    ("trRowsAsked", diag_count(self.tr_rows_asked)),
+  ])
+}

@@ -18,10 +18,11 @@ fn b6c2e_events_connect(h : Harness, sess : RuntimeSession) -> Unit {
 
 fn b6c2e_events_open(h : Harness, sess : RuntimeSession, stations : Bool = true) -> Unit {
   b6c2e_events_connect(h, sess)
-  answer_me(h, [IT_WS1])
   if stations {
+    answer_me(h, [IT_WS1])
     rct_reply(h, rct_ws_url(), 200, rct_view(1, "full"))
   } else {
+    b6c2e_answer_count(h, 0)
     answer_workspace(h, IT_WS1, [])
   }
 }
@@ -365,8 +366,15 @@ test "B6c-2e R2 an offline roster stays unconfirmed until the first authoritativ
   }
   pion_rt_test_emitted_clear()
   r2_list_entry(h)
-  rcw_must(emitted("Pushed name") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the cold list event requires a full read")
+  // Single-flight MeReconciler coalesces the cold list event behind the already-in-flight authoritative
+  // `/v1/me` and issues the follow-up full read immediately once `authoritative` settles.
+  let has_pending_after_event = match sess.cloud {
+    Some(cs) => cs.has_pending_me_reconcile()
+    None => false
+  }
+  rcw_must(emitted("Pushed name") == 0 && has_pending_after_event && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "the cold list event requires a full read (coalesced single-flight)")
   h.reply(authoritative, 200, me_json("u-a", [IT_WS1]))
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "the queued cold list event triggers its follow-up full read after authoritative settles")
   rcw_must(sess.core.membership.has_loaded_cloud_me(), "the first authoritative answer is accepted")
   rcw_must(store::get_workspace(sess.core.db, IT_WS2) is sql::SqlResult::Ok(None), "the workspace revoked while offline is purged")
   send(h, sess, "{\"id\":210,\"subscribe\":{\"topic\":\"workspaces\"}}")
@@ -427,4 +435,259 @@ test "B6c-2e R2 a reentrant bare roster notification schedules an authoritative 
   rcw_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 1, "a reentrant list commit is retried")
   answer_me(h, [IT_WS1, IT_WS2])
   rcw_must(sess.core.can_read_workspace(IT_WS2), "the retried list adds the new workspace")
+}
+
+fn b6c2e_answer_count(h : Harness, count : Int) -> Unit {
+  let me = me_json("u-a", [IT_WS1]).replace("\"stations\":1", "\"stations\":" + count.to_string())
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, me)
+}
+
+fn b6c2e_shared_station(h : Harness, sess : RuntimeSession) -> Unit {
+  b6c2e_events_connect(h, sess)
+  let initial = me_json("u-a", [IT_WS1, IT_WS2]).replace("\"stations\":1,\"members\":1},", "\"stations\":2,\"members\":1},")
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, initial)
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+}
+
+fn b6c2e_focus_second(h : Harness, sess : RuntimeSession) -> Unit {
+  b6c2e_shared_station(h, sess)
+  send(h, sess, "{\"id\":312,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":313,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  rcw_must(!sess.core.links_workspace_now(IT_WS1), "the first workspace is out of view")
+  rcw_must(sess.ws_detail_fetched.contains(sess.session_gen.to_string() + "|" + IT_WS1), "the first workspace was fetched")
+}
+
+test "B6c-2e removed station: switching back checks the count even after a successful read" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_focus_second(h, sess)
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"members\":1}}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "a hidden workspace waits for focus")
+  send(h, sess, "{\"id\":314,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"visible\":true}}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "focus refreshes the stale list once")
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  rcw_must(!rct_held(sess).contains(IT_ST2), "focus removes the old row")
+}
+
+test "B6c-2e removed station: enabling other workspaces refreshes only a stale list" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_focus_second(h, sess)
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "an unwatched workspace stays idle")
+  send(h, sess, "{\"id\":315,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
+  rcw_must(sess.core.links_workspace_now(IT_WS1), "the first workspace is linked again")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "linking again refreshes the stale list")
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "the other workspace stays current")
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+}
+
+test "B6c-2e removed station: a list-only refresh updates an open list outside the focused workspace" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_focus_second(h, sess)
+  send(h, sess, "{\"id\":316,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "the visible subscription needs the missing detail")
+  pion_rt_test_emitted_clear()
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "the open list drops the station")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "the matching count needs no further read")
+}
+
+test "B6c-2e removed station: a workspace subscription also keeps its unfocused view current" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_focus_second(h, sess)
+  send(h, sess, "{\"id\":317,\"subscribe\":{\"topic\":\"workspace\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "the workspace page needs the fresh list")
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  rcw_must(!rct_held(sess).contains(IT_ST2), "the workspace drops the removed station")
+}
+
+test "B6c-2e removed station: a list-only refresh repairs only the workspace whose station count dropped" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_shared_station(h, sess)
+  send(h, sess, "{\"id\":310,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rcw_must(emitted(IT_ST2) > 0, "the shared station starts in the first workspace")
+
+  // The account summary reports one station in each workspace. No detail event follows.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "reread the two-station roster")
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "the other count still matches")
+  rcw_must(rct_held(sess).contains(IT_ST2), "a count cannot identify the removed station")
+  pion_rt_test_emitted_clear()
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "the first workspace drops the station")
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "the open list drops the station")
+  send(h, sess, "{\"id\":311,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS2 + "\"}}")
+  rcw_must(emitted(IT_WS2 + "/" + IT_ST2) > 0, "the second workspace keeps the shared station")
+}
+
+test "B6c-2e removed station: a pushed count survives a failed detail read without a newer /v1/me" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  b6c2e_answer_count(h, 2)
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"members\":1}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "one detail read for the pair of events")
+  rct_reply(h, rct_ws_url(), 503, "{\"error\":\"unavailable\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "the count differs, so recover the missed view once")
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "the recovered view removes the old row")
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "the account list needs no refresh")
+}
+
+test "B6c-2e removed station: a list response shares the pending detail read for the last station" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  b6c2e_answer_count(h, 0)
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "the later detail read can still commit")
+  answer_workspace(h, IT_WS1, [])
+  rcw_must(!rct_held(sess).contains(IT_ST1) && h.fetches_of(rct_ws_url()) == 0, "the workspace stays empty without another read")
+}
+
+test "B6c-2e removed station: an event waiting for a token shares its read and releases it on sign-out" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  guard sess.cloud is Some(cs) else { panic("no cloud") }
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  let waiting : Array[(Result[String, protocol::CoreError]) -> Unit] = []
+  cs.set_auth(Some(sync::CloudOpAuth::{
+    token_k: fn(k : (Result[String, protocol::CoreError]) -> Unit) -> Unit { waiting.push(k) },
+    refresh_k: fn(_ : (Result[String, protocol::CoreError]) -> Unit) -> Unit { panic("unexpected refresh") },
+    still_current: fn() -> Bool { true },
+  }))
+  let event = "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}"
+  b6c2e_cloud_event(h, event)
+  b6c2e_answer_count(h, 0)
+  rcw_must(waiting.length() == 1 && h.fetches_of(rct_ws_url()) == 0, "the list response shares the pending token wait")
+  (waiting[0])(Ok(cs.token()))
+  let _ = h.rt.run_ready()
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "one workspace request after the token arrives")
+  answer_workspace(h, IT_WS1, [])
+  rcw_must(!workspace_view_read_out(sess, IT_WS1), "the completed read releases its slot")
+  b6c2e_cloud_event(h, event)
+  rcw_must(waiting.length() == 2 && workspace_view_read_out(sess, IT_WS1), "the next event reserves its read before it gets a token")
+  (waiting[1])(Err(sync::signed_out_error("en")))
+  let _ = h.rt.run_ready()
+  rcw_must(!workspace_view_read_out(sess, IT_WS1) && h.fetches_of(rct_ws_url()) == 0, "sign-out releases the read without a GET")
+}
+
+test "B6c-2e removed station: a superseded event read cannot block a fresh one" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  let event = "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}"
+  b6c2e_cloud_event(h, event)
+  guard h.take_fetch(rct_ws_url()) is Some(first) else { panic("no first request") }
+  b6c2e_cloud_event(h, event)
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full"))
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":123,\"stations\":0,\"members\":1}}")
+  b6c2e_cloud_event(h, event)
+  rct_reply(h, rct_ws_url(), 503, "{}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "the first request can no longer commit, so start a fresh read")
+  rct_reply(h, rct_ws_url(), 200, workspace_json(IT_WS1, []).replace("\"rev\":1", "\"rev\":3"))
+  h.reply(first, 200, rct_view(1, "full"))
+  rcw_must(!rct_held(sess).contains(IT_ST1) && h.fetches_of(rct_ws_url()) == 0, "the late reply cannot restore the old row")
+}
+
+test "B6c-2e removed station: recover a transient event failure only once" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_open(h, sess)
+  let event = "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}"
+  b6c2e_cloud_event(h, event)
+  rct_reply(h, rct_ws_url(), 503, "{}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "matching counts need no recovery")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":123,\"stations\":0,\"members\":1}}")
+  b6c2e_cloud_event(h, event)
+  rct_reply(h, rct_ws_url(), 400, "{}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "a permanent failure needs no retry")
+  b6c2e_cloud_event(h, event)
+  rct_reply(h, rct_ws_url(), 503, "{}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "recover once after a transient failure")
+  rct_reply(h, rct_ws_url(), 503, "{}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "a failed recovery waits for another notification")
+}
+
+test "B6c-2e removed station: WorkspaceChanged refresh rejected by newer /v1/me retries and drops station from live stations topic" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  send(h, sess, "{\"id\":301,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  rcw_must(emitted(IT_ST1) > 0 && emitted(IT_ST2) > 0, "initial stations topic lists both stations")
+  // Bare WorkspaceChanged starts GET /v1/workspaces/ws1 (seq S), then WorkspacesChanged starts /v1/me (seq S+1).
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  guard h.take_fetch(rct_ws_url()) is Some(ws_fetch) else { panic("missing event workspace GET") }
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  // Keep the summary count unchanged so only the rejected read can trigger recovery.
+  b6c2e_answer_count(h, 2)
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "the list alone did not request another read")
+  pion_rt_test_emitted_clear()
+  // Now the earlier event GET (seq S) arrives with IT_ST2 removed and is rejected by can_commit_workspace (Ok(false)).
+  h.reply(ws_fetch, 200, workspace_json(IT_WS1, [IT_ST1]))
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "rejected event workspace GET must be retried; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station")
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
+}
+
+test "B6c-2e removed station: WorkspaceChanged refresh 503 during newer /v1/me retries and drops station" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  send(h, sess, "{\"id\":302,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  guard h.take_fetch(rct_ws_url()) is Some(ws_fetch) else { panic("missing event workspace GET") }
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  b6c2e_answer_count(h, 2)
+  rcw_must(h.fetches_of(rct_ws_url()) == 0, "only the failed read can trigger recovery when the count still matches")
+  pion_rt_test_emitted_clear()
+  h.reply(ws_fetch, 503, "{\"error\":\"unavailable\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "failed event workspace GET during newer /v1/me must be retried; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station after retry")
+}
+
+test "B6c-2e removed station: unlinked workspace with open stations subscription still refreshes on unpatchable WorkspaceChanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  send(h, sess, "{\"id\":303,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":304,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  rcw_must(!sess.core.links_workspace_now(IT_WS1), "IT_WS1 is unlinked while focus is on IT_WS2")
+  send(h, sess, "{\"id\":305,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pion_rt_test_emitted_clear()
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "watched stations subscription must still trigger workspace GET; pending=" + h.fetches_of(rct_ws_url()).to_string())
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station for watched workspace")
+  rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
 }

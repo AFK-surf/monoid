@@ -78,11 +78,11 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
       sf::style_node(card, fn() {
         match (in_sheet, use_glass, marked) {
           (true, _, true) => sf::look_style(login_card_body_marked, sf::card_corner).then(lc_card_across())
-          (true, _, false) => sf::look_style(login_card_body, sf::card_corner).then(lc_card_across())
+          (true, _, false) => login_card_body_now().then(lc_card_across())
           (false, true, true) => login_card_body_glass_marked()
           (false, true, false) => login_card_body_glass()
           (false, false, true) => sf::look_style(login_card_body_marked, sf::card_corner)
-          (false, false, false) => sf::look_style(login_card_body, sf::card_corner)
+          (false, false, false) => login_card_body_now()
         }
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       if in_sheet {
@@ -135,7 +135,7 @@ fn login_cancel_node(h : view::View, busy : () -> Bool, press : () -> Unit) -> U
   sf::action_box_node(h, fn() { sf::t("web-main.logins.cancelWhat") }, fn(_) { press() }, disabled=fn() { busy() }, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel }
+      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel() }
       if in_sheet { base.then(lc_cancel_sheet()) } else { base }
     }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.pick(busy, fn(m, spins) {
@@ -210,14 +210,14 @@ pub fn login_code_node(p : view::View, code : () -> String, copy : (String) -> U
 /// other ways in a ⋯ beside it.
 pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
   let in_sheet = p.lent(lc_in_sheet_lent).unwrap_or(false)
+  let comma_made = sf::comma_look_now()
   let foot = fn(style : ui::Style) {
     if s().last {
-      style.then(if in_sheet { lc_foot_reach_sheet() } else { login_foot_reach })
+      style.then(if in_sheet { lc_foot_reach_sheet() } else if comma_made { ui::style(mb=sf::room_of(0.0)) } else { login_foot_reach })
     } else {
       style
     }
   }
-  let comma_made = sf::comma_look_now()
   let button = fn(at : view::View, in_row : Bool) {
     sf::action_box_node(at, fn() { s().label }, fn(_) { (s().press)() }, disabled=fn() { s().busy }, fn(b) {
       sf::style_node(b, fn() {
@@ -232,7 +232,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
         let step = if in_row {
           look.then(login_in_row)
         } else {
-          foot(if in_sheet { look.then(lc_step_mx_sheet()) } else { look })
+          foot(if in_sheet { look.then(lc_step_mx_sheet()) } else if comma_made { look.then(ui::style(mx=sf::room_of(0.0))) } else { look })
         }
         if comma_made {
           step.then(ui::style(radius=.Exact(sf::comma_control_corner)))
@@ -276,7 +276,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
     // the other ways of doing the step, seldom used, in a ⋯ at the row's end (align.mbt: what is used least goes into
     // the row's ⋯)
     x.box(fn(r) {
-      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet()) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      sf::style_node(r, fn() { foot(if in_sheet { login_step_row.then(lc_step_mx_sheet()) } else if comma_made { login_step_row.then(ui::style(mx=sf::room_of(0.0))) } else { login_step_row }) }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       button(r, true)
       sf::action_box_node(r, fn() { sf::t("common.login.otherWays") }, fn(m) {
         sf::menu(collections::arr_map(s().more, fn(i) { Some(i) }), from=.Node(m), along=view::Along::End)
@@ -291,7 +291,8 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
             let t = sf::theme()
             if sf::lit_node(m) { if t.dark { t.p.raised } else { t.p.paper } } else { t.p.canvas }
           }), loc="src/sfbase/login_step_card_node.pion@stillfail")
-          .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
+          // (its key's outline a control's, a point: sf::comma_control_edge_w)
+          .edge(.By(fn() { (sf::comma_control_edge_w, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           .shadow(.By(fn() { sf::comma_shadow_xs() }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           |> ignore
         }
@@ -312,6 +313,7 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
   let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }
   login_said_node(x, lead, loc="src/sfbase/login_step_card_node.pion@stillfail")
   login_step_node(x, step)
+  let comma_made = sf::comma_look_now()
   // sent, nothing is left to type: the keyboard goes (the code stays in the field as it is checked)
   let sent = fn(code : String) {
     // (let go of on either side of what hosts the tree, its keyboard with it: View::focus_let_go)
@@ -321,29 +323,46 @@ pub fn login_paste_node(x : view::View, lead : () -> LoginSaid, step : () -> Log
   x.box(made_for=loc, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      let base = login_paste.then(login_inner_round)
-      if in_sheet { base.then(lc_paste_sheet()) } else { base }
+      if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-    b.box(fn(w) {
-      sf::style_node(w, fn() { login_paste_words }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
-      // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
-      ui::field_backdrop(w, field, enabled=fn() { !busy() })
-      ui::field(w, field, placeholder=sf::t("web-main.logins.pasteCode"), font_size=login_paste_size, line=login_paste_line, max_lines=1, enter_sends=true, colors_by=fn() {
-        let p = sf::theme().p
-        (p.text, p.muted, p.accent)
-      }, submitted=fn(said) {
-        let code = utf16::trim(said, chars=" \n")
-        if code != "" && !busy() {
-          sent(code)
-        }
-      })
-      .grow(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfbase/login_step_card_node.pion@stillfail")
-    |> ignore
+    let corner = fn() {
+      if comma_made {
+        sf::comma_control_corner
+      } else {
+        lc_inner_corner
+      }
+    }
+    let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let has_editor = signals::signal(false)
+    let live = fn() { !busy() }
+    let writing = fn() { has_editor.get() && live() && collections::opt_unwrap(made.v).focused() }
+    sf::field_box_decorate(b, field, writing, disabled=busy, solid=false, radius=corner)
+    // (its placeholder in the words in use as it is made: a creation snapshot, untracked)
+    let typed = ui::field(b, field, placeholder=signals::untracked(fn() { sf::t("web-main.logins.pasteCode") }), font_size=login_paste_size, line=login_paste_line, max_lines=1, enter_sends=true, colors_by=fn() {
+      let p = sf::theme().p
+      (p.text, sf::field_placeholder_ink(solid=false), p.accent)
+    }, submitted=fn(said) {
+      let code = utf16::trim(said, chars=" \n")
+      if code != "" && !busy() {
+        sent(code)
+      }
+    })
+    .grow(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfbase/login_step_card_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail")
+    .presses(.By(live))
+    .focusable(.By(live), keys=0)
+    .cursor(.By(fn() { Some(if busy() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+    made.v = Some(typed)
+    has_editor.set(true)
     b.show(fn() { words() != "" || busy() }, fn(d) {
       sf::action_box_node(d, fn() { sf::t("web-main.logins.finish") }, fn(_) { sent(utf16::trim(field.commit_composing(), chars=" \n")) }, disabled=fn() { busy() }, fn(go) {
-        sf::style_node(go, fn() { (if sf::lit_node(go) && !busy() { lc_done_lit() } else { login_done }).then(login_done_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+        let done_round = if comma_made {
+          ui::style(radius=.Exact(if corner() - 4.0 < 2.0 { 2.0 } else { corner() - 4.0 }))
+        } else {
+          login_done_round
+        }
+        sf::style_node(go, fn() { (if sf::lit_node(go) && !busy() { lc_done_lit() } else { login_done }).then(done_round) }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         // busy: a spinner over its word, as wide as before
         sf::words_node(go, fn() { sf::t("web-main.logins.finish") }, fn() { login_done_words }, loc="src/sfbase/login_step_card_node.pion@stillfail").alpha(.By(fn() {
           if busy() {
@@ -391,7 +410,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
         |> ignore
         h.show(goes, fn(b) {
-          sf::style_node(b, fn() { login_cancel }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          sf::style_node(b, fn() { login_cancel() }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
           sf::icon_node(b, "chevron-right", login_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -562,7 +581,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
 
 ///|
 /// A step's button (cardStep): the card's width, 32 high, 8 under what is above it, 12 in, its corner the card's less
-/// its padding; the ink at 5% (the pointer's over it, mbui ui/hand_moves.mbt), solid (the primary's, a step towards
+/// its padding; the ink at 5% (the pointer's over it, Invar's ui/hand_moves.pion), solid (the primary's, a step towards
 /// the page under the pointer) while it is the next thing to do; its words 13 medium, a spinner or ↗ 6 beside them.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: login_step

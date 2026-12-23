@@ -4,15 +4,16 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
+import { cleanupTestRoot } from "./runner_cleanup.mjs";
 
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const binary = process.argv[2];
@@ -27,6 +28,32 @@ async function until(check) {
   throw reason;
 }
 
+async function stopCleanly(child, ended, label, { throwOnTimeout = true, detail = () => "" } = {}) {
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  let timedOut = false;
+  const killTimer = setTimeout(() => {
+    timedOut = true;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }, 5000);
+  killTimer.unref();
+  const status = await ended;
+  clearTimeout(killTimer);
+  if (timedOut && throwOnTimeout) {
+    const tail = detail();
+    throw new Error(`${label} did not exit within 5000ms after SIGTERM; sent SIGKILL (status=${JSON.stringify(status)})${tail ? `\n${tail}` : ""}`);
+  }
+  return status;
+}
+
+describe("peers", { concurrency: 2 }, () => {
+// Once every case ended, the file ends: what a failed case left open (a station, a socket, an endpoint) is named and the
+// process exits rather than waiting on it until the job's deadline cuts it.
+after(() => {
+  setTimeout(() => {
+    process.stderr.write(`peers: still open after every case ended: ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
+    process.exit(process.exitCode || 1);
+  }, 5000).unref();
+});
 test("peers serve chats, skills, search, load and queued tasks over QUIC", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
   const server = createServer((req, res) => {
@@ -130,16 +157,18 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       ws.send(JSON.stringify({ type: "state", ...place(peer) }));
       ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
     });
-    const boot = async (p) => {
+    const boot = async (p, env = {}) => {
       p.ips = [];
       presence.delete(p.id);
-      let stderrText = "";
+      let startup = "";
+      p.stderr = "";
       p.child = spawn(binary, ["run", "--data", p.dir, "--app", p.dir], {
-        env: { ...process.env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+        env: { ...process.env, ...env, PATH: fakeBin + ":" + process.env.PATH, HOME: sampleHome, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
         stdio: ["ignore", "ignore", "pipe"],
       });
       p.child.stderr.on("data", (chunk) => {
-        stderrText += String(chunk);
+        if (startup !== null) startup += chunk;
+        p.stderr = (p.stderr + chunk).slice(-4096).split("\n").slice(-31).join("\n");
         process.stderr.write(chunk);
       });
       live.add(p);
@@ -147,8 +176,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       p.ended.then(() => live.delete(p));
       p.port = await until(async () => JSON.parse(await readFile(join(p.dir, "run/mcp.json"))).port);
       await until(async () => {
-        const m = [...stderrText.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].at(-1);
+        const m = [...startup.matchAll(/mesh listening[^\n]*?sockets=[^\n]*?127\.0\.0\.1:(\d+)/g)].at(-1);
         assert.ok(m, `mesh listening not seen for ${p.name}`);
+        startup = null;
         p.ips = [`127.0.0.1:${m[1]}`];
       });
       await until(async () => {
@@ -165,19 +195,35 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
         });
       }
     };
-    for (const p of peers) {
+    await Promise.all(peers.map(async (p) => {
       await writeFile(join(p.dir, "mesh/cloud.json"), JSON.stringify({ origin, station: p.id, ...place(p) }));
       await boot(p);
-    }
+    }));
     const [alpha, beta] = peers;
+    async function http(host, method, path, body, token, accept) {
+      const start = performance.now();
+      try {
+        const reply = await fetch(`http://127.0.0.1:${host.port}${path}`, {
+          method, signal: AbortSignal.timeout(8000),
+          headers: {
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+            ...(accept ? { accept } : {}),
+            ...(token ? { authorization: "Bearer " + token } : {}),
+          },
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        });
+        // A timeout can also interrupt the response body after the headers arrive.
+        return { status: reply.status, headers: reply.headers, text: await reply.text() };
+      } catch (cause) {
+        const elapsed = Math.round(performance.now() - start);
+        const tails = peers.map((p) => `${p.name} stderr:\n${p.stderr}`).join("\n");
+        throw new Error(`${host.name} ${method} ${path} rpc=${body?.method ?? "-"} tool=${body?.params?.name ?? "-"} failed after ${elapsed}ms: ${cause}\n${tails}`, { cause });
+      }
+    }
     async function request(path, body, token, host = alpha) {
-      const reply = await fetch("http://127.0.0.1:" + host.port + path, {
-        method: "POST", signal: AbortSignal.timeout(8000),
-        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
-        body: JSON.stringify(body),
-      });
+      const reply = await http(host, "POST", path, body, token);
       assert.equal(reply.status, 200);
-      return reply.json();
+      return JSON.parse(reply.text);
     }
     await request("/admin-api/sessions", { title: "Peer test", runtime: "claude", profile: "local" });
     await request("/admin-api/sessions", { title: "Remote contract chat", runtime: "claude", profile: "local" }, null, beta);
@@ -208,17 +254,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let token;
     try { ({ token } = db.prepare("SELECT token FROM sessions LIMIT 1").get()); } finally { db.close(); }
-    const mcpUrl = `http://127.0.0.1:${alpha.port}/mcp`;
-    const mcpHttp = (body, auth = token) => fetch(mcpUrl, {
-      method: "POST", signal: AbortSignal.timeout(8000),
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(auth ? { authorization: "Bearer " + auth } : {}) },
-      body,
-    });
+    const mcpHttp = (body, auth = token) => http(alpha, "POST", "/mcp", body, auth, "application/json, text/event-stream");
     for (const method of ["initialize", "tools/list"]) {
-      const response = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", id: 1, method }));
+      const response = await mcpHttp({ jsonrpc: "2.0", id: 1, method });
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("content-type"), "application/json");
-      const { result } = await response.json();
+      const { result } = JSON.parse(response.text);
       if (method === "initialize") assert.equal(result.serverInfo.name, "still.fail");
       else assert.ok(result.tools.some((tool) => tool.name === "chat_list"));
     }
@@ -226,14 +267,14 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       const response = await mcpHttp("{", auth);
       assert.equal(response.status, status);
       assert.equal(response.headers.get("content-type"), "application/json");
-      assert.ok((await response.json()).error);
+      assert.ok(JSON.parse(response.text).error);
     }
-    const notification = await mcpHttp(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+    const notification = await mcpHttp({ jsonrpc: "2.0", method: "notifications/initialized" });
     assert.equal(notification.status, 202);
     assert.equal(notification.headers.get("content-type"), null);
-    assert.equal(await notification.text(), "");
+    assert.equal(notification.text, "");
     for (const method of ["GET", "DELETE"]) {
-      const response = await fetch(mcpUrl, { method, signal: AbortSignal.timeout(8000) });
+      const response = await http(alpha, method, "/mcp");
       assert.equal(response.status, 405);
     }
     const mcp = async (name, args, caller = token, host = alpha) => {
@@ -268,7 +309,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.equal(directory.stations.find((row) => row.id === colabId).accounts, 1);
     assert.equal(JSON.parse(await call("station_list", { station: colabId })).gpu, "T4");
     const list = await call("chat_list", { station: "beta", compact: true });
-    assert.match(list, /CHAT\/[^ ]+ "Remote contract chat" \[unclassified\]/);
+    assert.match(list, /CHAT\/[^ ]+ "Remote contract chat"$/m);
     assert.doesNotMatch(list, /Private other workspace/);
     assert.match(await call("search", { station: "beta", query: "Remote contract chat", kinds: ["chat"] }), /Remote contract chat/);
     const allSearch = await call("search", { query: "Peer", kinds: ["chat", "message"] });
@@ -347,11 +388,12 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const visibleCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=?", parentThread).n;
     const visibleBeforeNotices = visibleCount();
     const prompts = () => readFixturePrompts(parentRoom);
-    const localClassified = JSON.parse(await call("chat_configure", { chat: "self", project: "Fixture Project", tags: ["local"] }));
+    const localClassified = JSON.parse(await call("chat_configure", { chat: "self", tags: ["local"] }));
     assert.ok(localClassified.updated);
     const localThread = row(alpha, "SELECT project,tags FROM threads WHERE id=?", parentThread);
-    assert.equal(localThread.project, "Fixture Project");
+    assert.equal(localThread.project, null);
     assert.deepEqual(JSON.parse(localThread.tags), ["local"]);
+    assert.match(await call("chat_list", { station: "alpha", compact: true }), /CHAT\/[^ ]+ "[^"]*" \[#local\]$/m);
     const file = join(sampleHome, "reference.txt");
     const staged = join(beta.dir, "remote", "staged");
     await mkdir(staged, { recursive: true });
@@ -420,14 +462,14 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await call("chat_configure", { chat: childLink, for: "person" });
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 0);
-    // (as chat-configure.ts: a chat's project and tags are set apart from who leads it)
-    await assert.rejects(call("chat_configure", { chat: childLink, for: "me", project: "Fixture Project", tags: ["remote", "old"] }), /project\/tags cannot be combined with runtime, model, preset, repick or for changes/);
+    // (as chat-configure.ts: a chat's tags are set apart from who leads it)
+    await assert.rejects(call("chat_configure", { chat: childLink, for: "me", tags: ["remote", "old"] }), /tags cannot be combined with runtime, model, preset, repick or for changes/);
     await call("chat_configure", { chat: childLink, for: "me" });
-    await call("chat_configure", { chat: childLink, project: "Fixture Project", tags: ["remote", "old"] });
+    await call("chat_configure", { chat: childLink, tags: ["remote", "old"] });
     const edited = JSON.parse(await call("chat_configure", { chat: childLink, tags_add: ["new"], tags_remove: ["old"] }));
     assert.deepEqual(edited.tags, ["remote", "new"]);
     const remoteThread = row(beta, "SELECT project,tags FROM threads WHERE id=?", childThread);
-    assert.equal(remoteThread.project, "Fixture Project");
+    assert.equal(remoteThread.project, null);
     assert.deepEqual(JSON.parse(remoteThread.tags), ["remote", "new"]);
     assert.equal(row(alpha, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
     assert.equal(row(beta, "SELECT led FROM opened_chats WHERE child=?", child.key).led, 1);
@@ -449,11 +491,11 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await postParent("Batch visible message two");
     await call("session_send", { to: parentLink, text: "Batch letter" }, child.token, beta);
     const beforeBatchNotices = visibleCount();
-    for (const n of [1, 2, 3]) {
+    await Promise.all([1, 2, 3].map(async (n) => {
       const key = `queued-notice-${n}`;
       await call("chat_create", { station: "beta", key, for: "me", title: `Queued notice ${n}`, text: "Finish while the parent is busy." });
       await until(() => assert.equal(row(alpha, "SELECT state FROM opened_chats WHERE parent=? AND key=?", parent, key).state, "all_done"));
-    }
+    }));
     assert.equal(visibleCount(), beforeBatchNotices);
     await writeFile(hold, "");
     await until(async () => {
@@ -472,7 +514,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const task = (args) => call("station_task", { station: "beta", ...args }).then(JSON.parse);
     const normal = await task({ action: "run", key: "blocked-normal", name: "Normal task", command: `cat "${fifo}"` });
     assert.equal(normal.job.state, "running");
-    assert.ok(normal.job.pgid > 0);
+    assert.ok(normal.job.pgid > 0, JSON.stringify(normal));
     const smallFifo = join(beta.dir, "small-task");
     execFileSync("mkfifo", [smallFifo]);
     const small = await task({ action: "run", key: "canary-small", name: "Small task", command: `cat "${smallFifo}"`, small: true });
@@ -495,9 +537,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.equal(row.pgid, null);
       assert.equal(row.ran_at, null);
     } finally { persisted.close(); }
-    beta.child.kill("SIGTERM");
-    assert.deepEqual(await beta.ended, [0, null]);
-    await boot(beta);
+    assert.deepEqual(await stopCleanly(beta.child, beta.ended, "beta", { detail: () => beta.stderr }), [0, null]);
+    // The host sampler publishes the config change to the Hub below. Sample sooner on this boot.
+    await boot(beta, { STILLFAIL_TEST_LOAD_SAMPLE_MS: "500" });
     await until(async () => {
       assert.equal((await task({ action: "get", key: "second-small" })).job.queued, true);
       assert.ok((await task({ action: "get", key: "canary-small" })).job.pgid > 0);
@@ -662,19 +704,16 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await writeFile(join(beta.dir, "config.json"), JSON.stringify({ ...betaConfig, acceptAutoChats: false }));
     await until(() => assert.equal(hubState.get(beta.id)?.acceptAutoChats, false));
     await writeFile(fifo,"");
-    beta.child.kill("SIGTERM");
-    assert.deepEqual(await beta.ended, [0, null]);
+    assert.deepEqual(await stopCleanly(beta.child, beta.ended, "beta", { detail: () => beta.stderr }), [0, null]);
     assert.equal((await describe()).isError, true);
   } finally {
     const children = [...live];
-    for (const p of children) p.child.kill("SIGTERM");
-    const deadline = setTimeout(() => { for (const p of live) p.child.kill("SIGKILL"); }, 5000);
-    const exits = await Promise.all(children.map((p) => p.ended));
-    clearTimeout(deadline);
+    const exits = await Promise.all(children.map((p) => stopCleanly(p.child, p.ended, p.name, { throwOnTimeout: false })));
     for (const client of sockets.clients) client.terminate();
     sockets.close();
+    server.closeAllConnections();
     server.close();
-    await rm(root, { recursive: true, force: true });
+    await cleanupTestRoot(root);
     for (const status of exits) assert.deepEqual(status, [0, null]);
   }
 });
@@ -708,7 +747,7 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     });
     await writeFile(join(dir, "mesh/cloud.json"), JSON.stringify({ origin, station: id, ...place }));
     child = spawn(binary, ["run", "--data", dir, "--app", dir], {
-      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" },
       stdio: ["ignore", "ignore", "inherit"],
     });
     ended = once(child, "exit");
@@ -716,10 +755,7 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     // Wait until the background release-feed/catalog watcher has an active stalled HTTP request in flight.
     const url = await Promise.race([httpSeen, delay(5000).then(() => { throw new Error("expected cloud HTTP request"); })]);
     assert.match(url, /^\/(releases\/station(?:-beta)?\.json|v1\/models)$/);
-    child.kill("SIGTERM");
-    const killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
-    const status = await ended;
-    clearTimeout(killTimer);
+    const status = await stopCleanly(child, ended, "alpha (http-cancel)");
     assert.deepEqual(status, [0, null], `expected clean SIGTERM exit, got ${JSON.stringify(status)}`);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -729,7 +765,9 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     for (const sock of stalled) sock.destroy();
     for (const client of sockets.clients) client.terminate();
     sockets.close();
+    server.closeAllConnections();
     server.close();
-    await rm(root, { recursive: true, force: true });
+    await cleanupTestRoot(root);
   }
+});
 });

@@ -541,14 +541,18 @@ pub fn RemoteHost::handle_peer_request(
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  match self.disk_gate {
-    Some(gate) => {
-      if station_jobs::is_remote_disk_write_method(method) && gate.is_paused() {
+  let restricted = match self.disk_gate {
+    Some(gate) if station_jobs::is_remote_disk_write_method(method) && gate.is_paused() => {
+      let spec = base_codec::json_get(request, "spec").unwrap_or(base_codec::json_null())
+      let no_dir = match base_codec::json_get(spec, "dir") { None | Some(Null) | Some(Str("")) => true; _ => false }
+      let small = method == "task.prepare" && no_dir && (base_codec::json_get(spec, "small") is Some(Bool(true))) && !(base_codec::json_get(spec, "screen") is Some(Bool(true)))
+      if gate.emergency || incoming_bytes.is_some() || spooled_path.is_some() || (!small && method != "task.start") {
         on_done(Err(RpcError::simple(station_jobs::REMOTE_DISK_LOW_REFUSAL)))
         return
       }
+      true
     }
-    None => ()
+    _ => false
   }
   let sb_name = match base_codec::json_get(request, "sandbox") {
     Some(base_codec::Json::Str(s)) => s
@@ -561,6 +565,10 @@ pub fn RemoteHost::handle_peer_request(
     }
     // Security invariant: NEVER trust peer-supplied host-reserved fields (`landed`, `bytes`)!
     let mut asked = json_obj_strip_key(json_obj_strip_key(request, "landed"), "bytes")
+    asked = json_obj_strip_key(asked, "diskLowRefusal")
+    if restricted && method == "task.start" {
+      asked = json_obj_set_key(asked, "diskLowRefusal", base_codec::json_str(station_jobs::REMOTE_DISK_LOW_REFUSAL))
+    }
     match canonical_sb {
       Some(cname) => {
         asked = json_obj_set_key(asked, "sandbox", base_codec::json_str(cname))

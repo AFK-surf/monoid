@@ -1,0 +1,313 @@
+import "station_sys"
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+
+// A long thread's candidate pages: each page's last key is one `OFFSET` seek, a thread holding no letter reads
+// `entries_said` alone, and every search finds the bytes the unfiltered read (`prefilter: false`) finds.
+
+/// One entry of thread `thread` at key `n`: a message (`letter` delivered as a letter), or another kind (`target` for
+/// an edit).
+fn spx_put(t : sql_db::Db, thread : Int, n : Int64, kind : String, text : String, target~ : Option[Int64] = None, letter~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+  let at = base_codec::json_int(1000 + (n % 100000L).to_int())
+  let tgt = match target { Some(m) => sql_db::int64_to_json(m); None => base_codec::json_null() }
+  let let_j = if letter { base_codec::json_str("l") } else { base_codec::json_null() }
+  let _ = t.run(
+    "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at,letter) VALUES(?1,?2,?3,?4,'person','p',?5,?6,?7)",
+    [base_codec::json_int(thread), sql_db::int64_to_json(n), base_codec::json_str(kind), tgt, base_codec::json_str(text), at, let_j],
+  )?
+  Ok(())
+}
+
+fn spx_thread(t : sql_db::Db, id : Int) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(?1,'ember','CHAT',?2,'t',1)",
+    [base_codec::json_int(id), base_codec::json_str("ts" + id.to_string())],
+  )?
+  Ok(())
+}
+
+fn spx_text(i : Int, every : Int) -> String {
+  if every > 0 && i % every == 0 { "needle " + i.to_string() } else { "plain " + i.to_string() }
+}
+
+/// Thread 1 with `count` messages, hits every `every`-th. Dense: keys 1..=count and a notice after them. Holes: keys
+/// 3i, notices between some, and edits that make a miss a hit or a hit a miss (read through `merged`).
+fn spx_seed(count : Int, every : Int, holes : Bool) -> sql_db::Db {
+  let db = spd_open_mem()
+  let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    spx_thread(t, 1)?
+    // Emit each message and its optional notice/edit in the same key order as spx_put.
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 1 WHERE ?1 > 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?1), " +
+      "rows(n,kind,target,text) AS (" +
+      "SELECT i * ?2, 'message', NULL, CASE WHEN i % ?3 = 0 THEN 'needle ' ELSE 'plain ' END || i FROM seq " +
+      "UNION ALL SELECT 3*i+1, 'notice', NULL, 'needle notice' FROM seq WHERE ?2 = 3 AND i % 5 = 0 " +
+      "UNION ALL SELECT 3*i+2, 'edit', 3*i, CASE WHEN i % 11 = 0 THEN 'needle edited ' || i ELSE 'plain edited' END " +
+      "FROM seq WHERE ?2 = 3 AND (i % 11 = 0 OR i % 13 = 0)) " +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at,letter) " +
+      "SELECT 1,n,kind,target,'person','p',text,1000+n%100000,NULL FROM rows ORDER BY n",
+      [base_codec::json_int(count), base_codec::json_int(if holes { 3 } else { 1 }), base_codec::json_int(every)],
+    )?
+    let tail = if holes { (3 * count + 3).to_int64() } else { (count + 1).to_int64() }
+    spx_put(t, 1, tail, "notice", "needle tail notice")?
+    Ok(())
+  })
+  debug_assert(ok.is_ok(), "seed")
+  db
+}
+
+/// What one message search saw of its long threads' pages.
+struct SpxSeen {
+  boundaries : Array[(String, Array[base_codec::Json])]
+  scans : Array[(String, Array[base_codec::Json])]
+}
+
+/// One message search, unbounded or bounded (a deadline never reached): its result and the yields it took.
+fn spx_run(db : sql_db::Db, dir : String, prefilter : Bool, bounded : Bool, seen~ : Option[SpxSeen] = None, at_yield~ : (Int) -> Unit = fn(_i) { () }) -> (String, Int) {
+  match seen {
+    Some(s) => db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.contains(" LIMIT 1 OFFSET ") || sql.contains("COUNT(*) FROM (") { s.boundaries.push((sql, p)) }
+      if sql.contains("author_kind, author, text, attachments") && sql.contains("WHERE thread = ?1") { s.scans.push((sql, p)) }
+    }))
+    None => ()
+  }
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let until = if bounded { Some(1000000L) } else { None }
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("needle"), 5000, 0, prefilter~,
+    until_ms=until, now_ms=fn() -> Int64 { 0L },
+  )
+  let client = builders_core::ShellClient::new()
+  let mut yields = 0
+  for _ in 0..<20000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => {
+        db.set_query_observer(None)
+        return (st.pages.result_raw().join(","), yields)
+      }
+      builders_search::ReadStepResult::Yielded => {
+        at_yield(yields)
+        yields = yields + 1
+      }
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  panic("search did not finish")
+}
+
+fn spx_seen() -> SpxSeen {
+  SpxSeen::{ boundaries: [], scans: [] }
+}
+
+fn spx_plan_clean(db : sql_db::Db, what : String, sql : String, params : Array[base_codec::Json]) -> String {
+  let plan = spd_plan(db, sql, params)
+  debug_assert(
+    plan.contains("entries_said") && !plan.contains("entries_letters") && !plan.contains("MERGE") &&
+    !plan.contains("CO-ROUTINE") && !plan.contains("TEMP B-TREE") && !sql.contains("UNION ALL"),
+    what + " reads entries_said alone: " + plan + " for " + sql,
+  )
+  plan
+}
+
+test "search pages: exact page edges at 0..513 messages read the unfiltered bytes, yield per full page and seek no boundary on a short tail" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("pages-offset")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let counts = [0, 1, 255, 256, 257, 511, 512, 513]
+  // Boundary seeks of a dense thread, unbounded and bounded: a tail of fewer than 256 keys seeks none.
+  let dense_asc = [0, 0, 1, 1, 1, 2, 2, 2]
+  let dense_desc = [0, 0, 1, 1, 1, 1, 2, 2]
+  let empty_db = spx_seed(0, 1, false)
+  let (_, empty_yields_asc) = spx_run(empty_db, dir, true, false)
+  let (_, empty_yields_desc) = spx_run(empty_db, dir, true, true)
+  empty_db.close()
+  for ci in 0..<counts.length() {
+    let count = counts[ci]
+    for holes in [false, true] {
+      for every in [1, 7] {
+        let db = spx_seed(count, every, holes)
+        for bounded in [false, true] {
+          let tag = "count " + count.to_string() + (if holes { " holes" } else { " dense" }) + " every " + every.to_string() + (if bounded { " desc" } else { " asc" })
+          let (slow, slow_yields) = spx_run(db, dir, false, bounded)
+          let seen = spx_seen()
+          let (fast, yields) = spx_run(db, dir, true, bounded, seen=Some(seen))
+          debug_assert(fast == slow, tag + ": bytes differ\n" + fast + "\n" + slow)
+          if count > 0 && every == 1 { debug_assert(fast.contains("needle " + count.to_string() + "\""), tag + ": last hit") }
+          // P1 yields once a full page of 256, as the pages counted by `MAX(n), COUNT(*)` did.
+          let empty_yields = if bounded { empty_yields_desc } else { empty_yields_asc }
+          debug_assert(yields - empty_yields == count / 256, tag + ": P1 yields " + (yields - empty_yields).to_string())
+          debug_assert(slow_yields >= 0, tag)
+          for b in seen.boundaries {
+            let (sql, p) = b
+            debug_assert(sql.contains(" LIMIT 1 OFFSET ") && !sql.contains("COUNT(*)"), tag + ": old boundary " + sql)
+            debug_assert(sql_db::stringify_json(p[p.length() - 1]) == "255", tag + ": offset 255")
+            let _ = spx_plan_clean(db, tag + " boundary", sql, p)
+          }
+          for s in seen.scans {
+            let (sql, p) = s
+            let plan = spx_plan_clean(db, tag + " page", sql, p)
+            debug_assert(plan.contains("SEARCH entries USING") && !plan.contains("SCAN entries"), tag + ": " + plan)
+          }
+          if !holes {
+            let want = if bounded { dense_desc[ci] } else { dense_asc[ci] }
+            debug_assert(seen.boundaries.length() == want, tag + ": boundary seeks " + seen.boundaries.length().to_string())
+            // Each full page ends at its 256th key: up from 256, 512; down from count - 255.
+            let pages = seen.scans.length()
+            for pi in 0..<pages {
+              let (sql, p) = seen.scans[pi]
+              if pi < count / 256 {
+                let edge = if bounded { p[1] } else { p[p.length() - 2 - 1] }
+                let expect = if bounded { count + 1 - 256 * (pi + 1) } else { 256 * (pi + 1) }
+                debug_assert(sql_db::stringify_json(edge) == expect.to_string(), tag + ": page " + pi.to_string() + " edge " + sql_db::stringify_json(edge) + " in " + sql)
+              }
+            }
+          }
+        }
+        db.close()
+      }
+    }
+  }
+  host_native::release_shell()
+}
+
+/// Threads 1 and 2 with 600 messages each, hits every 7th; thread 2's `at`-th message (by key) is a letter saying
+/// needle.
+fn spx_letter_seed(at : Int) -> sql_db::Db {
+  let db = spd_open_mem()
+  let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for id in [1, 2] {
+      spx_thread(t, id)?
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 600) " +
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,letter) " +
+        "SELECT ?1,i,'message','person','p', " +
+        "CASE WHEN ?1 = 2 AND i = ?2 THEN 'needle letter ' WHEN i % 7 = 0 THEN 'needle ' ELSE 'plain ' END || i, " +
+        "1000+i, CASE WHEN ?1 = 2 AND i = ?2 THEN 'l' END FROM seq",
+        [base_codec::json_int(id), base_codec::json_int(at)],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(ok.is_ok(), "seed letters")
+  db
+}
+
+test "search pages: a thread holding a letter merges both indexes while one holding none reads entries_said alone, a letter at either edge of a page" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("pages-letters")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  for at in [256, 257, 344, 345] {
+    let db = spx_letter_seed(at)
+    for bounded in [false, true] {
+      let tag = "letter " + at.to_string() + (if bounded { " desc" } else { " asc" })
+      let (slow, _) = spx_run(db, dir, false, bounded)
+      let seen = spx_seen()
+      let (fast, _) = spx_run(db, dir, true, bounded, seen=Some(seen))
+      debug_assert(fast == slow && fast.contains("needle letter " + at.to_string()), tag + ": bytes\n" + fast + "\n" + slow)
+      let mut lettered = 0
+      for q in [seen.boundaries, seen.scans] {
+        for e in q {
+          let (sql, p) = e
+          if sql_db::stringify_json(p[0]) == "1" {
+            let _ = spx_plan_clean(db, tag + " thread 1", sql, p)
+          } else {
+            lettered = lettered + 1
+            let plan = spd_plan(db, sql, p)
+            debug_assert(sql.contains("UNION ALL") && plan.contains("entries_letters") && !plan.contains("TEMP B-TREE"), tag + " thread 2 merges: " + plan)
+          }
+        }
+      }
+      debug_assert(lettered >= 4, tag + ": thread 2 pages " + lettered.to_string())
+    }
+    db.close()
+  }
+  host_native::release_shell()
+}
+
+test "search pages: a letter written by another connection while a page paused is found, both ways" (w : World) {
+  station_sys::set_world(w)
+  let dir = spbh_tmp("pages-late-letter")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  for bounded in [false, true] {
+    // Messages at even keys; the letter lands in a gap the search has not read yet.
+    let seed = spd_open_mem()
+    debug_assert(seed.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      spx_thread(t, 1)?
+      for i in 1..=600 { spx_put(t, 1, (2 * i).to_int64(), "message", spx_text(i, 7))? }
+      Ok(())
+    }).is_ok(), "seed")
+    let path = dir + "/late-" + bounded.to_string() + ".db"
+    debug_assert(seed.run("VACUUM INTO ?1", [base_codec::json_str(path)]).is_ok(), "copy seed")
+    seed.close()
+    let writer = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    let late = if bounded { 101L } else { 1001L }
+    let seen = spx_seen()
+    let wrote = [false]
+    // At the first yield after a page was read (a bounded search yields over memory before).
+    let (fast, _) = spx_run(reader, dir, true, bounded, seen=Some(seen), at_yield=fn(_i : Int) {
+      if !wrote[0] && seen.scans.length() > 0 {
+        wrote[0] = true
+        debug_assert(spx_put(writer, 1, late, "message", "needle late letter", letter=true).is_ok(), "letter at P1")
+      }
+    })
+    let (slow, _) = spx_run(reader, dir, false, bounded)
+    debug_assert(wrote[0] && seen.scans.length() >= 2, "wrote at P1")
+    debug_assert(fast.contains("needle late letter") && fast == slow, "late letter " + bounded.to_string() + "\n" + fast + "\n" + slow)
+    // The first page read entries_said alone; after the write every read merges the letters again.
+    let (first_sql, _) = seen.scans[0]
+    debug_assert(!first_sql.contains("UNION ALL"), "first page before the write: " + first_sql)
+    for i in 1..<seen.scans.length() {
+      let (sql, _) = seen.scans[i]
+      debug_assert(sql.contains("UNION ALL"), "page after the write merges letters: " + sql)
+    }
+    reader.close()
+    writer.close()
+  }
+  host_native::release_shell()
+  spbh_cleanup(dir)
+}
+
+test "search pages: negative and 64-bit keys, a whole-range span and a store without entries_letters read the unfiltered bytes" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("pages-keys")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  let most = 9223372036854775807L
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // 1: keys -300..299. 2: the 600 keys below the largest, a notice at the smallest. 3: a letter among 600 keys.
+    for id in [1, 2, 3] { spx_thread(t, id)? }
+    for i in 0..<600 {
+      spx_put(t, 1, (i - 300).to_int64(), "message", spx_text(i, 3))?
+      spx_put(t, 2, most - 600L + i.to_int64(), "message", spx_text(i, 3))?
+      spx_put(t, 3, i.to_int64(), "message", spx_text(i, 3), letter=i == 300)?
+    }
+    spx_put(t, 2, -most - 1L, "notice", "needle")?
+    spx_put(t, 2, most, "notice", "needle")?
+    Ok(())
+  }).is_ok(), "seed keys")
+  for drop in [false, true] {
+    if drop { debug_assert(db.exec("DROP INDEX entries_letters").is_ok(), "drop entries_letters") }
+    for bounded in [false, true] {
+      let tag = (if drop { "no letters index" } else { "keys" }) + (if bounded { " desc" } else { " asc" })
+      let (slow, _) = spx_run(db, dir, false, bounded)
+      let seen = spx_seen()
+      let (fast, _) = spx_run(db, dir, true, bounded, seen=Some(seen))
+      debug_assert(fast == slow, tag + "\n" + fast + "\n" + slow)
+      debug_assert(fast.contains("\"seq\":-300") && fast.contains("\"seq\":9223372036854775804") && fast.contains("\"seq\":300"), tag + ": keys " + fast)
+      let mut merged = 0
+      for e in seen.scans {
+        let (sql, p) = e
+        if sql.contains("UNION ALL") { merged = merged + 1 }
+        if drop { debug_assert(sql.contains("UNION ALL"), tag + ": unknown letters merge: " + sql) }
+        if !drop && sql_db::stringify_json(p[0]) != "3" { let _ = spx_plan_clean(db, tag, sql, p) }
+      }
+      debug_assert(merged > 0, tag + ": thread 3 merges")
+    }
+  }
+  db.close()
+  host_native::release_shell()
+}

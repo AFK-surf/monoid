@@ -1,0 +1,442 @@
+// The tree: its light string's path (`pu`), the painted fir (`mu`), the paper star
+// cut-outs on the string (`I2`, `gu`) and the running ribbon of light (`uu`).
+
+import "threep"
+
+///| A bulb place on the string (`bulbsAt` entry / `stars` entry).
+struct Bulb {
+  p : Array[Double]
+  a : Double
+  step : Double
+  radius : Double
+}
+
+///| `pu(...)`'s result: the string's path and bulb places.
+struct LightString {
+  bulbs_at : Array[Bulb]
+  path : Array[threep::Vector3]
+  measure : (Double, Double) -> Double
+  stars : Array[Bulb]
+}
+
+///| `at(t)`: a point along the path.
+fn LightString::at(self : LightString, d : Double) -> threep::Vector3 {
+  let n = self.path.length()
+  let p = nn(d) * (n - 1).to_double()
+  let b = (n - 2).min(p.floor().to_int())
+  self.path[b].lerp(self.path[b + 1], p - b.to_double())
+}
+
+struct TrailPt {
+  a : Double
+  y : Double
+  mut r : Double
+}
+
+///| `pu(uniforms, measure)`.
+fn pu(i : Map[String, threep::Uniform], e : (Double, Double) -> Double) -> LightString {
+  let t = ft(432767)
+  let n = 1024
+  let s : Array[TrailPt] = []
+  let r = FixedArray::make(n * 4, (0.0).to_float())
+  for d in 0..<n {
+    let f = d.to_double() / (n - 1).to_double()
+    let p = f * wn * je
+    let b = da + hc * f + 0.124 * (p * 3.6 - 0.44).sin() * (0.97 - 0.44 * f) + 0.049 * (7.0 * p).cos()
+    let g = kk(0.97, 1.0, f)
+    let m = ct(b, 11.469, g)
+    let pp = e(m, p).max(e(m + 0.089, p)).max(e(m - 0.073, p))
+    let a = (5.17 - 4.78 * f) * (0.966 + 0.018 * (3.2 * p + 0.542).sin())
+    let mm = 0.105 + 0.032 * (1.0 - f)
+    s.push(TrailPt::{ a: p, y: m, r: (a * (1.0 - g)).max(pp + mm) })
+  }
+  for _d in 0..<3 {
+    for p in 1..<n {
+      s[p].r = s[p].r.max(s[p - 1].r - 0.058)
+    }
+    let mut p = n - 2
+    while p >= 0 {
+      s[p].r = s[p].r.max(s[p + 1].r - 0.058)
+      p -= 1
+    }
+    let f : Array[Double] = []
+    for q in s {
+      f.push(q.r)
+    }
+    for p in 6..<(n - 6) {
+      let mut b = 0.0
+      for g in -6..=6 {
+        b += f[p + g]
+      }
+      s[p].r = f[p].max(b / 13.0)
+    }
+  }
+  let a : Array[threep::Vector3] = []
+  for d in 0..<n {
+    let f = s[d]
+    let k = ki(f.a, f.r, f.y)
+    let p = ge(k[0], k[1], k[2])
+    a.push(p)
+    r[d * 4] = p.x.to_float()
+    r[d * 4 + 1] = p.y.to_float()
+    r[d * 4 + 2] = p.z.to_float()
+    r[d * 4 + 3] = (1.0).to_float()
+  }
+  let o = threep::DataTexture::from_floats(r, n, 1)
+  o.min_filter = .Nearest
+  o.mag_filter = .Nearest
+  o.needs_update()
+  i.set("uTrail", ue_tex(o))
+  let l = n - 28
+  let c : Array[Bulb] = []
+  let mut h = 0.0
+  let mut u = 0.03
+  for d in 1..=l {
+    h += a[d].distance_to(a[d - 1])
+    if h < u {
+      continue
+    }
+    let f = d.to_double() / (n - 1).to_double()
+    c.push(Bulb::{ p: [a[d].x, a[d].y, a[d].z], a: s[d].a, step: f, radius: 0.0 })
+    u += t.next(lo=0.291, hi=0.37)
+  }
+  LightString::{ bulbs_at: c, path: a, measure: e, stars: [] }
+}
+
+///| `mu(fused)`: the painted fir's tiers, its silhouette `measure` and the mesh maker.
+struct Fir {
+  fused : Bool
+  tiers : Array[Array[Double]]
+}
+
+fn mu(i : Bool) -> Fir {
+  let e = if i {
+    [[1.46, 4.73, 4.71, 8.0], [4.51, 3.43, 4.09, 7.0], [7.51, 2.016, 3.77, 7.0]]
+  } else {
+    [[1.54, 4.78, 4.61, 6.0], [4.21, 3.56, 4.04, 6.0], [6.71, 2.42, 3.37, 5.0], [8.83, 1.37, 2.51, 5.0]]
+  }
+  Fir::{ fused: i, tiers: e }
+}
+
+///| `t(tier, along, angle)`: (radius, height) of a tier's skirt.
+fn Fir::t(self : Fir, o : Int, l : Double, c : Double) -> (Double, Double) {
+  let tier = self.tiers[o]
+  let h = tier[0]
+  let u = tier[1]
+  let d = tier[2]
+  let f = c + 0.73 * o.to_double()
+  let p = (5.0 * f + 0.53).sin() * 0.068 + (3.0 * f + 0.25).cos() * 0.098 + (8.0 * f).sin() * 0.041
+  let b = (3.0 * f - 0.14).sin() * 0.146 + (5.0 * f + 0.49).cos() * 0.075
+  (0.04 + (u - 0.04) * (1.0 - l).pow(if self.fused { 1.032 } else { 0.897 }) + p * (1.0 - l), h + d * l + b * (1.0 - l))
+}
+
+///| `n(y, angle)`: the fir's radius at a height and angle.
+fn Fir::measure(self : Fir, o : Double, l : Double) -> Double {
+  let mut c = 0.0
+  for h in 0..<self.tiers.length() {
+    let u = self.tiers[h][0]
+    let d = self.tiers[h][2]
+    let f = self.t(h, 0.0, l).1
+    let p = (o - f) / (u + d - f)
+    if p > 1.07 || o < f - 0.55 {
+      continue
+    }
+    let b = kk(f - 0.55, f - 0.028, o)
+    c = c.max((self.t(h, nn(p), l).0 + 0.192) * b)
+  }
+  c
+}
+
+///| `s()`: the fir's brush-stroke geometry (`dab` attribute).
+fn Fir::geometry(self : Fir) -> threep::BufferGeometry {
+  let i = self.fused
+  let e = self.tiers
+  let o = ft(216746)
+  let l : Array[Double] = []
+  let c : Array[Double] = []
+  let h : Array[Int] = []
+  let u : Array[Double] = []
+  let d = fn(p : Int, b : Int, g : (Double, Double, Int) -> (Double, Double, Double, Array[Double])) {
+    for m in 0..=b {
+      for pp in 0..=p {
+        let (a, mm, s, ll) = g(pp.to_double() / p.to_double(), m.to_double() / b.to_double(), pp)
+        let t = l.length() / 3
+        l.push(mm * a.sin())
+        l.push(s)
+        l.push(mm * a.cos())
+        c.push(pp.to_double() / p.to_double())
+        c.push(m.to_double() / b.to_double())
+        for x in ll {
+          u.push(x)
+        }
+        if pp > 0 && m > 0 {
+          for k in [t - p - 2, t - p - 1, t - 1, t - 1, t - p - 1, t] {
+            h.push(k)
+          }
+        }
+      }
+    }
+  }
+  for p in 0..<e.length() {
+    let b = e[p][2]
+    let g = e[p][3].to_int()
+    let pd = p.to_double()
+    d(72, 14, fn(m, pp, _c) {
+      let a = je * m
+      let (mm, s) = self.t(p, 1.0 - pp, a)
+      (a, (mm * 0.958 - 0.017).max(0.012), s - 0.025, [0.13, 0.07, -1.0, pd])
+    })
+    d(72, 2, fn(m, pp, _c) {
+      let a = je * m
+      let (mm, s) = self.t(p, 0.0, a)
+      (a, (mm * 0.943 * pp).max(0.01), s - 0.031 - 0.273 * (1.0 - pp), [0.071, 0.03, -1.0, pd])
+    })
+    for m in 0..<g {
+      let pp = m.to_double() / g.to_double()
+      let a = self.t(p, pp, 0.0).0
+      let mm = 1.24.min(0.53.max(1.53 * b / g.to_double()))
+      let s = 6.0.max(js_round(a * je / (if i { 1.031 - 0.105 * pd } else { 1.416 - 0.125 * pd }))).to_int()
+      let ll = o.next(lo=0.0, hi=je)
+      for tt in 0..<s {
+        let x = je * (tt.to_double() + o.next(lo=-0.117, hi=0.117)) / s.to_double() + ll
+        let (dd, cc) = self.t(p, pp, x)
+        let ee = dd + o.next(lo=-0.084, hi=0.111)
+        let rr = cc + mm * o.next(lo=-0.133, hi=0.128)
+        let uu = o.next(lo=-0.216, hi=0.24)
+        let dl = o.next(lo=-0.173, hi=0.118)
+        let ii = je / s.to_double() * (if i { o.next(lo=0.633, hi=0.845) } else { o.next(lo=0.62, hi=0.79) })
+        let jj = mm * o.next(lo=1.14, hi=1.55)
+        let w = o.next()
+        let j = o.next(lo=0.3, hi=1.0)
+        let ww = (1.0 - kk(0.54, 1.0, pp)) * 0.73 + 0.27
+        let ne = if o.next() < (if p == 3 { 0.29 } else { 0.18 }) { o.next(lo=0.5, hi=1.0) } else { 0.0 }
+        if i {
+          let fe = [o.next(lo=0.129, hi=0.245), o.next(lo=0.294, hi=0.439), o.next(lo=0.107, hi=0.256)]
+          let eee = o.next(lo=0.817, hi=1.168) * (1.0 - 0.119 * pd)
+          d(30, 6, fn(k, oe, _ce) {
+            let de = (k * 3.0).floor().to_int().min(2)
+            let re = k * 3.0 - de.to_double()
+            let se = (de.to_double() + 0.5 - 0.5 * (mt * re).cos()) * 2.0 / 3.0 - 1.0
+            let ke = (0.048 + 0.127 * se * se - fe[de] * (mt * re).sin().max(0.0).pow(0.76)) * eee
+            let ie = x + ii * (se * (0.483 + 0.517 * oe) + (1.0 - oe) * uu + 0.111 * oe * oe * (5.0 * w).sin())
+            let xx = 1.0 - oe
+            let z = ee * (0.938 + 0.058 * oe) + 0.076 - 0.141 * se * se + 0.094 * ww * oe * oe
+            let zz = 0.033.max(z - (0.779 - 0.134 * pd) * jj * xx - 0.038 * xx * xx - 0.188 * ke)
+            let re2 = rr + jj * xx + ke * oe * oe * oe + 0.77 * dl * se - 0.095 * (mt * oe).sin()
+            (ie, zz, re2, [j, w, ne, ww])
+          })
+          continue
+        }
+        let base = [0.29, 0.116, 0.039, 0.196, -0.083, -0.186, 0.025, -0.227, -0.431, -0.103, 0.009, -0.143, 0.023, 0.197, 0.023, 0.143, 0.31]
+        let ie : Array[Double] = []
+        for ce in base {
+          ie.push(ce + o.next(lo=-0.076, hi=0.072))
+        }
+        let he = o.next(lo=0.762, hi=1.021) * 0.61.max(1.0 - 0.112 * pd)
+        d(ie.length() - 1, 7, fn(ce, fe, eidx) {
+          let k = ce * 2.0 - 1.0
+          let oe = x + ii * (k * (0.601 + 0.399 * fe) + (1.0 - fe) * uu)
+          let cv = ie[eidx] * he
+          let de = 1.0 - fe
+          let re = ee * (0.92 + 0.072 * fe) + 0.086 - 0.16 * k * k + 0.123 * ww * fe * fe
+          let se = 0.033.max(re - (0.714 - 0.096 * pd) * jj * de - 0.038 * de * de - 0.087 * cv)
+          let ke = rr + jj * de + cv * fe * fe * fe + dl * k - 0.105 * (mt * fe).sin()
+          (oe, se, ke, [j, w, ne, ww])
+        })
+      }
+    }
+  }
+  let f = sn(l, Some(h), Some(c), normals=false)
+  qt(f, "dab", u, 4)
+  f
+}
+
+///| `r(geometry, stars)`: each vertex's three nearest lit stars, pre-baked.
+fn bake_pools(o : threep::BufferGeometry, l : Array[Bulb]) -> Unit {
+  let pos = attr(o, "position")
+  let h : Array[Double] = []
+  let u : Array[Double] = []
+  for v in 0..<pos.count() {
+    let px = pos.get_x(v)
+    let py = pos.get_y(v)
+    let pz = pos.get_z(v)
+    let mut f = 1.0e3
+    let mut p = 1.0e3
+    let mut b = 1.0e3
+    let mut g = 0.0
+    let mut m = 0.0
+    let mut pp = 0.0
+    for a in l {
+      let mz = pz - a.p[2]
+      if mz.abs() > 2.63 {
+        continue
+      }
+      let s = py - a.p[1]
+      if s.abs() > 2.63 {
+        continue
+      }
+      let dx = px - a.p[0]
+      let ll = dx * dx + s * s + mz * mz
+      if ll < f {
+        b = p
+        pp = m
+        p = f
+        m = g
+        f = ll
+        g = a.step
+      } else if ll < p {
+        b = p
+        pp = m
+        p = ll
+        m = a.step
+      } else if ll < b {
+        b = ll
+        pp = a.step
+      }
+    }
+    h.push((-1.411 * f).exp())
+    h.push((-1.411 * p).exp())
+    h.push((-1.411 * b).exp())
+    u.push(g)
+    u.push(m)
+    u.push(pp)
+  }
+  qt(o, "strength", h, 3)
+  qt(o, "along", u, 3)
+}
+
+///| `paintedFir(scene, uniforms, stars)`.
+fn Fir::painted(self : Fir, o : threep::Object3D, l : Map[String, threep::Uniform], c : Array[Bulb]) -> threep::Object3D {
+  let h = self.geometry()
+  bake_pools(h, c)
+  let u = shader(PREAMBLE_GLSL + FIR_VS_BODY, PREAMBLE_GLSL + FIR_FS_BODY, l, defines=if self.fused { ["FAN"] } else { [] }, double_side=true)
+  let d = gt(o, h, u)
+  d.frustum_culled = false
+  d
+}
+
+///| `I2()`: paper star cut-outs and gold flecks, one fan each.
+struct Papers {
+  i : Array[Double]
+  e : Array[Double]
+  t : Array[Int]
+  n : Array[Double]
+}
+
+fn Papers::new() -> Papers {
+  Papers::{ i: [], e: [], t: [], n: [] }
+}
+
+fn Papers::add(self : Papers, a : Array[Double], o : Double, l : Int, c : Double, h : Double, u : Double, d : Bool) -> Unit {
+  let f = self.i.length() / 3
+  let p : Array[(Double, Double)] = if d {
+    pa(i=l, e=0.393, t=0.23, n=0.159)
+  } else {
+    let q : Array[(Double, Double)] = []
+    for m in 0..<7 {
+      q.push(((je * m.to_double() / 7.0).sin(), (je * m.to_double() / 7.0).cos()))
+    }
+    q
+  }
+  let b = fn(g : Double, m : Double) {
+    for x in a {
+      self.i.push(x)
+    }
+    self.e.push(o * (c.cos() * g - c.sin() * m))
+    self.e.push(o * (c.cos() * m + c.sin() * g))
+    self.e.push(o)
+    self.n.push(h)
+    self.n.push(u)
+    self.n.push(if d { 1.0 } else { 2.0 })
+    self.n.push(c)
+  }
+  b(0.0, 0.0)
+  for k, gm in p {
+    b(gm.0, gm.1)
+    self.t.push(f)
+    self.t.push(f + k + 1)
+    self.t.push(f + (k + 1) % p.length() + 1)
+  }
+}
+
+fn Papers::build(self : Papers) -> threep::BufferGeometry {
+  let a = sn(self.i, Some(self.t), None, normals=false)
+  qt(a, "petal", self.e, 3)
+  qt(a, "ink", self.n, 4)
+  a
+}
+
+///| `gu(scene, uniforms, style)`: the fir, its string, its stars and lamps.
+fn gu(i : threep::Object3D, e : Map[String, threep::Uniform], prims : Prims) -> LightString {
+  let n = true
+  let fir = mu(n)
+  let a = Papers::new()
+  let o = pu(e, fn(y, ang) { fir.measure(y, ang) })
+  let l = Lamps::new(i, e, tree=true)
+  let c = ft(1934)
+  let stars : Array[Bulb] = []
+  let mut h = 1
+  for f in 0..<o.bulbs_at.length() {
+    let bulb = o.bulbs_at[f]
+    let b = bulb.step
+    let g = f == h
+    if g {
+      h += c.next(lo=4.0, hi=8.0).floor().to_int()
+    }
+    let m = if g { (if n { c.next(lo=0.232, hi=0.39) } else { c.next(lo=0.244, hi=0.423) }) * (1.0 - 0.224 * b) } else { c.next(lo=0.033, hi=0.063) }
+    let pp = if g { c.next(lo=0.02, hi=0.994) } else { c.next(lo=0.17, hi=0.71) }
+    let aa = c.next(lo=0.0, hi=je)
+    let mm = bulb.p.copy()
+    if g {
+      mm[1] = mm[1] + c.next(lo=-0.24, hi=0.28) * kk(0.01, 0.17, b)
+      stars.push(Bulb::{ p: mm, a: bulb.a, step: b, radius: m })
+    }
+    a.add(mm, m, if g { c.next(lo=7.0, hi=10.0).floor().to_int() } else { 5 }, aa, pp, b, g)
+    l.add(
+      mm,
+      m * (if g { if n { 4.86 } else { 5.7 } } else { 8.3 }),
+      n=if pp > 0.64 { 16765802 } else { 16753196 },
+      s=if g { if n { 0.513 } else { 0.591 } } else { 0.377 },
+      r=if g { 0.048 } else { 0.012 },
+      a=b + 2.0,
+    )
+  }
+  let u = gt(i, a.build(), shader(PREAMBLE_GLSL + PAPER_STAR_VS_BODY, PAPER_STAR_FS, e, double_side=true))
+  u.frustum_culled = false
+  fir.painted(i, e, stars) |> ignore
+  l.finish()
+  LightString::{ ..o, stars }
+}
+
+///| `uu(scene, uniforms)`: the ribbon of light chasing the head of the string.
+fn uu(i : threep::Object3D, e : Map[String, threep::Uniform]) -> () -> Unit {
+  let t : Array[Double] = []
+  let n : Array[Int] = []
+  for a in 0..<4 {
+    for o in 0..=160 {
+      for l in 0..<2 {
+        let c = t.length() / 3
+        t.push(o.to_double() / 160.0)
+        t.push((l * 2 - 1).to_double())
+        t.push(a.to_double())
+        if o > 0 && l == 1 {
+          for k in [c - 3, c - 1, c - 2, c - 1, c, c - 2] {
+            n.push(k)
+          }
+        }
+      }
+    }
+  }
+  let s = sn(t, Some(n), None, normals=false)
+  let r = gt(
+    i,
+    s,
+    shader(PREAMBLE_GLSL + TRAIL_GLSL + RIBBON_VS_BODY, RIBBON_FS, e, double_side=true, depth_write=false, transparent=true, additive=true),
+  )
+  r.frustum_culled = false
+  r.render_order = 8
+  fn() {
+    let orbit = uf(uni(e, "uOrbit"))
+    r.visible = orbit > 0.0 && orbit < 1.08 && uf(uni(e, "uMotion")) > 0.5
+  }
+}

@@ -2,19 +2,143 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
+import "station_common"
 import "station_sys"
 
+let HUB_IDEMPOTENCY_KEY_MAX_BYTES : Int = 256
+let HUB_SESSION_KEY_MAX_BYTES : Int = 128
+let HUB_CONNECT_CALL_MAX_RETRIES : Int = 2
+let HUB_CONNECT_CALL_RETRY_BASE_MS : Int64 = 250L
+let HUB_CONNECT_CALL_BUDGET_MS : Int64 = 30000L
+
+// Truncates `s` to at most `max_bytes` UTF-8 bytes without splitting a multi-byte sequence.
+fn utf8_prefix_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  let b = s.to_bytes()
+  if b.length() <= max_bytes { return s }
+  let mut cut = max_bytes
+  while cut > 0 && (b[cut].to_int() & 0xC0) == 0x80 {
+    cut -= 1
+  }
+  station_common::slice_bytes_str(b, 0, cut)
+}
+
+fn hub_idempotency_key(method : String, session : String) -> String {
+  let nonce = host_upkeep::random_hex(16)
+  let raw = if session != "" {
+    method + ":" + utf8_prefix_bytes(session, 96) + ":" + nonce
+  } else {
+    method + ":" + nonce
+  }
+  utf8_prefix_bytes(raw, HUB_IDEMPOTENCY_KEY_MAX_BYTES)
+}
+
+// Only ambiguous transport/disconnect/timeout failures and Hub `unavailable` may retry
+// with the same idempotencyKey; explicit rejections (`invalid`, `forbidden`, `provider_error`)
+// and local cancellation must never retry.
+fn is_hub_connect_retryable_err(err : String) -> Bool {
+  err == "The Hub connector connection closed" ||
+  err == "The Hub connector did not answer in time" ||
+  err == "peer request timed out" ||
+  err == "The Hub connector request could not be sent" ||
+  err == "Hub connector access ended" ||
+  err == "This workspace's Hub is not serving connectors" ||
+  err == "Too many connector requests are pending" ||
+  err == "unavailable" ||
+  err.starts_with("hub unavailable:")
+}
+
+fn hub_retry_sleep(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+  if ms <= 0L { return !host_runtime::cancelled(stop) }
+  let ch : Channel[Unit] = Channel::new(1)
+  let deadline = clock_monotonic_us() + ms * 1000L
+  while !host_runtime::cancelled(stop) {
+    let rem = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem <= 0L { return true }
+    let step = if rem > 50L { 50L } else { rem }
+    let _ = ch.recv_timeout(step)
+  }
+  false
+}
+
 // What the Hub's connector is asked to do (`connect.call`): `method` of connect `connect` (its id as the Hub names
-// it, with no `@hub`) with `args`.
-fn hub_surface_request(connect : String, method : String, args : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str(method)), ("params", args)])
+// it, with no `@hub`) with `args`, plus optional top-level `idempotencyKey` and `sessionKey`.
+fn hub_surface_request(
+  connect : String,
+  method : String,
+  args : base_codec::Json,
+  idempotency_key~ : String = "",
+  session_key~ : String = "",
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("connectId", base_codec::json_str(connect)),
+    ("method", base_codec::json_str(method)),
+    ("params", args),
+  ]
+  if idempotency_key != "" {
+    fields.push(("idempotencyKey", base_codec::json_str(utf8_prefix_bytes(idempotency_key, HUB_IDEMPOTENCY_KEY_MAX_BYTES))))
+  }
+  if session_key != "" {
+    fields.push(("sessionKey", base_codec::json_str(utf8_prefix_bytes(session_key, HUB_SESSION_KEY_MAX_BYTES))))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn hub_surface_call(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, ws : String, connect : String, method : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
   plane.connector_ask(stop, ws, "connect.call", hub_surface_request(connect, method, args))
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)]) -> Result[String, String] {
+fn hub_connect_call_idempotent_with(
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  stop : host_runtime::CancelToken,
+  connect : String,
+  method : String,
+  args : base_codec::Json,
+  idempotency_key : String,
+  session_key~ : String = "",
+  max_retries~ : Int = HUB_CONNECT_CALL_MAX_RETRIES,
+  base_backoff_ms~ : Int64 = HUB_CONNECT_CALL_RETRY_BASE_MS,
+  budget_ms~ : Int64 = HUB_CONNECT_CALL_BUDGET_MS,
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
+) -> Result[base_codec::Json, String] {
+  let deadline = now_ms() + budget_ms
+  let mut attempt = 0
+  while true {
+    let req = hub_surface_request(connect, method, args, idempotency_key~, session_key~)
+    match ask("connect.call", req) {
+      Ok(ans) => return Ok(ans)
+      Err(e) => {
+        if attempt >= max_retries || host_runtime::cancelled(stop) || !is_hub_connect_retryable_err(e) {
+          return Err(e)
+        }
+        let delay = base_backoff_ms * (attempt + 1).to_int64()
+        if now_ms() + delay >= deadline {
+          return Err(e)
+        }
+        if !sleep_ms(stop, delay) {
+          return Err("station stopping")
+        }
+        attempt += 1
+      }
+    }
+  }
+  Err("The Hub connector did not answer in time")
+}
+
+struct BegunThread {
+  channel : String
+  thread_ts : String
+  joined : Bool
+}
+
+struct RemotePostOut {
+  ts : String
+  begun : Option[BegunThread]
+}
+
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -27,24 +151,57 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
       let _ = file.close()
       return Err("file exceeds size limit: " + rel)
     }
-    let meta = base_codec::json_obj([("name",base_codec::json_str(name)),("channel",base_codec::json_str(channel)),("size",base_codec::json_int64(file.size))])
+    let fields = [("name",base_codec::json_str(name)),("channel",base_codec::json_str(channel)),("size",base_codec::json_int64(file.size))]
+    if kind == "feishu" && thread_ts != "" { fields.push(("threadTs",base_codec::json_str(thread_ts))) }
+    let meta = base_codec::json_obj(fields)
     let uploaded = plane.connector_stream(stop,ws,connect,"upload",base_codec::json_arr([meta]),Some(file))
     refs.push(uploaded?.json())
   }
+  let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
   if thread_ts != "" {
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
-    return decode_remote_post_ts(hub_surface_call(stop, plane, ws, connect, "post", args)?)
+    let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("post", session) }
+    let ts = decode_remote_post_ts(hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?)?
+    return Ok(RemotePostOut::{ ts, begun: None })
   }
   hub_connect_begin_and_route(
-    fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) },
+    ask,
     here_of(plane).0,
     connect,
     channel,
     text,
     refs,
     card,
+    title=title,
+    session~,
+    stop=Some(stop),
+    idempotency_key~,
   )
+}
+
+fn hub_connect_begin_checked(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, text : String, title : String = "", session~ : String = "", idempotency_key~ : String = "", wire_id~ : String = "") -> Result[RemotePostOut, RemotePostFail] {
+  let connect = if wire_id != "" { wire_id } else { remote_hub_wire_id(data, local) }
+  let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
+  hub_connect_begin_and_route_checked(
+    ask,
+    here_of(plane).0,
+    connect,
+    channel,
+    text,
+    [],
+    base_codec::json_null(),
+    title=title,
+    session~,
+    stop=Some(stop),
+    idempotency_key~,
+  )
+}
+
+enum RemotePostFail {
+  RemoteFailRefused(String)
+  RemoteFailUnknown(String)
+  RemoteFailRoute(String, String, String, String)
 }
 
 fn hub_connect_begin_and_route(
@@ -55,15 +212,71 @@ fn hub_connect_begin_and_route(
   text : String,
   refs : Array[base_codec::Json],
   card : base_codec::Json,
-) -> Result[String, String] {
-  let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(""), base_codec::json_arr(refs), card])
-  let call_req = base_codec::json_obj([("connectId", base_codec::json_str(connect)), ("method", base_codec::json_str("begin")), ("params", args)])
-  let begun = prop(ask("connect.call", call_req)?, "result")
+  title : String = "",
+  session~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  idempotency_key~ : String = "",
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
+) -> Result[RemotePostOut, String] {
+  match hub_connect_begin_and_route_checked(ask, owner, connect, channel, text, refs, card, title=title, session~, stop~, idempotency_key~, now_ms~, sleep_ms~) {
+    Ok(v) => Ok(v)
+    Err(RemoteFailRefused(e)) => Err(e)
+    Err(RemoteFailUnknown(e)) => Err(e)
+    Err(RemoteFailRoute(_, _, _, e)) => Err(e)
+  }
+}
+
+fn hub_connect_begin_and_route_checked(
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  owner : String,
+  connect : String,
+  channel : String,
+  text : String,
+  refs : Array[base_codec::Json],
+  card : base_codec::Json,
+  title : String = "",
+  session~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  idempotency_key~ : String = "",
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
+) -> Result[RemotePostOut, RemotePostFail] {
+  let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(refs), card])
+  let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("begin", session) }
+  let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
+  let call_ans = match hub_connect_call_idempotent_with(ask, tok, connect, "begin", args, idem, session_key=session, now_ms~, sleep_ms~) {
+    Ok(a) => a
+    Err(e) => {
+      if is_relay_definite_refusal_err(e) { return Err(RemoteFailRefused(e)) }
+      return Err(RemoteFailUnknown(e))
+    }
+  }
+  let begun = prop(call_ans, "result")
   let thread = prop(begun, "thread")
+  let begun_ch = field(thread, "channel")
+  let begun_tts = field(thread, "threadTs")
   let ts = field(begun, "ts")
-  if ts == "" || owner == "" { return Err("The Hub connector returned no thread after posting") }
-  hub_thread_set_with(ask, connect, field(thread, "channel"), field(thread, "threadTs"), owner, base_codec::json_int(0))?
-  Ok(ts)
+  if ts == "" || begun_ch == "" || begun_tts == "" || owner == "" {
+    return Err(RemoteFailUnknown("The Hub connector returned no thread after posting"))
+  }
+  // For non-DM targets (Slack channels / Feishu group chats), reject mismatched channel returned by Hub.
+  let is_dm_target = channel.starts_with("ou_") || channel.contains("@") || channel.starts_with("U") || channel.starts_with("D")
+  if !is_dm_target && channel != "" && begun_ch != channel {
+    return Err(RemoteFailUnknown("hub connector returned a different channel than requested"))
+  }
+  let joined = if channel.starts_with("oc_") {
+    true
+  } else {
+    match prop(begun, "joined") { Bool(false) => false; _ => true }
+  }
+  if joined {
+    match hub_thread_set_with(ask, connect, begun_ch, begun_tts, owner, base_codec::json_int(0)) {
+      Ok(()) => ()
+      Err(e) => return Err(RemoteFailRoute(begun_ch, begun_tts, ts, e))
+    }
+  }
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: begun_ch, thread_ts: begun_tts, joined }) })
 }
 
 fn hub_thread_set_with(
@@ -119,10 +332,103 @@ fn hub_route_slack_write(
   }
 }
 
+let HUB_FEISHU_STREAM_BODY_THRESHOLD : Int = 24576
+let HUB_FEISHU_MAX_STREAM_BODY : Int = 10000000
+
+fn hub_feishu_api_with(
+  workspace_dir : String,
+  uploads_dir_fn : () -> Result[String, String],
+  method_arg : String,
+  params : base_codec::Json,
+  file_path : String,
+  file_field : String,
+  file_name : String,
+  mime : String,
+  stream : (base_codec::Json, host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String],
+) -> Result[String, String] {
+  let (http_method, _) = host_connects::feishu_parse_method_and_path(method_arg)?
+  let (wire_params, body) = if file_path != "" {
+    let spec = host_connects::feishu_validate_multipart_args(http_method, file_path, file_field, file_name, mime, params)?
+    if workspace_dir == "" { return Err("session has no workspace directory") }
+    let file = match station_sys::file_open_ro_under_nofollow(workspace_dir, file_path) {
+      Ok(f) => f
+      Err(_) => return Err("file refused (must be a regular non-symlink file inside workspace): " + file_path)
+    }
+    if file.size < 0L || file.size > host_connects::FEISHU_API_MAX_UPLOAD_BYTES {
+      let _ = file.close()
+      return Err("feishu_api upload file exceeds size limit: " + file_path)
+    }
+    let fields_pairs : Array[(String, base_codec::Json)] = []
+    for kv in spec.fields { fields_pairs.push((kv.0, base_codec::json_str(kv.1))) }
+    let mp = base_codec::json_obj([
+      ("field", base_codec::json_str(spec.field)),
+      ("filename", base_codec::json_str(spec.filename)),
+      ("size", base_codec::json_int64(file.size)),
+      ("mime", base_codec::json_str(spec.mime)),
+      ("fields", base_codec::json_obj(fields_pairs)),
+    ])
+    let wp_pairs : Array[(String, base_codec::Json)] = [("multipart", mp)]
+    match spec.query { Some(q) => wp_pairs.push(("query", q)); None => () }
+    let stream_body = if file.size == 0L {
+      let _ = file.close()
+      host_mesh::HubConnectorBody::EmptyData
+    } else {
+      host_mesh::HubConnectorBody::File(file)
+    }
+    (base_codec::json_obj(wp_pairs), stream_body)
+  } else if http_method != "GET" {
+    let (query_opt, body_obj) = host_connects::feishu_extract_non_get_query_and_body(params)
+    let body_str = base_codec::json_stringify(body_obj)
+    let body_len = body_str.to_bytes().length()
+    if body_len > HUB_FEISHU_MAX_STREAM_BODY {
+      return Err("feishu_api request body exceeds 10 MB")
+    }
+    if body_len > HUB_FEISHU_STREAM_BODY_THRESHOLD {
+      let wp_pairs : Array[(String, base_codec::Json)] = [("streamedBody", base_codec::json_bool(true))]
+      match query_opt { Some(q) => wp_pairs.push(("query", q)); None => () }
+      (base_codec::json_obj(wp_pairs), host_mesh::HubConnectorBody::Raw(body_str))
+    } else {
+      (params, host_mesh::HubConnectorBody::Empty)
+    }
+  } else {
+    (params, host_mesh::HubConnectorBody::Empty)
+  }
+  let args = base_codec::json_arr([base_codec::json_str(method_arg), wire_params])
+  let response = stream(args, body)?
+  let meta = response.json()
+  if prop(meta, "feishuFile") is Obj(_) {
+    let bytes = response.raw.unwrap_or("").to_bytes()
+    let dir = uploads_dir_fn()?
+    let _ = station_sys::mkdir_p(dir)
+    let ct = field(prop(meta, "feishuFile"), "contentType")
+    let disp = field(prop(meta, "feishuFile"), "disposition")
+    let fname = if disp != "" || ct != "" { host_connects::feishu_sanitize_download_name(disp, ct) } else { "feishu-file" }
+    let path = write_unique_upload_excl(dir, fname, bytes)?
+    return Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("size", base_codec::json_int(bytes.length())),
+      ("contentType", prop(prop(meta, "feishuFile"), "contentType")),
+    ])))
+  }
+  if prop(meta, "feishuJson") is Bool(true) {
+    let raw_json = match response.raw {
+      Some(s) => s
+      None => return Err("The Hub connector returned no streamed JSON body")
+    }
+    match base_codec::json_parse(raw_json) {
+      Ok(_) => ()
+      Err(_) => return Err("The Hub connector returned invalid streamed JSON")
+    }
+    return host_connects::feishu_format_json_response(workspace_dir, raw_json)
+  }
+  let inline_json = base_codec::json_stringify(prop(meta, "answer"))
+  host_connects::feishu_format_json_response(workspace_dir, inline_json)
+}
+
 fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : base_codec::Json) -> Result[String,String] {
   let id = remote_hub_wire_id(job.data,job.connect_id)
-  let args = base_codec::json_arr([base_codec::json_str(job.method_arg),params])
   if job.is_slack {
+    let args = base_codec::json_arr([base_codec::json_str(job.method_arg),params])
     let r = hub_surface_call(job.stop,plane,job.want_ws,id,"api",args)?
     let answer = prop(prop(r,"result"),"answer")
     // (a single-session connect has one route for all its threads: never one a thread)
@@ -137,13 +443,23 @@ fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : 
     )
     return Ok(base_codec::json_stringify(answer))
   }
-  let response = plane.connector_stream(job.stop,job.want_ws,id,"api",args,None)?
-  let meta = response.json()
-  if !(prop(meta,"feishuFile") is Obj(_)) { return Ok(base_codec::json_stringify(prop(meta,"answer"))) }
-  let bytes = response.raw.unwrap_or("").to_bytes()
   let root = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = root + "/uploads"
-  let _ = station_sys::mkdir_p(dir)
-  let path = write_unique_upload_excl(dir,"feishu-file",bytes)?
-  Ok(base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length())),("contentType",prop(prop(meta,"feishuFile"),"contentType"))])))
+  hub_feishu_api_with(
+    root,
+    fn() -> Result[String, String] {
+      match uploads_of_session(job.data, job.session, root) {
+        Some(u) => Ok(u)
+        None => Err("cannot open the chat's uploads")
+      }
+    },
+    job.method_arg,
+    params,
+    job.file_path,
+    job.file_field,
+    job.file_name,
+    job.mime,
+    fn(args : base_codec::Json, body : host_mesh::HubConnectorBody) -> Result[host_mesh::PeerAnswer, String] {
+      plane.connector_stream_body(job.stop, job.want_ws, id, "api", args, body)
+    },
+  )
 }

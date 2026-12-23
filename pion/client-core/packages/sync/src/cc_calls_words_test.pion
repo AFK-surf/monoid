@@ -78,23 +78,10 @@ test "4H-18 words: each question answered as words.ts answers it, the caret floo
   ww_must(ww_code(bad) == "invalid_params", "text not a string: " + base_codec::json_stringify(bad))
 }
 
-test "4H-18 client.shown counted only while reports are on (a page's kind alone), let go when turned off; client.network takes a bool" {
+test "client.shown accepts a page for older apps, client.network takes a bool" {
   let rt = effect::Runtime::new()
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
-  let _ = ww_ok(ww_now(core, "{\"id\":1,\"call\":\"client.shown\",\"params\":{\"page\":\"Chat\"}}"))
-  ww_must(core.take_use_counts().length() == 0, "nothing counted before the app says to")
-  let _ = ww_ok(ww_now(core, "{\"id\":2,\"call\":\"client.reports\",\"params\":{\"on\":true}}"))
-  for p in ["Chat", "Setting Usage", "Chat", "chat/x", "1abc", ""] {
-    let _ = ww_ok(ww_now(core, "{\"id\":3,\"call\":\"client.shown\",\"params\":{\"page\":\"" + p + "\"}}"))
-  }
-  let counts = core.take_use_counts()
-  ww_must(counts.length() == 2, "two kinds: " + counts.length().to_string())
-  ww_must(counts[0].0 == "page" && counts[0].1 == "Chat" && counts[0].2 == 2, "Chat twice")
-  ww_must(counts[1].1 == "Setting Usage" && counts[1].2 == 1, "a kind with a space")
-  ww_must(core.take_use_counts().length() == 0, "taken once")
-  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"client.shown\",\"params\":{\"page\":\"Home\"}}"))
-  let _ = ww_ok(ww_now(core, "{\"id\":5,\"call\":\"client.reports\",\"params\":{\"on\":false}}"))
-  ww_must(core.take_use_counts().length() == 0, "dropped as turned off")
+  ww_must(ww_ok(ww_now(core, "{\"id\":1,\"call\":\"client.shown\",\"params\":{\"page\":\"Chat\"}}")) == "{}", "acknowledged")
   ww_must(ww_code(ww_now(core, "{\"id\":6,\"call\":\"client.shown\",\"params\":{}}")) == "invalid_params", "page required")
   ww_must(ww_ok(ww_now(core, "{\"id\":7,\"call\":\"client.network\",\"params\":{\"cellular\":true}}")) == "{}", "network taken")
   ww_must(ww_code(ww_now(core, "{\"id\":8,\"call\":\"client.network\",\"params\":{\"cellular\":\"yes\"}}")) == "invalid_params", "cellular a bool")
@@ -417,14 +404,16 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
     core.chat_page_reads.wholes.set(tk, 40)
     core.chat_page_reads.wholes.set(tk + "\u{1}letters", 3)
     core.chat_page_reads.wholes.set(station + "\u{1}8", 9)
-    core.chat_page_reads.touched = false
+    page_test_sub(core, 99, "chatOutline", station, 7)
+    let work : Map[String, Int] = Map::new()
+    core.chat_page_reads.work = Some(work)
     let _ = core.outbox.take()
     ww_plant(kept, chat_kept_id(station, "s1", "a.png"), "chat", "p-" + round.to_string())
     let id = 20 + round
     ww_later(core, "{\"id\":" + id.to_string() + ",\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":7}}")
     ww_must(core.chat_page_reads.wholes.get(tk).is_none() && core.chat_page_reads.wholes.get(tk + "\u{1}letters").is_none(), "its whole reads let go")
     ww_must(core.chat_page_reads.wholes.get(station + "\u{1}8") == Some(9), "another chat's kept")
-    ww_must(core.chat_page_reads.touched, "the pages showing all of it told")
+    ww_must(work.get("sub/99") == Some(1), "the page showing all of it told once")
     let mut told = false
     for ev in core.outbox.take() {
       match ev {
@@ -447,6 +436,23 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
       }
       None => panic("cache.clear left without an answer")
     }
+  }
+}
+
+test "cache.clear drops open chat_open_sync slot so reopening re-fetches instead of hitting slot.opened fast path" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  let slot = core.chat_open_slot_for(station, 7)
+  slot.opened = true
+  slot.cold_done = true
+  ww_must(core.chat_open_sync.slots.contains(cos_slot_key(station, 7)), "slot present before cache.clear")
+  ww_later(core, "{\"id\":99,\"call\":\"cache.clear\",\"params\":{\"station\":\"" + station + "\",\"thread\":7}}")
+  ww_must(!core.chat_open_sync.slots.contains(cos_slot_key(station, 7)), "slot closed by cache.clear")
+  match frame_of(ops_frames(core), 99) {
+    Some(x) => ww_must(ww_ok(x) == "null", "null: " + base_codec::json_stringify(x))
+    None => panic("cache.clear left without an answer")
   }
 }
 
@@ -513,4 +519,28 @@ test "B1b push: a push.register whose giving lands after a letting go puts no #p
   ww_must(last >= 1, "given again: " + asked.join(" | "))
   held[last](Ok(base_codec::json_null()))
   ww_must(core.push_pushing, "given again: pushing")
+}
+
+test "push.register routes a Live Activity only to the current workspace owner and never persists its token" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.set_workspace_owner_reader(fn(ws) { if ws == OPS_WS { Some("u-alice") } else { None } })
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[() -> Bool] = []
+  core.set_cloud_op_executor(fn(sub, method, path, body, _retry, still, _k) {
+    asked.push(sub + " " + method + " " + path + " " + base_codec::json_stringify(body.unwrap_or(base_codec::Json::Null)))
+    held.push(still)
+  })
+  let request = fn(who : String) -> String {
+    "{\"id\":1,\"call\":\"push.register\",\"params\":{\"event\":\"register\",\"account\":\"" + who + "\",\"workspace\":\"" + OPS_WS + "\",\"revision\":100,\"registration\":{\"kind\":\"liveactivity\",\"token\":\"private\",\"rows\":[{}]}}}"
+  }
+  ww_must(ww_code(ww_now(core, request("u-bob"))) == "auth_stale", "another account")
+  ww_later(core, request("u-alice"))
+  ww_must(asked.length() == 1 && asked[0].starts_with("u-alice POST /v1/push ") && asked[0].contains("liveactivity"), "one account")
+  ww_must(held[0]() && kept.get(PUSH_KEY).is_none() && !core.push_pushing, "independent of alerts")
+  core.set_workspace_owner_reader(fn(_) { Some("u-bob") })
+  ww_must(!held[0](), "must still own it at send time")
 }

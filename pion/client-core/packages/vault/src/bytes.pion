@@ -228,6 +228,8 @@ pub fn truthy(j : Option[form::Json]) -> Bool {
 /// `b` read as UTF-8 the way `TextDecoder` reads it (`fromUtf8`): a leading byte order mark dropped, each byte that
 /// does not belong to a whole character read as U+FFFD.
 pub fn utf8_text(b : Bytes) -> String {
+  if strict_utf8(b) is Some(text) { return text }
+  // Only malformed input needs the replacement decoder.
   let sb = StringBuilder::new()
   let n = b.length()
   let mut needed = 0

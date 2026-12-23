@@ -1,0 +1,192 @@
+// Compare the projected paths with the same data decorated as a whole.
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+
+fn spf_core(now : Array[Int64], text : String) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let core = ch_core_db(rt, ChStation::new(), sd_db(sqlite_shell::SqliteShell::new(rt), DK_ACCT))
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now[0] })
+  ch_overview(core, "st1", text)
+  let _ = core.keep_missing_overview_fits(CH_WS)
+  core.invalidate_overview_cache("")
+  ch_must(core.overview_readable(ch_st("st1")) == Some(true), "readable fixture")
+  core
+}
+
+fn spf_part(core : ClientCore, part : String) -> String {
+  base_codec::json_stringify(ch_topic(core, 2, "{\"topic\":\"stationPart\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\",\"part\":\"" + part + "\"}"))
+}
+
+fn spf_expected(core : ClientCore, part : String, now : Int64) -> String {
+  let st = ch_st("st1")
+  let clock = present::PresentClock::{ ..core.station_clock(), now }
+  let shown = if part == "profiles" || part == "machineLogins" {
+    present::decorate_overview(core.overview_profiled(st).unwrap_or(base_codec::Json::Null), clock, Some(st))
+  } else {
+    present::overview_shown(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), clock, st)
+  }
+  base_codec::json_stringify(present::station_part_from_shown(shown, part, clock))
+}
+
+test "station part fast: either profiled field fixes the first moment, with language and offset in the cache key" {
+  let st = ch_st("st1")
+  for first in ["machineLogins", "profiles"] {
+    let now = [MM_MINUTE + 1000L]
+    let core = spf_core(now, mm_overview(""))
+    let t = now[0]
+    ch_must(spf_part(core, first) == spf_expected(core, first, t), first)
+    ch_must(core.overview_cache.profiled_shown.contains(st) == (first == "profiles"), "no partial entry")
+    now[0] = MM_MINUTE + 40000L
+    for part in ["profiles", "machineLogins"] {
+      ch_must(spf_part(core, part) == spf_expected(core, part, t), "same minute " + part)
+    }
+    ch_must(match core.overview_cache.profiled_shown.get(st) { Some(e) => e.parts.length() == 2
+      None => false }, "both fields kept")
+    let n = core.overview_cache.profiled_parts_decorated
+    core.set_utc_offset(480)
+    ch_must(spf_part(core, "profiles") == spf_expected(core, "profiles", now[0]), "offset")
+    ch_must(core.overview_cache.profiled_parts_decorated == n + 1, "offset replaces entry")
+    core.lang = if core.lang == "en" { "zh" } else { "en" }
+    ch_must(spf_part(core, "profiles") == spf_expected(core, "profiles", now[0]), "language")
+    now[0] = MM_MINUTE + 100000L
+    for part in ["machineLogins", "profiles"] {
+      ch_must(spf_part(core, part) == spf_expected(core, part, now[0]), "new minute " + part)
+    }
+    core.db.close()
+  }
+}
+
+test "station part fast: missing, empty, null and duplicate runtime keys use the same login filter" {
+  let c = present::PresentClock::{ now: MM_MINUTE, offset_min: 0, lang: "zh", origin: "" }
+  let raw = dk_parse(mm_overview(""))
+  let duplicate = base_codec::json_obj([("runtime",base_codec::json_str("")),("runtime",base_codec::json_str("codex")),("machine",base_codec::json_bool(true))])
+  let subscription = dk_parse("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"codex\",\"email\":\" Lin@Example.COM \"}")
+  for p in [duplicate, subscription, dk_parse("{\"runtime\":\"\",\"machine\":true}")] {
+    let o = present::cj_with(raw,"profiles",base_codec::json_arr([p]))
+    for v in [o, present::cj_without(o,"machineLogins"), present::cj_with(o,"machineLogins",base_codec::Json::Null), present::cj_with(o,"machineLogins",base_codec::json_arr([]))] {
+      let want = present::station_part_from_shown(present::decorate_overview(v,c,None),"machineLogins",c)
+      ch_must(base_codec::json_stringify(want) == base_codec::json_stringify(present::readable_station_part(v,"machineLogins",c)), "offered logins")
+    }
+  }
+}
+
+test "a station's logins say whether each is installed, signed in and on a key: this device's own first page lists by them" {
+  let c = present::PresentClock::{ now: MM_MINUTE, offset_min: 0, lang: "en", origin: "" }
+  let o = present::cj_with(dk_parse(mm_overview("")),"machineLogins",dk_parse("[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"kinds\":[\"env\",\"subscription\"]},{\"runtime\":\"codex\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"kinds\":[\"subscription\"]},{\"runtime\":\"grok\",\"installed\":false,\"loggedIn\":false,\"usable\":false}]"))
+  let said : Array[String] = []
+  let shown = present::station_part_from_shown(present::decorate_overview(o,c,None),"machineLogins",c)
+  match shown {
+    Arr(ls) => { for l in ls { said.push(present::cj_true(l,"installed").to_string() + present::cj_true(l,"loggedIn").to_string() + present::cj_true(l,"keyed").to_string()) } }
+    _ => ()
+  }
+  ch_must(said.join(",") == "truetruetrue,truetruefalse,falsefalsefalse", "logins: " + base_codec::json_stringify(shown))
+}
+
+test "station part fast: catalog reuse preserves private names, discoveries, ID order and collisions" {
+  let c = present::PresentClock::{ now: MM_MINUTE, offset_min: 0, lang: "en", origin: "" }
+  let ps = [
+    dk_parse("{\"id\":\"a\",\"models\":[\"x\",\"y\"],\"model\":\"private\",\"disabledModels\":[\"z\"],\"check\":{\"models\":[\"q\"]}}"),
+    dk_parse("{\"id\":\"b\",\"models\":[\"x\",\"y\"],\"model\":\"y\",\"disabledModels\":[\"z\"]}"),
+    dk_parse("{\"id\":\"c\",\"models\":[\"x\",\"y\"],\"modelPolicy\":\"allowlist\",\"disabledModels\":[\"z\"]}"),
+    dk_parse("{\"id\":\"d\",\"models\":[\"y\",\"x\",\"x\"]}"),
+    dk_parse("{\"id\":\"e\",\"models\":[\"x\\u0000y\"],\"disabledModels\":[\"z\"]}"),
+    dk_parse("{\"id\":\"f\",\"models\":[\"other\"],\"disabledModels\":[\"another\"]}"),
+  ]
+  let shown = present::present_overview(base_codec::json_obj([("profiles",base_codec::json_arr(ps))]), c, None)
+  let rows = present::cj_arr(shown,"profiles")
+  ch_must(rows.length() == ps.length(), "every profile")
+  let shared : Array[base_codec::Json] = []
+  for p in ps {
+    for row in rows {
+      let id = present::cj_string(row,"id")
+      if id == present::cj_string(p,"id") {
+        ch_must(base_codec::json_stringify(row) == base_codec::json_stringify(present::present_profile(p,c.lang)), "independent catalog")
+        if id == Some("a") || id == Some("b") { shared.push(present::cj_at(row,"makers")) }
+      }
+    }
+  }
+  ch_must(shared.length() == 2 && physical_equal(shared[0],shared[1]), "same makers")
+}
+
+test "station part fast: a cold field fixes the page clock without filling its cache" {
+  let st = ch_st("st1")
+  for part in ["logins","updates","copies"] {
+    let now = [MM_MINUTE + 1000L]
+    let core = spf_core(now, mm_overview(""))
+    let t = now[0]
+    let first = spf_part(core,part)
+    ch_must(first == spf_expected(core,part,t), "cold " + part)
+    ch_must(!core.overview_cache.full_shown.contains(st), "no partial page")
+    now[0] = MM_MINUTE + 40000L
+    let page = base_codec::json_stringify(mm_station(core))
+    let held = match core.overview_cache.full_shown.get(st) { Some(e) => e
+      None => panic("missing page") }
+    ch_must(held.clock.now == t && first == spf_part(core,part), "first moment " + part)
+    now[0] = MM_MINUTE + 100000L
+    ch_must(base_codec::json_stringify(mm_station(core)) != page, "next minute")
+    ch_must(spf_part(core,part) == spf_expected(core,part,now[0]), "page before " + part)
+    core.db.close()
+  }
+}
+
+test "station part fast: overlays and held copies use the authoritative whole" {
+  let st = ch_st("st1")
+  let now = MM_MINUTE
+  let core = spf_core([now], mm_overview(""))
+  core.profile_models.edits.set(pm_key(st,"zed"),[dk_parse("{\"addModels\":[\"extra-model\"]}")])
+  ch_must(spf_part(core,"profiles").contains("extra-model"), "pending model")
+  ch_must(spf_part(core,"machineLogins") == spf_expected(core,"machineLogins",now), "pending edit")
+  pdl_removed_shown(core,"st1","profiles","zed")
+  ch_must(spf_part(core,"profiles") == "[]", "pending removal")
+  ch_must(spf_part(core,"updates") == spf_expected(core,"updates",now) && core.overview_cache.full_shown.contains(st), "unproven shape")
+  core.db.close()
+
+  let login = spf_core([now],b6e3_cs_ov_with_login("null"))
+  login.step_login(st,"login-1",Some(dk_parse(b6e3_cs_job("starting"))),None)
+  let logins = spf_part(login,"logins")
+  ch_must(logins.contains("starting") && logins == spf_expected(login,"logins",now), "pending login")
+  login.db.close()
+
+  let copies = spf_core([now],mm_overview(""))
+  let reading = dk_parse("{\"to\":7,\"chats\":12,\"keepers\":[],\"backup\":{\"mode\":\"manual\",\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"bucket\":\"backups\",\"accessKeyMask\":\"test****1234\",\"keyFingerprint\":\"ab12cd34\",\"secretAccessKey\":\"test-secret\",\"to\":7,\"at\":1}]}}")
+  copies.overview_readings.put(copies.db.id,st,[("copies",reading)])
+  copies.overview_readings_changed(st)
+  let shown = spf_part(copies,"copies")
+  ch_must(shown.contains("test****1234") && !shown.contains("test-secret") && shown == spf_expected(copies,"copies",now),"held masked copies")
+  copies.db.close()
+}
+
+test "station part fast: absent and negative fits cannot bypass whole validation" {
+  let core = spf_core([MM_MINUTE],mm_overview(""))
+  let st = ch_st("st1")
+  ch_overview(core,"st1","{\"profiles\":7,\"updates\":[],\"machineLogins\":[]}")
+  core.invalidate_overview_cache("")
+  ch_must(core.overview_readable(st).is_none(),"fit dropped")
+  for part in ["updates","machineLogins"] {
+    ch_must(spf_part(core,part) == "null", "no fit " + part)
+  }
+  let _ = core.keep_missing_overview_fits(CH_WS)
+  core.invalidate_overview_cache("")
+  ch_must(core.overview_readable(st) == Some(false),"negative fit")
+  for part in ["updates","machineLogins"] {
+    ch_must(spf_part(core,part) == "null", "unreadable " + part)
+  }
+  core.db.close()
+}
+
+test "station part fast: profiled fields expire with their least recently used entry" {
+  let core = mm_core([MM_MINUTE])
+  let c = core.station_clock()
+  let raw = dk_parse("{\"profiles\":[]}")
+  for i in 0..<FULL_SHOWN_MOST {
+    let _ = core.profiled_overview_part(i.to_string(), raw,"profiles",c)
+  }
+  let _ = core.profiled_overview_part("0",raw,"machineLogins",c)
+  let _ = core.profiled_overview_part("new",raw,"profiles",c)
+  let entries = core.overview_cache.profiled_shown
+  ch_must(entries.length() == FULL_SHOWN_MOST && entries.contains("0") && !entries.contains("1"),"bounded")
+  core.overview_cache.drop_station("0")
+  ch_must(!entries.contains("0"),"discard fields together")
+}

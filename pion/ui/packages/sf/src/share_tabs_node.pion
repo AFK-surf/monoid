@@ -7,7 +7,7 @@ import "view"
 // The words chosen between over a picture to share (分享图上的分组切换) as nodes of the window's tree, made once: the
 // sets of looks of the card to share, 部分打码 | 完全打码 over the subscriptions' picture. Words in a line in the
 // middle on the share's night, the one shown the white and a little bolder, another the white under the hand, the
-// rest the white thinned. What they are to the hand, the keyboard and a screen reader is mbui's tab list's
+// rest the white thinned. What they are to the hand, the keyboard and a screen reader is Invar's tab list's
 // (@headless.radio_group, kind Tab: Tab stops at the one shown, ← → step along them choosing each); here their look.
 
 ///|
@@ -33,11 +33,11 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
     .ink(.By(fn() {
       let p = lit_w.shown(item)
       if p <= 0.0 {
-        share_dim
+        stage_dim()
       } else if p >= 1.0 {
-        share_ink
+        stage_ink()
       } else {
-        mix_seen(share_ink, p, share_dim)
+        mix_seen(stage_ink(), p, stage_dim())
       }
     }), loc="src/controls/share_tabs_node.pion@ui")
     |> ignore

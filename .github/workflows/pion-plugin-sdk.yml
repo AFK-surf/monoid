@@ -7,6 +7,11 @@ on:
       - "pion/plugin_sdk/**"
       # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
       - "pion/app/packages/sfplugin_fixture/**"
+      # (the client core's copies of the speech-to-text examples, held to the ones built here: check-app-fixture.py)
+      - "pion/client-core/packages/core_runtime/src/stt_fixture_*_test.pion"
+      # (and of the speech-to-text providers the app carries built in)
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.pion"
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station/TOOLCHAIN"
@@ -19,6 +24,11 @@ on:
       - "pion/plugin_sdk/**"
       # (the app's copy of the view example, held to the one built here: check-app-fixture.py)
       - "pion/app/packages/sfplugin_fixture/**"
+      # (the client core's copies of the speech-to-text examples, held to the ones built here: check-app-fixture.py)
+      - "pion/client-core/packages/core_runtime/src/stt_fixture_*_test.pion"
+      # (and of the speech-to-text providers the app carries built in)
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.pion"
+      - "pion/client-core/packages/core_runtime/src/builtin_stt_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
       - "pion/station/TOOLCHAIN"
@@ -45,32 +55,33 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 175 ))" >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: |
             .github
             pion/plugin_sdk
             pion/app/packages/sfplugin_fixture
+            pion/client-core/packages/core_runtime/src
             pion/wasm_vm/tests/plugin_examples
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
 
       - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Cache pinned Binaryen wasm-opt
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pion-plugin-sdk
           key: pion-plugin-sdk-binaryen-version_125
 
       - name: Restore Pion git checkouts
         id: git-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/plugin_sdk/pion.lock') }}
@@ -90,7 +101,7 @@ jobs:
 
       - name: Save Pion git checkouts
         if: github.ref == 'refs/heads/main' && steps.git-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/pion/git
           key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/plugin_sdk/pion.lock') }}

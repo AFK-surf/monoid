@@ -1,0 +1,26 @@
+import "station_sys"
+import "station_jobs"
+
+test "a self move result wakes only the current turn and supersedes its original deadline" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("move-result")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  let key = "chat:self"
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:self','ember','chat:self','claude','cc','/tmp','token',0,100,100)", []).is_ok(), "chat")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('t1','chat:self','message','completed','waiting',90,100,1000)", []).is_ok(), "wait")
+  debug_assert(db.run("INSERT INTO moved_notes(session,text) VALUES('chat:self','moved')", []).is_ok(), "move")
+  let raw = "{\"workspace\":\"ws\",\"session\":\"chat:self\",\"turn\":\"t1\",\"text\":\"station_move ended\"}"
+  restore_moved_wait(db, owner, key, 11000L, 20000L)
+  debug_assert(waiting_delay_ms(owner, 20000L) == 80000L, "ten seconds already elapsed")
+  debug_assert(!accept_move_result(db, owner, "other", "ws", raw, 11000L), "another workspace")
+  debug_assert(accept_move_result(db, owner, "ws", "ws", raw, 11000L), "result delivered")
+  debug_assert(!owner.waiting.contains(key), "no second wake at the deadline")
+  debug_assert(!accept_move_result(db, owner, "ws", "ws", raw, 11001L), "no duplicate notice")
+  debug_assert(owner.notices.pending.get(key).unwrap_or([]).length() == 1, "one notice")
+  owner.notices.clear(key)
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t2','chat:self','input',12000)", []).is_ok(), "next turn")
+  debug_assert(!accept_move_result(db, owner, "ws", "ws", raw, 12000L), "late result after wake")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

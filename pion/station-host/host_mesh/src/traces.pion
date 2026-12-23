@@ -1,3 +1,4 @@
+import "host_native"
 // Station OTLP traces (station/src/mesh/traces.ts): W3C traceparent parsing, route ID redaction,
 // tail-sampling (failed / slowMs / alwaysKeep), batched OTLP JSON export with bounded exponential backoff retries
 // (transient/5xx/429), immediate drop on permanent 4xx, and 10-min warn rate limit.
@@ -9,7 +10,7 @@ import "station_cloud"
 import "station_common"
 import "station_sys"
 
-extern "C" fn hn_http_full(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
+extern "C" fn hn_http_full_err(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr, out_err : Ptr, out_err_cap : Int) -> Ptr
 
 let TRACE_EXPORT_NS : Int64 = 3000000000L
 let TRACE_MAX_RETRIES : Int = 4
@@ -523,8 +524,8 @@ fn post_cloud_traces_with(
   now_ms : Int64,
   send : (String, String, String) -> Result[Int, String],
 ) -> Result[Unit, String] {
-  let cloud_raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => b.to_string()
+  let cloud_raw = match host_native::cloud_snapshot(data) {
+    Ok(b) => b.raw
     Err(_) => return Ok(())
   }
   let cloud_doc = match base_codec::json_parse(cloud_raw) {
@@ -593,31 +594,109 @@ fn post_cloud_traces_with(
 /// Posts a JSON array of OTLP spans to the enrolled control plane's configured telemetry endpoint
 /// signed with the station key (matching `station/src/cloud/plane.ts:70-120`).
 /// Returns `Ok(())` with zero HTTP requests when not enrolled or when the provider disables telemetry (e.g. Comma).
+fn trace_err_cstr(buf : Ptr, cap : Int) -> String {
+  let mut n = 0
+  while n < cap && ptr_read_u8(buf, n.to_int64()) != 0 { n = n + 1 }
+  bytes_from_ptr(buf, n).to_string().trim()
+}
+
 pub fn post_cloud_traces_json(data : String, spans_json : String, version : String, now_ms : Int64) -> Result[Unit, String] {
   post_cloud_traces_with(data, spans_json, version, now_ms, fn(url : String, headers : String, body : String) -> Result[Int, String] {
     let payload = body.to_bytes()
     let out = ptr_alloc(12L)
-    let raw = hn_http_full("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), -1, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
+    let err_cap = 512
+    let err_buf = ptr_alloc(err_cap.to_int64())
+    let raw = hn_http_full_err("POST".as_cstr(), url.as_cstr(), headers.as_cstr(), bytes_data_ptr(payload), payload.length(), -1, 5000, 16384, out, ptr_offset(out, 4L), ptr_offset(out, 8L), err_buf, err_cap)
     let _ = payload.length()
     if ptr_is_null(raw) {
+      let detail = trace_err_cstr(err_buf, err_cap)
+      ptr_free(err_buf)
       ptr_free(out)
+      if detail != "" {
+        return Err("still.fail cloud unreachable: " + detail)
+      }
       return Err("still.fail cloud unreachable")
     }
     let status = ptr_read_i32(out, 0L)
+    ptr_free(err_buf)
     ptr_free(out)
     ptr_free(raw)
     Ok(status)
   })
 }
 
-/// Records an internal span payload emitted by `--sessions` (`told("trace", [payload])`), omitting null attributes.
-fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
+// Read only fixed, typed counters. Never stringify payload values or copy arbitrary keys.
+fn sync_trace_attrs(fields : base_codec::Json, failed : Bool) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let keys = ["stillfail.sync.put.bytes_count", "stillfail.sync.put.inline_count"]
+  for phase in ["begin", "manifest", "base", "put", "commit", "abort"] {
+    keys.push("stillfail.sync." + phase + ".count")
+    keys.push("stillfail.sync." + phase + ".max_ms")
+  }
+  for key in keys {
+    match base_codec::json_get(fields, key) {
+      Some(Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => {
+        attrs.push((key, IntAttr(n.to_int64())))
+      }
+      _ => ()
+    }
+  }
+  if failed {
+    let phases = ["begin", "manifest", "base", "put", "commit", "local", "unknown"]
+    let errors = ["connection_timeout", "peer_timeout", "ambiguous_timeout", "timeout", "other"]
+    match base_codec::json_get(fields, "stillfail.sync.failure_stage") {
+      Some(Str(s)) if phases.contains(s) => attrs.push(("stillfail.sync.failure_stage", StrAttr(s)))
+      _ => ()
+    }
+    match base_codec::json_get(fields, "stillfail.sync.error") {
+      Some(Str(s)) if errors.contains(s) => attrs.push(("stillfail.sync.error", StrAttr(s)))
+      _ => ()
+    }
+  }
+  attrs
+}
+
+// `replica.level` (copies.ts `#level`, `#levelS3`), in the order the copies said them: only these enums, flags and
+// counts, each once, never a peer, workspace, bucket or error's words.
+fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields {
+    Obj(kvs) => kvs
+    _ => return attrs
+  }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.target_kind", Str(v)) if v == "station" || v == "s3" => Some(StrAttr(v))
+      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export"].contains(v) => Some(StrAttr(v))
+      ("error.type", Str(v)) if ["enoent", "network", "old", "other"].contains(v) => Some(StrAttr(v))
+      ("stillfail.not_lan", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.answers", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.refused_copies", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.missing", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+/// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
+/// sampling policies.
+pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
   let tr = match traces {
-    Some(t) if t.enabled => t
+    Some(t) if t.enabled && !t.closed => t
     _ => return
   }
-  let name = match base_codec::json_get(payload, "name") {
-    Some(Str(s)) if s != "" => s
+  let (sync, level) = match base_codec::json_get(payload, "name") {
+    Some(Str("station.task")) => (false, false)
+    Some(Str("station.task.sync")) => (true, false)
+    Some(Str("replica.level")) => (false, true)
     _ => return
   }
   let start_ms = match base_codec::json_get(payload, "startMs") {
@@ -629,34 +708,39 @@ fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> 
     _ => start_ms
   }
   let end_ms = if raw_end_ms < start_ms { start_ms } else { raw_end_ms }
-  let attrs : Array[(String, TraceAttr)] = []
-  match base_codec::json_get(payload, "attributes") {
-    Some(Obj(fs)) => {
-      for kv in fs {
-        match kv.1 {
-          Null => ()
-          Bool(b) => attrs.push((kv.0, BoolAttr(b)))
-          Str(s) => attrs.push((kv.0, StrAttr(s)))
-          Num(n, raw) => {
-            if raw.contains(".") || raw.contains("e") || raw.contains("E") {
-              attrs.push((kv.0, DoubleAttr(n)))
-            } else {
-              attrs.push((kv.0, IntAttr(n.to_int64())))
-            }
-          }
-          other => attrs.push((kv.0, StrAttr(base_codec::json_stringify(other))))
-        }
-      }
-    }
-    _ => ()
-  }
   let failed = base_codec::json_get(payload, "failed") is Some(Bool(true))
+  if sync {
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.task.sync", sync_trace_attrs(fields, failed), failed)
+    return
+  }
   let always_keep = base_codec::json_get(payload, "alwaysKeep") is Some(Bool(true))
   let slow_ms = match base_codec::json_get(payload, "slowMs") {
     Some(Num(n, _)) if n.is_finite() => n.to_int()
     _ => -1
   }
-  tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, name, attrs, failed, always_keep=always_keep, slow_ms=slow_ms)
+  if level {
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "replica.level", replica_level_attrs(fields), failed, always_keep=always_keep, slow_ms=slow_ms)
+    return
+  }
+  let attrs : Array[(String, TraceAttr)] = []
+  match base_codec::json_get(payload, "attributes") {
+    Some(fields) => {
+      for key in ["stillfail.task.small", "stillfail.task.screen", "stillfail.task.sync"] {
+        match base_codec::json_get(fields, key) {
+          Some(Bool(b)) => attrs.push((key, BoolAttr(b)))
+          _ => ()
+        }
+      }
+      match base_codec::json_get(fields, "stillfail.task.exit_code") {
+        Some(Num(n, _)) if n.is_finite() => attrs.push(("stillfail.task.exit_code", IntAttr(n.to_int64())))
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.task", attrs, failed, always_keep=always_keep, slow_ms=slow_ms)
 }
 
 /// Records an `mcp.tool` span from explicit timing metadata (used for map-less async observer completions).

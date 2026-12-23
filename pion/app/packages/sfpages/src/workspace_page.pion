@@ -39,31 +39,17 @@ pub fn workspace_node(v : view::View, core : settings::Core, here : () -> settin
   // (its people each by who they are, and where each is among them: one computed for every row's block)
   let people = ws_people_at(view, manager)
   sf::page_node(v, fn() {
-    match view() {
-      Option::None => sf::t("android-settings.workspace.title")
-      w => settings::text(w, "name")
-    }
-  }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() {
-    match view() {
-      Option::None => ""
-      w => {
-        let role = settings::text(w, "role")
-        sf::t(if manager() { "android-settings.workspace.aboutRename" } else { "android-settings.workspace.about" }, args=[("role", settings::role_label(role)), ("people", sf::t("android-settings.members.count", args=[("n", settings::items(w, "members").length().to_string())])), ("stations", sf::t("android-settings.workspace.stations", args=[("n", settings::items(w, "stations").length().to_string())]))])
-      }
-    }
-  }, actions=fn(a) {
-    a.show(manager, fn(s) {
-      sf::icon_action_opens_node(s, "user-plus", fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
-        settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
-      }, loc="src/sfpages/workspace_page.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/workspace_page.pion@stillfail")
-  }, fn() {
+    sf::t("android-settings.workspace.title")
+  }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() {
     match view() {
       Option::None => ["waiting"]
       w => {
         let l = lock()
-        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager())
+        let garden_slug = settings::text(settings::field(w, "garden"), "tenant_slug")
+        // (an org's workspace: its L4ES and provision keys the org's console's, its Monoid Garden a row of its own;
+        // leaving it a guest's alone, deleting it the org's: no block where neither is left)
+        let org = ws_org(w)
+        ws_block_keys(people().0, manager() || settings::strings(w, "relays").length() > 0 || settings::number(ways(), "off") > 0.0, auto_chats=settings::items(w, "stations").length() > 0, switch_monoid=settings::flag(l, "locked") && settings::text(l, "legacyOrigin") != "", git_identity=settings::text(w, "role") != "viewer", l4es=manager() && !org, garden=(!manager() && garden_slug != "") || (org && manager()), leave=!org || ws_member_source(w, here().sub) == "guest")
       }
     }
   }, fn(b, key) {
@@ -101,36 +87,52 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     // its name and its mark: renamed, picked by its managers
     "name" =>
     sf::group_node(b, fn(g) {
-      g.pick(manager, fn(p, managed) {
-        sf::link_row_node(p, fn() { sf::t("android-settings.workspace.name") }, fn() {
-          let ws = signals::untracked(ws)
-          let name = signals::untracked(name)
-          settings::ask(sf::t("android-settings.workspace.name"), name, sf::t("android-settings.workspace.namePlaceholder"), sf::t("common.save"), fn(line) {
-            settings::act(core, sf::t("android-settings.workspace.renameWhat"), "workspace.rename", settings::obj([("workspace", settings::str(ws)), ("name", settings::str(line)), ("account", settings::str(signals::untracked(here).sub))]), done=sf::t("android-settings.renamed"))
-          })
-        }, value=name, chevron=managed, goes=managed, loc="src/sfpages/workspace_page.pion@stillfail")
-        if managed {
-          let emoji = fn() { settings::text(view(), "emoji") }
-          let icon = fn() { settings::text(view(), "icon") }
-          let marked = fn() { sf::has_station_mark(emoji(), icon()) }
-          let on = fn() { [("workspace", ws())] }
-          let busy = fn() { settings::is_doing(core, ["workspace.rename"], on()) }
-          let failed = fn() { settings::failed_of(core, ["workspace.rename"], on()) }
-          sf::link_row_node(p, fn() { sf::t("android-settings.workspace.icon") }, fn() {
-            let ws = signals::untracked(ws)
-            settings::open_mark_pick(core, signals::untracked(name), signals::untracked(emoji), signals::untracked(icon), sf::t("android-settings.workspace.iconWhat"), fn(emoji, icon, done) {
-              (core.call)(
-                "workspace.rename",
-                settings::obj([("workspace", settings::str(ws)), ("emoji", settings::str(emoji)), ("icon", settings::str(icon)), ("account", settings::str(signals::untracked(here).sub))]),
-                done,
-              )
-            })
-          }, value=fn() { if marked() { "" } else { sf::t("android-settings.workspace.iconNone") } }, tail=fn(e) {
-            e.gap(.Is(ws_tail_gap), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
-            e.show(fn() { busy() || failed() is Some(_) }, fn(d) { doing_mark_node(d, busy, failed, tips?=tips, size=ws_doing_mark) }, loc="src/sfpages/workspace_page.pion@stillfail")
-            e.show(marked, fn(m) { sf::station_mark_node(m, emoji, icon, ws_mark_narrow, fn() { sf::theme().p.text }, stint, loc="src/sfpages/workspace_page.pion@stillfail") }, loc="src/sfpages/workspace_page.pion@stillfail")
-          }, tail_shown=fn() { busy() || failed() is Some(_) || marked() }, loc="src/sfpages/workspace_page.pion@stillfail")
+      let emoji = fn() { settings::text(view(), "emoji") }
+      let icon = fn() { settings::text(view(), "icon") }
+      let line = fn() {
+        sf::t("web-pages.settings.workspace.headLine", args=[
+          ("role", settings::role_label(role())),
+          ("people", sf::t("android-settings.members.count", args=[("n", settings::items(view(), "members").length().to_string())])),
+          ("stations", sf::t("android-settings.workspace.stations", args=[("n", settings::items(view(), "stations").length().to_string())])),
+        ])
+      }
+      g.pick(fn() { manager() && !ws_org(view()) }, fn(p, managed) {
+        let mark = fn(m : view::View) { space_mark_node(m, sf::identity_head_mark, emoji, icon, name, stint) }
+        if !managed {
+          sf::identity_head_node(p, mark, name, line)
+          return
         }
+        let on = fn() { [("workspace", ws())] }
+        let busy = fn() { settings::is_doing(core, ["workspace.rename"], on()) }
+        let failed = fn() { settings::failed_of(core, ["workspace.rename"], on()) }
+        let pick_mark = fn() {
+          let ws = signals::untracked(ws)
+          settings::open_mark_pick(core, signals::untracked(name), signals::untracked(emoji), signals::untracked(icon), sf::t("android-settings.workspace.iconWhat"), fn(emoji, icon, done) {
+            (core.call)(
+              "workspace.rename",
+              settings::obj([("workspace", settings::str(ws)), ("emoji", settings::str(emoji)), ("icon", settings::str(icon)), ("account", settings::str(signals::untracked(here).sub))]),
+              done,
+            )
+          })
+        }
+        sf::identity_head_node(p, fn(m) {
+          sf::action_box_node(m, fn() { sf::t("android-settings.workspace.icon") }, fn(_) { pick_mark() }, fn(f) {
+            f.radius(.Is(space_mark_corner(sf::identity_head_mark))) |> ignore
+            mark(f)
+            identity_badge_node(f, sf::identity_head_mark, "edit", busy=busy, turning=fn(m) { sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore })
+          }, loc="src/sfpages/workspace_page.pion@stillfail")
+          |> ignore
+        }, name, line, ends=fn(e) {
+          e.show(fn() { busy() || failed() is Some(_) }, fn(d) { doing_mark_node(d, busy, failed, tips?=tips, size=ws_doing_mark) }, loc="src/sfpages/workspace_page.pion@stillfail")
+          sf::button_node(e, fn() { sf::t("web-main.folders.rename") }, fn() {
+            let ws = signals::untracked(ws)
+            let name = signals::untracked(name)
+            settings::ask(sf::t("android-settings.workspace.name"), name, sf::t("android-settings.workspace.namePlaceholder"), sf::t("common.save"), fn(line) {
+              settings::act(core, sf::t("android-settings.workspace.renameWhat"), "workspace.rename", settings::obj([("workspace", settings::str(ws)), ("name", settings::str(line)), ("account", settings::str(signals::untracked(here).sub))]), done=sf::t("android-settings.renamed"))
+            })
+          }, loc="src/sfpages/workspace_page.pion@stillfail")
+          |> ignore
+        })
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     // the signed-in person's own Git commit identity for this workspace only (hidden for read-only viewers)
@@ -139,7 +141,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
     // its people: its heading, then each of them a block, a piece of their list card each (a block is a row)
     "people" =>
-    sf::section_heading_node(b, fn() { sf::t("android-settings.members.title") }, note=fn() {
+    sf::section_heading_with_ends_node(b, fn() { sf::t("android-settings.members.title") }, note=fn() {
       let n = settings::items(view(), "members").length().to_string()
       let waiting = if manager() { settings::items(view(), "added").length() + settings::items(view(), "invitations").length() } else { 0 }
       if waiting > 0 {
@@ -147,6 +149,14 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
       } else {
         sf::t("android-settings.members.count", args=[("n", n)])
       }
+    }, fn(e) {
+      // (an org's workspace: its people are the org's to add, a guest alone where its org lets guests in: ws_org_allows)
+      e.show(fn() { manager() && (!ws_org(view()) || ws_org_allows(view(), "allow_guests")) }, fn(s) {
+        sf::button_opens_node(s, fn() { sf::t("web-pages.settings.members.add") }, fn(k) {
+          settings::open_add_people(core, signals::untracked(here), signals::untracked(view), from=.Node(k))
+        }, icon="user-plus", loc="src/sfpages/workspace_page.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     k if k.starts_with("p/") => {
       let who = utf16::exact_view(k, start=2)
@@ -164,7 +174,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
       // (as tall as its block, its piece of the card in it as tall: card_piece_node)
       b.grow(.Is(1.0), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
       sf::card_piece_node(b, fn() { collections::opt_map(now(), fn(n) { n.0 }).unwrap_or(sf::CardPiece::CardWhole) }, wide_group=true, fn(card) {
-        ws_people_row_node(card, core, here, view, ws, who, fn() { collections::opt_map(now(), fn(n) { n.1 }) }, stint, tips)
+        ws_people_row_node(card, core, here, view, lock, ws, who, fn() { collections::opt_map(now(), fn(n) { n.1 }) }, stint, tips)
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }
     // workspace-wide automatic assignment allowlist: one row; pressed, its stations in a panel (ws_auto_chats_panel),
@@ -202,12 +212,39 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
       g.box(fn(row) {
         sf::link_row_node(row, fn() { sf::t("web-pages.settings.l4es.title") }, fn() {
           ws_l4es_panel(core, signals::untracked(here), .Node(row))
-        }, value_wraps=true, value=fn() {
+        }, lead=.LeadIcon("cpu"), value_wraps=true, value=fn() {
           let name = settings::text(settings::field(view(), "l4es"), "org_name")
           if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
         })
       }) |> ignore
-    })
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
+          ws_provision_keys_panel(core, signals::untracked(here), .Node(row))
+        }, lead=.LeadIcon("key"), value=fn() {
+          let n = settings::items(view(), "provision_keys").length()
+          if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
+          ws_garden_panel(core, signals::untracked(here), .Node(row))
+        }, lead=.LeadIcon("view-tree"), value_wraps=true, value=fn() {
+          let slug = settings::text(settings::field(view(), "garden"), "tenant_slug")
+          if slug == "" { sf::t("web-pages.settings.garden.unbound") } else { slug }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+    "garden" =>
+    sf::group_node(b, fn(g) {
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
+          ws_garden_panel(core, signals::untracked(here), .Node(row))
+        }, lead=.LeadIcon("view-tree"), value_wraps=true, value=fn() {
+          let slug = settings::text(settings::field(view(), "garden"), "tenant_slug")
+          if slug == "" { sf::t("web-pages.settings.garden.unbound") } else { slug }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first
@@ -220,8 +257,8 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         settings::confirm(sf::t("android-settings.workspace.leaveTitle"), sf::t("android-settings.workspace.leaveText"), sf::t("android-settings.workspace.leave"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
           ws_gone(core, ws, sf::t("android-settings.workspace.leaveWhat"), "workspace.removeMember", settings::obj([("workspace", settings::str(ws)), ("member", settings::str(sub)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.left"))
         })
-      }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
-      g.show(fn() { role() == "owner" }, fn(o) {
+      }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.removeMember"], [("workspace", ws()), ("member", here().sub)]) }, loc="src/sfpages/workspace_page.pion@stillfail")
+      g.show(fn() { role() == "owner" && !ws_org(view()) }, fn(o) {
         sf::link_row_node(o, fn() { sf::t("android-settings.workspace.delete") }, fn() {
           let v = signals::untracked(view)
           let ws = settings::text(v, "id")
@@ -230,7 +267,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           settings::confirm(sf::t("android-settings.workspace.deleteTitle"), sf::t("android-settings.workspace.deleteText", args=[("n", settings::items(v, "stations").length().to_string()), ("app", sf::product())]), sf::t("android-settings.workspace.delete"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
             ws_gone(core, ws, sf::t("android-settings.workspace.deleteWhat"), "workspace.delete", settings::obj([("workspace", settings::str(ws)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.deleted"))
           })
-        }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.delete"], [("workspace", settings::text(view(), "id"))]) }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
   }
@@ -239,7 +276,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
 ///|
 /// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
 /// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
-fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false) -> Array[String] {
+fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats? : Bool, switch_monoid? : Bool, git_identity? : Bool, l4es : Bool = false, garden : Bool = false, leave : Bool = true) -> Array[String] {
   let auto_chats = match auto_chats { Some(v) => v, None => false }
   let switch_monoid = match switch_monoid { Some(v) => v, None => false }
   let git_identity = match git_identity { Some(v) => v, None => true }
@@ -252,6 +289,7 @@ fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats?
     out.push("gitIdentity")
   }
   if l4es { out.push("l4es") }
+  if garden { out.push("garden") }
   out.push("people")
   for p in people {
     out.push("p/" + p.0)
@@ -262,8 +300,39 @@ fn ws_block_keys(people : Array[(String, codec::Json)], ways : Bool, auto_chats?
   if ways {
     out.push("ways")
   }
-  out.push("leave")
+  if leave {
+    out.push("leave")
+  }
   out
+}
+
+///|
+/// Whether workspace view `w` is an org's: its roster, stations and safe mode kept by the org's console.
+fn ws_org(w : Option[codec::Json]) -> Bool {
+  settings::field(w, "org") is Some(codec::Json::Object(_))
+}
+
+///|
+/// Whether the org of workspace view `w` lets it do `key` (`allow_guests`, `allow_byod_station`, …): always where it is
+/// no org's, or its cloud says nothing of it.
+fn ws_org_allows(w : Option[codec::Json], key : String) -> Bool {
+  !(settings::field(settings::field(w, "org"), key) is Some(codec::Json::False))
+}
+
+///|
+/// How member `sub` of workspace view `w` is in it (`source`: `iam` by the org's rules, `guest`), `""` where unsaid.
+fn ws_member_source(w : Option[codec::Json], sub : String) -> String {
+  match collections::arr_iter(settings::items(w, "members")).find_first(fn(x) { settings::text(Some(x), "sub") == sub }) {
+    Some(x) => settings::text(Some(x), "source")
+    None => ""
+  }
+}
+
+///|
+/// Whether a manager may change or remove member `m` of workspace view `w` here: anyone in a workspace of no org; in an
+/// org's, a guest alone, the rest the org's console's.
+fn ws_member_editable(w : Option[codec::Json], m : Option[codec::Json]) -> Bool {
+  !ws_org(w) || settings::text(m, "source") == "guest"
 }
 
 ///|
@@ -319,9 +388,9 @@ fn ws_people_at(view : () -> Option[codec::Json], manager : () -> Bool) -> () ->
 ///|
 /// A person among the workspace's people (`who`: "m/" one in it, "a/" one added who has not signed in, "i/" an
 /// invitation out; `pv` what the view says of them now) as a row of their list card in `row`.
-fn ws_people_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], ws : () -> String, who : String, pv : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn ws_people_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], ws : () -> String, who : String, pv : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   match who {
-    k if k.starts_with("m/") => ws_member_row_node(row, core, here, view, pv, stint, tips)
+    k if k.starts_with("m/") => ws_member_row_node(row, core, here, view, lock, pv, stint, tips)
     k if k.starts_with("a/") => {
       let email = fn() { settings::text(pv(), "email") }
       let on = fn() { [("workspace", ws()), ("email", email())] }
@@ -389,7 +458,7 @@ fn ws_person_node(parent : view::View, picture : (view::View) -> Unit, name : ()
 /// A person in the workspace (MemberRow), `m` as it is now: their picture, name (你 for the viewer) and email, their
 /// role at its end; pressed (where the viewer may), what can be done about them: their role (by the owner), moving them
 /// out, asked first (ws_member_panel: a sheet with a finger, a popover with a mouse, beside the row).
-fn ws_member_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], m : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn ws_member_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, view : () -> Option[codec::Json], lock : () -> Option[codec::Json], m : () -> Option[codec::Json], stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   let sub = fn() { settings::text(m(), "sub") }
   let email = fn() { settings::text(m(), "email") }
   let name = fn() {
@@ -401,19 +470,68 @@ fn ws_member_row_node(row : view::View, core : settings::Core, here : () -> sett
   let can = fn() {
     let role = settings::text(view(), "role")
     let manager = role == "owner" || role == "admin"
-    sub() != here().sub && manager && (settings::text(m(), "role") != "owner" || role == "owner")
+    sub() != here().sub && manager && (settings::text(m(), "role") != "owner" || role == "owner") && ws_member_editable(view(), m())
   }
   let on = fn() { [("workspace", settings::text(view(), "id")), ("member", sub())] }
+  // (what a station lets them do, and whether the lock and the cloud say two roles: ws_member_effective_role)
+  let role = fn() { ws_member_effective_role(settings::text(m(), "role"), lock(), sub()) }
   let calls = ["workspace.setRole", "workspace.removeMember"]
   let busy = fn() { settings::is_doing(core, calls, on()) }
   let failed = fn() { settings::failed_of(core, calls, on()) }
   row.pick(can, fn(r, can) {
-    ws_person_node(r, fn(l) { ws_avatar_node(l, core, email, name, fn() { settings::text(m(), "picture") }, stint) }, name, email, value=fn() { settings::role_label(settings::text(m(), "role")) }, tail=fn(e) { doing_mark_node(e, busy, failed, tips?=tips, size=ws_doing_mark) }, tail_shown=fn() { busy() || failed() is Some(_) }, badge=fn() { if sub() == here().sub { sf::t("android-settings.members.you") } else { "" } }, goes=can, press=fn() {
+    ws_person_node(r, fn(l) { ws_avatar_node(l, core, email, name, fn() { settings::text(m(), "picture") }, stint) }, name, email, value=fn() { ws_role_value(role()) }, tail=fn(e) { doing_mark_node(e, busy, failed, tips?=tips, size=ws_doing_mark) }, tail_shown=fn() { busy() || failed() is Some(_) }, badge=fn() { if sub() == here().sub { sf::t("android-settings.members.you") } else { "" } }, goes=can, press=fn() {
       let (x, y, w, h) = r.placed_window_now()
       let mv = signals::untracked(m)
-      ws_member_panel(core, signals::untracked(here), mv.unwrap_or(codec::Json::Null), signals::untracked(name), .At(x, y, w, h))
+      ws_member_panel(core, signals::untracked(here), lock, mv.unwrap_or(codec::Json::Null), signals::untracked(name), .At(x, y, w, h))
     })
   }, loc="src/sfpages/workspace_page.pion@stillfail")
+}
+
+///|
+/// The lower of two roles (owner above admin above member above viewer, one unknown taken as viewer), as a station
+/// takes the lock's and the cloud's (shared/lock.ts `lowerRole`).
+fn ws_lower_role(a : String, b : String) -> String {
+  let rank = fn(r : String) -> Int {
+    match r {
+      "owner" => 3
+      "admin" => 2
+      "member" => 1
+      "viewer" => 0
+      _ => -1
+    }
+  }
+  match if rank(a) <= rank(b) { a } else { b } {
+    "owner" => "owner"
+    "admin" => "admin"
+    "member" => "member"
+    _ => "viewer"
+  }
+}
+
+///|
+/// Member `sub`'s role as a station lets them act (`cloud_role` the cloud's, `lock_v` the workspace's `lock` topic),
+/// and the role the lock signs where it says another than the cloud: only where the lock is on, read and this device
+/// not waiting to be let in, and names them; else the cloud's alone, never said to differ while unknown.
+fn ws_member_effective_role(cloud_role : String, lock_v : Option[codec::Json], sub : String) -> (String, Option[String]) {
+  guard settings::flag(lock_v, "locked") && !settings::flag(lock_v, "waiting") && !settings::flag(settings::field(lock_v, "me"), "waiting") else {
+    return (cloud_role, Option::None)
+  }
+  match collections::arr_iter(settings::items(lock_v, "members")).find_first(fn(x) { settings::text(Some(x), "sub") == sub }) {
+    Some(x) => {
+      let signed = settings::text(Some(x), "role")
+      if signed == "" || signed == cloud_role { (cloud_role, Option::None) } else { (ws_lower_role(cloud_role, signed), Some(signed)) }
+    }
+    None => (cloud_role, Option::None)
+  }
+}
+
+///|
+/// A member's role at their row's end (`ws_member_effective_role`'s): marked while the lock and the cloud say two.
+fn ws_role_value(role : (String, Option[String])) -> String {
+  match role.1 {
+    Some(_) => sf::t("android-settings.members.roleValueUnsynced", args=[("role", settings::role_label(role.0))])
+    None => settings::role_label(role.0)
+  }
 }
 
 ///|
@@ -490,7 +608,7 @@ fn workspace_sample() -> codec::Json {
 /// opens, bound to the workspace as the core says it now (`here`'s): their role set elsewhere moves the check, the
 /// viewer made owner or no longer shows or hides the roles; closed once they are no longer in it or the viewer may no
 /// longer do anything about them (ws_member_row_node's `can`), what it showed last kept as it goes.
-fn ws_member_panel(core : settings::Core, here : settings::Here, m : codec::Json, name : String, from : sf::Anchor) -> Unit {
+fn ws_member_panel(core : settings::Core, here : settings::Here, lock : () -> Option[codec::Json], m : codec::Json, name : String, from : sf::Anchor) -> Unit {
   let sub = settings::text(Some(m), "sub")
   let email = settings::text(Some(m), "email")
   let member_label = if email != "" && email != name { name + " · " + email } else { name }
@@ -504,7 +622,7 @@ fn ws_member_panel(core : settings::Core, here : settings::Here, m : codec::Json
       match collections::arr_iter(settings::items(w, "members")).find_first(fn(x) { settings::text(Some(x), "sub") == sub }) {
         Some(x) => {
           let role = settings::text(w, "role")
-          let may = (role == "owner" || role == "admin") && (settings::text(Some(x), "role") != "owner" || role == "owner")
+          let may = (role == "owner" || role == "admin") && (settings::text(Some(x), "role") != "owner" || role == "owner") && ws_member_editable(w, Some(x))
           if may { Some((w, x)) } else { Option::None }
         }
         None => Option::None
@@ -522,28 +640,40 @@ fn ws_member_panel(core : settings::Core, here : settings::Here, m : codec::Json
     }
     v.reacts(fn() { settings::workspace_view(core, here).value is Some(_) && now() is Option::None }, fn(gone) { if gone { close() } })
     let ws = fn() { settings::text(shown().0, "id") }
-    let role = fn() { settings::text(Some(shown().1), "role") }
+    let cloud_role = fn() { settings::text(Some(shown().1), "role") }
+    // (checked by what a station lets them do; where the lock says another role, why, and any role pressed is signed
+    // again: the same role as the cloud's too, which heals the two)
+    let effective = fn() { ws_member_effective_role(cloud_role(), lock(), sub) }
+    let role = fn() { effective().0 }
     let setting = fn() { settings::is_doing(core, ["workspace.setRole"], [("workspace", ws()), ("member", sub)]) }
     // (the owner changes a member's role; an admin sees the roles too, not to be pressed, and why: only the owner may
     // change the role of someone already in it, the cloud's `setRole`)
     let viewer_role = fn() { settings::text(shown().0, "role") }
     let owner = fn() { viewer_role() == "owner" }
     for r in ["owner", "admin", "member"] {
-      v.show(fn() { owner() || viewer_role() == "admin" }, fn(row) {
+      v.show(fn() { (owner() || viewer_role() == "admin") && !ws_org(shown().0) }, fn(row) {
         sf::choice_row_node(row, fn() { settings::role_label(r) }, fn() { role() == r }, note=fn() { sf::t("android-misc.role." + r + ".hint") }, disabled=fn() { setting() || !owner() }, press=fn() {
           if !signals::untracked(owner) {
             return
           }
-          let was = signals::untracked(role)
+          let (was, mismatch) = signals::untracked(effective)
           let ws = signals::untracked(ws)
           close()
-          if r != was {
+          if r != was || mismatch is Some(_) {
             settings::act(core, sf::t("android-settings.members.roleWhat"), "workspace.setRole", settings::obj([("workspace", settings::str(ws)), ("member", settings::str(sub)), ("role", settings::str(r)), ("account", settings::str(here.sub))]), done=sf::t("android-settings.members.roleSet"))
           }
         }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }
-    v.show(fn() { viewer_role() == "admin" }, fn(n) { sf::panel_note_node(n, fn() { sf::t("android-settings.members.roleOwnerOnly") }, loc="src/sfpages/workspace_page.pion@stillfail") }, loc="src/sfpages/workspace_page.pion@stillfail")
+    // (the two roles, and the lower one applying: to the owner with what a role picked does, to an admin as it is)
+    let mismatch_args = fn() { [("cloud", settings::role_label(cloud_role())), ("lock", settings::role_label(effective().1.unwrap_or("")))] }
+    v.show(fn() { owner() && effective().1 is Some(_) && !ws_org(shown().0) }, fn(n) {
+      sf::panel_note_node(n, fn() { sf::t("android-settings.members.roleMismatchNote", args=mismatch_args()) }, loc="src/sfpages/workspace_page.pion@stillfail")
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
+    v.show(fn() { viewer_role() == "admin" && !ws_org(shown().0) }, fn(n) { sf::panel_note_node(n, fn() { sf::t("android-settings.members.roleOwnerOnly") }, loc="src/sfpages/workspace_page.pion@stillfail") }, loc="src/sfpages/workspace_page.pion@stillfail")
+    v.show(fn() { viewer_role() == "admin" && effective().1 is Some(_) && !ws_org(shown().0) }, fn(n) {
+      sf::panel_note_node(n, fn() { sf::t("android-settings.members.roleMismatchNoteReadOnly", args=mismatch_args()) }, loc="src/sfpages/workspace_page.pion@stillfail")
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     sf::choice_row_node(v, fn() { sf::t("android-settings.members.moveOutRow") }, fn() { false }, ink=fn() { sf::theme().p.red }, press=fn() {
       let (w, x) = signals::untracked(shown)
       let ws = settings::text(w, "id")
@@ -578,7 +708,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     let ours_on = fn() { collections::arr_iter(ours_ways()).all(fn(w) { settings::flag(Some(w), "on") }) }
     let ours_note = fn() {
       if !manager() {
-        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { settings::text(Some(w), "name") }), fn(n) { n != "" }).join("、")
+        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { settings::text(Some(w), "name") }), fn(n) { n != "" }).join(sf::t("web-main.list.separator"))
       } else if relays().is_empty() && ours_on() {
         sf::t("android-settings.ways.oursNeedOwn")
       } else {
@@ -587,6 +717,8 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     }
     let busy = fn() { settings::is_doing(core, ["workspace.setWay"], [("workspace", ws())]) }
     let setting = fn() { settings::is_doing(core, ["workspace.setRelays"], [("workspace", ws())]) }
+    // (what the relays' write on its way was asked by: `+` adding one, else the relay taken out; that one turns)
+    let relay_asked : signals::Signal[String] = signals::signal("")
     let id = fn(w : codec::Json) { settings::text(Some(w), "id") }
     let host = fn(url : String) { utf16::replace_first(utf16::replace_first(url, old="https://", new=""), old="http://", new="") }
     // (who added each, as its stations keep it: an agent's chat, a person)
@@ -604,6 +736,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       guard signals::untracked(can_add) else { return }
       let line = signals::untracked(fn() { utf16::trim(new_relay.text(), chars=" \t\n") })
       new_relay.set("")
+      relay_asked.set("+")
       let next = signals::untracked(relays).copy()
       next.push(line)
       settings::act(core, sf::t("android-settings.relays.add"), "workspace.setRelays", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("relays", codec::Json::Array(collections::arr_map(next, settings::str))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.relays.added"))
@@ -619,7 +752,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
           |> ignore
         }, loc="src/sfpages/workspace_page.pion@stillfail")
         |> ignore
-        sf::button_node(row, fn() { sf::t("android-settings.relays.addAction") }, add_relay, tone=.Primary, busy=setting, disabled=fn() { !can_add() }, loc="src/sfpages/workspace_page.pion@stillfail")
+        sf::button_node(row, fn() { sf::t("android-settings.relays.addAction") }, add_relay, tone=.Primary, busy=fn() { setting() && relay_asked.get() == "+" }, disabled=fn() { !can_add() }, loc="src/sfpages/workspace_page.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/workspace_page.pion@stillfail")
       // its own relays: each removed right in the panel (one not wanted is taken away, not turned off)
@@ -629,9 +762,10 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
             e.show(manager, fn(k) {
               sf::button_node(k, fn() { sf::t("android-settings.members.remove") }, fn() {
                 let url = signals::untracked(fn() { url.get() })
+                relay_asked.set(url)
                 let all = signals::untracked(relays)
                 settings::act(core, sf::t("android-settings.relays.removeWhat"), "workspace.setRelays", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("relays", codec::Json::Array(collections::arr_map(collections::arr_filter(all, fn(r) { r != url }), settings::str))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.relays.removed"))
-              }, tone=.Plain, disabled=setting, loc="src/sfpages/workspace_page.pion@stillfail")
+              }, tone=.Plain, busy=fn() { setting() && relay_asked.get() == url.get() }, disabled=setting, loc="src/sfpages/workspace_page.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/workspace_page.pion@stillfail")
           })

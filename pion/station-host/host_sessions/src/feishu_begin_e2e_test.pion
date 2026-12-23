@@ -1,0 +1,277 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_shim"
+import "http"
+import "sql_db"
+
+fn fbe_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn fbe_read_req(w : World, fd : Int) -> (String, String, String) {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 32768 { break }
+  }
+  let hdr_end = acc.index_of("\r\n\r\n")
+  let hdr_str = if hdr_end >= 0 { acc.slice(0, hdr_end) } else { acc }
+  let mut body = if hdr_end >= 0 { acc.slice(hdr_end + 4, acc.length()) } else { "" }
+  let lines = hdr_str.split("\r\n")
+  let mut method = ""
+  let mut target = ""
+  let mut content_len = 0
+  if lines.length() > 0 {
+    let parts = lines[0].split(" ")
+    if parts.length() >= 2 { method = parts[0]; target = parts[1] }
+  }
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let k = http::ascii_lower(line.slice(0, colon).trim())
+      if k == "content-length" {
+        let v = line.slice(colon + 1, line.length()).trim()
+        content_len = match base_codec::json_parse(v) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+      }
+    }
+  }
+  while body.length() < content_len {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    body = body + chunk
+  }
+  (method, target, body)
+}
+
+fn fbe_send_json(w : World, fd : Int, body : String) -> Unit {
+  let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+  let _ = tcp_write(w, fd, resp)
+}
+
+fn fbe_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
+  let seq = AtomicInt::new(0)
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (method, target, body) = fbe_read_req(w, cfd)
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/") {
+      let cid = target.slice("/open-apis/im/v1/chats/".length(), target.length())
+      if cid == "oc_topic_1" {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"topic\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"group\",\"group_message_type\":\"chat\"}}"
+      }
+    } else if target.contains("/reply") {
+      let n = seq.fetch_add(1) + 1
+      "{\"code\":0,\"data\":{\"message_id\":\"om_reply_" + n.to_string() + "\"}}"
+    } else {
+      let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let rid = field(j, "receive_id")
+      if rid == "oc_group_1" && (body.contains("hello group") || body.contains("peer group")) {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_g1\",\"chat_id\":\"oc_group_1\"}}"
+      } else if rid == "oc_topic_1" && (body.contains("hello topic") || body.contains("peer topic")) {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_t1\",\"chat_id\":\"oc_topic_1\",\"thread_id\":\"omt_1\"}}"
+      } else if rid == "ou_demo_u1" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dm_2\",\"chat_id\":\"oc_dm_1\"}}"
+      } else if rid == "ou_demo_new" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dm_new_1\",\"chat_id\":\"oc_dm_new\"}}"
+      } else {
+        let n = seq.fetch_add(1) + 1
+        "{\"code\":0,\"data\":{\"message_id\":\"om_f_" + n.to_string() + "\",\"chat_id\":\"" + rid + "\"}}"
+      }
+    }
+    fbe_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+fn fbe_write_feishu_cfg(dir : String, id : String) -> Unit {
+  efc_write_cfg(
+    dir,
+    "[{\"id\":\"" + id + "\",\"name\":\"Demo Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false}}]",
+  )
+}
+
+fn fbe_answer_result(a : host_mesh::PeerAnswer) -> base_codec::Json {
+  let j = match base_codec::json_parse(a.result) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  prop(j, "result")
+}
+
+fn fbe_route_of(db : sql_db::Db, conn : String, ch : String, tts : String) -> String {
+  match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(conn), base_codec::json_str(ch), base_codec::json_str(tts)]) {
+    Ok(Some(r)) => text_column(r, "station")
+    _ => ""
+  }
+}
+
+test "feishu begin e2e: local and peer paths for regular group, topic group, and flat DM" (w : World) {
+  host_shim::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  fbe_check(lfd >= 0, "tcp_listen failed")
+  let port = tcp_local_port(w, lfd)
+  fbe_check(port > 0, "tcp_local_port failed")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let srv_stop = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { fbe_serve(w, lfd, srv_stop) })
+
+    // --- PART 1: LOCAL PATH ---
+    let dir_loc = rc_test_dir("fbe-local")
+    let db_loc = hhp_init_station(dir_loc)
+    fbe_write_feishu_cfg(dir_loc, "fs-loc")
+    fbe_check(
+      db_loc.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:loc-1','chat','chat:loc-1','claude','cc','" + dir_loc + "','tok-l1',1000,1000,'ws-1');" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1000.1',1000,'chat:loc-1');" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:loc-1','chat',1000);",
+      ).is_ok(),
+      "seed local session",
+    )
+
+    // 1a. Regular group (oc_group_1)
+    let j_lg = fpr_post_job(dir_loc, "chat:loc-1", "fs-loc", "ws-1", 0L, "oc_group_1", None, "oc_group_1", "hello group")
+    let p_lg = post_to_connect_thread(w, j_lg, [], feishu_base=base)
+    let ts_lg = match p_lg.res { Ok(v) => v; Err(e) => panic("local group begin: " + e) }
+    fbe_check(ts_lg == "om_g1", "local group ts")
+    fbe_check(match p_lg.begun { Some(b) => b.channel == "oc_group_1" && b.thread_ts == "om_g1" && b.joined; None => false }, "local group begun")
+    let c_lg = match connect_post_commit_in_tx(db_loc, j_lg, base_codec::json_obj([]), ts_lg, None, 2000L, begun=p_lg.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    fbe_check(c_lg.tid > 0L, "local group tid > 0")
+    let j_lg2 = fpr_post_job(dir_loc, "chat:loc-1", "fs-loc", "ws-1", c_lg.tid, "oc_group_1", Some("om_g1"), "oc_group_1/om_g1", "follow up")
+    let p_lg2 = post_to_connect_thread(w, j_lg2, [], feishu_base=base)
+    let ts_lg2 = match p_lg2.res { Ok(v) => v; Err(e) => panic("local group follow-up: " + e) }
+    fbe_check(connect_post_commit_in_tx(db_loc, j_lg2, base_codec::json_obj([]), ts_lg2, None, 2001L).is_ok(), "local group follow-up commit")
+    fbe_check(fpr_count(db_loc, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(c_lg.tid)]) == 2, "local group has 2 entries")
+    fbe_check(fpr_count(db_loc, "SELECT COUNT(*) AS n FROM thread_sessions WHERE thread=?1 AND connect='fs-loc'", [sql_db::int64_to_json(c_lg.tid)]) == 1, "local group m.connect=fs-loc")
+
+    // 1b. Topic group (oc_topic_1 -> thread_id omt_1)
+    let j_lt = fpr_post_job(dir_loc, "chat:loc-1", "fs-loc", "ws-1", 0L, "oc_topic_1", None, "oc_topic_1", "hello topic")
+    let p_lt = post_to_connect_thread(w, j_lt, [], feishu_base=base)
+    let ts_lt = match p_lt.res { Ok(v) => v; Err(e) => panic("local topic begin: " + e) }
+    fbe_check(ts_lt == "om_t1", "local topic ts")
+    fbe_check(match p_lt.begun { Some(b) => b.channel == "oc_topic_1" && b.thread_ts == "omt_1" && b.joined; None => false }, "local topic begun")
+    let c_lt = match connect_post_commit_in_tx(db_loc, j_lt, base_codec::json_obj([]), ts_lt, None, 2010L, begun=p_lt.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    fbe_check(c_lt.tid > 0L, "local topic tid > 0")
+    let j_lt2 = fpr_post_job(dir_loc, "chat:loc-1", "fs-loc", "ws-1", c_lt.tid, "oc_topic_1", Some("omt_1"), "oc_topic_1/omt_1", "topic reply")
+    let p_lt2 = post_to_connect_thread(w, j_lt2, [], feishu_base=base)
+    let ts_lt2 = match p_lt2.res { Ok(v) => v; Err(e) => panic("local topic follow-up: " + e) }
+    fbe_check(connect_post_commit_in_tx(db_loc, j_lt2, base_codec::json_obj([]), ts_lt2, None, 2011L).is_ok(), "local topic follow-up commit")
+    fbe_check(fpr_count(db_loc, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(c_lt.tid)]) == 2, "local topic has 2 entries")
+
+    // 1c. Flat DM (ou_demo_u1, directThreads=false, pre-existing root om_dm_root)
+    fbe_check(host_connects::feishu_threads_begin(dir_loc, "fs-loc", "oc_dm_1", "om_dm_root").is_ok(), "seed local flat DM root")
+    let j_ld = fpr_post_job(dir_loc, "chat:loc-1", "fs-loc", "ws-1", 0L, "ou_demo_u1", None, "ou_demo_u1", "flat dm note")
+    let p_ld = post_to_connect_thread(w, j_ld, [], feishu_base=base)
+    let ts_ld = match p_ld.res { Ok(v) => v; Err(e) => panic("local flat dm begin: " + e) }
+    fbe_check(ts_ld == "om_dm_2", "local flat dm ts")
+    fbe_check(match p_ld.begun { Some(b) => b.channel == "oc_dm_1" && b.thread_ts == "om_dm_root" && !b.joined; None => false }, "local flat dm begun")
+    let c_ld = match connect_post_commit_in_tx(db_loc, j_ld, base_codec::json_obj([]), ts_ld, None, 2020L, begun=p_ld.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    fbe_check(c_ld.tid == 0L, "local flat dm returns tid=0")
+    fbe_check(fpr_count(db_loc, "SELECT COUNT(*) AS n FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE t.channel='oc_dm_1'") == 0, "local flat dm must not join")
+    fbe_check(fpr_count(db_loc, "SELECT COUNT(*) AS n FROM letters WHERE ts='om_dm_2'") == 2, "local flat dm writes in+out letters")
+    db_loc.close()
+
+    // --- PART 2: PION PEER PATH ---
+    let dir_host = rc_test_dir("fbe-peer-host")
+    let db_host = hhp_init_station(dir_host)
+    fbe_write_feishu_cfg(dir_host, "fs-peer")
+    fbe_check(host_connects::feishu_threads_begin(dir_host, "fs-peer", "oc_dm_1", "om_dm_root").is_ok(), "seed host flat DM root")
+    fbe_check(
+      db_host.exec("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES('fs-peer','oc_dm_1','om_dm_root','station-owner')").is_ok(),
+      "seed existing route for flat DM",
+    )
+    db_host.close()
+
+    let dir_peer = rc_test_dir("fbe-peer-client")
+    let db_peer = hhp_init_station(dir_peer)
+    fbe_check(
+      db_peer.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:peer-1','chat','chat:peer-1','claude','cc','" + dir_peer + "','tok-p1',1000,1000,'ws-1');" +
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1000.1',1000,'chat:peer-1');" +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:peer-1','chat',1000);",
+      ).is_ok(),
+      "seed peer session",
+    )
+    let uploads : Mutex[Map[String, ConnectUploadRecord]] = Mutex::new(Map::new())
+    let mk_begin_req = fn(target : String, text : String) -> base_codec::Json {
+      base_codec::json_obj([
+        ("op", base_codec::json_str("begin")),
+        ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-peer")), ("origin", base_codec::json_str("st-host"))])),
+        ("args", base_codec::json_arr([base_codec::json_str(target), base_codec::json_str(text)])),
+      ])
+    }
+    let mk_post_req = fn(ch : String, tts : String, text : String) -> base_codec::Json {
+      base_codec::json_obj([
+        ("op", base_codec::json_str("post")),
+        ("connect", base_codec::json_obj([("id", base_codec::json_str("fs-peer")), ("origin", base_codec::json_str("st-host"))])),
+        ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]), base_codec::json_str(text)])),
+      ])
+    }
+
+    // 2a. Peer regular group (oc_group_1)
+    let ans_pg = match execute_connect_call(Some(w), dir_host, "st-host", Some("ws-1"), "st-peer", "ws-1", None, None, uploads, mk_begin_req("oc_group_1", "peer group"), feishu_base=base) {
+      Ok(a) => a
+      Err(e) => panic("peer group begin: " + e)
+    }
+    let out_pg = match decode_remote_begin_result("oc_group_1", fbe_answer_result(ans_pg)) { Ok(v) => v; Err(e) => panic(e) }
+    fbe_check(out_pg.ts == "om_g1" && match out_pg.begun { Some(b) => b.channel == "oc_group_1" && b.thread_ts == "om_g1" && b.joined; None => false }, "peer group decoded")
+    let j_pg = fpr_post_job(dir_peer, "chat:peer-1", "fs-peer@st-host", "ws-1", 0L, "oc_group_1", None, "oc_group_1", "peer group")
+    let c_pg = match connect_post_commit_in_tx(db_peer, j_pg, base_codec::json_obj([]), out_pg.ts, None, 3000L, begun=out_pg.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    let ans_pg2 = match execute_connect_call(Some(w), dir_host, "st-host", Some("ws-1"), "st-peer", "ws-1", None, None, uploads, mk_post_req("oc_group_1", "om_g1", "peer reply"), feishu_base=base) { Ok(a) => a; Err(e) => panic(e) }
+    let ts_pg2 = field_or_str(fbe_answer_result(ans_pg2))
+    let j_pg2 = fpr_post_job(dir_peer, "chat:peer-1", "fs-peer@st-host", "ws-1", c_pg.tid, "oc_group_1", Some("om_g1"), "oc_group_1/om_g1", "peer reply")
+    fbe_check(connect_post_commit_in_tx(db_peer, j_pg2, base_codec::json_obj([]), ts_pg2, None, 3001L).is_ok(), "peer group follow-up commit")
+    fbe_check(fpr_count(db_peer, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(c_pg.tid)]) == 2, "peer group 2 entries")
+
+    // 2b. Peer topic group (oc_topic_1)
+    let ans_pt = match execute_connect_call(Some(w), dir_host, "st-host", Some("ws-1"), "st-peer", "ws-1", None, None, uploads, mk_begin_req("oc_topic_1", "peer topic"), feishu_base=base) {
+      Ok(a) => a
+      Err(e) => panic("peer topic begin: " + e)
+    }
+    let out_pt = match decode_remote_begin_result("oc_topic_1", fbe_answer_result(ans_pt)) { Ok(v) => v; Err(e) => panic(e) }
+    fbe_check(out_pt.ts == "om_t1" && match out_pt.begun { Some(b) => b.channel == "oc_topic_1" && b.thread_ts == "omt_1" && b.joined; None => false }, "peer topic decoded")
+    let j_pt = fpr_post_job(dir_peer, "chat:peer-1", "fs-peer@st-host", "ws-1", 0L, "oc_topic_1", None, "oc_topic_1", "peer topic")
+    let c_pt = match connect_post_commit_in_tx(db_peer, j_pt, base_codec::json_obj([]), out_pt.ts, None, 3010L, begun=out_pt.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    fbe_check(c_pt.tid > 0L, "peer topic tid > 0")
+
+    // 2c. Peer flat DM (ou_demo_u1 with existing route -> NOT overwritten; ou_demo_new without route -> no route created)
+    let ans_pd = match execute_connect_call(Some(w), dir_host, "st-host", Some("ws-1"), "st-peer", "ws-1", None, None, uploads, mk_begin_req("ou_demo_u1", "peer flat dm"), feishu_base=base) {
+      Ok(a) => a
+      Err(e) => panic("peer flat dm begin: " + e)
+    }
+    let out_pd = match decode_remote_begin_result("ou_demo_u1", fbe_answer_result(ans_pd)) { Ok(v) => v; Err(e) => panic(e) }
+    fbe_check(out_pd.ts == "om_dm_2" && match out_pd.begun { Some(b) => b.channel == "oc_dm_1" && b.thread_ts == "om_dm_root" && !b.joined; None => false }, "peer flat dm decoded")
+    let j_pd = fpr_post_job(dir_peer, "chat:peer-1", "fs-peer@st-host", "ws-1", 0L, "ou_demo_u1", None, "ou_demo_u1", "peer flat dm")
+    let c_pd = match connect_post_commit_in_tx(db_peer, j_pd, base_codec::json_obj([]), out_pd.ts, None, 3020L, begun=out_pd.begun) { Ok(v) => v; Err(e) => panic(e.message) }
+    fbe_check(c_pd.tid == 0L, "peer flat dm tid=0")
+    fbe_check(fpr_count(db_peer, "SELECT COUNT(*) AS n FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE t.channel='oc_dm_1'") == 0, "peer flat dm no join")
+    fbe_check(fpr_count(db_peer, "SELECT COUNT(*) AS n FROM letters WHERE ts='om_dm_2'") == 2, "peer flat dm letters")
+
+    let ans_pd_new = match execute_connect_call(Some(w), dir_host, "st-host", Some("ws-1"), "st-peer", "ws-1", None, None, uploads, mk_begin_req("ou_demo_new", "peer flat dm new"), feishu_base=base) {
+      Ok(a) => a
+      Err(e) => panic("peer flat dm new: " + e)
+    }
+    let out_pd_new = match decode_remote_begin_result("ou_demo_new", fbe_answer_result(ans_pd_new)) { Ok(v) => v; Err(e) => panic(e) }
+    fbe_check(match out_pd_new.begun { Some(b) => !b.joined; None => false }, "peer flat dm new joined=false")
+
+    let db_host_check = match sql_db::Db::attach(dir_host + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    fbe_check(fbe_route_of(db_host_check, "fs-peer", "oc_group_1", "om_g1") == "st-peer", "regular group route created for st-peer")
+    fbe_check(fbe_route_of(db_host_check, "fs-peer", "oc_topic_1", "omt_1") == "st-peer", "topic group route created for st-peer")
+    fbe_check(fbe_route_of(db_host_check, "fs-peer", "oc_dm_1", "om_dm_root") == "station-owner", "flat DM existing route must NOT be overwritten")
+    fbe_check(fbe_route_of(db_host_check, "fs-peer", "oc_dm_new", "om_dm_new_1") == "", "flat DM without route must NOT create route")
+    db_host_check.close()
+    db_peer.close()
+
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+}

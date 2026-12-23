@@ -44,7 +44,7 @@ pub fn KeptLog::from_jsonl(text : String) -> KeptLog {
       start = i + 1
     }
   }
-  let sz = log.entries.keys().length()
+  let sz = log.entries.length()
   if log.lines_read > 2 * sz + 64 || (n > 0 && text.code_unit_at(n - 1) != 10) {
     log.needs_compact = true
   }
@@ -123,7 +123,7 @@ pub fn LentLog::new() -> LentLog {
 
 // ── 5. Transient-error atomic file replacement (`move/kept.ts` `replaceFile`) ──
 
-let REPLACE_RETRY_BACKOFF_MS : Array[Int] = [20, 40, 80, 160]
+let REPLACE_RETRY_BACKOFF_MS : ImmArray[Int] = [20, 40, 80, 160]
 
 /// Returns true for Windows/POSIX transient rename error codes (`EPERM`, `EBUSY`, `EACCES`).
 fn is_transient_rename_error(code : String) -> Bool {

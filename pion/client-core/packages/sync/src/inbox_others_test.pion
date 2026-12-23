@@ -1,0 +1,117 @@
+import "base_codec"
+import "store"
+import "views"
+
+test "marks reuse copies sibling fields in order and rejects other changes" {
+  let items = mis_parse("[{\"session\":\"a\"}]")
+  let slept = mis_parse("[{\"session\":\"b\"}]")
+  let name = base_codec::json_str("Main")
+  let mark = base_codec::json_obj([("items", items), ("workspaceName", name)])
+  let out = base_codec::json_obj([("workspaceName", name), ("items", items), ("snoozedItems", slept)])
+  let label = base_codec::json_str("One")
+  let next = base_codec::json_obj([("othersLabel", label), ("items", items), ("workspaceName", name), ("others", label)])
+  let made = match inbox_update_others(mark, next, out) { Some(v) => v; None => panic("added fields") }
+  let want = base_codec::json_obj([("othersLabel", label), ("workspaceName", name), ("others", label), ("items", items), ("snoozedItems", slept)])
+  imt_must(base_codec::json_stringify(made) == base_codec::json_stringify(want), "new order")
+  imt_must(physical_equal(ch_at(made, ["snoozedItems"]), slept), "kept the snoozed list")
+  imt_must(base_codec::json_stringify(inbox_update_others(next, mark, made).unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(out), "removed fields")
+  let reordered = base_codec::json_obj([("workspaceName", name), ("items", items)])
+  imt_must(inbox_update_others(mark, reordered, out) is None, "relative order")
+  for fresh in [mis_parse("[{\"session\":\"a\"}]"), mis_parse("[{\"session\":\"b\"}]")] {
+    imt_must(inbox_update_others(mark, base_codec::json_obj([("items", fresh), ("workspaceName", name)]), out) is None, "different list")
+  }
+  for key in ["muted", "alert", "wait", "unread", "badge", "workspaceName", "elsewhere", "chat", "unknown"] {
+    let a = base_codec::json_obj([("items", items), (key, name)])
+    let b = base_codec::json_obj([("items", items), (key, label)])
+    imt_must(inbox_update_others(a, b, out) is None, key)
+  }
+  let nil = base_codec::Json::Null
+  imt_must(inbox_update_others(nil, next, out) is None && inbox_update_others(mark, nil, out) is None && inbox_update_others(mark, next, nil) is None, "not objects")
+}
+
+fn inbox_check_fresh(core : ClientCore) -> base_codec::Json {
+  let got = imt_marks(core, false)
+  let cold = ClientCore::{ ..core, workspace_marks: views::MarksMemo::new(), inbox_memo: InboxMemo::new() }
+  let want = imt_marks(cold, false)
+  imt_must(base_codec::json_eq(got, want) && base_codec::json_stringify(got) == base_codec::json_stringify(want), "fresh marks")
+  got
+}
+
+test "marks reuse keeps a sibling inbox until its snooze expires or its own inputs change" {
+  let clock = [1000000L]
+  let (core, _) = mis_core(clock)
+  let me = mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner"), (CH_WS_B, "Other", "owner")])
+  let _ = core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq())
+  let ws = "{\"id\":\"" + CH_WS_B + "\",\"name\":\"Other\",\"role\":\"owner\",\"stations\":[{\"id\":\"elm\",\"name\":\"Elm\"}]}"
+  let _ = store::upsert_workspace(core.db, CH_WS_B, ws, confirmed=Some(1000L))
+  let st = ch_st("st1")
+  let other = CH_WS_B + "/elm"
+  imt_cards(core, st, 1, 12)
+  mis_state(core, [(imt_key(1), false)], [(imt_key(2), 1005000L, None)])
+  let before = imt_mark(inbox_check_fresh(core), CH_WS)
+  imt_must(ch_s(before, "snoozedCount") == "1" && ch_s(before, "wait") == "10", "snoozed and dismissed")
+  let mut previous = before
+  for n in 1..<4 {
+    clock[0] += 1L
+    let id = "d" + n.to_string()
+    mis_put(core, other, [mis_done(id, n, 8)])
+    core.workspace_marks_changed(other, [id])
+    let mark = imt_mark(inbox_check_fresh(core), CH_WS)
+    imt_must(ch_s(previous, "othersLabel") != ch_s(mark, "othersLabel"), "sibling count moved")
+    for field in ["items", "snoozedItems"] {
+      imt_must(physical_equal(ch_at(before, [field]), ch_at(mark, [field])), field)
+    }
+    imt_must(physical_equal(mark, imt_mark(imt_marks(core, false), CH_WS)), "same input again")
+    previous = mark
+  }
+  core.membership.revoked.set(CH_WS_B, true)
+  let gone = imt_mark(inbox_check_fresh(core), CH_WS)
+  imt_must(ch_s(gone, "othersLabel") == "absent" && physical_equal(ch_at(before, ["items"]), ch_at(gone, ["items"])), "removed sibling")
+  core.membership.revoked.remove(CH_WS_B)
+  clock[0] = 1005000L
+  imt_must(ch_s(imt_mark(inbox_check_fresh(core), CH_WS), "snoozedCount") == "absent", "expiry")
+  core.set_row_language(if core.lang == "en" { "zh" } else { "en" })
+  let _ = inbox_check_fresh(core)
+  imt_ok(core, 10, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  mis_put(core, st, [mis_done("read", 80, 8, unread=false)])
+  core.workspace_marks_changed(st, ["read"])
+  imt_ok(core, 11, "inbox.keep", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"chat:" + st + "/read\",\"seq\":8}")
+  imt_must(imt_sessions(inbox_check_fresh(core), CH_WS).contains("read"), "kept")
+  mis_unsent(core, st, 80, "retry")
+  let _ = inbox_check_fresh(core)
+  imt_ok(core, 12, "prefs.set", "{\"experimental\":{\"inbox\":false}}")
+  let _ = inbox_check_fresh(core)
+  core.membership.account_sub = "u-bob"
+  imt_must(imt_sessions(inbox_check_fresh(core), CH_WS).contains("k1"), "new account")
+  core.membership.revoked.set(CH_WS, true)
+  imt_must(base_codec::json_get(ch_at(inbox_check_fresh(core), ["workspaces"]), CH_WS) is None, "revoked")
+}
+
+test "marks reuse keeps dismiss keys after a batch leaves and returns" {
+  for n in 2..<6 {
+    let (core, _) = mis_core([1000000L])
+    let st = ch_st("st1")
+    let rows : Array[String] = []
+    for i in 1..<21 { rows.push(mis_done("d" + i.to_string(), i, 8)) }
+    mis_put(core, st, rows)
+    mis_state(core, [("chat:" + st + "/d1", false)], [])
+    let first = imt_items(inbox_check_fresh(core), CH_WS)
+    imt_must(first.length() == 19 && ch_s(first[0], "session") == "d20", "ordered rows")
+    for step in 0..<3 {
+      let changed : Array[String] = []
+      let ids : Array[String] = []
+      for i in 0..<n {
+        let th = (if step == 2 { 10 } else { 20 }) - i
+        let id = "d" + th.to_string()
+        ids.push(id)
+        changed.push(mis_done(id, th, 9, unread=step != 0, title="Updated"))
+      }
+      mis_put(core, st, changed)
+      core.workspace_marks_changed(st, ids)
+      let items = imt_items(inbox_check_fresh(core), CH_WS)
+      imt_must(items.length() == (if step == 0 { 19 - n } else { 19 }), "updated count")
+      imt_must(physical_equal(first[18], items[items.length() - 1]), "unchanged tail")
+      if step == 2 { imt_must(ch_s(items[10], "title").contains("Updated"), "new contents") }
+    }
+  }
+}

@@ -16,6 +16,19 @@ pub struct VaultDoor {
   pub data : String
 }
 
+// Match the sessions store for foreground requests. Keep grant checks and renewals on short waits.
+let VAULT_FG_DB_BUSY_TIMEOUT_MS : Int = 5000
+
+fn VaultDoor::foreground_db(self : VaultDoor) -> Result[sql_db::Db, sql_db::SqlError] {
+  sql_db::Db::attach(self.actor.path, wait_ms=VAULT_FG_DB_BUSY_TIMEOUT_MS)
+}
+
+fn vault_shell(env : Map[String, String]) -> Result[String, String] {
+  host_runtime::posix_shell_with(env, station_sys::os_name() == "win32", station_sys::env_get, fn(path : String) -> Bool {
+    match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+  })
+}
+
 struct Capture {
   text : StringBuilder
   mut count : Int
@@ -94,7 +107,7 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
   let mut signal = ""
   let mut timed_out = false
   // (Git's sh on Windows, found by the run's environment, then the station's; none: what to do, as the output)
-  let sh = match host_runtime::posix_shell(w,env,station_sys::os_name() == "win32") {
+  let sh = match vault_shell(env) {
     Ok(v) => v
     Err(why) => return Ok(Ran::{code:None,signal:"",output:why,cut:false,timed_out:false})
   }
@@ -164,11 +177,13 @@ pub enum Run {
 pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,id : String,command : String,cwd : String,under : String,station : String,env : String,seconds : Int64,base : Array[(String,String)],stop : Option[host_runtime::CancelToken] = None) -> Result[Run,String] {
   if id == "" || command.trim() == "" || command.contains("\x00") { return Err("grant and command are required") }
   if env != "" && !station_vault::is_valid_env_name(env) { return Err("env must be a variable name") }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
+  let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let plain = fn() -> Bool { plain_library(w,self.data,caller.workspace) }
-  let local = plain()
-  if !local && workspace_lock(w,self.data,self.station,caller.workspace).is_none() { db.close(); return Err("workspace authorization unavailable") }
-  let mode = match read_mode(self.actor,db,caller,home,id,local) {
+  // (a grant of a vault is held here in memory alone; any other is the plain library's, which holds while its
+  // workspace has no security mode: secrets.ts `#plainHeld`)
+  let local = !self.actor.holds_granted(caller.workspace,id) && plain()
+  if !local && !(self.access(w,caller.workspace) is Locked(_)) { db.close(); return Err("workspace authorization unavailable") }
+  let mode = match read_mode(self.actor,db,caller,home,id,local,clock_now_ms(w)/1000L) {
     Ok(m) if m == "env" || m == "ssh" || m == "proxy" || m == "file" => m
     Ok(_) => { db.close(); return Err("this grant cannot be used for a shell command") }
     Err(e) => { db.close(); return Err(grant_error(e)) }
@@ -201,18 +216,24 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
 }
 
 // Whether a grant sent to another station is still on, renewed by its use there (`vault.used`): until when.
-pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int64] {
+// `foreground` (a command about to be sent) waits for the store's write lock as other foreground requests do; a
+// renewal heard from that station keeps the short wait.
+pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote,foreground : Bool = false) -> Option[Int64] {
   let now = clock_now_ms(w)/1000L
   if remote.grant.locked {
-    let state = match vault_lock(w,self.data,self.station,remote.caller.workspace) { Some(st) => st; None => return None }
+    let state = match self.access(w,remote.caller.workspace) { Locked(st) => st; _ => return None }
     if !grant_device_active(state, remote.grant) { return None }
     return self.actor.renew_locked(remote.caller,remote.home,remote.grant,now)
   }
   let plain = fn() -> Bool { plain_library(w,self.data,remote.caller.workspace) }
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return None }
+  let db = match self.used_db(foreground) { Ok(d) => d; Err(_) => return None }
   let until = renew_plain(db,remote.caller,remote.home,remote.grant,now,plain)
   db.close()
   until
+}
+
+fn VaultDoor::used_db(self : VaultDoor,foreground : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+  if foreground { self.foreground_db() } else { sql_db::Db::attach(self.actor.path) }
 }
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
@@ -259,6 +280,69 @@ pub fn execute_env(w : World, grant : RunGrant, command : String, cwd : String, 
   vars.set("STILLFAIL_SECRET",grant.secret)
   if variable != "" { vars.set(variable,grant.secret) }
   run_command(w,grant,command,cwd,vars,clock_monotonic_us()+seconds*1000000L,stop,active=active)
+}
+
+/// Runs a shell command with caller-supplied secret environment variables injected on top of
+/// `station_vault::filter_base_env(base)`, scrubbing every value in `hidden` (and its derived forms)
+/// from combined stdout+stderr. Used by zero-exposure `station_enroll { run }` so enrollment tokens
+/// stay strictly in station RAM and never leak into chat, prompts, or transcripts.
+pub fn run_scrubbed_env_command(
+  w : World,
+  command : String,
+  cwd : String,
+  extra_env : Array[(String, String)],
+  hidden : Array[String],
+  seconds : Int64,
+  base : Array[(String, String)],
+  stop : host_runtime::CancelToken,
+  active : () -> Bool = fn() -> Bool { true },
+) -> Result[Ran, String] {
+  let vars : Map[String, String] = Map::new()
+  for pair in station_vault::filter_base_env(base) {
+    let (k, v) = pair
+    vars.set(k, v)
+  }
+  for i in 0..<extra_env.length() {
+    let (k, v) = extra_env[i]
+    vars.set(k, v)
+  }
+  match nul_boundary_error(command, vars) {
+    Some(err) => return Err(err)
+    None => ()
+  }
+  let deadline = clock_monotonic_us() + seconds * 1000000L
+  let options = proc::SpawnOptions::{..proc::spawn_options(), env_set: vars, clear_env: true, cwd: cwd}
+  let out = Capture::{text: StringBuilder::new(), count: 0, cut: false}
+  let mut code : Option[Int] = None
+  let mut signal = ""
+  let mut timed_out = false
+  let sh = match vault_shell(vars) {
+    Ok(v) => v
+    Err(why) => return Ok(Ran::{code: None, signal: "", output: why, cut: false, timed_out: false})
+  }
+  if host_runtime::cancelled(stop) || !active() { return Err("the grant expired or was taken back") }
+  let ran = host_runtime::with_child(w, [sh, "-c", "exec 2>&1\n" + command], options, fn(child : proc::Child) -> Result[Unit, String] {
+    proc::child_close_stdin(w, child)
+    let scrub = station_vault::Scrubber::new(hidden)
+    while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline && active() {
+      match proc::child_read_stdout_timeout(w, child, 16384, 100)? {
+        Data(b) => out.push(scrub.push(b))
+        Eof => {
+          match proc::child_try_wait(w, child)? {
+            Some(Exited(c)) => { code = Some(c); break }
+            Some(Signaled(sig)) => { signal = signal_name(sig); break }
+            None => sleep_ms(w, 10)
+          }
+        }
+        _ => ()
+      }
+    }
+    timed_out = code.is_none() && signal == "" && !host_runtime::cancelled(stop) && active() && clock_monotonic_us() >= deadline
+    out.push(scrub.end())
+    Ok(())
+  })
+  match ran { Ok(_) => (); Err(_) => return Err("could not run the approved command") }
+  Ok(Ran::{code: code, signal: signal, output: out.text.to_string(), cut: out.cut, timed_out: timed_out})
 }
 
 // Output of a command run to capture a secret to keep (`secret-run/run.ts` `Captured` / `vault.capture`).
@@ -316,7 +400,7 @@ pub fn capture_command(
     Some(err) => return Captured::{ code: None, signal: "", out: "", raw: "", err: err, timed_out: false, too_long: false }
     None => ()
   }
-  let sh = match host_runtime::posix_shell(w, vars, station_sys::os_name() == "win32") {
+  let sh = match vault_shell(vars) {
     Ok(v) => v
     Err(why) => return Captured::{ code: None, signal: "", out: "", raw: "", err: why, timed_out: false, too_long: false }
   }
@@ -395,7 +479,16 @@ pub fn capture_command(
   Captured::{ code: code, signal: signal, out: out_val, raw: raw_b64, err: err_clean, timed_out: timed_out, too_long: false }
 }
 
-fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool) -> Result[String,GrantError] {
+// Whether grant `id` of `ws` is a vault's held here (in memory alone), not the plain library's.
+fn VaultActor::holds_granted(self : VaultActor,ws : String,id : String) -> Bool {
+  let out = self.held.with_lock(fn(held) {
+    let out = match held.get(held_key(ws,id)) { Some(Granted(_,_,_)) => true; _ => false }
+    out
+  })
+  out
+}
+
+fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool,now : Int64) -> Result[String,GrantError] {
   if plain {
     let session = authenticate(db,caller,home)?
     let row = grant_row(db,caller.workspace,id,session)?
@@ -406,7 +499,7 @@ fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id
     match held.get(held_key(caller.workspace,id)) {
       Some(Granted(g,_,_)) if g.session == session => Ok(g.mode)
       Some(Granted(_,_,_)) => Err(Refused(403,"this grant is another session's"))
-      _ => Err(Refused(403,"no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)"))
+      _ => Err(Refused(403,actor.handover.missing_grant(conn,caller.workspace,id,session,now)))
     }
   })
 }
@@ -431,7 +524,8 @@ fn VaultDoor::active(self : VaultDoor,w : World,caller : Caller,home : String,gr
   let target_ws = if grant_ws != "" { grant_ws } else { caller.workspace }
   let plain = fn() -> Bool { plain_library(w,self.data,target_ws) }
   if grant.locked {
-    let state = match workspace_lock(w,self.data,self.station,caller.workspace) { Some(st) => st; None => return false }
+    // (the lock its vault goes by: security mode's, else its members' own, each device checked as it stands now)
+    let state = match self.access(w,caller.workspace) { Locked(st) => st; _ => return false }
     if !grant_device_active(state, grant) { return false }
     return self.actor.locked_active(caller,home,grant,now)
   }

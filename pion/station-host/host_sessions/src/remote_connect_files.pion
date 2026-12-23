@@ -20,12 +20,53 @@ fn is_remote_thread_connect(data : String, session : String, to_thread : String)
   cid != "" && remote_connect_of(data, cid).is_some()
 }
 
+fn remote_connect_download_bytes_with(
+  data : String,
+  here : String,
+  connect_id : String,
+  eff_ws : String,
+  fid : String,
+  fname : String,
+  url : String,
+  hub_dl : (String, String, base_codec::Json) -> Result[Bytes, String],
+  peer_dl : (String, String, base_codec::Json) -> Result[Bytes, String],
+) -> Option[Result[Bytes, String]] {
+  let (station, d) = match remote_connect_of(data, connect_id) {
+    Some(pair) => pair
+    None => return None
+  }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || eff_ws == "" || route_ws != eff_ws {
+    return Some(Err("remote connect workspace mismatch"))
+  }
+  let fref = base_codec::json_obj([
+    ("id", base_codec::json_str(fid)),
+    ("name", base_codec::json_str(fname)),
+    ("url", base_codec::json_str(url)),
+  ])
+  if station == station_mesh::HUB_PEER {
+    return Some(hub_dl(route_ws, remote_hub_wire_id(data, connect_id), base_codec::json_arr([fref])))
+  }
+  let (id, origin) = connect_known_of(connect_id, here)
+  let rq = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(route_ws)),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
+    ("op", base_codec::json_str("download")),
+    ("args", base_codec::json_arr([fref])),
+    ("whole", base_codec::json_bool(true)),
+  ])
+  Some(peer_dl(route_ws, station, rq))
+}
+
 fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) -> Unit {
   if flight_key == "" { return }
-  let m = REMOTE_DL_FLIGHTS.lock()
-  let waiters = match m.get(flight_key) { Some(ws) => ws; None => [] }
-  let _ = m.remove(flight_key)
-  REMOTE_DL_FLIGHTS.unlock()
+  let waiters : Array[Channel[Result[String, String]]] = []
+  REMOTE_DL_FLIGHTS.with_lock(fn(m) {
+    let batch = match m.get(flight_key) { Some(ws) => ws; None => [] }
+    let _ = m.remove(flight_key)
+    for item in batch { waiters.push(item) }
+  })
   for ch in waiters { let _ = ch.send(res) }
 }
 
@@ -40,6 +81,7 @@ fn remote_or_local_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  edited~ : Array[Int64] = [],
 ) -> Result[Array[String], String] {
   let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -79,7 +121,13 @@ fn remote_or_local_download_inbound_files(
       }
     }
   }
-  let uploads_dir = sess_ws_dir + "/uploads"
+  let uploads_dir = match uploads_of_session(data, session, sess_ws_dir) {
+    Some(u) => u
+    None => {
+      wdb.close()
+      return Err("cannot create uploads directory")
+    }
+  }
   if !station_sys::mkdir_p(uploads_dir) {
     wdb.close()
     return Err("cannot create uploads directory")
@@ -125,17 +173,17 @@ fn remote_or_local_download_inbound_files(
         let flight_key = if fid != "" { dl_scope + "\u{0}" + fid } else { "" }
         let mut waiter_ch : Option[Channel[Result[String, String]]] = None
         if flight_key != "" {
-          let fm = REMOTE_DL_FLIGHTS.lock()
-          match fm.get(flight_key) {
-            Some(ws) => {
-              let ch : Channel[Result[String, String]] = Channel::new(1)
-              ws.push(ch)
-              fm.set(flight_key, ws)
-              waiter_ch = Some(ch)
+          REMOTE_DL_FLIGHTS.with_lock(fn(fm) {
+            match fm.get(flight_key) {
+              Some(ws) => {
+                let ch : Channel[Result[String, String]] = Channel::new(1)
+                ws.push(ch)
+                fm.set(flight_key, ws)
+                waiter_ch = Some(ch)
+              }
+              None => fm.set(flight_key, [])
             }
-            None => fm.set(flight_key, [])
-          }
-          REMOTE_DL_FLIGHTS.unlock()
+          })
         }
         match waiter_ch {
           Some(ch) => {
@@ -155,47 +203,51 @@ fn remote_or_local_download_inbound_files(
             bs.length().to_int64()
           }
           None => {
-            let dl_bytes : Result[Bytes, String] = match remote_connect_of(data, connect_id) {
-              Some((station, d)) => {
-                let route_ws = field(d, "workspace")
-                if route_ws == "" || eff_ws == "" || route_ws != eff_ws {
-                  Err("remote connect workspace mismatch")
-                } else {
-                  match plane {
-                    None => Err("station mesh unavailable")
-                    Some(p) => {
-                      let (id, origin) = connect_known_of(connect_id, here)
-                      let fref = base_codec::json_obj([
-                        ("id", base_codec::json_str(fid)),
-                        ("name", base_codec::json_str(fname)),
-                        ("url", base_codec::json_str(url)),
-                      ])
-                      let rq = base_codec::json_obj([
-                        ("method", base_codec::json_str("connect.call")),
-                        ("workspace", base_codec::json_str(route_ws)),
-                        ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
-                        ("op", base_codec::json_str("download")),
-                        ("args", base_codec::json_arr([fref])),
-                        ("whole", base_codec::json_bool(true)),
-                      ])
-                      match p.ask_cancel(stop, Some(route_ws), station, rq, None) {
-                        Ok(ans) => match ans.raw {
-                          Some(s) => Ok(s.to_bytes())
-                          None => Err("remote connect download returned no bytes")
-                        }
-                        Err(e) => Err(e)
-                      }
+            let dl_bytes : Result[Bytes, String] = match remote_connect_download_bytes_with(
+              data,
+              here,
+              connect_id,
+              eff_ws,
+              fid,
+              fname,
+              url,
+              fn(route_ws : String, wire_id : String, args : base_codec::Json) -> Result[Bytes, String] {
+                match plane {
+                  None => Err("station mesh unavailable")
+                  Some(p) => match p.connector_stream(stop, route_ws, wire_id, "download", args, None) {
+                    Ok(ans) => match ans.raw {
+                      Some(s) => Ok(s.to_bytes())
+                      None => Err("remote connect download returned no bytes")
                     }
+                    Err(e) => Err(e)
                   }
                 }
-              }
-              None => {
-                let dl = if surface.starts_with("feishu") {
-                  host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url)
-                } else {
-                  host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url)
+              },
+              fn(route_ws : String, station : String, rq : base_codec::Json) -> Result[Bytes, String] {
+                match plane {
+                  None => Err("station mesh unavailable")
+                  Some(p) => match p.ask_cancel(stop, Some(route_ws), station, rq, None) {
+                    Ok(ans) => match ans.raw {
+                      Some(s) => Ok(s.to_bytes())
+                      None => Err("remote connect download returned no bytes")
+                    }
+                    Err(e) => Err(e)
+                  }
                 }
-                match dl { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
+              },
+            ) {
+              Some(res) => res
+              None => {
+                if surface.starts_with("telegram:") {
+                  telegram_download_file(w, data, connect_id, fname, url, stop)
+                } else {
+                  let dl = if surface.starts_with("feishu") {
+                    host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url)
+                  } else {
+                    host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url)
+                  }
+                  match dl { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
+                }
               }
             }
             match dl_bytes {
@@ -226,12 +278,10 @@ fn remote_or_local_download_inbound_files(
         }
       }
     }
-    let att_obj = base_codec::json_obj([
-      ("name", base_codec::json_str(fname)),
-      ("path", base_codec::json_str(saved)),
-      ("size", sql_db::int64_to_json(fsize)),
-    ])
+    let att_obj = attachment_obj_with_facts(fname, saved, fsize)
+    let wrote : Array[Bool] = []
     let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      wrote.clear()
       let ns = t.all(
         "SELECT DISTINCT n FROM deferred_files WHERE thread=?1 AND file_id=?2 AND resolved_at IS NULL ORDER BY n LIMIT 500",
         [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
@@ -255,12 +305,13 @@ fn remote_or_local_download_inbound_files(
         let mut already = false
         for a in cur_atts { if field(a, "path") == saved { already = true; break } }
         if !already {
+          wrote.push(true)
           cur_atts.push(att_obj)
           let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS next_n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)])? {
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
             None => orig_n + 1L
           }
-          let _ = t.run(
+          let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
               sql_db::int64_to_json(tid),
@@ -273,6 +324,7 @@ fn remote_or_local_download_inbound_files(
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],
+            tid,
           )?
         }
       }
@@ -283,7 +335,10 @@ fn remote_or_local_download_inbound_files(
       Ok(())
     })
     match tx_res {
-      Ok(_) => paths.push(saved)
+      Ok(_) => {
+        paths.push(saved)
+        if wrote.length() > 0 && !edited.contains(tid) { edited.push(tid) }
+      }
       Err(e) => { wdb.close(); return Err("failed to record resolved attachment: " + e.message) }
     }
   }

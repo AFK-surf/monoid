@@ -1,0 +1,214 @@
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+/// Count the actual lookup keys bound to json_each, including a session lookup's first try by id.
+fn iki_open(widths : Array[Int]) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let sh = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = j_str(args, "sql")
+      if q == store::sql_chats_by_keys() || q == store::sql_chats_by_threads() || q == store::sql_chats_by_sessions() ||
+      q == views::sql_marks_kept_by_keys() || q == views::sql_marks_kept_by_threads() || q == views::sql_marks_kept_by_sessions() {
+        let p = present::cj_arr(args, "params")
+        match base_codec::json_parse(sql::col_text(p, 0)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => widths.push(xs.length())
+          _ => panic("chat lookup keys")
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { s.sh.random(n) },
+  )
+  seed_empty_account(s, DK_ACCT)
+  let db = batch_ok(store::open_account_db(sh, DK_ACCT)).db
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<11 {
+    stations.push(base_codec::json_obj([("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string()))]))
+  }
+  let ws = base_codec::json_obj([("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("role", base_codec::json_str("owner")), ("stations", base_codec::json_arr(stations))])
+  let _ = batch_ok(store::upsert_workspace(db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L)))
+  let _ = bp_call(core, 900, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = kio_marks(core)
+  (core, s)
+}
+
+fn iki_commit(core : ClientCore, station : Int, before : Int64, rows : Array[RowTold], all : Bool = false) -> Unit {
+  let after = core.db.table_generation("chat")
+  kio_must(after > before, "real chat write")
+  core.opened_chats_committed(pcs_address(station), rows, before, after, ArchivedTold::{ touched: all, all, keys: [] }, (before, after))
+}
+
+fn iki_row(id : String, session : String, th : Int) -> RowTold {
+  let doc = base_codec::json_obj([("id", base_codec::json_str(id)), ("session", base_codec::json_str(session)), ("thread", base_codec::json_num(th.to_double()))])
+  RowTold::{ id, before: None, after: Some(doc), opened: None, counts: None }
+}
+
+fn iki_put(core : ClientCore, station : Int, id : String, session : String, th : Int, extra : String = "", ord : Double = 1.0) -> Unit {
+  let before = core.db.table_generation("chat")
+  ikb_chat(core, station, id, session, th, ord, extra=extra)
+  iki_commit(core, station, before, [iki_row(id, session, th)])
+}
+
+fn iki_check(core : ClientCore, widths : Array[Int], expected : Array[Int], label : String) -> String {
+  let made = kio_marks(core)
+  let got : Array[String] = []
+  for n in widths { got.push(n.to_string()) }
+  kio_must(widths == expected, label + " widths " + got.join(","))
+  kio_must(made == kio_marks_whole(core), label + " whole marks")
+  widths.clear()
+  made
+}
+
+test "incremental kept chats read only changed rows and bypass unknown generations" {
+  let widths : Array[Int] = []
+  let (core, s) = iki_open(widths)
+  for i in 0..<50 {
+    ikb_chat(core, 1 + i % 2, "c" + i.to_string(), "s" + i.to_string(), 100 + i, i.to_double())
+  }
+  for i in 0..<50 { kio_keep(core, i + 1, ikb_key(1 + i % 2, "c" + i.to_string()), 1) }
+  let _ = kio_marks(core)
+  widths.clear()
+  for station in [1, 3] {
+    let state = core.inbox_state_shown(OPS_WS)
+    let held = core.inbox_kept_items(OPS_WS, state)
+    kio_must(held.length() == 50, "all kept")
+    iki_put(core, station, "other", "other", 999)
+    let from = s.ran.length()
+    let _ = kio_marks(core)
+    kio_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)) && ikb_count_by(s, from, "keys") == 0, "hot")
+    let _ = iki_check(core, widths, [], "unrelated")
+  }
+  for th in [999, 100] {
+    let before = core.db.table_generation("chat")
+    ikb_run(core, "UPDATE chat SET unread=0 WHERE station=? AND thread=?", [base_codec::json_str(pcs_address(1)), base_codec::json_int(th)])
+    core.opened_over_unread(pcs_address(1), store::ChatUnreadCleared::{changed: 1, legacy: 0, writes: 1L, gen_before: before, gen_after: core.db.table_generation("chat")}, core.chat_gen_now(), thread=Some(th))
+    let _ = iki_check(core, widths, if th == 999 { [] } else { [1] }, "thread read")
+  }
+  for change in ["'$.title', 'Renamed'", "'$.muted', json('true')", "'$.muted', json('false')"] {
+    let before = core.db.table_generation("chat")
+    ikb_run(core, "UPDATE chat SET json=json_set(json," + change + ") WHERE id='c0'", [])
+    iki_commit(core, 1, before, [iki_row("c0", "s0", 100)])
+    let _ = iki_check(core, widths, [1], change)
+  }
+  for all in [true, false] {
+    let before = core.db.table_generation("chat")
+    ikb_run(core, "UPDATE chat SET json=json_set(json,'$.title','New') WHERE id='c2'", [])
+    iki_commit(core, 1, before, [RowTold::{ id: "c2", before: None, after: None, counts: None, opened: None }], all=all)
+    let _ = iki_check(core, widths, [25], "station fallback")
+  }
+  ikb_run(core, "UPDATE chat SET json=json_set(json,'$.title','Direct') WHERE id='c4'", [])
+  iki_put(core, 2, "other", "other", 999)
+  let _ = iki_check(core, widths, [50], "untracked before tracked")
+  let before = core.db.table_generation("chat")
+  ikb_run(core, "UPDATE chat SET archived=1 WHERE id='c0'", [])
+  core.opened_chats_committed(pcs_address(1), [], before, before + 1L, ArchivedTold::{touched:true, all:false, keys:["c0","s0"]}, (before,core.db.table_generation("chat")))
+  let _ = iki_check(core, widths, [1,1], "archive and session fallback")
+  s.dispose()
+}
+
+test "incremental kept chats reload when undo restores unread rows without a station" {
+  let widths : Array[Int] = []
+  let (core, s) = iki_open(widths)
+  ikb_chat(core, 1, "undo", "undo", 100, 1.0)
+  kio_keep(core, 1, ikb_key(1, "undo"), 1)
+  ikb_run(core, "UPDATE chat SET unread=0 WHERE id='undo'", [])
+  let _ = kio_marks(core)
+  let state = core.inbox_state_shown(OPS_WS)
+  let held = core.inbox_kept_items(OPS_WS, state)
+  kio_must(held.length() == 1, "kept before undo")
+  widths.clear()
+  let observed = core.chat_gen_now()
+  let before = core.db.table_generation("chat")
+  ikb_run(core, "UPDATE chat SET unread=1 WHERE id='undo'", [])
+  core.opened_over_unread("", store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: 1L, gen_before: before, gen_after: core.db.table_generation("chat") }, observed)
+  kio_must(!physical_equal(held, core.inbox_kept_items(OPS_WS, state)), "undo invalidates kept items")
+  let _ = iki_check(core, widths, [1], "undo read")
+  s.dispose()
+}
+
+test "incremental kept aliases track thread, session and the hidden destination of a move" {
+  let widths : Array[Int] = []
+  let (core, s) = iki_open(widths)
+  ikb_run(core, "INSERT INTO moved (station,session,there_station,thread,there,at,came) VALUES (?, 'gone', ?, 33, NULL, 1, 0)", [base_codec::json_str(pcs_address(1)), base_codec::json_str(pcs_address(2))])
+  ikb_chat(core, 1, "row", "alias", 17, 1.0)
+  ikb_chat(core, 1, "threadRow", "t", 18, 1.0)
+  for i in 0..<47 {
+    let id = "plain" + i.to_string()
+    ikb_chat(core, 3, id, id, 100 + i, 1.0)
+    kio_keep(core, i + 1, ikb_key(3, id), 1)
+  }
+  kio_keep(core, 51, ikb_key(1, "alias"), 1)
+  kio_keep(core, 52, ikb_key(1, "thread:018"), 1)
+  kio_keep(core, 53, ikb_key(1, "gone"), 1)
+  let _ = kio_marks(core)
+  widths.clear()
+  iki_put(core, 1, "row", "alias", 17, extra=",\"muted\":true")
+  let _ = iki_check(core, widths, [1,1], "session")
+  iki_put(core, 1, "threadRow", "t", 18, extra=",\"muted\":true")
+  let _ = iki_check(core, widths, [1], "thread")
+  iki_put(core, 2, "target", "gone", 20)
+  // marks_kept_rows batches destination lookups too. An id hit skips the session lookup.
+  kio_must(iki_check(core, widths, [1,1,1,1], "arrival").contains("T target"), "new target")
+  iki_put(core, 2, "target", "gone", 20, extra=",\"muted\":true")
+  kio_must(!iki_check(core, widths, [1,1,1,1], "mute").contains("T target"), "hidden")
+  iki_put(core, 2, "target", "gone", 20)
+  kio_must(iki_check(core, widths, [1,1,1,1], "unmute").contains("T target"), "visible again")
+  iki_put(core, 2, "earlier", "gone", 21, ord=0.5)
+  kio_must(iki_check(core, widths, [1,1,1,1], "order").contains("T earlier"), "first by order")
+  iki_put(core, 2, "gone", "new", 22)
+  kio_must(iki_check(core, widths, [1,1,1], "shadow").contains("T gone"), "id wins")
+  s.dispose()
+}
+
+fn iki_record(core : ClientCore) -> InboxHeld {
+  match core.inbox_record(OPS_WS, "u-alice") {
+    Ok(h) => h
+    Err(e) => panic(e)
+  }
+}
+
+test "incremental inbox record follows commits, rollback, pending records and account reset" {
+  let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
+  let key = ikb_key(1, "a")
+  kio_keep(core, 1, key, 1)
+  let from = s.ran.length()
+  let common = "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ikb_key(1, "b") + "\""
+  kio_keep(core, 2, key, 2)
+  kio_must(bp_call(core, 3, "inbox.dismiss", common + "}").contains("\"ok\":true"), "dismiss")
+  kio_must(bp_call(core, 4, "inbox.snooze", common + ",\"until\":4000000000000}").contains("\"ok\":true"), "snooze")
+  kio_must(bp_call(core, 5, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + key + "\"]}").contains("\"ok\":true"), "clear")
+  let a = iki_record(core)
+  kio_must(physical_equal(a, iki_record(core)), "same record")
+  kio_must(ikb_count(s, from, store::sql_pref_get()) == 0, "no preference reread")
+  let pending : Map[String, (Option[Int64], String)] = Map::new()
+  pending.set(OPS_WS + "\u{0}inboxState", (None, "{bad"))
+  core.db.row_caches.set("heard_pending", (core.db.soon_batch(), pending))
+  kio_must(store::heard_pending_get(core.db, OPS_WS, "inboxState").is_some() && core.inbox_record(OPS_WS, "u-alice") is Err(_), "pending overrides cache")
+  let _ = store::heard_pending_forget(core.db, OPS_WS, "inboxState")
+  let _ = core.db.flush_soon()
+  let _ = iki_record(core)
+  ikb_run(core, "BEGIN", [])
+  ikb_run(core, "UPDATE workspace_pref SET json='{}' WHERE key='inboxState'", [])
+  kio_must(iki_record(core).state.is_none(), "direct write")
+  ikb_run(core, "ROLLBACK", [])
+  kio_must(iki_record(core).state.is_some(), "rollback")
+  core.db.set_read_only(true)
+  kio_must(!physical_equal(iki_record(core), iki_record(core)), "no read-only reuse")
+  core.db.set_read_only(false)
+  let _ = iki_record(core)
+  core.inbox_memo_reset_account()
+  kio_must(core.inbox_memo.records.length() == 0, "account reset")
+  s.dispose()
+}

@@ -2,6 +2,7 @@
 // `Plane::relay_sample_done` reads `relayStatus[].conflict` (from Iroh endpoint relay status)
 // and updates `PlaneInbox::has_relay_conflict()` independently of cloud presence socket replacement.
 
+import "base_codec"
 import "host_shim"
 import "station_cloud"
 
@@ -136,4 +137,39 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
     ok_at + RELAY_LOAD_PROBE_MS + 1000L,
   ) { panic("must handle status 56") }
   if p.net.relay_sample.probe == 0L { panic("home relay change must probe immediately") }
+}
+
+test "host load and descriptions follow the mesh between machine samples" {
+  let fs = FaultFs::new()
+  let store = station_cloud::CloudStore::open("/relay-load", fs.as_fs())
+  let p = lo_plane(store, 73, "station-relay-load", true)
+  // Keep the fake front to hold the probe that follows the status reply.
+  if !p.detach_transport(1L) { panic("initial detach") }
+  p.inbox.set_host_description(decoded("{\"relay\":null}"), false, false, base_codec::json_null(), "normal")
+  let check = fn(expected : String) -> Unit {
+    let fields : Array[(String, base_codec::Json)] = []
+    p.inbox.add_host_description(fields, "w1")
+    let described = base_codec::json_obj_get(fields, "load").unwrap_or(load_pending())
+    if base_codec::json_stringify(p.inbox.host_relay_load()) != expected { panic("relay sample: expected " + expected) }
+    for load in [p.inbox.host_load(), described] {
+      let relay = base_codec::json_get(load, "relay").unwrap_or(load_pending())
+      if base_codec::json_stringify(relay) != expected { panic("expected " + expected + " in " + base_codec::json_stringify(load)) }
+    }
+  }
+  check("null")
+  p.attach_transport(2L, 1000L, 1L)
+  check("{\"home\":null,\"ping\":null}")
+  p.net.relay_sample.status = 42L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 42L,
+      json: "[{\"url\":\"https://relay-a.example\",\"connected\":true}]",
+      bytes: None,
+      error: "",
+    },
+    1001L,
+  ) { panic("missing status reply") }
+  check("{\"home\":\"https://relay-a.example\",\"ping\":null}")
+  if !p.detach_transport(2L) { panic("detach") }
+  check("null")
 }

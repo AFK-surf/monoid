@@ -18,12 +18,6 @@ pub fn open_timeout_ms_for_runtime(runtime : String) -> Double {
 /// Maximum profiles tried in a chain of `auth_retry` / `open_over` attempts (FB-44; `actor_run.mbt:2319`).
 pub let AUTH_TRIED_MOST : Int = 16
 
-/// Maximum consecutive silent ACP stall auto-retries before posting a network failure notice.
-pub let STALL_RETRY_MOST : Int = 2
-
-/// Absolute cap on silent-stall reopens per prompt chain even when tool calls complete between stalls.
-pub let STALL_RETRY_TOTAL_MOST : Int = 4
-
 /// Backoff before the second `toolsUnheard` restart (`actor_run.mbt:3264`).
 pub let TOOLS_RETRY_DELAY_MS : Double = 5000.0
 
@@ -347,7 +341,13 @@ pub fn ActorsGen::rpc_open_k(
             let timed_out = is_opt_json_true(sessions_core::jget(err, "openTimeout"))
             // (its process did not reach its model service as it opened: Node's `unreached`, agy.ts `AgyUnreached`)
             let unreached = !timed_out && is_opt_json_true(sessions_core::jget(err, "unreached"))
-            if timed_out || unreached {
+            // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: Node's `openNetwork`)
+            let open_network =
+            !timed_out &&
+            !unreached &&
+            !is_opt_json_true(sessions_core::jget(err, "sessionCap")) &&
+            is_opt_json_true(sessions_core::jget(err, "openNetwork"))
+            if timed_out || unreached || open_network {
               sessions_core::try_k(
                 fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
                   self.store_k(a, "getSession", [sessions_core::jstr(a.key)], tk)
@@ -378,6 +378,10 @@ pub fn ActorsGen::rpc_open_k(
                         self.log(a, "warn", "agent startup timed out", [
                           ("ms", sessions_core::jnum(OPEN_TIMEOUT_MS)),
                         ])
+                      } else if open_network {
+                        self.log(a, "warn", "agent startup failed with a network error", [
+                          ("error", sessions_core::jstr(str_or(sessions_core::str_of(sessions_core::jget(err, "message")), ""))),
+                        ])
                       } else {
                         self.log(a, "warn", "agent startup did not reach its model service", [
                           ("error", sessions_core::jstr(str_or(sessions_core::str_of(sessions_core::jget(err, "message")), ""))),
@@ -385,12 +389,30 @@ pub fn ActorsGen::rpc_open_k(
                       }
                       // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`;
                       // one whose model is not reached, or that timed out while a session of its runtime waits on that
-                      // model now, waits on it as a turn that could not reach it does, `net_failures`)
-                      let net_wait = unreached || self.model_waited_on(a)
+                      // model now, waits on it as a turn that could not reach it does, `net_failures`; a plain startup
+                      // network error like `AgyNoCatalog` always stays bounded by `START_RETRY_MOST`)
+                      let net_wait = unreached || (timed_out && self.model_waited_on(a))
                       let open_retry = if net_wait {
                         transient_step("unreached", false, false, false, false, a.net_failures) is TransientStep::TryStartAgain(_)
+                      } else if open_network {
+                        transient_step("network", false, false, false, false, a.open_retries) is TransientStep::TryStartAgain(_)
                       } else {
                         transient_step("open_timeout", false, false, false, false, a.open_retries) is TransientStep::TryStartAgain(_)
+                      }
+                      if open_network && !open_retry {
+                        // (tries spent: preserve the original error message with `said: false` so `cannotStartWordsCoded`
+                        // still shows the network failure heading + raw diagnostic while `open_given_up(e)` stays true)
+                        let cause = base_codec::json_obj([
+                          ("message", sessions_core::jstr(str_or(sessions_core::str_of(sessions_core::jget(err, "message")), ""))),
+                          ("said", sessions_core::jbool(false)),
+                          ("openTimeout", sessions_core::jbool(false)),
+                          ("unreached", sessions_core::jbool(false)),
+                          ("openNetwork", sessions_core::jbool(true)),
+                          ("netWait", sessions_core::jbool(net_wait)),
+                          ("openRetry", sessions_core::jbool(false)),
+                        ])
+                        k(effect::Exit::Failed(sessions_core::AskedError::new(cause).to_effect_error()))
+                        return
                       }
                       let said_key = match (timed_out, open_retry) {
                         (true, true) => "station.notice.openTimedOutRetrying"
@@ -414,6 +436,7 @@ pub fn ActorsGen::rpc_open_k(
                                 ("code", notice_code(said_key, base_codec::json_null())),
                                 ("openTimeout", sessions_core::jbool(timed_out)),
                                 ("unreached", sessions_core::jbool(unreached)),
+                                ("openNetwork", sessions_core::jbool(open_network)),
                                 ("netWait", sessions_core::jbool(net_wait)),
                                 ("openRetry", sessions_core::jbool(open_retry)),
                               ])
@@ -743,6 +766,7 @@ pub fn ActorsGen::ensure_agent_k(
                   a.force_session_cap = false
                   a.paused_cap = false
                   a.cap_wait_notified = false
+                  self.say_now(a)
                   result = Some(g)
                   sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
                   return
@@ -832,7 +856,6 @@ pub fn ActorsGen::ensure_agent_k(
                           ("slowMs", sessions_core::jnum(-1.0)),
                         ]),
                       )
-                      let was_queued = a.cap_wait_notified
                       a.force_session_cap = false
                       a.paused_cap = false
                       a.cap_wait_notified = false
@@ -865,10 +888,8 @@ pub fn ActorsGen::ensure_agent_k(
                       }
                       let g = Agent::{ generation: generation, handle: handle }
                       self.set_agent(a, Some(g))
-                      // (what it held back while it waited on its account's cap is said now it has its process)
-                      if was_queued {
-                        self.say_now(a)
-                      }
+                      // (what it held back until it had its process is said now: `say`)
+                      self.say_now(a)
                       a.running_identity = sessions_core::field_of(opened, "identity")
                       a.profile = sessions_core::field_of(opened, "profile")
                       if a.change_seq == seq {
@@ -901,67 +922,69 @@ pub fn ActorsGen::ensure_agent_k(
                 effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
                 effect::Exit::Succeeded(true) => after_stale_check()
                 effect::Exit::Succeeded(false) => {
-                  sessions_core::try_k(
-                    fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                      self.holding_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
-                        match ex_h {
-                          effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(h) => {
-                            self.rpc_k(
-                              a.key,
-                              "node.profileId",
-                              [sessions_core::jbool(h), sessions_core::jbool(a.force_session_cap)],
-                              tk,
-                            )
-                          }
-                        }
-                      })
-                    },
-                    fn(ex_pid : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
-                      match ex_pid {
-                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                        effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                        effect::Exit::Succeeded(res) => {
-                          let on = match res {
-                            Ok(v) => v
-                            Err(e) => {
-                              if is_some(session_cap_info(e)) {
-                                sk(effect::Exit::Failed(e))
-                                return
-                              }
-                              base_codec::json_null()
+                  let after_profile_check = fn(ex_pid : effect::Exit[base_codec::Json]) -> Unit {
+                    match ex_pid {
+                      effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                      effect::Exit::Failed(e) => {
+                        if !is_some(session_cap_info(e)) {
+                          let gone = a.agent
+                          self.set_agent(a, None)
+                          self.end_process_k(a, gone, fn(ex_ep : effect::Exit[Unit]) -> Unit {
+                            match ex_ep {
+                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                              _ => sk(effect::Exit::Failed(e))
                             }
-                          }
-                          if !is_json_null(on) && !json_eq(on, a.profile) {
-                            a.stale = true
-                          }
-                          if !a.stale {
-                            sessions_core::try_k(
-                              fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                                self.rpc_k(a.key, "node.outlived", [sessions_core::jint(g.handle)], tk)
-                              },
-                              fn(ex_ol : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
-                                match ex_ol {
-                                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                                  effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
-                                  effect::Exit::Succeeded(ol_res) => {
-                                    match ol_res {
-                                      Ok(base_codec::Json::Bool(true)) => a.stale = true
-                                      _ => ()
-                                    }
-                                    after_stale_check()
-                                  }
-                                }
-                              },
-                            )
-                          } else {
-                            after_stale_check()
-                          }
+                          })
+                        } else {
+                          sk(effect::Exit::Failed(e))
                         }
                       }
-                    },
-                  )
+                      effect::Exit::Succeeded(on) => {
+                        if !is_json_null(on) && !json_eq(on, a.profile) {
+                          a.stale = true
+                        }
+                        if !a.stale {
+                          sessions_core::try_k(
+                            fn(tk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+                              self.rpc_k(a.key, "node.outlived", [sessions_core::jint(g.handle)], tk)
+                            },
+                            fn(ex_ol : effect::Exit[Result[base_codec::Json, effect::EffectError]]) -> Unit {
+                              match ex_ol {
+                                effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                                effect::Exit::Failed(e) => sk(effect::Exit::Failed(e))
+                                effect::Exit::Succeeded(ol_res) => {
+                                  match ol_res {
+                                    Ok(base_codec::Json::Bool(true)) => a.stale = true
+                                    _ => ()
+                                  }
+                                  after_stale_check()
+                                }
+                              }
+                            },
+                          )
+                        } else {
+                          after_stale_check()
+                        }
+                      }
+                    }
+                  }
+                  self.holding_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
+                    let holding = match ex_h {
+                      effect::Exit::Interrupted => {
+                        sk(effect::Exit::Interrupted)
+                        return
+                      }
+                      // The holding probe is best effort. Always check account selection before reuse.
+                      effect::Exit::Failed(_) => false
+                      effect::Exit::Succeeded(h) => h
+                    }
+                    self.rpc_k(
+                      a.key,
+                      "node.profileId",
+                      [sessions_core::jbool(holding), sessions_core::jbool(a.force_session_cap)],
+                      after_profile_check,
+                    )
+                  })
                 }
               }
             })
@@ -1522,6 +1545,45 @@ pub fn ActorsGen::continue_after_codex_update_k(
   })
 }
 
+/// The original input is still pending. Validate its exact notice and claim a normal slot before
+/// retiring even a warm process. A rejected claim changes nothing about this actor's place in line.
+fn ActorsGen::reassign_cap_k(
+  self : ActorsGen,
+  a : Actor,
+  thread : base_codec::Json,
+  seq : base_codec::Json,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.interrupted(a) || a.compacting {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let args = [sessions_core::jstr(a.key), thread, seq, sessions_core::jint(self.cap_wait_ahead(a))]
+  self.deps_k(a, "reassignCap", args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    match ex {
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Succeeded(base_codec::Json::Bool(true)) => {
+        self.remove_cap_wait(a.key)
+        a.paused_cap = false
+        a.cap_wait_notified = false
+        a.force_session_cap = false
+        // A stop during disposal must drop this queued input. The old cap refusal is no longer a failed start.
+        a.failed_handed = ""
+        let agent = a.agent
+        self.set_agent(a, None)
+        self.end_process_k(a, agent, fn(ended : effect::Exit[Unit]) -> Unit {
+          match ended {
+            effect::Exit::Succeeded(_) => self.resume_cap_k(a, k)
+            _ => k(ended)
+          }
+        })
+      }
+      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
 /// Move off a profile whose allowance showed spent when asked (`actor_run.mbt:548-598`).
 pub fn ActorsGen::reassign_k(
   self : ActorsGen,
@@ -1536,12 +1598,15 @@ pub fn ActorsGen::reassign_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
       effect::Exit::Succeeded(false) => {
+        if a.cap_wait_notified && a.cap_choice {
+          self.reassign_cap_k(a, thread, seq, k)
+          return
+        }
         self.has_pending_k(a, fn(ex_hp : effect::Exit[Bool]) -> Unit {
           match ex_hp {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
-            effect::Exit::Succeeded(false) => {
+            effect::Exit::Succeeded(pending) => {
               self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
                 match ex_lt {
                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1551,6 +1616,16 @@ pub fn ActorsGen::reassign_k(
                     !opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "failed") ||
                     !about_is(last, thread, seq) {
                       k(effect::Exit::Succeeded(()))
+                      return
+                    }
+                    // After restart a press may precede the kick restoring the in-memory choice.
+                    // Only a cap wait keeps its original input. The hub verifies the exact notice.
+                    if pending {
+                      if is_cap_paused_turn(last) {
+                        self.reassign_cap_k(a, thread, seq, k)
+                      } else {
+                        k(effect::Exit::Succeeded(()))
+                      }
                       return
                     }
                     self.rpc_k(

@@ -32,7 +32,7 @@ import "view"
 
 ///|
 /// How long a card comes in (`pop_ms`) and goes out (`pop_out_ms`): liquid glass uses `glass_pop_in` / `glass_pop_out`,
-/// `MBUI_GLASS=solid` falls back to `pop_in` / `pop_out` (`pop_in_for` / `pop_out_for`).
+/// `INVAR_GLASS=solid` falls back to `pop_in` / `pop_out` (`pop_in_for` / `pop_out_for`).
 // moved to 00_init_order.pion: hover_card_in_ms
 
 ///|
@@ -76,14 +76,34 @@ pub struct HoverHand {
 /// on that or on what it holds (View::pointed_in) not on `anchor`, wherever it is within it: what beside `anchor`
 /// reaches over it (a key's room over a tag, a press there that key's) answers there alone, its card the one that
 /// opens (lit_within_node's). `owner`: what it is made
-/// and let go with (a card of a piece of `anchor`, as that piece comes and goes), `anchor` where not said. The hand
-/// the card is opened and closed by.
+/// and let go with (a card of a piece of `anchor`, as that piece comes and goes), `anchor` where not said. `quiet`:
+/// while it says so, neither a mouse's rest on `anchor` nor a finger's hold there opens the card (what `anchor` does
+/// on a press then is its press's alone: a switch that puts something else in the card's place), one open closing as
+/// the pointer is off both. The hand the card is opened and closed by.
+///|
+/// What `v`'s layers show, for a press outside to close by: each node held under it placed less than the whole of
+/// `whole` (the layer's room), those placed over all of it or nowhere looked into.
+fn hover_layer_keeps(v : view::View, whole : (Double, Double, Double, Double), out : Array[view::View]) -> Unit {
+  for k in v.kids() {
+    if !k.alive() || k.leaving() {
+      continue
+    }
+    let (x, y, w, h) = k.placed_window_now()
+    if w <= 0.0 || h <= 0.0 || (x <= whole.0 && y <= whole.1 && x + w >= whole.0 + whole.2 && y + h >= whole.1 + whole.3) {
+      hover_layer_keeps(k, whole, out)
+    } else {
+      out.push(k)
+    }
+  }
+}
+
 ///|
 /// Shared controller for `hover_card_node` and `hover_panel_node`, delegating Escape, outside-press (`close_on_outside`
 /// + `keeps`), `hold()`, `close()`, and card semantics to `@headless.HoverCard`.
 
-fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, signals::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, loc~ : String = "") -> HoverHand {
+fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view::View, open_delay_ms : Double, close_delay_ms : Double, held : () -> Bool, held_blocks_dismiss : Bool, wheel_passes : Bool, pointed : Option[() -> Bool], yields_to : Option[view::View], build_card : (view::View, view::View, motion::NodeWay, signals::Ref[OpenGate], signals::Signal[Option[view::View]], Int, () -> Unit, ) -> Unit, post_card? : (view::View) -> Unit, quiet? : () -> Bool, loc~ : String = "") -> HoverHand {
   let post_card = match post_card { Some(v2) => v2, None => fn(_) { } }
+  let quiet = match quiet { Some(q) => q, None => fn() { false } }
 
   let row_open : signals::Signal[Option[view::View]] = signals::signal_by(Option::None, same=same_view)
   let hover_id = signals::ref_new(0)
@@ -121,6 +141,7 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
       return (false, false, false, true, false)
     }
     let on_anchor = mouse &&
+    !quiet() &&
     (
       match pointed {
         Some(p) => p()
@@ -156,8 +177,10 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
     }
   }, open_delay_ms=open_delay_ms, close_delay_ms=close_delay_ms, held=if held_blocks_dismiss { held } else { fn() { false } }, close_on_outside=true, keeps=fn() {
     let ks : Array[view::View] = []
+    // (what its holder shows, not the holder: a keep's placed box is inside too (invar's press_hits_keep), and the
+    // holder stands over the whole window; the card and a submenu opened from it, each in a layer of its own there)
     if holder_v.v is Some(h) && h.alive() {
-      ks.push(h)
+      hover_layer_keeps(h, h.placed_window_now(), ks)
     }
     match pointed {
       Some(p) => if signals::untracked(p) && anchor.alive() { ks.push(anchor) }
@@ -324,7 +347,7 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
 
 ///|
 
-pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View) -> Unit, tile? : Bool, padded? : Bool, side? : view::Side, along? : view::Along, along_offset? : Double, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], held? : () -> Bool, press? : () -> Unit, tapped? : () -> Unit, pointed? : () -> Bool, yields_to? : view::View, owner? : view::View, loc~ : String = "") -> HoverHand {
+pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View) -> Unit, tile? : Bool, padded? : Bool, side? : view::Side, along? : view::Along, along_offset? : Double, piece? : (Double, Double) -> Option[(Double, Double, Double, Double)], held? : () -> Bool, press? : () -> Unit, tapped? : () -> Unit, pointed? : () -> Bool, yields_to? : view::View, owner? : view::View, quiet? : () -> Bool, loc~ : String = "") -> HoverHand {
   let tile = match tile { Some(x) => x, None => false }
   let padded = match padded { Some(x) => x, None => true }
   let side = match side { Some(x) => x, None => .Bottom }
@@ -333,6 +356,7 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
   let held = match held { Some(x) => x, None => fn() { false } }
 
   let owner = owner.unwrap_or(anchor)
+  let quiet = match quiet { Some(q) => q, None => fn() { false } }
   let hand = hover_surface_controller(layer, anchor, owner, hover_card_open_ms, hover_card_close_ms, held, true, true, pointed, yields_to, fn(t, holder, way, gate, row_open, hover_id, _close) {
     let look = fn() {
       let p = way.shown(t)
@@ -368,8 +392,11 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
           s.padding(.Is((panel_pad, 0.0, panel_pad, 0.0)), loc="src/controls/hover_card_node.pion@ui") |> ignore
           s.box(fn(inner) {
             inner.fills_across(.Is(true), loc="src/controls/hover_card_node.pion@ui") |> ignore
+            let p = ui::Space::px(.S2_5)
+            if comma_look_set.untracked() {
+              panel_in_lend(inner, look_node(s), p, sides=panel_pad, small=true)
+            }
             if padded {
-              let p = ui::Space::px(.S2_5)
               inner.padding(.Is((p, p, p, p)), loc="src/controls/hover_card_node.pion@ui").gap(.Is(ui::Space::px(.S2)), loc="src/controls/hover_card_node.pion@ui") |> ignore
             }
             body(inner)
@@ -381,10 +408,10 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
       |> ignore
     })
     gate.v.seal(t)
-  }, loc=loc)
+  }, quiet=quiet, loc=loc)
   // (a finger held on it long_press_ms opens the card, on any anchor, as kit's hover_card's held_long)
   let on_held = fn(_d : view::Drag) {
-    if ui::pointing() is .Finger {
+    if ui::pointing() is .Finger && !signals::untracked(quiet) {
       (hand.hold)()
     }
   }
@@ -419,7 +446,9 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
       if press is Some(_) {
         anchor.presses(view::Live::Is(true)).on_press(pressed) |> ignore
       } else {
-        anchor.presses(view::Live::Is(true)).points(view::Live::By(fn() { ui::pointing() is .Mouse })).on_press(pressed) |> ignore
+        // (no on_press of its own (`press` unsaid, nothing to do): a pointing node with one takes the press itself
+        // (View::points), and a mouse's press here is what holds it's)
+        anchor.presses(view::Live::Is(true)).points(view::Live::By(fn() { ui::pointing() is .Mouse })) |> ignore
       }
       anchor.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { tap() } }, hold=(ui::long_press_ms, fn(d) {
         held_now.v = true

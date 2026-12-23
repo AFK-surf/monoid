@@ -13,7 +13,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import type { WebSocket } from "ws";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -207,7 +207,7 @@ async function workspace(withHub: boolean, configs: [object, object] = [{}, {}],
   };
   const stopAll = async () => {
     await device.close();
-    for (const up of running) await up.stop();
+    await Promise.all(running.map((up) => up.stop()));
   };
   return { a, b, p, out, start, door, stopAll, detail: () => running.map((up, i) => `[${i}] ${up.err()}`).join("\n") };
 }
@@ -220,11 +220,12 @@ const kept = async (conn: Connection) => {
 const write = (conn: Connection, policy: object, expectedEpoch?: number) =>
   adminCall(conn, "PUT", "/scheduling/policy", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ policy, ...(expectedEpoch === undefined ? {} : { expectedEpoch }) })));
 
+describe("scheduling-policy-stations", { concurrency: 2 }, () => {
 test("a scheduling policy an owner writes on one station stands on the other, and a station back from a stop catches up (iroh alone)", { skip, timeout: 90_000 }, async () => {
   const w = await workspace(false);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.deepEqual([(await kept(toA)).epoch, (await kept(toB)).epoch], [0, 0], "none kept at first");
     // Only an owner or admin writes it.
     const member = await w.door(w.a, ra.port, "member");
@@ -341,8 +342,8 @@ const stationOf = (role: string, account: string) => ({ maxNudges: 0, scheduling
 test("a chat is placed on the main station while its account has a session free, on the standby once it is full or away, and nowhere across egress groups", { skip, timeout: 120_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")], true);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.equal((await write(toA, mainFirst)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
     // What the standby station's scheduler decides for a new chat, over the stations as they describe themselves now.
@@ -431,8 +432,8 @@ test("a chat is placed on the main station while its account has a session free,
 test("an account whose provider fails three turns is said open by its station: a chat goes to the standby for circuit_open alone, and back once one turn tried it", { skip, timeout: 120_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")], true);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     // Spills over on an open circuit alone; three failures open it, for 6 s give or take a fifth, and one success closes it.
     const policy = {
       ...mainFirst, rules: [{ ...mainFirst.rules[0]!, spilloverOn: ["circuit_open"] }],
@@ -536,8 +537,8 @@ async function slack() {
 test("a policy in shadow places nothing: a chat asked of a station is made where it was to be made, and what the policy would have done there is counted and its last divergences said by GET /scheduling/policy", { skip, timeout: 90_000 }, async () => {
   const w = await workspace(true, [stationOf("main", "acct-main"), stationOf("standby", "acct-standby")]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     assert.equal((await write(toA, { ...mainFirst, mode: "shadow" })).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
     const place = async (conn: Connection) => {
@@ -581,8 +582,8 @@ test("a connect's mentions are begun as real chats where the policy places them,
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")], connects: [connect] };
   const w = await workspace(true, [main, standby], true, [{}, { STILLFAIL_SLACK_API: chat.api }]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirstStrict)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -662,8 +663,8 @@ test("a connect on the main station itself keeps its chats there to the eighth s
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirstStrict)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -722,8 +723,8 @@ test("a chat the policy places on its connect's own station, which then has no a
   const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-bound", "egress-east")] };
   const w = await workspace(true, [main, standby], true, [{ STILLFAIL_SLACK_API: chat.api }, {}]);
   try {
-    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
-    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    const [ra, rb] = await Promise.all([w.start(w.a), w.start(w.b)]);
+    const [toA, toB] = await Promise.all([w.door(w.a, ra.port), w.door(w.b, rb.port)]);
     await given("the connect's socket", () => chat.connected(), w.detail);
     assert.equal((await write(toA, mainFirst)).status, 200);
     await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
@@ -740,7 +741,7 @@ test("a chat the policy places on its connect's own station, which then has no a
     const bound = chat.mention();
     await given("begun on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(bound))}\n${state()}`);
     assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-bound"]], "placed again: on the standby's account of that name");
-    assert.match(ra.up.err(), /has no account for it; asking the policy again/, "the main station said it asked the policy again");
+    await given("the main station said it asked the policy again", () => /has no account for it; asking the policy again/.test(ra.up.said()), state);
     assert.deepEqual(chat.said(bound).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
     // Two messages at once that name their model (so they keep to no account the connect binds): the main station
     // has an account for them with 8 sessions free, and a cap of 1 session of its own. Each is placed while the
@@ -756,4 +757,5 @@ test("a chat the policy places on its connect's own station, which then has no a
   } finally {
     await w.stopAll();
   }
+});
 });

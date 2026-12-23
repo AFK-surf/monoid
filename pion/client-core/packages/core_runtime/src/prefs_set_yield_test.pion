@@ -1,0 +1,221 @@
+import "sql"
+import "store"
+
+fn psy_fails_gone_yield(queued : Bool) -> (String, String) {
+  let sess = refresh_scene(false)
+  let st = IT_WS1 + "/" + IT_ST1
+  let key = "c-42@100"
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let row = rh_json(
+    "{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"mine\":true,\"lastActiveAt\":100,\"agents\":[{\"key\":\"chat:c-42\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"failed\",\"startedAt\":90,\"endedAt\":100}}]}",
+  )
+  must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "failed snapshot")
+  sess.core.workspace_marks_changed(st, ["c-42"])
+  pf_send("{\"id\":60,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_send("{\"id\":61,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(if queued { 1L } else { 0L }, 0L)
+  pf_send("{\"id\":62,\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"off\",\"failsGone\":{\"" + IT_WS1 + "\":[\"" + st + "/" + key + "\"]}}}")
+  must_hold(fus_lines(62L).join("").contains("\"ok\":null"), "prefs.set reply " + emitted_text())
+  match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(j) => {
+      must_hold(opt_str_param(j, "archiveHint") == Some("off"), "archiveHint stored before reply")
+      must_hold(base_codec::json_get(j, "failsGone").is_some(), "failsGone stored before reply")
+    }
+    sql::SqlResult::Err(e) => panic("missing device prefs: " + e.to_string())
+  }
+  let q = sess.refreshes
+  if queued {
+    let names : Array[String] = []
+    for i in q.head..<q.waiting.length() { names.push(q.waiting[i].name) }
+    must_hold(
+      fus_lines(60L).length() == 0 && fus_lines(61L).length() == 0 && names.contains("prefs") && names.contains("chats"),
+      "prefs/chats wait intact " + names.join(",") + " sent " + emitted_text(),
+    )
+  } else {
+    must_hold(fus_lines(60L).length() == 1 && fus_lines(61L).length() == 1 && q.left() == 0, "inline prefs/chats " + emitted_text())
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  refresh_open(63, "chat", st, "\"thread\":42")
+  must_hold(fus_lines(63L).length() > 0 && !fus_lines(63L).join("").contains("\"error\""), "open chat")
+  if queued {
+    must_hold(fus_lines(60L).length() == 0 && fus_lines(61L).length() == 0, "open first")
+  }
+  fsl_wakes(sess)
+  let prefs = fus_lines(60L)
+  let chats = fus_lines(61L)
+  must_hold(q.left() == 0 && prefs.length() == 1 && chats.length() == 1, "one refresh each " + emitted_text())
+  stop_runtime_session(sess)
+  set_current_session(None)
+  (prefs[0], chats[0])
+}
+
+test "prefs.set writes and replies before a queued chat opens, then emits the same prefs and chats on wake" {
+  let (inline_prefs, inline_chats) = psy_fails_gone_yield(false)
+  let (queued_prefs, queued_chats) = psy_fails_gone_yield(true)
+  must_hold(queued_prefs == inline_prefs, "same prefs")
+  must_hold(queued_chats == inline_chats, "same chats")
+}
+
+fn psy_multi_follower_yield(queued : Bool) -> (String, String, String) {
+  let sess = refresh_scene(false)
+  let st = IT_WS1 + "/" + IT_ST1
+  let tab_key = st + ":42"
+  must_hold(sess.db.run("UPDATE chat SET unread=1, tone=NULL, asks=0 WHERE id='c-42'") is sql::SqlResult::Ok(_), "unread chat")
+  sess.core.workspace_marks_changed(st, ["c-42"])
+  pf_send("{\"id\":70,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  refresh_open(72, "chat", st, "\"thread\":42")
+  fsl_wakes(sess)
+  must_hold(fus_lines(72L).join("").contains("\"tabs\":{\"open\":[]}"), "initial chat has no tabs")
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(if queued { 1L } else { 0L }, 0L)
+  pf_send("{\"id\":73,\"call\":\"prefs.set\",\"params\":{\"chatTabs\":{\"" + tab_key + "\":{\"tabs\":[\"jobs\"],\"active\":\"jobs\"}},\"badge\":\"decisions\"}}")
+  must_hold(fus_lines(73L).join("").contains("\"ok\":null"), "multi follower reply " + emitted_text())
+  let q = sess.refreshes
+  if queued {
+    let names : Array[String] = []
+    for i in q.head..<q.waiting.length() { names.push(q.waiting[i].name) }
+    must_hold(
+      fus_lines(70L).length() == 0 && fus_lines(71L).length() == 0 && fus_lines(72L).length() == 0 &&
+      names.contains("prefs") && names.contains("chat") && names.contains("workspaceMarks"),
+      "followers wait intact " + names.join(",") + " sent " + emitted_text(),
+    )
+  } else {
+    must_hold(
+      fus_lines(70L).length() == 1 && fus_lines(71L).length() == 1 && fus_lines(72L).length() == 1 && q.left() == 0,
+      "inline multi followers " + emitted_text(),
+    )
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  refresh_open(74, "chat", st, "\"thread\":42")
+  let opened = fus_lines(74L).join("")
+  must_hold(opened.length() > 0 && !opened.contains("\"error\""), "open chat after multi follower prefs.set")
+  must_hold(opened.contains("\"open\":[\"jobs\"]") && opened.contains("\"shown\":\"jobs\""), "opened chat sees new tabs: " + opened)
+  if queued {
+    must_hold(
+      fus_lines(70L).length() == 0 && fus_lines(71L).length() == 0 && fus_lines(72L).length() == 0,
+      "open chat before multi follower refreshes",
+    )
+  }
+  fsl_wakes(sess)
+  let prefs = fus_lines(70L)
+  let marks = fus_lines(71L)
+  let chat = fus_lines(72L)
+  must_hold(q.left() == 0 && prefs.length() == 1 && marks.length() == 1 && chat.length() == 1, "one refresh each " + emitted_text())
+  stop_runtime_session(sess)
+  set_current_session(None)
+  (prefs[0], marks[0], chat[0])
+}
+
+test "prefs.set chatTabs and badge yield all followers to queued chat open then emit identical payloads on wake" {
+  let (inline_prefs, inline_marks, inline_chat) = psy_multi_follower_yield(false)
+  let (queued_prefs, queued_marks, queued_chat) = psy_multi_follower_yield(true)
+  must_hold(queued_prefs == inline_prefs, "same multi prefs")
+  must_hold(queued_marks == inline_marks, "same multi marks")
+  must_hold(queued_chat == inline_chat, "same multi chat")
+}
+
+test "prefs.set with chatTabs and failsGone is visible to queued chat open across ten stations without inline pushes" {
+  let (sess, stations, ids) = keep_stations(10)
+  must_hold(stations.length() == 10 && ids.length() == 10, "expected ten stations")
+  let at = IT_WS1 + "/" + ids[1]
+  let tab_key = at + ":42"
+  let ev = match sess.core.station_events(at) { Some(e) => e; None => panic("station " + at) }
+  let row = rh_json(
+    "{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"mine\":true,\"lastActiveAt\":100,\"agents\":[{\"key\":\"chat:c-42\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"failed\",\"startedAt\":90,\"endedAt\":100}}]}",
+  )
+  must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "failed snapshot on " + at)
+  sess.core.workspace_marks_changed(at, ["c-42"])
+  pf_send("{\"id\":80,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_send("{\"id\":83,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":84,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let inbox_before : Array[Int] = []
+  for st in stations { inbox_before.push(st.count("/inbox-state")) }
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":81,\"call\":\"prefs.set\",\"params\":{\"chatTabs\":{\"" + tab_key + "\":{\"tabs\":[\"jobs\"],\"active\":\"jobs\"}},\"failsGone\":{\"" + IT_WS1 + "\":[\"" + at + "/c-42@100\"]}}}")
+  pion_rt_test_set_queued(0L, 0L)
+  must_hold(fus_lines(81L).join("").contains("\"ok\":null"), "reply ok " + emitted_text())
+  match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(j) => {
+      let tabs = base_codec::json_get(j, "chatTabs").unwrap_or(base_codec::Json::Null)
+      must_hold(base_codec::json_get(tabs, tab_key).is_some(), "chatTabs readable from db before wake")
+      must_hold(base_codec::json_get(j, "failsGone").is_some(), "failsGone readable from db before wake")
+    }
+    sql::SqlResult::Err(e) => panic("missing device prefs: " + e.to_string())
+  }
+  must_hold(
+    fus_lines(80L).length() == 0 && fus_lines(61L).length() == 0 && fus_lines(83L).length() == 0 && fus_lines(84L).length() == 0,
+    "no inline prefs/marks/chats push before chat open " + emitted_text(),
+  )
+  for i, st in stations {
+    must_hold(st.count("/inbox-state") == inbox_before[i], "no inline inbox-state on " + ids[i])
+  }
+  refresh_open(82, "chat", at, "\"thread\":42")
+  let opened = fus_lines(82L).join("")
+  must_hold(opened.length() > 0 && !opened.contains("\"error\""), "chat opened first")
+  must_hold(opened.contains("\"open\":[\"jobs\"]") && opened.contains("\"shown\":\"jobs\""), "opened chat sees new chatTabs: " + opened)
+  must_hold(
+    fus_lines(80L).length() == 0 && fus_lines(61L).length() == 0 && fus_lines(83L).length() == 0 && fus_lines(84L).length() == 0,
+    "prefs/marks/chats still deferred after chat open",
+  )
+  fsl_wakes(sess)
+  must_hold(
+    sess.refreshes.left() == 0 &&
+    fus_lines(80L).length() == 1 &&
+    fus_lines(61L).length() == 1 &&
+    fus_lines(83L).length() == 1 &&
+    fus_lines(84L).length() == 1,
+    "one prefs/marks/chats push on wake " + emitted_text(),
+  )
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+fn psy_appearance_no_follower_yield(queued : Bool) -> String {
+  let sess = refresh_scene(false)
+  let st = IT_WS1 + "/" + IT_ST1
+  pf_send("{\"id\":90,\"subscribe\":{\"topic\":\"prefs\"}}")
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(if queued { 1L } else { 0L }, 0L)
+  pf_send("{\"id\":91,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\"}}")
+  must_hold(fus_lines(91L).join("").contains("\"ok\":null"), "appearance reply ok " + emitted_text())
+  match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(j) => must_hold(opt_str_param(j, "appearance") == Some("dark"), "appearance stored before reply")
+    sql::SqlResult::Err(e) => panic("missing device prefs: " + e.to_string())
+  }
+  let q = sess.refreshes
+  if queued {
+    let names : Array[String] = []
+    for i in q.head..<q.waiting.length() { names.push(q.waiting[i].name) }
+    must_hold(
+      fus_lines(90L).length() == 0 && names.length() == 1 && names.contains("prefs"),
+      "only prefs queued (zero followers) " + names.join(",") + " sent " + emitted_text(),
+    )
+  } else {
+    must_hold(fus_lines(90L).length() == 1 && q.left() == 0, "inline appearance prefs " + emitted_text())
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  refresh_open(92, "chat", st, "\"thread\":42")
+  let opened = fus_lines(92L).join("")
+  must_hold(opened.length() > 0 && !opened.contains("\"error\""), "chat opened first for appearance")
+  if queued {
+    must_hold(fus_lines(90L).length() == 0, "prefs still deferred after chat open")
+  }
+  fsl_wakes(sess)
+  let prefs = fus_lines(90L)
+  must_hold(q.left() == 0 && prefs.length() == 1, "one prefs push on wake " + emitted_text())
+  stop_runtime_session(sess)
+  set_current_session(None)
+  prefs[0]
+}
+
+test "prefs.set appearance with zero followers yields to queued chat open then emits identical prefs on wake" {
+  let inline_prefs = psy_appearance_no_follower_yield(false)
+  let queued_prefs = psy_appearance_no_follower_yield(true)
+  must_hold(queued_prefs == inline_prefs, "same appearance prefs")
+}

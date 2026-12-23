@@ -1,0 +1,119 @@
+// A Streamable HTTP MCP server's session (`Mcp-Session-Id`) as every request of one connection shares it
+// (managed-mcp-client.ts `RemoteMcpClient` sessionId, sessionGen, needsReinit, reinitPromise).
+//
+// Each request sends the id and generation it read. A 2xx says a new id only for the generation it was sent in, so a
+// late answer of an older one never writes back an id the server dropped. A 404 for an id sent is the server's word
+// that the session is gone: the first request to hear it of a generation opens the next (one `initialize` and its
+// `notifications/initialized`), and every request that hears it meanwhile, or starts meanwhile, waits for that one and
+// goes on with its id. One that failed leaves the session to open again by the next request. The lock guards the state
+// alone: no request waits on the network holding it.
+
+pub struct McpSessionState {
+  mut id : String
+  mut gen : Int64
+  // The last opening failed or is under way: requests open it again before they go.
+  mut needs_reinit : Bool
+  // Who waits for the opening under way (Some while one is), each told how it ended.
+  mut waiters : Option[Array[Channel[Result[Unit, String]]]]
+}
+
+pub struct McpSession {
+  state : Mutex[McpSessionState]
+}
+
+pub fn McpSession::new() -> McpSession {
+  McpSession::{ state: Mutex::new(McpSessionState::{ id: "", gen: 0L, needs_reinit: false, waiters: None }) }
+}
+
+/// The id to send (none: "") and the generation it belongs to.
+pub fn McpSession::current(self : McpSession) -> (String, Int64) {
+  self.state.with_lock(fn(st) { (st.id, st.gen) })
+}
+
+pub fn McpSession::id(self : McpSession) -> String { self.current().0 }
+
+/// A 2xx's `mcp-session-id`, kept only when the request went in this generation.
+pub fn McpSession::took(self : McpSession, sent_gen : Int64, sid : String) -> Unit {
+  if sid == "" { return }
+  self.state.with_lock(fn(st) { if st.gen == sent_gen { st.id = sid } })
+}
+
+enum McpSessionStep {
+  // (the id to send and its generation, read under the same lock that found no opening due)
+  Ready(String, Int64)
+  Wait(Channel[Result[Unit, String]])
+  Lead
+}
+
+/// Before a request: the id it sends and its generation, once no opening is under way or due (one under way waited
+/// for, one due opened here), read at once, so no request goes out bare between an opening and its id.
+pub fn McpSession::acquire(self : McpSession, open : () -> Result[Unit, String]) -> Result[(String, Int64), String] {
+  while true {
+    match self.plan(None) {
+      Ready(sid, gen) => return Ok((sid, gen))
+      step => { let _ = self.run(step, open)? }
+    }
+  }
+  Err("unreachable")
+}
+
+/// After a 404 for the id sent in `sent_gen`: one request opens the next session, the others wait for it.
+pub fn McpSession::expired(self : McpSession, sent_gen : Int64, open : () -> Result[Unit, String]) -> Result[Unit, String] {
+  self.run(self.plan(Some(sent_gen)), open)
+}
+
+/// What a request does now (under the lock alone): go on, wait for the opening under way, or open the session.
+fn McpSession::plan(self : McpSession, expired_gen : Option[Int64]) -> McpSessionStep {
+  self.state.with_lock(fn(st) {
+    match st.waiters {
+      Some(ws) => {
+        let ch : Channel[Result[Unit, String]] = Channel::new(1)
+        ws.push(ch)
+        McpSessionStep::Wait(ch)
+      }
+      None => {
+        let lead = st.needs_reinit || (match expired_gen { Some(g) => g == st.gen; None => false })
+        if lead {
+          st.gen = st.gen + 1L
+          st.id = ""
+          st.needs_reinit = true
+          st.waiters = Some([])
+          McpSessionStep::Lead
+        } else {
+          McpSessionStep::Ready(st.id, st.gen)
+        }
+      }
+    }
+  })
+}
+
+/// The opening ended: kept as done only when it went through, and told to every request that waits for it.
+fn McpSession::finish(self : McpSession, got : Result[Unit, String]) -> Unit {
+  // (each waiter's channel holds one answer: told under the lock, nobody waits on it)
+  self.state.with_lock(fn(st) {
+    if got is Ok(_) { st.needs_reinit = false }
+    match st.waiters { Some(ws) => { for ch in ws { let _ = ch.send(got) } }; None => () }
+    st.waiters = None
+  })
+}
+
+fn McpSession::run(self : McpSession, step : McpSessionStep, open : () -> Result[Unit, String]) -> Result[Unit, String] {
+  match step {
+    Ready(_, _) => Ok(())
+    Wait(ch) => ch.recv().unwrap_or(Err("the MCP session's opening was dropped"))
+    Lead => {
+      let got = open()
+      self.finish(got)
+      got
+    }
+  }
+}
+
+/// One opening of a session: its `initialize`, then its `notifications/initialized`, which must be taken (a 2xx) for
+/// the session to count as open; else it is opened again by the next request.
+pub fn mcp_open_session(initialize : () -> Result[Unit, String], initialized : () -> Result[Int, String]) -> Result[Unit, String] {
+  initialize()?
+  let status = initialized()?
+  if status < 200 || status > 299 { return Err("notifications/initialized: HTTP " + status.to_string()) }
+  Ok(())
+}

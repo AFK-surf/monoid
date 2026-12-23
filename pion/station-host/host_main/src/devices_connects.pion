@@ -142,10 +142,10 @@ extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 extern "C" fn host_serial_open(path : Ptr) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
-  let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
   let _ = mkdir(dir.as_cstr(), 493)
   let db_path = dir + "/stillfail.db"
-  let db = match sql_db::Db::create(db_path) {
+  let db = match sql_db::Db::create_isolated(db_path) {
     Ok(d) => d
     Err(e) => { debug_assert(false, "create db failed: " + e.message); return }
   }
@@ -333,16 +333,19 @@ fn handle_peer_rig_duplex_open(
       return
     }
   }
+  let release_plan = fn() -> Unit {
+    match plan.tunnel_id { Some(tid) => devices.release_rig_tunnel(tid); None => () }
+  }
   let (target_host, target_port, spec_ver) = match plan.target {
     host_devices::RigDeviceTarget::Airplay(device) => {
       serve_device_http_stream(w, open, host_devices::airplay_http_routes(w, open.cancel, data_dir, assets_dir, device))
-      match plan.tunnel_id { Some(tid) => devices.release_rig_tunnel(tid); None => () }
+      release_plan()
       return
     }
     host_devices::RigDeviceTarget::AndroidTv(id, workspace, target, protocols) => {
       let dev = host_devices::AndroidTvDevice::{ id, workspace, target, protocols: protocols.to_array() }
       serve_android_tv_stream(w, open, data_dir, dev)
-      match plan.tunnel_id { Some(tid) => devices.release_rig_tunnel(tid); None => () }
+      release_plan()
       return
     }
     host_devices::RigDeviceTarget::Serial(path, baud) => (path, -baud, plan.spec_version)
@@ -355,12 +358,14 @@ fn handle_peer_rig_duplex_open(
   let target_fd = if is_serial {
     match open_serial_device_fd(w, open.cancel, target_host, serial_baud) {
       Err(e) => {
+        release_plan()
         open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e)
         return
       }
       Ok(sfd) => {
         match host_mesh::open_duplex_socketpair() {
           Err(e) => {
+            release_plan()
             tcp_close(w, sfd)
             open.reply_peer_text(w, 503, e)
             return
@@ -379,6 +384,7 @@ fn handle_peer_rig_duplex_open(
     let _ = target_host.length()
     host_runtime::unsubscribe(w, open.cancel, cfd)
     if fd < 0 {
+      release_plan()
       if host_runtime::cancelled(open.cancel) {
         open.release_aborted(w)
       } else {
@@ -391,6 +397,7 @@ fn handle_peer_rig_duplex_open(
   let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
     Ok(pair) => pair
     Err(e) => {
+      release_plan()
       tcp_close(w, target_fd)
       if serial_raw_fd >= 0 { tcp_close(w, serial_raw_fd) }
       if serial_bridge_fd >= 0 { tcp_close(w, serial_bridge_fd) }
@@ -398,7 +405,7 @@ fn handle_peer_rig_duplex_open(
       return
     }
   }
-  match devices.attach_rig_tunnel_cancellable(
+  let attach_res = devices.attach_rig_tunnel_cancellable(
     w,
     ws,
     station_id,
@@ -412,7 +419,10 @@ fn handle_peer_rig_duplex_open(
     target_fd,
     0,
     Some(open.cancel),
-  ) {
+  )
+  // Attach either registered its own active rig tunnel or failed; release the dial-phase pre-registration either way.
+  release_plan()
+  match attach_res {
     Err(e) => {
       tcp_close(w, mesh_fd)
       if serial_raw_fd >= 0 { tcp_close(w, serial_raw_fd) }
@@ -574,6 +584,8 @@ fn handle_member_duplex_open(
   match open.kind {
     host_mesh::MemberDuplexKind::Screen => serve_member_screen(w,data,app+"/station",connects,open)
     host_mesh::MemberDuplexKind::PreviewSocket => serve_member_preview_socket(w, data, open)
+    host_mesh::MemberDuplexKind::PeerHttp => serve_member_peer_http(w, data, open)
+    host_mesh::MemberDuplexKind::PeerRigForward => serve_member_peer_rig_forward(w, data, devices, move open)
     host_mesh::MemberDuplexKind::PeerRig => {
       handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane),data_dir=data,assets_dir=app+"/station")
     }

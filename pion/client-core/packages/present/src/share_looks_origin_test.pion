@@ -1,0 +1,36 @@
+// Where the share card's looks' files (and the 2026 Christmas recap's tracks beside them) are fetched from: each test channel
+// from its own site, which takes a new file with the beta, never the stable site.
+
+fn slo_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "share looks origin: each test channel takes its own site's files" {
+  slo_must(share_looks_origin("https://app.still.fail", true) == "https://app.youdid.wtf", "still.fail beta")
+  slo_must(share_looks_origin("https://app.monoid.build", true) == "https://app.monoid.zone", "monoid beta")
+  slo_must(share_looks_origin("https://app.still.fail", false) == "https://app.still.fail", "still.fail stable")
+  slo_must(share_looks_origin("https://app.monoid.build", false) == "https://app.monoid.build", "monoid stable")
+  slo_must(share_looks_origin("http://127.0.0.1:8787", true) == "http://127.0.0.1:8787", "a local cloud as it is")
+}
+
+test "share looks: the recap's two tracks are files of the looks, each checked by its size and hash, and its page is gone" {
+  slo_must(
+    share_looks_file("2026/christmas-recap-film.mp3", "https://app.monoid.zone") ==
+    Some("https://app.monoid.zone/share-looks/2026/christmas-recap-film.mp3"),
+    "film track address",
+  )
+  match share_looks_want("2026/christmas-recap-year.mp3") {
+    Some((n, sha)) => {
+      slo_must(n == 399404L, "year track size")
+      slo_must(sha == "2037d5d8582e810503d3d95900ee4b0206838ce47c1f22e1368bef84d3a16ffe", "year track hash")
+    }
+    None => panic("year track not in share_looks_want")
+  }
+  slo_must(share_looks_files().contains("2026/christmas-recap-film.mp3"), "film track in share_looks_files")
+  slo_must(share_looks_file("2026/x.mp4", "https://app.monoid.zone") is None, "other kinds stay refused")
+  for f in share_looks_files() {
+    slo_must(!f.contains(".html"), "no page is a file of the looks: " + f)
+  }
+}

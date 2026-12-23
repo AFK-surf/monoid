@@ -1,0 +1,91 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "stations scope checks fit keys alone before reading split and damaged overviews" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  sci_station(db, "w/kept", "{}", 11)
+  sci_station(db, "other/kept", "{}", 12)
+  sci_must(core.keep_missing_overview_fits(""), "initial fits")
+  for ws in ["w", ""] {
+    let at = s.ran.length()
+    sci_must(core.keep_missing_overview_fits(ws) && s.ran.length() == at + 1, "one fit check " + ws)
+    let q = s.ran[at]
+    let params = [base_codec::json_str(store::OVERVIEW_FIT_KEY)]
+    if ws != "" {
+      params.push(base_codec::json_str(ws + "/"))
+      params.push(base_codec::json_str(ws + "0"))
+    }
+    let plan = sci_plan(db, q, params)
+    sci_must(plan.contains("SEARCH s USING COVERING INDEX") && !plan.contains("SCAN") &&
+      !q.contains("station_overview_field") && !q.contains("station_profile") && !q.contains("s.json"), plan)
+  }
+  sci_station(db, "w/missing", "{}", 13)
+  sci_station(db, "w/bad", "{", 14)
+  sci_station(db, "other/missing", "{}", 15)
+  sci_run(db, "INSERT INTO station(address,kind,json,made) VALUES ('w/split','overview','{\"profiles\":1}',2)")
+  sci_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('w/split',0,'p','{\"id\":\"p\"}')")
+  let rows = mt_rows_p(db, "SELECT s.address," + store::overview_fields_sql(db) + "," + store::overview_profiles_sql(db) +
+    " FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+    [base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_str("w/"), base_codec::json_str("w0")])
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let expected : Array[String] = []
+  for r in rows {
+    let a = sql::col_text(r, 0)
+    let raw = store::merge_overview_profiles_json(sql::col_text(r, 1), sql::col_opt_text(r, 2))
+    if a == "w/split" { sci_must(raw == "{\"profiles\":[{\"id\":\"p\"}]}", raw) }
+    if let base_codec::JsonParseResult::Ok(v) = base_codec::json_parse(raw) {
+      expected.push(a + (if present::overview_fits(v, clock, a) { "1" } else { "0" }))
+    }
+  }
+  let at = s.ran.length()
+  sci_must(core.keep_missing_overview_fits("w") && sci_ran(s, at, "FROM json_each(?1) AS a CROSS JOIN station s").length() == 1, "one fill")
+  let got : Array[String] = []
+  for r in mt_rows(db, "SELECT address,shapes,readable FROM station_fit WHERE address NOT LIKE '%/kept' ORDER BY address") {
+    sci_must(sql::col_text(r, 1) == store::OVERVIEW_FIT_KEY, "current shapes")
+    got.push(sql::col_text(r, 0) + sql::col_int(r, 2).to_string())
+  }
+  expected.sort()
+  sci_must(expected.length() == 2 && got.join(",") == expected.join(","), got.join(","))
+  let _ = db.flush_soon()
+  db.close()
+  s.dispose()
+}
+
+fn stations_scope_value(event : Option[protocol::CoreEvent]) -> String {
+  match event {
+    Some(protocol::CoreEvent::Value(_, base_codec::Json::Arr(rows), _)) if rows.length() == 20 => base_codec::json_stringify(base_codec::json_arr(rows))
+    _ => panic("expected twenty stations")
+  }
+}
+
+test "stations scope shares the relay account document for direct runtime answers" {
+  let (core, s) = pcs_open(effect::Runtime::new(), 20)
+  let padding = StringBuilder::new()
+  for _ in 0..<8192 { padding.write_char('x') }
+  let me = "{\"relay_names\":{\"https://relay.example.com\":\"Nearby\"},\"pad\":\"" + padding.to_string() + "\"}"
+  sci_must(store::put_account_doc(core.db, "me", me) is sql::SqlResult::Ok(_), "save me")
+  let way = store::station_part_parsed("{\"path\":\"relay\",\"relay\":\"relay.example.com\"}")
+  for i in 1..<21 { core.station_host.ways.set(pcs_address(i), way) }
+  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let expected = stations_scope_value(core.evaluate_stations_topic(1L, topic))
+  // On a read-only handle the raw row cache cannot hide repeated calls to account_doc_json.
+  for ro in [false, true] {
+    core.db.set_read_only(ro)
+    core.db.invalidate_caches()
+    let at = s.ran.length()
+    let answer = stations_scope_value(core.answer_stations_topic(1L, topic, core.own_topic_host()))
+    sci_must(answer == expected, "same station bytes")
+    let reads = pcs_asked(s, at, s.ran.length(), store::sql_account_doc_one())
+    sci_must(reads == 1, "account reads " + reads.to_string())
+    sci_must(core.overview_cache.scope_depth == 0 && core.overview_cache.me_doc.is_none(), "scope released")
+  }
+  s.dispose()
+}

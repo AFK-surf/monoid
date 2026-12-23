@@ -29,8 +29,10 @@ fn jnf_exec(db : sql_db::Db, sql : String) -> Unit {
   }
 }
 
-fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
-  jnf_must(read_indexes(db).is_ok(), "read_indexes")
+fn jnf_seed_peers(db : sql_db::Db, count : Int, needs_indexes~ : Bool = true) -> Int64 {
+  if needs_indexes {
+    jnf_must(read_indexes(db).is_ok(), "read_indexes")
+  }
   jnf_exec(
     db,
     "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES('a','A','chat','thread','claude','cc','/w','a',1,1,'ann@x');" +
@@ -39,15 +41,17 @@ fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
     "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'a','chat',0);",
   )
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<count {
-      let key = "peer-" + i.to_string()
+    if count > 0 {
       let _ = t.run(
-        "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) VALUES(?1,'B','chat','thread','claude','cc','/w',?1,1,1,'ann@x')",
-        [base_codec::json_str(key)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by) " +
+        "SELECT 'peer-' || i,'B','chat','thread','claude','cc','/w','peer-' || i,1,1,'ann@x' FROM seq",
+        [base_codec::json_int(count)],
       )?
       let _ = t.run(
-        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',?2)",
-        [base_codec::json_str(key), base_codec::json_int(i + 1)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 1,'peer-' || i,'chat',i + 1 FROM seq",
+        [base_codec::json_int(count)],
       )?
     }
     Ok(())
@@ -58,7 +62,8 @@ fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
   1L
 }
 
-test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRST_PENDING and bounds vm_steps across 40/400/4000 peers" {
+test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRST_PENDING and bounds vm_steps across 40/400/4000 peers" (w : World) {
+  station_sys::set_world(w)
   let viewer = base_codec::json_obj([
     ("sub", base_codec::json_str("ann@x")),
     ("email", base_codec::json_str("ann@x")),
@@ -117,9 +122,8 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
   let scan_vms : Array[Int] = []
   let counts : Array[Int] = [40, 400, 4000]
   for cnt in counts {
-    let sm = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic("open mem: " + e.message) }
-    let d = sm.db
-    let _ = jnf_seed_peers(d, cnt)
+    let d = mb_c_db()
+    let _ = jnf_seed_peers(d, cnt, needs_indexes=false)
     if cnt > 64 {
       let mut done = false
       let mut steps = 0
@@ -162,7 +166,8 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
   )
 }
 
-test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_steps, and 90-day remote_runs retention" {
+test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_steps, and 90-day remote_runs retention" (w : World) {
+  station_sys::set_world(w)
   // 1. JobManager::handle_screen FIFO queuing + auth + validation
   let scr_dir = station_sys::tmpdir() + "/jnf-scr-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(scr_dir)
@@ -200,9 +205,7 @@ test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_st
       next_restart_at: None,
       stop_deadline_at: None,
     }
-    jm.jobs.set(id, rec)
-    jm.job_ids.push(id)
-    jm.token_to_job.set(tok, id)
+    let _ = jm.load_from_store(rec)
   }
   add_job("j1", "tok1")
   add_job("j2", "tok2")

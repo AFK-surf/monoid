@@ -78,8 +78,8 @@ fn adb_e2e_serve_mock_adbd(w : World, fd : Int, tok : host_runtime::CancelToken,
 
 pub fn test_adb_lifecycle_parity_e2e(w : World) -> Unit {
   let tok = host_runtime::CancelToken::new()
-  let db = "/tmp/adb-lifecycle-e2e-" + clock_monotonic_us().to_string() + ".db"
-  let fake_adb = "/tmp/adb-lifecycle-fake-adb-" + clock_monotonic_us().to_string()
+  let db = station_sys::tmpdir() + "/adb-lifecycle-e2e-" + clock_monotonic_us().to_string() + ".db"
+  let fake_adb = station_sys::tmpdir() + "/adb-lifecycle-fake-adb-" + clock_monotonic_us().to_string()
   debug_assert(fs_write(w, fake_adb, "#!/bin/sh\n").is_ok(), "write fake adb")
   let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1)
   let cfg = host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-adb", self_pid: 1 }

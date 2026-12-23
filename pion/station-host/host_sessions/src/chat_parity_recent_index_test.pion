@@ -4,10 +4,23 @@ import "builders_recent"
 import "sql_db"
 import "station_store"
 
+let RECENT_DB_TPL : Mutex[TestDbTplCell] = Mutex::new(TestDbTplCell::{ tpl: None })
+
 fn recent_db() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
-  debug_assert(station_store::install_said_state_index(db).is_ok(), "said_state")
+  RECENT_DB_TPL.with_lock(fn(cell : TestDbTplCell) -> Unit {
+    match cell.tpl {
+      Some(tpl) => debug_assert(db.backup_from_template(tpl).is_ok(), "backup recent_db")
+      None => {
+        let src = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+        debug_assert(station_store::init_schema(src, 1).is_ok(), "schema")
+        debug_assert(station_store::install_said_state_index(src).is_ok(), "said_state")
+        let tpl = match src.into_backup_template() { Some(t) => t; None => panic("recent_db template") }
+        debug_assert(db.backup_from_template(tpl).is_ok(), "backup recent_db init")
+        cell.tpl = Some(tpl)
+      }
+    }
+  })
   db
 }
 

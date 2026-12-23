@@ -1,0 +1,387 @@
+// Wave 47 tests of the replica export's start and sweeps (real SQLite + real builders_replica + libstillfail_shell):
+// - an exporter starting (`!self.known`) reads every digest but turns' (most of them), its turns still asked a page at a
+//   time: what it exports, and what a restart with nothing changed writes (nothing), as when it read them all;
+// - a page row made with its `_rowid` taken out as it is read is the row `jval_without` makes;
+// - a whole sweep over passes reads a workspace's rows of `transcript_files` once, keeping them as its passes change
+//   them: a file packed and gone before the sweep ends let go of, a row deleted once, never again; the rows as a sweep
+//   in one pass makes them; what was kept dropped with what a sweep cut short knew, and as another connection commits
+//   to `export.db`.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn rw47_export_db_count(rep : String, sql : String) -> Int {
+  rw7_count_rows(rep + "/export.db", sql)
+}
+
+test "w47 builders-replica: a page row made without its _rowid is the row jval_without makes" (w : World) {
+  host_shim::set_world(w)
+  let cols : Array[(String, base_codec::Json)] = [
+    ("_rowid", base_codec::json_int(42)),
+    ("key", base_codec::json_str("chat:a")),
+    ("ws", base_codec::json_null()),
+    ("n", base_codec::json_int(7)),
+  ]
+  let (rowid, row) = builders_replica::row_of_ordered_without_rowid(cols)
+  debug_assert(rowid == 42.0, "the rowid taken: " + rowid.to_string())
+  let want = builders_replica::jval_without(builders_replica::row_of_ordered(cols), "_rowid")
+  debug_assert(js_json::stringify(row) == js_json::stringify(want), "the same row: " + js_json::stringify(row))
+  debug_assert(!js_json::stringify(row).contains("_rowid"), "no _rowid in the row")
+  let (none, plain) = builders_replica::row_of_ordered_without_rowid([("k", base_codec::json_str("v"))])
+  debug_assert(none == 0.0 && js_json::stringify(plain) == "{\"k\":\"v\"}", "a row without one")
+}
+
+// The ids of the turns the batches written after `before`'s head say (by `from`; none folded whole), sorted,
+// comma-joined.
+fn rw47_turns_said(replica : String, before : js_json::JValue, after : js_json::JValue) -> String {
+  let h0 = rw10_head(before, RW3_HOME)
+  let h1 = rw10_head(after, RW3_HOME)
+  let gen = rw3_jstr(h1, "gen")
+  debug_assert(rw3_jstr(h0, "gen") == gen, "the same generation")
+  let to = rw3_jnum(h0, "to")
+  let ids : Array[String] = []
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let dir = replica + "/own/" + RW3_HOME + "/" + gen + "/log"
+  for bn in station_sys::read_dir(dir).unwrap_or([]) {
+    if bn.length() < 10 || !bn.ends_with(".zst") {
+      continue
+    }
+    let from = match builders_replica::parse_double_opt(bn.slice(0, 10)) {
+      Some(d) => d
+      None => continue
+    }
+    if from <= to {
+      continue
+    }
+    let lines = match builders_replica::batch_lines(files, dir + "/" + bn) {
+      Ok(ls) => ls
+      Err(e) => panic("batch " + bn + ": " + e)
+    }
+    for line in lines {
+      if !line.contains("\"turns\"") {
+        continue
+      }
+      match js_json::parse(line) {
+        Ok(v) => {
+          if rw3_jstr(v, "r") == "turns" {
+            match rw3_jget(v, "row") {
+              Some(row) => ids.push(rw3_jstr(row, "id"))
+              None => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  ids.sort()
+  ids.join(",")
+}
+
+fn rw47_known_exporter(client : builders_core::ShellClient, db_path : String, replica : String, data : String) -> builders_replica::Exporter {
+  // (no fold whole: each pass's batches kept as written, what a start said read from them)
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, replica, data, RW3_ORIGIN, fn() -> Double { 1000.0 }, fold=false) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  exp
+}
+
+test "w47 builders-replica: an exporter starting reads no turns' digests, its turns and small tables exported as before" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w47-known")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let chats = 4
+  for i in 0..<chats {
+    let key = "chat:" + i.to_string()
+    let _ = rw3_insert_chat(db, data, key, None, 2)
+    rw12_turns(db, key, 15, 10 + i * 40)
+  }
+  // A session with turns whose thread is in no workspace yet (no `thread_sessions`): entered as an exporter starts.
+  rw10_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('chat:late','chat','thread','claude','cc',?1,'t-late','Late',1,1,NULL)",
+    [base_codec::json_str(data + "/sessions/chat/chat:late/workspace")],
+  )
+  rw10_run(db, "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at) VALUES('chat','c','t-late','Late','p@x',1)", [])
+  rw12_turns(db, "chat:late", 3, 500)
+  let client = builders_core::ShellClient::new()
+  let replica = data + "/replica"
+  let first = rw47_known_exporter(client, db_path, replica, data)
+  let p0 = rw3_drain(first, rw3_nothing_told())
+  first.close()
+  let turns_before = rw47_export_db_count(replica, "SELECT COUNT(*) AS n FROM digests WHERE k LIKE 'turns|%'")
+  debug_assert(turns_before == chats * 15 + 3, "a digest a turn: " + turns_before.to_string())
+
+  // While no exporter runs: turns added, a session changed, a thread gone with its rows, the late thread joined.
+  rw10_run(
+    db,
+    "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('chat:0-n0','chat:0','prompt',900,901,'completed'),('chat:0-n1','chat:0','prompt',902,903,'completed')",
+    [],
+  )
+  rw10_run(db, "UPDATE sessions SET title = 'Renamed' WHERE key = 'chat:1'", [])
+  rw10_run(db, "DELETE FROM entries WHERE thread IN (SELECT thread FROM thread_sessions WHERE session = 'chat:2')", [])
+  rw10_run(db, "DELETE FROM threads WHERE id IN (SELECT thread FROM thread_sessions WHERE session = 'chat:2')", [])
+  rw10_run(db, "DELETE FROM thread_sessions WHERE session = 'chat:2'", [])
+  rw10_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id, 'chat:late', 'chat', 1 FROM threads WHERE thread_ts = 't-late'", [])
+
+  let all_digests = rw47_export_db_count(replica, "SELECT COUNT(*) AS n FROM digests")
+  let non_turns = rw47_export_db_count(replica, "SELECT COUNT(*) AS n FROM digests WHERE k NOT LIKE 'turns|%'")
+  let again = rw47_known_exporter(client, db_path, replica, data)
+  let p = rw3_drain(again, rw3_nothing_told())
+  debug_assert(again.known_digests_loaded_count() == non_turns, "every digest but turns' read: " + again.known_digests_loaded_count().to_string() + " of " + non_turns.to_string())
+  debug_assert(non_turns + turns_before == all_digests && non_turns < all_digests, "turns' digests the most: " + non_turns.to_string() + " of " + all_digests.to_string())
+  let turns_after = rw47_export_db_count(replica, "SELECT COUNT(*) AS n FROM digests WHERE k LIKE 'turns|%'")
+  debug_assert(turns_after == turns_before + 2, "the new turns' digests: " + turns_after.to_string())
+  // (the new turns alone, once each: none of the late session's, its thread entered, said again)
+  let said = rw47_turns_said(replica, p0, p)
+  debug_assert(said == "chat:0-n0,chat:0-n1", "the turns said, each once: " + said)
+
+  let restored = rw10_restore(again, p, replica, RW3_HOME, data + "/restored")
+  let home_sessions = "(SELECT key FROM sessions WHERE ws IS NULL)"
+  let home_threads = "(SELECT ts.thread FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE s.ws IS NULL)"
+  let pairs = [
+    ("SELECT key, title FROM sessions", "SELECT key, title FROM sessions WHERE ws IS NULL"),
+    ("SELECT id, title FROM threads", "SELECT id, title FROM threads WHERE id IN " + home_threads),
+    ("SELECT thread, session FROM thread_sessions", "SELECT thread, session FROM thread_sessions WHERE session IN " + home_sessions),
+    ("SELECT thread, n, ts, text FROM entries", "SELECT thread, n, ts, text FROM entries WHERE thread IN " + home_threads),
+    ("SELECT id, session_key, started_at, ended_at FROM turns", "SELECT id, session_key, started_at, ended_at FROM turns WHERE session_key IN " + home_sessions),
+  ]
+  for pair in pairs {
+    let (got, want) = pair
+    let g = rex_dump_table(restored, got)
+    let w = rex_dump_table(db, want)
+    debug_assert(g.length() > 0 && g == w, got + " restored " + g.length().to_string() + " rows, the station holds " + w.length().to_string())
+  }
+  restored.close()
+  again.close()
+
+  // Started again with nothing changed: nothing written, turns' digests still not read.
+  let third = rw47_known_exporter(client, db_path, replica, data)
+  let pa = rw3_drain(third, rw3_nothing_told())
+  debug_assert(rw3_jnum(pa, "wrote").to_int() == 0, "a restart with nothing changed writes nothing")
+  let non_turns_now = rw47_export_db_count(replica, "SELECT COUNT(*) AS n FROM digests WHERE k NOT LIKE 'turns|%'")
+  debug_assert(third.known_digests_loaded_count() == non_turns_now, "no turns' digest read: " + third.known_digests_loaded_count().to_string())
+  third.close()
+  db.close()
+  host_native::release_shell()
+}
+
+fn rw47_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, pass_files : Int, deletes : Int) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(
+    client,
+    "/",
+    db_path,
+    rep,
+    data,
+    RW3_ORIGIN,
+    fn() -> Double { 1700000000000.0 },
+    batch_bytes=16384,
+    transcript_pass_files=pass_files,
+    transcript_pass_deletes=deletes,
+    compact_pending_max=1,
+  ) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  exp
+}
+
+test "w47 builders-replica: a sweep over passes reads a workspace's rows once, each row it lets go of deleted once" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w47-sweep")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let (_keys, brains) = rw22_station(db, data, "w47-", 4, 5)
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  // The same station swept in one pass, beside: what the rows must be.
+  let one = rw47_exporter(client, db_path, data + "/replica-one", data, 512, 2000)
+  let _ = rw3_drain(one, rw3_nothing_told())
+  let first = rw47_exporter(client, db_path, rep, data, 512, 2000)
+  let _ = rw3_drain(first, rw3_nothing_told())
+  first.close()
+  // Rows an export from before kept of pruned brain caches, none of them there.
+  let st = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  for i in 0..<3 {
+    debug_assert(
+      st.run(
+        "INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?1, ?2, NULL, 1, 1, 420, '[]')",
+        [base_codec::json_str(RW3_HOME), base_codec::json_str(brains[i] + "/scratch/s" + i.to_string() + ".md")],
+      ).is_ok(),
+      "a pruned row",
+    )
+  }
+  st.close()
+  let sliced = rw47_exporter(client, db_path, rep, data, 3, 2)
+  let _ = rw3_drain(sliced, rw3_nothing_told())
+
+  // Four files changed, two new, three gone: six to pack, three files at most a pass, two rows deleted at most a pass.
+  for i in [0, 3] {
+    rw20_write(brains[i] + "/f0.md", "changed f0 of " + i.to_string(), 1700000100.0)
+    rw20_write(brains[i] + "/f3.md", "changed f3 of " + i.to_string(), 1700000100.0)
+    rw20_write(brains[i] + "/f9.md", "new f9 of " + i.to_string(), 1700000100.0)
+  }
+  for i in 0..<3 {
+    debug_assert(station_sys::unlink(brains[i] + "/f1.md"), "rm f1 of " + i.to_string())
+  }
+  let loads0 = sliced.sweep_tf_load_count()
+  let dels0 = sliced.sweep_tf_delete_count()
+  let p1 = match sliced.pass(rw20_whole()) {
+    Ok(v) => v
+    Err(e) => panic("pass: " + e)
+  }
+  let d1 = sliced.last_diag()
+  debug_assert(rw3_jbool(p1, "more") && d1.tr_mode == "sweep" && d1.tr_trunc && d1.tr_files_packed == 3, "the first pass cut short: " + d1.tr_files_packed.to_string())
+  let new_f9 = brains[0] + "/f9.md"
+  debug_assert(rw20_row_size(rep, new_f9) == ("new f9 of 0").length(), "the new file packed in the first pass")
+  debug_assert(sliced.sweep_tf_delete_count() - dels0 == 2, "two pruned rows let go of by the pass cut short")
+  // Gone before the sweep ends, packed by it.
+  debug_assert(station_sys::unlink(new_f9), "rm the new file")
+  let mut passes = 1
+  let mut more = true
+  while more {
+    debug_assert(passes < 20, "a sweep without end")
+    let p = match sliced.pass(rw3_nothing_told()) {
+      Ok(v) => v
+      Err(e) => panic("pass: " + e)
+    }
+    passes = passes + 1
+    more = rw3_jbool(p, "more")
+  }
+  debug_assert(passes >= 3, "over three passes at least: " + passes.to_string())
+  debug_assert(sliced.sweep_tf_load_count() - loads0 == 1, "the rows read once: " + (sliced.sweep_tf_load_count() - loads0).to_string())
+  // (three pruned, three gone, the new one gone again: each once)
+  debug_assert(sliced.sweep_tf_delete_count() - dels0 == 7, "seven rows deleted once each: " + (sliced.sweep_tf_delete_count() - dels0).to_string())
+  debug_assert(rw20_rows(rep, new_f9) == 0, "the file packed and gone let go of")
+  for i in 0..<3 {
+    debug_assert(rw20_rows(rep, brains[i] + "/f1.md") == 0, "f1 of " + i.to_string() + " let go of")
+    debug_assert(rw20_rows(rep, brains[i] + "/scratch/s" + i.to_string() + ".md") == 0, "pruned " + i.to_string() + " let go of")
+  }
+  let _ = rw3_drain(one, rw20_whole())
+  debug_assert(rw22_rows(rep) == rw22_rows(data + "/replica-one"), "the rows a sweep in one pass makes")
+
+  // What a sweep cut short knew dropped, its rows read again once: as another connection commits to `export.db`, and as
+  // faults are told anew. (eleven files changed: four passes, three files at most each)
+  for i in 0..<4 {
+    rw20_write(brains[i] + "/f2.md", "changed again f2 of " + i.to_string(), 1700000200.0)
+    rw20_write(brains[i] + "/f4.md", "changed again f4 of " + i.to_string(), 1700000200.0)
+    if i < 3 {
+      rw20_write(brains[i] + "/f0.md", "changed again f0 of " + i.to_string(), 1700000200.0)
+    }
+  }
+  let loads1 = sliced.sweep_tf_load_count()
+  let rw47_step = fn(told : js_json::JValue) -> Unit {
+    match sliced.pass(told) {
+      Ok(_) => ()
+      Err(e) => panic("pass: " + e)
+    }
+  }
+  rw47_step(rw20_whole())
+  debug_assert(sliced.last_diag().tr_trunc && sliced.sweep_tf_load_count() - loads1 == 1, "a new sweep reads them")
+  rw47_step(rw3_nothing_told())
+  debug_assert(sliced.last_diag().tr_trunc && sliced.sweep_tf_load_count() - loads1 == 1, "gone on with, not read again")
+  // Another connection's commit: a row of a pruned brain cache, none there.
+  let pruned = brains[3] + "/scratch/late.md"
+  let other = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  debug_assert(
+    other.run(
+      "INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?1, ?2, NULL, 1, 1, 420, '[]')",
+      [base_codec::json_str(RW3_HOME), base_codec::json_str(pruned)],
+    ).is_ok(),
+    "another's row",
+  )
+  other.close()
+  let dels1 = sliced.sweep_tf_delete_count()
+  rw47_step(rw3_nothing_told())
+  debug_assert(sliced.last_diag().tr_trunc && sliced.sweep_tf_load_count() - loads1 == 2, "read again after another's commit: " + (sliced.sweep_tf_load_count() - loads1).to_string())
+  debug_assert(rw20_rows(rep, pruned) == 0 && sliced.sweep_tf_delete_count() - dels1 == 1, "another's pruned row let go of, once")
+  sliced.set_test_faults(None)
+  let _ = rw3_drain(sliced, rw3_nothing_told())
+  debug_assert(sliced.sweep_tf_load_count() - loads1 == 3, "read again once dropped: " + (sliced.sweep_tf_load_count() - loads1).to_string())
+  let _ = rw3_drain(one, rw20_whole())
+  debug_assert(rw22_rows(rep) == rw22_rows(data + "/replica-one"), "the rows a sweep in one pass makes, again")
+  sliced.close()
+  one.close()
+  db.close()
+  host_native::release_shell()
+}
+
+// A `.db-wal` beside `cid`'s database, exported by a look at `key`.
+fn rw47_wal(exp : builders_replica::Exporter, data : String, rep : String, key : String, cid : String) -> String {
+  let wal = rw40_cli(data) + "/conversations/" + cid + ".db-wal"
+  rw20_write(wal, "wal of " + cid + " " + rw3_str_repeat("w", 100), 1699990000.0)
+  let _ = rw3_drain(exp, rw20_only([key]))
+  debug_assert(rw20_rows(rep, wal) == 1, "the .db-wal exported")
+  wal
+}
+
+test "w47 builders-replica: a .db-wal checkpointed into a database the look has not packed yet keeps its row until it is" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:wal-ahead"
+  let (data, db, rep, exp) = rw44_setup("w47-wal-ahead", [(key, None)], [(key, "a-rest"), (key, "cur"), (key, "z-mod"), (key, "z-rest")], [(key, "cur")], 8192, 2048)
+  let cli = rw40_cli(data)
+  let wal = rw47_wal(exp, data, rep, key, "z-mod")
+  let note = cli + "/brain/cur/note0.md"
+  let cur_db = cli + "/conversations/cur.db"
+  let zmod_db = cli + "/conversations/z-mod.db"
+  rw20_write(note, rw44_body("note of cur", 2500), 1699990000.0)
+  rw20_write(cur_db, rw44_body("db of cur", 2500), 1699990000.0)
+  debug_assert(rw43_pass(exp, rw20_only([key])), "the first pass cut short at the current run's database")
+  debug_assert(exp.last_diag().tr_files_packed == 1, "the note packed")
+  // Checkpointed between the passes: the database written, its `.db-wal` gone.
+  rw20_write(zmod_db, rw44_body("db of z-mod", 2500), 1699990000.0)
+  debug_assert(station_sys::unlink(wal), "rm the .db-wal")
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the second pass cut short at z-mod's database")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && d2.tr_trunc && d2.tr_files_packed == 1, "the current run's database packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, zmod_db) == "db of z-mod".length(), "z-mod's database not packed yet")
+  debug_assert(rw20_rows(rep, wal) == 1, "the .db-wal's row kept while its database is the one before")
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the third pass to the end")
+  debug_assert(rw20_row_size(rep, zmod_db) == 2500, "z-mod's database packed")
+  debug_assert(rw20_rows(rep, wal) == 0, "the .db-wal's row let go of with it")
+  rw44_close(exp, db)
+}
+
+test "w47 builders-replica: a .db-wal checkpointed into a database a pass before reached is looked at again from the start, once" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:wal-behind"
+  let (data, db, rep, exp) = rw44_setup("w47-wal-behind", [(key, None)], [(key, "a-mod"), (key, "cur")], [(key, "cur")], 8192, 2048)
+  let cli = rw40_cli(data)
+  let wal = rw47_wal(exp, data, rep, key, "a-mod")
+  let note = cli + "/brain/cur/note0.md"
+  let cur_db = cli + "/conversations/cur.db"
+  let amod_db = cli + "/conversations/a-mod.db"
+  rw20_write(note, rw44_body("note of cur", 2500), 1699990000.0)
+  rw20_write(cur_db, rw44_body("db of cur", 2500), 1699990000.0)
+  // (a-mod's database, unchanged, reached before the cut at the current run's)
+  debug_assert(rw43_pass(exp, rw20_only([key])), "the first pass cut short at the current run's database")
+  rw20_write(amod_db, rw44_body("db of a-mod", 2500), 1699990000.0)
+  debug_assert(station_sys::unlink(wal), "rm the .db-wal")
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "gone on with to the end, then looked at again")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && !d2.tr_trunc && d2.tr_files_packed == 1, "the current run's database packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_rows(rep, wal) == 1 && rw20_row_size(rep, amod_db) == "db of a-mod".length(), "the .db-wal's row kept, a-mod's database the one before")
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look from the start ends")
+  let d3 = exp.last_diag()
+  debug_assert(!d3.tr_resume && d3.tr_files_packed == 1, "a-mod's database packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, amod_db) == 2500 && rw20_rows(rep, wal) == 0, "a-mod's database packed, the .db-wal's row let go of")
+  rw44_close(exp, db)
+}

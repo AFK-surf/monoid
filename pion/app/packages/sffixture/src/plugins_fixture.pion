@@ -50,6 +50,13 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_view_plugin, name: w("计数视图", "Counter view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("在侧边条里数按了几下。", "A sidebar view that counts presses of its own button."), why: "", grants: [("ui.view", ["sidebar_applet", "Counter"], "Tier1PureWorkspace")], traps: 0, views: ["counter"] })
   }
+  // (STILLFAIL_FILM_SPEECH_PLUGINS=1: two speech-to-text providers among them, 实验性功能's `plugins` on: the pictures of
+  // 设置 › 插件 and a speech-to-text plugin's voice input)
+  if fix_speech_plugins() {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-batch", name: w("Whisper 本地转写", "Whisper, local"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: "", why: "", grants: [("net.http", ["http://127.0.0.1:8080/v1/audio/transcriptions"], "Tier2Networked")], traps: 0, views: [] })
+    collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-stream", name: w("实时语音转写", "Live transcription"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("说话时实时把语音转成文字。", "Turns speech into text as it is spoken."), why: "", grants: [("net.ws", ["wss://stt.example.com/v1/listen"], "Tier2Networked"), ("secret.inject", ["api_key", w("语音识别 API 密钥", "Speech-to-text API key"), "stt.example.com"], "Tier2Networked"), ("secret.inject", ["project_key", w("项目密钥", "Project key"), "stt.example.com"], "Tier2Networked")], traps: 0, views: [] })
+  }
   if mode.starts_with("settings-plugins-many") {
     for i in 1..=65 {
       let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
@@ -57,6 +64,24 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     }
   }
   all
+}
+
+///|
+/// Whether the pictures ask for speech-to-text plugins (`STILLFAIL_FILM_SPEECH_PLUGINS=1`), read as a fixture is drawn.
+pub fn fix_speech_plugins() -> Bool {
+  ui::env("STILLFAIL_FILM_SPEECH_PLUGINS") == "1"
+}
+
+///|
+/// A speech-to-text provider's `stt` (`PluginStt`), where plugin `id` is one.
+fn fix_plugin_stt(id : String) -> Option[codec::Json] {
+  if id == "monoid.example.stt-stream" {
+    Some(settings::obj([("mode", settings::str("stream")), ("formats", codec::Json::Array([settings::str("pcm_s16le")])), ("maxDurationSec", fix_num(600))]))
+  } else if id == "monoid.example.stt-batch" {
+    Some(settings::obj([("mode", settings::str("batch")), ("formats", codec::Json::Array([settings::str("wav")])), ("maxDurationSec", fix_num(300))]))
+  } else {
+    Option::None
+  }
 }
 
 ///|
@@ -164,7 +189,12 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
   let rows : Array[codec::Json] = []
   for i, x in all {
     if i >= page * 64 && i < (page + 1) * 64 {
-      rows.push(settings::obj([("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x))), ("views", codec::Json::Array(collections::arr_map(x.views, settings::str)))]))
+      let r : Array[(String, codec::Json)] = [("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x))), ("views", codec::Json::Array(collections::arr_map(x.views, settings::str)))]
+      match fix_plugin_stt(x.id) {
+        Some(st) => r.push(("stt", st))
+        Option::None => ()
+      }
+      rows.push(settings::obj(r))
     }
   }
   let o = fix_plugin_viewer(mode)
@@ -186,6 +216,10 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
   for x in fix_plugins_of(mode) {
     if x.id == id {
       let o : Array[(String, codec::Json)] = [("id", settings::str(x.id)), ("name", settings::str(x.name)), ("version", settings::str(x.version)), ("tier", settings::str(x.tier)), ("enabled", fix_bool(x.enabled)), ("state", settings::str(fix_plugin_state(mode, x))), ("views", codec::Json::Array(collections::arr_map(x.views, settings::str)))]
+      match fix_plugin_stt(x.id) {
+        Some(st) => o.push(("stt", st))
+        Option::None => ()
+      }
       o.extend(fix_plugin_viewer(mode))
       o.push(("summary", settings::str(x.summary)))
       o.push(("why", settings::str(x.why)))

@@ -1,3 +1,5 @@
+import "station_sys"
+import "host_shim"
 // Parity tests for `station/test/projects-classification.test.ts:693-729,762-964,979-1019`:
 // 1) changed/thread/entries/stateQuestion reader ops (project, projectLocked, tags, proposal).
 // 2) chat_list project="" (unifying NULL and ""), compact multi-thread addresses + reclassify round-trip,
@@ -5,7 +7,8 @@
 // 3) multi-station project_manage reclassify batching, legacy per-item fallback, PeerStopped uncertain+notSent halt,
 //    mixed-version remote_chat_list_text filtered guard, and merge peer timeout kept in pendingPeers.
 
-test "parity(projects-classification): changed, thread, entries, and stateQuestion reader ops" {
+test "parity(projects-classification): changed, thread, entries, and stateQuestion reader ops" (w : World) {
+  host_shim::set_world(w)
   let db = si_open_store()
   debug_assert(read_indexes(db).is_ok(), "install read indexes")
   debug_assert(
@@ -118,7 +121,8 @@ test "parity(projects-classification): changed, thread, entries, and stateQuesti
   db.close()
 }
 
-test "parity(projects-classification): chat_list project filter, compact multi-thread reclassify, verbose tags, and offset pagination" {
+test "parity(projects-classification): chat_list ignores retired filters, compact multi-thread reclassify, verbose tags, and offset pagination" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("pc-chat-list")
   let home = dir + "/home"
   debug_assert(station_sys::mkdir_p(home), "mkdir home")
@@ -144,7 +148,7 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
     "seed chat_list fixture",
   )
 
-  // 1) project="" compact returns both NULL and "" unclassified + exact multi-thread addresses, excludes Named Monoid
+  // 1) project="" compact returns both NULL and "" unclassified + exact multi-thread addresses, includes Named Monoid
   let unclass_res = match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([
     ("project", base_codec::json_str("")),
     ("compact", base_codec::json_bool(true)),
@@ -158,14 +162,17 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
   debug_assert(unclass.contains("Null Unclassified"), "unclass has Null Unclassified")
   debug_assert(unclass.contains("Empty Unclassified"), "unclass has Empty Unclassified")
   debug_assert(unclass.contains("Second Thread Same Session"), "unclass has Second Thread Same Session")
-  debug_assert(!unclass.contains("Named Monoid"), "unclass excludes Named Monoid")
+  debug_assert(unclass.contains("Named Monoid") && unclass.contains("[#bug]"), "unclass includes Named Monoid")
   debug_assert(unclass.contains("CHAT/2.1") && unclass.contains("CHAT/3.1") && unclass.contains("CMULTI01/1700000009.000100"), "compact emits exact thread addresses")
 
   // Round-trip: reclassify only the second Slack thread by address -> tNull stays NULL
   let ev = MemberEvents::{ data: dir, db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
-  let rt_raw = match pm_reclassify(db, ev, home, "ws-1", cloud, None, "ws-1", "st-local", "sCaller", base_codec::json_obj([
+  // (off the actor, what it changed is handed to `told`, never told on `ev` from this thread)
+  let told_rows_seen : Array[base_codec::Json] = []
+  let ev_at = ev.log.at()
+  let rt_raw = match pm_reclassify(db, Some(ev), home, "ws-1", cloud, None, "ws-1", "st-local", "sCaller", base_codec::json_obj([
     ("items", base_codec::json_arr([base_codec::json_obj([("chat", base_codec::json_str("CMULTI01/1700000009.000100")), ("project", base_codec::json_str("monoid"))])])),
-  ])) {
+  ]), told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { told_rows_seen.push(r) } })) {
     Ok(s) => s
     Err(e) => panic("pm_reclassify rt: " + e)
   }
@@ -174,14 +181,16 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
   let p_extra = match db.first("SELECT project FROM threads WHERE id=5", []) { Ok(Some(r)) => text_column(r, "project"); _ => "" }
   let p_null = match db.first("SELECT project FROM threads WHERE id=2", []) { Ok(Some(r)) => sql_db::row_val(r, "project"); _ => base_codec::json_str("err") }
   debug_assert(p_extra == "monoid" && p_null is Null, "reclassifying second thread leaves tNull untouched")
+  debug_assert(base_codec::json_stringify(base_codec::json_arr(told_rows_seen)) == "[{\"type\":\"thread\",\"id\":5}]", "the thread classified handed to told: " + base_codec::json_stringify(base_codec::json_arr(told_rows_seen)))
+  debug_assert(ev.log.after(ev_at).length() == 0, "nothing told on the events from the pool's thread")
 
-  // 2) project="monoid" verbose output includes project & tags and excludes Null Unclassified
+  // 2) project="monoid" verbose output omits projects and includes Null Unclassified
   let named_res = match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([("project", base_codec::json_str("monoid"))])) {
     Ok(v) => v
     Err(e) => panic("peer_chat_list named: " + e)
   }
   let named = field(named_res, "text")
-  debug_assert(named.contains("Named Monoid") && named.contains("monoid") && named.contains("bug") && !named.contains("Null Unclassified"), "verbose monoid list: " + named)
+  debug_assert(named.contains("Named Monoid") && !named.contains("monoid") && named.contains("tags: bug") && named.contains("Null Unclassified"), "verbose monoid list: " + named)
 
   // 3) offset pagination slices cleanly and reports next offset=2 when more exist
   let p1 = field(match peer_chat_list(db, cloud, "ws-1", base_codec::json_obj([("compact", base_codec::json_bool(true)), ("limit", base_codec::json_int(2)), ("offset", base_codec::json_int(0))])) { Ok(v) => v; Err(e) => panic(e) }, "text")
@@ -195,7 +204,8 @@ test "parity(projects-classification): chat_list project filter, compact multi-t
   jno_rm_dir(dir)
 }
 
-test "parity(projects-classification): multi-station reclassify batching, legacy fallback, PeerStopped uncertain+notSent, filtered guard, and merge pendingPeers" {
+test "parity(projects-classification): multi-station reclassify batching, legacy fallback, PeerStopped uncertain+notSent, filtered guard, and merge pendingPeers" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("pc-multi-peer")
   let home = dir + "/home"
   debug_assert(station_sys::mkdir_p(home), "mkdir home")
@@ -233,7 +243,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
     }
     Err("unexpected peer " + peer_id)
   }
-  let res1_raw = match pm_reclassify_with(db, ev, home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
+  let res1_raw = match pm_reclassify_with(db, Some(ev), home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
     ("items", base_codec::json_arr([
       base_codec::json_obj([("station", base_codec::json_str("Tokyo")), ("chat", base_codec::json_str("pNew1")), ("project", base_codec::json_str("monoid")), ("tags", base_codec::json_arr([base_codec::json_str("ops")]))]),
       base_codec::json_obj([("station", base_codec::json_str("Tokyo")), ("chat", base_codec::json_str("pNew2")), ("project", base_codec::json_str("monoid"))]),
@@ -249,7 +259,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
   debug_assert(legacy_calls.length() == 2 && legacy_calls[0] == "batch" && legacy_calls[1] == "pOld1", "Legacy tried batch then fell back to per-item")
 
   // 2) Blank chat rejected with "chat is required"
-  let blank_raw = match pm_reclassify_with(db, ev, home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
+  let blank_raw = match pm_reclassify_with(db, Some(ev), home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
     ("items", base_codec::json_arr([base_codec::json_obj([("chat", base_codec::json_str("")), ("project", base_codec::json_str("monoid"))])])),
   ]), resolve_st, ask_happy) {
     Ok(s) => s
@@ -260,7 +270,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
 
   // 3) Mixed-version remote_chat_list_text rejects old peer omitting filtered:true when project/offset/compact is requested
   let legacy_ans = host_mesh::PeerAnswer::{ result: base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("- CHAT/y \"Unfiltered\""))])), raw: None }
-  debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("project", base_codec::json_str("monoid"))])).is_err(), "legacy peer rejected for project filter")
+  debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("project", base_codec::json_str("monoid"))])).is_ok(), "retired project filter has no effect")
   debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("offset", base_codec::json_int(2))])).is_err(), "legacy peer rejected for offset")
   debug_assert(remote_chat_list_text(legacy_ans, base_codec::json_obj([("compact", base_codec::json_bool(true))])).is_err(), "legacy peer rejected for compact")
   let new_ans = host_mesh::PeerAnswer::{ result: base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str("- CHAT/x \"Remote\"")), ("filtered", base_codec::json_bool(true))])), raw: None }
@@ -277,7 +287,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
     }
     Err("unexpected")
   }
-  let unc_raw = match pm_reclassify_with(db, ev, home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
+  let unc_raw = match pm_reclassify_with(db, Some(ev), home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
     ("items", base_codec::json_arr([
       base_codec::json_obj([("station", base_codec::json_str("Tokyo")), ("chat", base_codec::json_str("pNew1")), ("project", base_codec::json_str("monoid"))]),
       base_codec::json_obj([("station", base_codec::json_str("Legacy")), ("chat", base_codec::json_str("pOld1")), ("project", base_codec::json_str("monoid"))]),
@@ -307,7 +317,7 @@ test "parity(projects-classification): multi-station reclassify batching, legacy
     mismatch_calls.push(field(req, "chat"))
     Ok(base_codec::json_obj([("updated", base_codec::json_bool(true))]))
   }
-  let mm_raw = match pm_reclassify_with(db, ev, home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
+  let mm_raw = match pm_reclassify_with(db, Some(ev), home, "ws-1", cloud, None, "ws-1", "st-local", "s1", base_codec::json_obj([
     ("items", base_codec::json_arr([
       base_codec::json_obj([("station", base_codec::json_str("Tokyo")), ("chat", base_codec::json_str("m1")), ("project", base_codec::json_str("monoid"))]),
     ])),

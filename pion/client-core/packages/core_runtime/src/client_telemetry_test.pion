@@ -25,6 +25,13 @@ fn ct_body(call : HeldCall) -> base_codec::Json {
   }
 }
 
+fn ct_num(j : base_codec::Json) -> Double {
+  match j {
+    base_codec::Json::Num(d, _) => d
+    _ => -1.0
+  }
+}
+
 fn ct_get(j : base_codec::Json, name : String) -> base_codec::Json {
   base_codec::json_get(j, name).unwrap_or(base_codec::Json::Null)
 }
@@ -96,7 +103,7 @@ test "client telemetry exports wake and redacted UI errors after the app consent
   ct_must(ct_get(ct_attribute(wake, "stillfail.away_ms"), "intValue") is base_codec::Json::Str("60000"), "wake duration encoded as an OTLP integer")
   ct_must(ct_get(ct_attribute(wake, "stillfail.reset"), "boolValue") is base_codec::Json::Bool(true), "wake reset")
   let err = ct_named(batch, "client.error")
-  ct_must(ct_get(ct_get(err, "status"), "code") is base_codec::Json::Num(_, "2"), "UI fault exports ERROR status")
+  ct_must(ct_num(ct_get(ct_get(err, "status"), "code")) == 2.0, "UI fault exports ERROR status")
   ct_must(ct_get(ct_attribute(err, "exception.message"), "stringValue") is base_codec::Json::Str("UI fault"), "UI diagnostic text is reduced to its category")
   ct_must(!base_codec::json_stringify(batch).contains("secret.txt"), "raw fault detail never leaves the app")
   h.reply(fetch, 200, "{}")
@@ -280,6 +287,7 @@ test "client telemetry exports a separate trace for the first local chat view" {
   }
   ct_must(openings == 1, "a cached view does not open a second span")
   ct_must(ct_get(span, "parentSpanId") is base_codec::Json::Null, "chat opening is a separate root")
+  ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("91"), "the span carries the subscribe integer id as open_id")
   ct_must(ct_get(ct_attribute(span, "stillfail.anew"), "boolValue") is base_codec::Json::Bool(true), "the span marks a new opening")
   ct_must(ct_get(ct_attribute(span, "stillfail.computes"), "intValue") is base_codec::Json::Str("1"), "the span counts the first view computation")
   ct_must(ct_get(ct_attribute(span, "stillfail.work_ms"), "intValue") is base_codec::Json::Str("0"), "the span records time spent computing the view")
@@ -364,6 +372,8 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   ct_must(cpu_ms.length() > 0 && cpu_ms != "0", "its CPU time, half its clock's: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.n.sql.chat.entries"), "intValue") is base_codec::Json::Str(_), "the statements of a part: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
+  // (the pages read in from the files: unsaid where the shell does not count them, as a stand-in's and the Rust shell's)
+  ct_must(ct_attribute(span, "stillfail.sql.cache_miss") is base_codec::Json::Null, "no pages said: " + base_codec::json_stringify(span))
   // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
   // parts by name, `chat.shape` among them (`report_chat_update`).
   // (a minute on, past any flush told before: a views' flush is told once a minute)
@@ -402,7 +412,7 @@ test "client telemetry station open and initial reads share the exported trace" 
         if h1.0 == "traceparent" { requests.set(path, h1.1) }
       }
       let body = if path.starts_with("/chats?marks") { "{\"reads\":{},\"pins\":{}}" }
-      else if path.starts_with("/chats?shared") || path == "/threads" || path == "/sessions" { "[]" }
+      else if path.starts_with("/chats?shared") || path == "/threads?archived=0&page=" || path == "/sessions" { "[]" }
       else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
       else { "{}" }
       let answer = fn() { k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() })) }
@@ -434,7 +444,7 @@ test "client telemetry station open and initial reads share the exported trace" 
   (opened[0].chunk)("id: abcdef.40\nevent: overview\ndata: {}\n\n".to_bytes())
   rgn_settle(h, sess)
   let events_parent = requests.get("/events").unwrap_or("")
-  let threads_parent = requests.get("/threads").unwrap_or("")
+  let threads_parent = requests.get("/threads?archived=0&page=").unwrap_or("")
   ct_must(events_parent.length() == 55 && threads_parent.length() == 55, "events and threads carry W3C traceparent")
   ct_must(events_parent.slice(3, 35) == threads_parent.slice(3, 35), "initial snapshot shares the stream's trace")
   send(h, sess, "{\"id\":201,\"call\":\"memory.get\",\"params\":{\"station\":\"" + addr + "\"}}")
@@ -460,9 +470,9 @@ test "client telemetry station open and initial reads share the exported trace" 
   ct_must(ct_get(read, "name") is base_codec::Json::Str("station.read"), "threads parent is station.read")
   ct_must(base_codec::json_stringify(ct_get(open, "parentSpanId")) == base_codec::json_stringify(ct_get(connect, "spanId")), "the stream belongs to its opening")
   ct_must(base_codec::json_stringify(ct_get(threads, "parentSpanId")) == base_codec::json_stringify(ct_get(read, "spanId")), "the list belongs to the initial read")
-  ct_must(ct_get(ct_named(batch, "GET /admin/api/memory"), "kind") is base_codec::Json::Num(_, "3"), "station operation exports a client span")
+  ct_must(ct_num(ct_get(ct_named(batch, "GET /admin/api/memory"), "kind")) == 3.0, "station operation exports a client span")
   let memory = ct_named(batch, "memory.get")
-  ct_must(ct_get(memory, "kind") is base_codec::Json::Num(_, "1"), "station operation exports its initiating call")
+  ct_must(ct_num(ct_get(memory, "kind")) == 1.0, "station operation exports its initiating call")
   let http = ct_named(batch, "GET /admin/api/memory")
   ct_must(opt_str_param(http, "parentSpanId") == opt_str_param(memory, "spanId"), "forked Station HTTP span belongs to its call")
 }
@@ -685,7 +695,8 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
   send(h, sess, "{\"id\":82," + topic + "}")
   ct_must(emitted("\"id\":81,\"waiting\":true") == 1 && emitted("\"id\":82,\"waiting\":true") == 1,
     "both subscriptions await the station: " + emitted_text())
-  let (first, second) = (sess.runtime_subs[0].opening, sess.runtime_subs[1].opening)
+  let waiting = sess.runtime_subs.all()
+  let (first, second) = (waiting[0].opening, waiting[1].opening)
   ct_must(first is Some(a) && second is Some(b) && physical_equal(a, b), "waiting subscribers share their opening")
   send(h, sess, "{\"id\":81,\"unsubscribe\":true}")
   h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
@@ -708,11 +719,32 @@ test "client telemetry shares the opening for two waiting chat subscriptions" {
   let mut count = 0
   for span in spans {
     if opt_str_param(span, "name") == Some("chat.open") {
+      ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("81"), "shared waiting opening keeps the first subscriber open_id")
       ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "the first value ends the shared span")
       count += 1
     }
   }
   ct_must(count == 1, "one opening is exported for the waiting topic")
+}
+
+test "client telemetry cancelled chat.open preserves subscribe open_id" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":55}}")
+  ct_must(emitted("\"id\":95,\"waiting\":true") == 1, "subscription awaits the station")
+  send(h, sess, "{\"id\":95,\"unsubscribe\":true}")
+  ct_pass(h, sess, 3000)
+  let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("95"), "cancelled chat.open carries subscribe open_id")
+  ct_must(ct_get(ct_attribute(span, "stillfail.cancelled"), "boolValue") is base_codec::Json::Bool(true), "cancelled chat.open marks cancelled")
 }
 
 test "client telemetry Comma wake and refresh leave tracing disabled" {
@@ -847,4 +879,11 @@ test "client telemetry takes from a chat's projection only what lies within it: 
   spent.set("chat.project.agents", 2000L)
   let rests = chat_rests(fn(k : String) -> Int64 { spent.get(k).unwrap_or(0L) })
   ct_must(rests[0].0 == "ms.chat.project_rest" && rests[0].1 == 7000L, "the projection's rest, not the entries' reading: " + rests[0].1.to_string())
+}
+
+test "a chat's opening counts the pages SQLite read in over its turns only where each turn's ends say them" {
+  ct_must(turn_cache_miss(Some(40L), Some(57L)) == Some(17L), "a turn's own")
+  ct_must(turn_cache_miss(Some(57L), Some(57L)) == Some(0L), "none read in")
+  ct_must(turn_cache_miss(Some(57L), Some(40L)) == Some(0L), "never below none")
+  ct_must(turn_cache_miss(None, Some(40L)).is_none() && turn_cache_miss(Some(40L), None).is_none(), "unsaid at either end")
 }

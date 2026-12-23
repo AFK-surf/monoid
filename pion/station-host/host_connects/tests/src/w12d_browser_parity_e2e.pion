@@ -570,27 +570,37 @@ fn test_w12d_farview_reconcile_and_video_view_e2e(w : World, base : String) -> R
   }
 
   // Provide a deterministic fallback `ffmpeg` stub appended to PATH so minimal CI runners
-  // without system ffmpeg still exercise the real BrowserFfmpeg subprocess + Annex-B + even-crop
+  // without system ffmpeg still exercise the real BrowserFfmpeg subprocess + FLV + even-crop
   // pipeline, while machines with system ffmpeg installed continue to hit real ffmpeg first.
   let stub_bin = data + "/stub-bin"
   let _ = station_sys::mkdir_p(stub_bin)
   let stub_ffmpeg = stub_bin + "/ffmpeg"
   let stub_py = "#!/usr/bin/env python3\n" +
-  "import os, sys\n" +
+  "import os, struct, sys\n" +
   "args = sys.argv[1:]\n" +
-  "if 'h264' not in args:\n" +
+  "if 'flv' not in args or 'no_duration_filesize' not in args:\n" +
   "  sys.exit(1)\n" +
   "if 'scale=trunc(iw/2)*2:trunc(ih/2)*2' not in args or 'libx264' not in args or 'matroska' not in args:\n" +
   "  sys.exit(2)\n" +
-  "sps = bytes([0,0,0,1,0x67,0x64,0x00,0x28,0xac,0xd9])\n" +
-  "pps = bytes([0,0,0,1,0x68,0xeb,0xe3,0xcb])\n" +
-  "idr = bytes([0,0,0,1,0x65,0x88,0x84,0x01,0x02])\n" +
+  "def flv_tag(payload):\n" +
+  "  n = len(payload)\n" +
+  "  hdr = bytes([9, (n >> 16) & 255, (n >> 8) & 255, n & 255, 0, 0, 0, 0, 0, 0, 0])\n" +
+  "  return hdr + payload + struct.pack('>I', 11 + n)\n" +
+  "avcc = bytes([1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0, 6, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 1, 4, 0x68, 0xeb, 0xe3, 0xcb])\n" +
+  "idr = struct.pack('>I', 5) + bytes([0x65, 0x88, 0x84, 0x01, 0x02])\n" +
+  "flv_hdr = b'FLV' + bytes([1, 1, 0, 0, 0, 9, 0, 0, 0, 0])\n" +
+  "seq_tag = flv_tag(bytes([0x17, 0, 0, 0, 0]) + avcc)\n" +
+  "idr_tag = flv_tag(bytes([0x17, 1, 0, 0, 0]) + idr)\n" +
   "out = sys.stdout.buffer\n" +
+  "sent_hdr = False\n" +
   "while True:\n" +
   "  chunk = os.read(0, 65536)\n" +
   "  if not chunk:\n" +
   "    break\n" +
-  "  out.write(sps + pps + idr)\n" +
+  "  if not sent_hdr:\n" +
+  "    out.write(flv_hdr + seq_tag)\n" +
+  "    sent_hdr = True\n" +
+  "  out.write(idr_tag)\n" +
   "  out.flush()\n"
   if fs_write(w, stub_ffmpeg, stub_py).is_err() { return Err("write stub ffmpeg failed") }
   let _ = chmod(stub_ffmpeg.as_cstr(), 493)

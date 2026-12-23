@@ -9,7 +9,7 @@ import "view"
 // words over the fill turned to the ground's ink at the fill's edge, so a word half under it reads as clearly; let go
 // short of full, the fill drains back from where it was; full, done (felt under a finger) and, where it can be undone,
 // the button turns in place (its ground and words together: moves_for) into 撤销 for a while, back to itself after.
-// What it is to the keyboard and a screen reader is mbui's headless button's: pressed by them, it is done at once (no
+// What it is to the keyboard and a screen reader is Invar's headless button's: pressed by them, it is done at once (no
 // hold is asked of one who cannot hold), as by a hold.
 
 ///|
@@ -85,7 +85,7 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
     .min_height(.Is(Some(height)), loc="src/controls/hold_button_node.pion@ui")
     .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="src/controls/hold_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/hold_button_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/hold_button_node.pion@ui")
+    .radius(.Is(capsule_control_corner()), loc="src/controls/hold_button_node.pion@ui")
     .clips(.Is(true), loc="src/controls/hold_button_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p

@@ -1,0 +1,38 @@
+// `pion/plugin_sdk/examples/provider_stt_dashscope` (Alibaba Cloud Model Studio's (DashScope) real-time Fun-ASR / Paraformer) as the pinned toolchain builds it
+// (`pion/plugin_sdk/scripts/examples.sh`: its `provider_stt_dashscope.wasm`, as `builtin_stt_dashscope.wasm` beside this file) and its committed `manifest.json`: one of
+// the speech-to-text providers this app carries built in (builtin_stt.pion), run as any other on this device
+// (plugin_stt_device.pion). Written again whenever the example is stamped again (`pion/plugin_sdk/AGENTS.md`);
+// `pion/plugin_sdk/scripts/check-app-fixture.py` (its ci.sh) holds both to the example byte for byte.
+
+/// Its `manifest.json`.
+pub let stt_dashscope_manifest : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.stt.dashscope",
+#|  "version": "0.1.0",
+#|  "name": "Alibaba DashScope",
+#|  "summary": "Turns speech into text as it is spoken with Alibaba Cloud Model Studio's real-time Fun-ASR and Paraformer models.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.stt": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "73412c316cc1c4b230d3503ccc18311c33f867fd09215784c6ba9d0f5584193d", "profile": "core1+bulk+signext" },
+#|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+#|  "capabilities": {
+#|    "ws": { "outbound": ["wss://dashscope.aliyuncs.com/api-ws/v1/inference", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"], "allowPrivateIp": false },
+#|    "secrets": [
+#|      {
+#|        "key": "api_key",
+#|        "label": "DashScope API Key",
+#|        "mode": "inject",
+#|        "inject": { "hosts": ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+let stt_dashscope_wasm_data : ImmBytes = include_bytes("builtin_stt_dashscope.wasm")
+
+/// Its module.
+pub fn stt_dashscope_wasm() -> Bytes {
+  stt_dashscope_wasm_data.to_bytes()
+}

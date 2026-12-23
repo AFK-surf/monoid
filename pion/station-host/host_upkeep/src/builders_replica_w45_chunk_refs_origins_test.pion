@@ -1,0 +1,314 @@
+// Chunk references and places read once (`pion/station/packages/builders_replica/src/{export,chunk_cache}.pion`): a
+// chunk gone from `chunks/` named in no more places than are kept is made again from those alone, never by looking
+// through every row of `transcript_files`; one named in more is looked for there once those kept fail; packing again a
+// place already kept is no place more; and the heads name the chunks the rows name in UTF-16 order, whatever bucket
+// each falls in.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+/// A station whose one runtime session has `n` transcripts of the same 1024 bytes: one chunk each, the same one.
+fn rw45_make(root : String, tag : String, n : Int) -> (String, String, Array[String]) {
+  let sub = root + "/" + tag
+  debug_assert(station_sys::mkdir_p(sub), "mkdir " + tag)
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, sub, "chat:a", Some(RW3_HOME), 1)
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-w45','p1',1,'agy')", []).is_ok(), "ins rs")
+  db.close()
+  let files : Array[String] = []
+  for i in 0..<n {
+    files.push(rw45_add(sub, i))
+  }
+  (sub, db_path, files)
+}
+
+fn rw45_add(sub : String, i : Int) -> String {
+  let dir = sub + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-w45"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir brain")
+  let f = dir + "/s" + i.to_string() + ".md"
+  debug_assert(station_sys::write_file_mode(f, rcc_noise(45, 1024).to_bytes()), "write " + f)
+  f
+}
+
+/// The one chunk every transcript names.
+fn rw45_shared(rep : String, files : Array[String]) -> String {
+  let h = rw7_chunks_of_row(rep, files[0])
+  debug_assert(h.length() == 1, "one chunk a transcript")
+  for f in files {
+    let c = rw7_chunks_of_row(rep, f)
+    debug_assert(c.length() == 1 && c[0] == h[0], "the same chunk for " + f)
+  }
+  h[0]
+}
+
+test "w45: a chunk named in no more places than are kept is made of those alone" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w45-uncapped")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell")
+  let (sub, db_path, files) = rw45_make(root, "few", 3)
+  let rep = sub + "/rep"
+  let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let h = rw45_shared(rep, files)
+  debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict")
+  // (one changed, the others gone: no place gives its bytes)
+  debug_assert(station_sys::write_file_mode(files[0], rcc_noise(46, 1024).to_bytes()), "rewrite s0")
+  debug_assert(station_sys::unlink(files[1]) && station_sys::unlink(files[2]), "rm s1 s2")
+  debug_assert(rcc_source(rw7_ask_sources(exp, [h]), h).is_none(), "no place gives it")
+  debug_assert(exp.chunk_rows_naming_scans() == 0, "the rows not looked through: " + exp.chunk_rows_naming_scans().to_string())
+  debug_assert(exp.chunk_origins_capped_count() == 1, "its places let go of")
+  // (those let go of: asked again, the rows are looked through for them as before)
+  debug_assert(rcc_source(rw7_ask_sources(exp, [h]), h).is_none(), "asked again: none")
+  debug_assert(exp.chunk_rows_naming_scans() == 1, "asked again: the rows looked through once")
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "w45: a chunk named in more places than are kept is looked for in the rows once those kept fail" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w45-capped")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell")
+  let (sub, db_path, files) = rw45_make(root, "many", 9)
+  let rep = sub + "/rep"
+  let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let h = rw45_shared(rep, files)
+  let original = rw3_read_bytes(rep + "/chunks/" + h)
+  debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict")
+  // (the eight places kept, the first by path, changed or gone; the ninth as it was)
+  for i in 0..<8 {
+    if i % 2 == 0 {
+      debug_assert(station_sys::write_file_mode(files[i], rcc_noise(47 + i, 1024).to_bytes()), "rewrite " + i.to_string())
+    } else {
+      debug_assert(station_sys::unlink(files[i]), "rm " + i.to_string())
+    }
+  }
+  match rcc_source(rw7_ask_sources(exp, [h]), h) {
+    Some(path) => {
+      debug_assert(path == rep + "/chunks/" + h, "made again in chunks/")
+      let got = rw3_read_bytes(path)
+      debug_assert(crypto::sha256_hex(got) == h && got == original, "made again byte for byte")
+    }
+    None => panic("not made again from the ninth place")
+  }
+  debug_assert(exp.chunk_rows_naming_scans() == 1, "the rows looked through once: " + exp.chunk_rows_naming_scans().to_string())
+  // (the place found kept: made again from it, the rows not looked through again)
+  debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict again")
+  debug_assert(rcc_source(rw7_ask_sources(exp, [h]), h).is_some(), "made again from the place found")
+  debug_assert(exp.chunk_rows_naming_scans() == 1, "the place found tried first")
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "w45: a place packed again is no place more, and the refs read again start over" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w45-repack")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell")
+  let (sub, db_path, files) = rw45_make(root, "eight", 8)
+  let rep = sub + "/rep"
+  let mut now = 1700000000000.0
+  let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { now })
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let h = rw45_shared(rep, files)
+  debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict")
+  debug_assert(rcc_source(rw7_ask_sources(exp, [h]), h).is_some(), "made again")
+  debug_assert(exp.chunk_origins_capped_count() == 0, "eight places: all kept")
+  // (one packed again, its bytes and place as they were)
+  debug_assert(builders_replica::c_utimes(files[3], 1700000100.0) == 0, "utimes s3")
+  now = 1700000100000.0
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  debug_assert(rw7_chunks_of_row(rep, files[3]) == [h], "s3 packed again")
+  debug_assert(exp.chunk_origins_capped_count() == 0, "a place kept packed again is no place more")
+  // (a ninth)
+  let ninth = rw45_add(sub, 8)
+  now = 1700000200000.0
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  debug_assert(rw7_chunks_of_row(rep, ninth) == [h], "s8 packed")
+  debug_assert(exp.chunk_origins_capped_count() == 1, "a ninth place is more than are kept")
+  rw7_ask_new_gens(exp, 1700000300000.0)
+  debug_assert(exp.chunk_origins_capped_count() == 0, "refs read again: none past the most")
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+/// `keys` in UTF-16 order, by inserting each where it goes.
+fn rw45_utf16_sorted(keys : Array[String]) -> Array[String] {
+  let out : Array[Array[Int]] = []
+  let strs : Array[String] = []
+  for k in keys {
+    let u = js_json::utf16_units(k)
+    let mut at = out.length()
+    for i in 0..<out.length() {
+      if rw45_units_less(u, out[i]) {
+        at = i
+        break
+      }
+    }
+    out.insert(at, u)
+    strs.insert(at, k)
+  }
+  strs
+}
+
+fn rw45_units_less(a : Array[Int], b : Array[Int]) -> Bool {
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<n {
+    if a[i] != b[i] {
+      return a[i] < b[i]
+    }
+  }
+  a.length() < b.length()
+}
+
+/// The rows of `files` made to name `named` (one list a file), each chunk sized by its place in `all`.
+fn rw45_name(rep : String, files : Array[String], named : Array[Array[String]], all : Array[String]) -> Unit {
+  let st = rcc_attach(rep + "/export.db")
+  debug_assert(
+    st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<files.length() {
+        let items : Array[js_json::JValue] = []
+        for k in named[i] {
+          items.push(js_json::JValue::Str(js_json::utf16_units(k)))
+        }
+        let raw = js_json::stringify(js_json::JValue::Arr(items))
+        let _ = t.run("UPDATE transcript_files SET chunks_json = ?1 WHERE path = ?2", [base_codec::json_str(raw), base_codec::json_str(files[i])])?
+      }
+      for i in 0..<all.length() {
+        let _ = t.run(
+          "INSERT OR REPLACE INTO transcript_chunks (plain_hash, chunk_hash, comp_size) VALUES (?1, ?2, ?3)",
+          [base_codec::json_str("w45-plain-" + i.to_string()), base_codec::json_str(all[i]), base_codec::json_int(100 + i)],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "rw45_name tx",
+  )
+  st.close()
+  debug_assert(station_sys::mkdir_p(rep + "/chunks"), "mkdir chunks")
+  for i in 0..<all.length() {
+    debug_assert(station_sys::write_file_mode(rep + "/chunks/" + all[i], ("chunk " + i.to_string()).to_bytes()), "chunk file")
+  }
+}
+
+/// The head's `transcriptFiles` as named (inline, or through its manifest).
+fn rw45_head_chunks(rep : String, head : js_json::JValue) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  match rw3_jget(head, "transcriptFiles") {
+    Some(js_json::JValue::Obj(fs)) => {
+      for f in fs {
+        let sz = match f.1 { js_json::JValue::Num(d) => d; _ => -1.0 }
+        out.push((js_json::sanitize_str(f.0), sz))
+      }
+      return out
+    }
+    _ => ()
+  }
+  match rw3_jget(head, "transcriptManifest") {
+    Some(js_json::JValue::Str(u)) => {
+      let (_, chunks) = rw7_manifest_chunks_and_leaves(rep, js_json::sanitize_str(u))
+      for c in chunks {
+        out.push((c, -1.0))
+      }
+    }
+    _ => panic("no transcriptFiles")
+  }
+  out
+}
+
+/// The head names `keys` in UTF-16 order, each of `all` sized by its place there.
+fn rw45_check(rep : String, head : js_json::JValue, keys : Array[String], all : Array[String], label : String) -> Unit {
+  let want = rw45_utf16_sorted(keys)
+  let got = rw45_head_chunks(rep, head)
+  debug_assert(got.length() == want.length(), label + ": " + got.length().to_string() + " chunks, want " + want.length().to_string())
+  for i in 0..<want.length() {
+    debug_assert(got[i].0 == want[i], label + " [" + i.to_string() + "]: `" + got[i].0 + "`, want `" + want[i] + "`")
+    if got[i].1 >= 0.0 {
+      let mut at = -1
+      for j in 0..<all.length() {
+        if all[j] == want[i] { at = j }
+      }
+      debug_assert(at < 0 || got[i].1 == (100 + at).to_double(), label + ": size of `" + want[i] + "`")
+    }
+  }
+}
+
+test "w45: the heads name the chunks of the rows read again in UTF-16 order, hex buckets and odd ones alike" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("w45-order")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell")
+  let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  // (hex buckets, with printable ASCII after their first two characters)
+  let plain = [
+    "ff" + hex.slice(2, 64), "0a" + hex.slice(2, 64), "0a~", "0aZ", "0a0", "0a", "ab", "f0 x", "fe!", "12345678901",
+    "00", hex, "ab" + hex.slice(2, 64),
+  ]
+  // (and the odd bucket: digits an index could be, short, uppercase, quotes, backslashes, not ASCII, and past the
+  // surrogates, where UTF-8 and UTF-16 sort apart)
+  let odd = ["0123456789", "7", "AB", "Zz", "é1", "中", "😀a", "Ａ", "\u{E000}x", "a\"b", "a\\b", "~~", "g0", "0A"]
+  let all_odd : Array[String] = []
+  for k in plain { all_odd.push(k) }
+  for k in odd { all_odd.push(k) }
+  // (a manifest names hashes alone)
+  let hashes : Array[String] = []
+  for i in 0..<40 {
+    hashes.push(crypto::sha256_hex(("w45 " + i.to_string()).to_bytes()))
+  }
+  let cases : Array[(String, Array[String], Bool)] = [("hex", plain, false), ("odd", all_odd, false), ("hashes", hashes, false), ("manifest", hashes, true)]
+  for ci in 0..<cases.length() {
+    let (label, all, compact) = cases[ci]
+    let (sub, db_path, files) = rw45_make(root, "order" + ci.to_string(), 2)
+    // (two of them different, so each has its row)
+    debug_assert(station_sys::write_file_atomic(files[1], rcc_noise(48, 1024).to_bytes()), "rewrite s1")
+    let rep = sub + "/rep"
+    let first = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+    let _ = rw7_drain_bounded(first, rcc_told())
+    first.close()
+    // (split between the rows, some named by both, in no order)
+    let a : Array[String] = []
+    let b : Array[String] = []
+    for i in 0..<all.length() {
+      let k = all[all.length() - 1 - i]
+      if i % 3 != 1 { a.push(k) }
+      if i % 3 != 0 { b.push(k) }
+    }
+    let client = builders_core::ShellClient::new()
+    let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000001000.0 }, chunk_bytes=1024, chunk_cache_bytes=1073741824.0, compact_heads=compact) {
+      Ok(e) => e
+      Err(e) => panic(e)
+    }
+    // (the rows of the files as they are made to name them, read by a new exporter; a third file packed, for a new head)
+    rw45_name(rep, files, [a, b], all)
+    let third = rw45_add(sub, 2)
+    debug_assert(station_sys::write_file_atomic(third, rcc_noise(49, 1024).to_bytes()), "rewrite s2")
+    rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+    let p = rw7_drain_bounded(exp, rcc_told())
+    debug_assert(rw7_chunks_of_row(rep, files[0]).length() == a.length(), label + ": rows kept as named")
+    let named = rw7_chunks_of_row(rep, third)
+    debug_assert(named.length() == 1, label + ": the third packed")
+    let with_third : Array[String] = []
+    for k in all { with_third.push(k) }
+    with_third.push(named[0])
+    rw45_check(rep, rw7_head(p, RW3_HOME), with_third, all, label)
+    // (the second gone: what it alone named taken out of the buckets read, each found where its order puts it)
+    debug_assert(station_sys::unlink(files[1]), "rm s1")
+    let p2 = rw7_drain_bounded(exp, rcc_told())
+    let left : Array[String] = []
+    for k in a { left.push(k) }
+    left.push(named[0])
+    rw45_check(rep, rw7_head(p2, RW3_HOME), left, all, label + " less s1")
+    exp.close()
+  }
+  host_native::release_shell()
+  brd_rm_rf(root)
+}

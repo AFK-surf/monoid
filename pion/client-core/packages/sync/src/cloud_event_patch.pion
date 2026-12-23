@@ -24,6 +24,12 @@ pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : bas
   if !self.membership.cloud_me_loaded || ws.length() == 0 || self.membership.effective_sub() != sub || self.membership.is_session_invalidated() {
     return None
   }
+  let sid = self.account_sessions.get(sub).unwrap_or("")
+  if self.has_unpersisted_pending_me(sub) || (sid.length() > 0 && self.pending_account_me(sub, sid).is_some()) {
+    // Unpersisted deferred `/v1/me` exists in memory/device-choice: never patch over stale SQLite
+    // `account_doc("me")`; fall back to a full `/v1/me` reconcile instead.
+    return None
+  }
   let me = match store::get_account_doc(self.db, "me") {
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(value) => value
@@ -31,11 +37,16 @@ pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : bas
     }
     _ => return None
   }
+  let full_entry = base_codec::json_get(entry, "role").is_some() &&
+  base_codec::json_get(entry, "created_at").is_some() &&
+  base_codec::json_get(entry, "stations").is_some() &&
+  base_codec::json_get(entry, "members").is_some()
   let items = present::cj_arr(me, "workspaces")
   for i in 0..<items.length() {
     if j_str(items[i], "id") == ws {
       let next = items.copy()
-      next[i] = cloud_patch_fields(items[i], entry)
+      // Cloud pushes a full WorkspaceSummary where cleared optional fields are omitted.
+      next[i] = if full_entry { entry } else { cloud_patch_fields(items[i], entry) }
       return match parse_cloud_me_strict(j_set_field(me, "workspaces", base_codec::json_arr(next))) {
         Ok(parsed) if parsed.sub == sub => Some((ws, parsed))
         _ => None
@@ -94,7 +105,7 @@ fn cloud_drop_fields(value : base_codec::Json, gone : Array[String]) -> base_cod
   let kept : Array[(String, base_codec::Json)] = []
   if value is base_codec::Json::Obj(fields) {
     for field in fields {
-      if field.0 == "station_memberships" || !gone.contains(field.0) {
+      if field.0 == "station_memberships" || field.0 == "multi_workspace_warnings" || !gone.contains(field.0) {
         kept.push(field)
       }
     }
@@ -112,16 +123,13 @@ fn cloud_event_rev(value : base_codec::Json) -> Option[Int64] {
 /// Only the account's confirmed base accepts a delta. None requests a full read. Some says whether the view changed.
 pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : String, event : base_codec::Json, now_ms : Int64) -> Option[Bool] {
   if self.membership.effective_sub() != sub || self.workspace_owner(ws) != Some(sub) ||
-  self.membership.has_pending_auth_confirm(ws) ||
+  self.workspace_cloud_confirm_pending(ws) ||
   self.membership.workspace_event_base.get(ws) != Some((sub, self.auth.workspace_auth_gen(ws))) ||
   !self.can_read_workspace(ws) {
     return None
   }
-  let held = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(value) => value
-      _ => return None
-    }
+  let held = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(value)) => value
     _ => return None
   }
   let rev = present::cj_arr(event, "rev")
@@ -138,7 +146,7 @@ pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : S
   }
   if current != before { return None }
   let fields = base_codec::json_get(event, "set").unwrap_or(base_codec::Json::Null)
-  let mut view = cloud_patch_fields(held, fields, skip=["station_memberships"])
+  let mut view = cloud_patch_fields(held, fields, skip=["station_memberships", "multi_workspace_warnings"])
   view = cloud_drop_fields(view, cloud_patch_names(present::cj_arr(event, "unset")))
   for pair in [("members", "sub"), ("stations", "id"), ("rigs", "id"), ("invitations", "id"), ("added", "email")] {
     let (list, key) = pair

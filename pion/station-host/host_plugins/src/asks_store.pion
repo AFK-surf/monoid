@@ -315,9 +315,10 @@ fn settle_in_tx(t : sql_db::Db, id : String, status : String, by : String, now_m
   // (the card's entry by its key: one row, never a scan of the chat)
   match t.first("SELECT ts FROM entries WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n)])? {
     Some(e) => {
-      let _ = t.run(
+      let _ = t.run_thread_entry(
         "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
         [sql_db::int64_to_json(thread), sql_db::int64_to_json(card_n), base_codec::json_str(if by == "" { a.session } else { by }), sql_db::int64_to_json(now_ms)],
+        thread,
       )?
       let fields = [("status", base_codec::json_str(status))]
       if by != "" {

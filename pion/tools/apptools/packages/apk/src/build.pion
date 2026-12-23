@@ -13,11 +13,38 @@ pub fn say(w : World, msg : String) -> Unit {
   io_println(w, "apk: " + msg)
 }
 
-/// Where everything fetched or made once is kept: $APK_CACHE (default ~/.cache/mbui-apk).
+/// The cache's default directory under `home`, and the one it was kept in before (until 2026-12-30: a machine's
+/// cache made before then is moved over once, not fetched and dexed again).
+pub fn default_cache_dirs(home : String) -> (String, String) {
+  (join(home, ".cache/stillfail-apk"), join(home, ".cache/mbui-apk"))
+}
+
+/// Where the cache is (`dir`), and the directory of before to move there first (`move_from`): $APK_CACHE where it is
+/// said; else the default, the one of before moved to it where that alone is there (both there: the new one kept, the
+/// old one left as it is).
+pub fn cache_dir_plan(said : Option[String], home : String, now_there : Bool, before_there : Bool) -> (String, Option[String]) {
+  match said {
+    Some(d) => (d, None)
+    None => {
+      let (now, before) = default_cache_dirs(home)
+      (now, if !now_there && before_there { Some(before) } else { None })
+    }
+  }
+}
+
+/// Where everything fetched or made once is kept: $APK_CACHE (default ~/.cache/stillfail-apk, the one before moved
+/// there where it alone is there).
 pub fn cache_dir(w : World) -> String {
-  let d = match env_set(w, "APK_CACHE") {
-    Some(d) => d
-    None => join(home(w), ".cache/mbui-apk")
+  let said = env_set(w, "APK_CACHE")
+  let (now, before) = default_cache_dirs(home(w))
+  let look = said is None
+  let (d, move_from) = cache_dir_plan(said, home(w), look && exists(w, now), look && exists(w, before))
+  match move_from {
+    // (a rename on one file system: another build moving it at once leaves one of them done, the other's mv failed)
+    Some(from) => {
+      let _ = try_sh(w, "mv " + q(from) + " " + q(d))
+    }
+    None => ()
   }
   makedirs(w, d)
   d
@@ -28,7 +55,7 @@ pub fn cache_dir(w : World) -> String {
 /// turns some default agents away); Google's Maven answers 403 for what it does not have: the next repository's.
 fn fetch(w : World, url : String, dest : String) -> Result[Bool, String] {
   let tmp = dest + ".part"
-  match try_sh(w, "curl -fsSL --retry 2 --max-time 300 -A mbui-apk/1 -o " + q(tmp) + " " + q(url)) {
+  match try_sh(w, "curl -fsSL --retry 2 --max-time 300 -A stillfail-apk/1 -o " + q(tmp) + " " + q(url)) {
     Some(_) => {
       let _ = sh(w, "mv -f " + q(tmp) + " " + q(dest), "mv")?
       Ok(true)
@@ -203,6 +230,102 @@ fn newest_build_tools(w : World) -> Result[String, String] {
     Some(v) => Ok(join(sdk(w), "build-tools/" + v))
     None => Err("no build-tools in " + sdk(w))
   }
+}
+
+/// The ART binary profile format version passed to `profgen bin` and folded into the dex cache key.
+let baseline_profile_format : String = "v0_1_5_s"
+
+let baseline_profile_cache_tag : String = "profgen-v0_1_5_s"
+
+/// Candidate directory names under `$ANDROID_HOME/cmdline-tools`, in search order: `latest` first, then numeric
+/// versions newest-first, then any remaining entries in reverse lexicographical order.
+pub fn profgen_candidates(cmdline_dirs : Array[String]) -> Array[String] {
+  let num = rx("^\\d+(\\.\\d+)*$")
+  let mut has_latest = false
+  let versioned : Array[String] = []
+  let other : Array[String] = []
+  for d in cmdline_dirs {
+    if d == "" {
+      continue
+    }
+    if d == "latest" {
+      has_latest = true
+    } else if num.is_match(d) {
+      versioned.push(d)
+    } else {
+      other.push(d)
+    }
+  }
+  let out : Array[String] = []
+  if has_latest {
+    out.push("latest")
+  }
+  for v in sorted(versioned, fn(a : String, b : String) -> Int { version_cmp(b, a) }) {
+    out.push(v)
+  }
+  for o in sorted(other, fn(a : String, b : String) -> Int { str_cmp(b, a) }) {
+    out.push(o)
+  }
+  out
+}
+
+/// Select `$ANDROID_HOME/cmdline-tools/<dir>/bin/profgen` from `cmdline_dirs` using `has_file`.
+pub fn select_profgen(
+  cmdline_root : String,
+  cmdline_dirs : Array[String],
+  has_file : (String) -> Bool,
+) -> Result[String, String] {
+  for d in profgen_candidates(cmdline_dirs) {
+    let p = join(cmdline_root, d + "/bin/profgen")
+    if has_file(p) {
+      return Ok(p)
+    }
+  }
+  Err("no profgen in " + cmdline_root + " (install Android SDK cmdline-tools)")
+}
+
+/// Locate Android SDK `profgen` (`cmdline-tools/latest/bin/profgen`, else newest `cmdline-tools/*/bin/profgen`).
+fn find_profgen(w : World) -> Result[String, String] {
+  let root = join(sdk(w), "cmdline-tools")
+  let dirs = if is_dir(w, root) { list_dir(w, root) } else { [] }
+  select_profgen(root, dirs, fn(p : String) -> Bool { exists(w, p) })
+}
+
+/// Resolve the optional top-level `baselineProfile` path in `APP.json` relative to `base`.
+pub fn resolve_baseline_profile(cfg : json::Json, base : String) -> Option[String] {
+  let p = text_of(cfg, "baselineProfile")
+  if p == "" { None } else { Some(join(base, p)) }
+}
+
+/// Cache key entry for baseline profile generation (only when minifying and `baselineProfile` is configured).
+pub fn baseline_profile_cache_entry(minify : Bool, baseline_prof_sha : Option[String]) -> Option[String] {
+  if !minify {
+    return None
+  }
+  match baseline_prof_sha {
+    Some(sha) if sha != "" => Some(baseline_profile_cache_tag + " " + sha)
+    _ => None
+  }
+}
+
+/// Whether an expanded human-readable profile contains at least one non-empty, non-comment rule line.
+pub fn has_profile_rules(text : String) -> Bool {
+  for raw in text.split("\n") {
+    let line = trim_chars(raw, " \t\r")
+    if line != "" && !line.starts_with("#") {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether `b` is a non-empty ART binary profile: magic `pro\0` (`70 72 6f 00`) followed by payload past the 8-byte header.
+pub fn is_valid_art_profile(b : Bytes) -> Bool {
+  b.length() > 8 &&
+  b[0].to_int() == 0x70 &&
+  b[1].to_int() == 0x72 &&
+  b[2].to_int() == 0x6f &&
+  b[3].to_int() == 0x00
 }
 
 /// The newest platforms/android-<N>/android.jar in the SDK.
@@ -558,6 +681,15 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
   let own_id = text_of(variant, "applicationId")
   let app_id = (if own_id == "" { text_of(cfg, "applicationId") } else { own_id }) + text_of(variant, "applicationIdSuffix")
   let minify = flag_of(variant, "minify")
+  let baseline_prof = resolve_baseline_profile(cfg, base)
+  match baseline_prof {
+    Some(p) =>
+    if !exists(w, p) {
+      return Err("baselineProfile not found: " + p)
+    }
+    None => ()
+  }
+  let want_baseline = minify && baseline_prof is Some(_)
   let min_sdk = text_of(cfg, "minSdk")
   let android_jar = join(sdk(w), "platforms/android-" + text_of(cfg, "compileSdk") + "/android.jar")
   if !exists(w, android_jar) {
@@ -740,6 +872,10 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
   let hashed : Array[String] = []
   hashed.extend(srcs)
   hashed.extend(made_of)
+  match baseline_prof {
+    Some(p) if minify => hashed.push(p)
+    _ => ()
+  }
   let src_sums = sha256_files(w, hashed)?
   for p in srcs {
     key.push(basename(p) + " " + src_sums.get(p).unwrap_or(""))
@@ -748,6 +884,14 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
     key.push(src_sums.get(p).unwrap_or(""))
   }
   key.push(kept)
+  match baseline_prof {
+    Some(p) =>
+    match baseline_profile_cache_entry(minify, src_sums.get(p)) {
+      Some(entry) => key.push(entry)
+      None => ()
+    }
+    None => ()
+  }
   let dex_dir = join(cache_dir(w), "dex/" + sha256_text(key.join("\n")).slice(0, 32))
   if !exists(w, join(dex_dir, ".done")) {
     let classes = join(work, "classes")
@@ -784,8 +928,58 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
       " --output " + q(dex_dir) + " " + q(jar_in) + cps.to_string()
     }
     let _ = sh(w, cmd, if minify { "r8" } else { "d8" })?
-    let _ = write_text(w, join(dex_dir, ".done"), "")
     laps.lap(if minify { "r8" } else { "d8" })
+    match baseline_prof {
+      Some(bp) if minify => {
+        let profgen = find_profgen(w)?
+        let expanded = join(work, "expanded-prof.txt")
+        let program_jars : Array[String] = [jar_in]
+        program_jars.extend(jars)
+        let _ = sh(
+          w,
+          q(profgen) + " expandWildcards --profile " + q(bp) + " --output " + q(expanded) + " " +
+          quoted(program_jars).join(" "),
+          "profgen expandWildcards",
+        )?
+        if !has_profile_rules(read_text(w, expanded)) {
+          return Err("profgen expandWildcards matched no classes or methods for " + bp)
+        }
+        let dex_stage = join(work, "dex-prof")
+        makedirs(w, dex_stage)
+        let built_dexes = dex_names(w, dex_dir)
+        if built_dexes.length() == 0 {
+          return Err("no classes*.dex produced in " + dex_dir)
+        }
+        let built_names : Array[String] = []
+        for p in built_dexes {
+          let n = basename(p)
+          let _ = sh(w, "cp " + q(p) + " " + q(join(dex_stage, n)), "cp")?
+          built_names.push(n)
+        }
+        let dex_only_apk = join(work, "dex-only.apk")
+        let _ = sh(
+          w,
+          "cd " + q(dex_stage) + " && zip -q -X -0 " + q(dex_only_apk) + " " + built_names.join(" "),
+          "zip dex-only.apk",
+        )?
+        let out_prof = join(dex_dir, "baseline.prof")
+        let out_profm = join(dex_dir, "baseline.profm")
+        let _ = sh(
+          w,
+          q(profgen) + " bin " + q(expanded) + " --apk " + q(dex_only_apk) + " --map " +
+          q(join(dex_dir, "mapping.txt")) + " --output " + q(out_prof) + " --output-meta " + q(out_profm) +
+          " --profile-format " + baseline_profile_format,
+          "profgen bin",
+        )?
+        let prof_bytes = read_bytes(w, out_prof)?
+        if !is_valid_art_profile(prof_bytes) {
+          return Err("profgen produced invalid or empty baseline.prof (" + prof_bytes.length().to_string() + " bytes)")
+        }
+        laps.lap("baseline.prof")
+      }
+      _ => ()
+    }
+    let _ = write_text(w, join(dex_dir, ".done"), "")
   } else {
     let _ = try_sh(w, "touch " + q(dex_dir))
     laps.lap("dex (kept)")
@@ -852,6 +1046,18 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
   // the jars' Kotlin builtins and version files, the first of each name (what the app's own linking did not put)
   for j in jars {
     let _ = try_sh(w, "unzip -n -q " + q(j) + " '*.kotlin_builtins' 'META-INF/*.version' -d " + q(packed))
+  }
+  if want_baseline {
+    let cached_prof = join(dex_dir, "baseline.prof")
+    if !exists(w, cached_prof) {
+      return Err("cached baseline.prof missing in " + dex_dir)
+    }
+    makedirs(w, join(packed, "assets/dexopt"))
+    let _ = sh(w, "cp " + q(cached_prof) + " " + q(join(packed, "assets/dexopt/baseline.prof")), "cp baseline.prof")?
+    let cached_profm = join(dex_dir, "baseline.profm")
+    if exists(w, cached_profm) {
+      let _ = sh(w, "cp " + q(cached_profm) + " " + q(join(packed, "assets/dexopt/baseline.profm")), "cp baseline.profm")?
+    }
   }
   if files_under(w, packed)?.length() > 0 {
     let _ = sh(w, "cd " + q(packed) + " && find . -type f | LC_ALL=C sort | zip -q -X " + q(unsigned) + " -@", "zip")?

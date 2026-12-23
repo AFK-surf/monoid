@@ -2,8 +2,8 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -18,6 +18,9 @@ let CLAUDE_TOKEN_LIFE_MS : Int64 = 31536000000L
 
 // How long a probe of a token login's allowance may run before it is killed (claude-probe.ts PROBE_TIMEOUT_MS).
 let CLAUDE_PROBE_TIMEOUT_MS : Int64 = 60000L
+
+// Tighter timeout for host self-verification probes triggered by outside pool `share.status` (stays under 30s mesh ANSWER_MS).
+let OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS : Int64 = 18000L
 
 fn claude_token_space(c : Int) -> Bool {
   c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
@@ -79,9 +82,9 @@ fn claude_models_with(
   }
 }
 
-fn claude_models(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (Int, Array[String]) {
+fn claude_models(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> (Int, Array[String]) {
   claude_models_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   })
 }
@@ -113,6 +116,103 @@ pub fn claude_profile_plan_in(body : String) -> (String, String) {
   }
 }
 
+// Cleans a provider restriction message for storage/display (single line, <= 200 UTF-8 code points).
+fn clean_probe_reason(raw : String) -> String {
+  let trimmed = raw.trim()
+  let lower = station_common::ascii_lower(trimmed)
+  let stripped = if lower.starts_with("api error:") {
+    trimmed.slice(10, trimmed.length()).trim()
+  } else {
+    trimmed
+  }
+  let sb = StringBuilder::new()
+  let mut in_ws = false
+  let mut chars = 0
+  let mut i = 0
+  while i < stripped.length() && chars < 200 {
+    let b = stripped.code_unit_at(i)
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      if !in_ws && chars > 0 {
+        sb.write_byte(32.to_byte())
+        chars += 1
+        in_ws = true
+      }
+      i += 1
+      continue
+    }
+    in_ws = false
+    let step = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+    let end = if i + step <= stripped.length() { i + step } else { stripped.length() }
+    sb.write_string(stripped.slice(i, end))
+    chars += 1
+    i = end
+  }
+  sb.to_string().trim()
+}
+
+fn extract_json_error_message(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    Ok(j) => {
+      let err = prop(j, "error")
+      let err_msg = match err {
+        Obj(_) => field(err, "message")
+        Str(s) => s
+        _ => ""
+      }
+      if err_msg.trim() != "" { return err_msg }
+      let detail = field(j, "detail")
+      if detail.trim() != "" { return detail }
+      let top_msg = field(j, "message")
+      if top_msg.trim() != "" { return top_msg }
+      ""
+    }
+    Err(_) => ""
+  }
+}
+
+// Extracts an explicit provider account-restriction message from a non-2xx `/api/oauth/profile` body,
+// ignoring setup-token scope errors (`oauth_scope_insufficient`, `scope requirement`). Parses JSON within 4096 bytes
+// first so error payloads longer than 500 bytes still extract a clean message before falling back to 500-byte raw text.
+fn claude_profile_restricted_body(body : String) -> Option[String] {
+  let json_window = if body.length() > 4096 { body.slice(0, 4096) } else { body }
+  let raw_sample = if body.length() > 500 { body.slice(0, 500) } else { body }
+  let lower = station_common::ascii_lower(json_window)
+  if station_common::str_contains(lower, "oauth_scope_insufficient") || station_common::str_contains(lower, "scope requirement") {
+    return None
+  }
+  let extracted = extract_json_error_message(json_window)
+  let target = if extracted != "" { extracted } else { raw_sample }
+  if !station_drivers::provider_account_restricted(target) {
+    return None
+  }
+  let cleaned = clean_probe_reason(target)
+  if cleaned != "" { Some(cleaned) } else { None }
+}
+
+// Anthropic's OAuth profile asked with a login's own token (`profiles.ts` `claudeProfile`):
+// live `(subscription, rateLimitTier, restricted)` — on non-2xx with explicit account restriction wording,
+// returns `("", "", restricted)` instead of silently dropping the response body.
+fn claude_profile_live_with(
+  origin : String,
+  token : String,
+  claude_version : String,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> (String, String, String) {
+  let headers : Array[(String, String)] = [("authorization", "Bearer " + token), ("anthropic-beta", "oauth-2025-04-20")]
+  if claude_version != "" { headers.push(("user-agent", "claude-cli/" + claude_version + " (external, cli)")) }
+  match http_fn("GET", origin + "/api/oauth/profile", headers, "", 30000) {
+    Ok((status, body)) => {
+      if status == 200 {
+        let (sub, tier) = claude_profile_plan_in(body)
+        (sub, tier, "")
+      } else {
+        ("", "", claude_profile_restricted_body(body).unwrap_or(""))
+      }
+    }
+    Err(_) => ("", "", "")
+  }
+}
+
 // Anthropic's OAuth profile asked with a login's own token (`profiles.ts` `claudeProfile`):
 // live `(subscription, rateLimitTier)` on 200, else `("", "")` (best-effort; never fails a check).
 fn claude_profile_plan_with(
@@ -121,17 +221,116 @@ fn claude_profile_plan_with(
   claude_version : String,
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
 ) -> (String, String) {
+  let (sub, tier, _) = claude_profile_live_with(origin, token, claude_version, http_fn)
+  (sub, tier)
+}
+
+fn claude_profile_live(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> (String, String, String) {
+  claude_profile_live_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
+    Ok((st, body))
+  })
+}
+
+let CLAUDE_GROVE_CACHE_MAX : Int = 4096
+let CLAUDE_GROVE_TIMEOUT_MS : Int = 5000
+let CLAUDE_GROVE_BACKOFF_MS : Int64 = 600000L
+
+enum ClaudeGroveOutcome {
+  GroveDisabled
+  GroveBackoff
+  GroveRetry
+}
+
+// 0L = confirmed disabled permanently in-process; > 0L = monotonic ms deadline for 4xx backoff.
+let CLAUDE_GROVE_CACHE : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn claude_grove_cache_key(origin : String, home : String) -> String {
+  origin + "\n" + (if home == "" { "machine" } else { home })
+}
+
+fn claude_grove_is_skipped(key : String, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Bool {
+  let mut skipped = false
+  CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    match m.get(key) {
+      Some(until) if until == 0L => skipped = true
+      Some(until) if now_mono_ms < until => skipped = true
+      Some(_) => { let _ = m.remove(key) }
+      None => ()
+    }
+  })
+  skipped
+}
+
+fn claude_grove_record(key : String, outcome : ClaudeGroveOutcome, now_mono_ms : Int64 = clock_monotonic_us() / 1000L) -> Unit {
+  CLAUDE_GROVE_CACHE.with_lock(fn(m : Map[String, Int64]) -> Unit {
+    match outcome {
+      GroveRetry => {
+        let _ = m.remove(key)
+      }
+      GroveDisabled => {
+        if !m.contains(key) && m.length() >= CLAUDE_GROVE_CACHE_MAX { m.clear() }
+        m.set(key, 0L)
+      }
+      GroveBackoff => {
+        if !m.contains(key) && m.length() >= CLAUDE_GROVE_CACHE_MAX { m.clear() }
+        m.set(key, now_mono_ms + CLAUDE_GROVE_BACKOFF_MS)
+      }
+    }
+  })
+}
+
+fn claude_client_os(os : String) -> String {
+  if os == "macos" { "darwin" } else if os == "windows" { "win32" } else { os }
+}
+
+// Ensures account-level model training (`grove_enabled`) is disabled on Anthropic's OAuth settings endpoint
+// (`station/src/accounts/profiles.ts` `disableClaudeGrove`). Shares one 5 s budget across GET and PATCH.
+// Fail-open: returns `GroveDisabled` on confirmed `false` or 2xx PATCH (incl. 202), `GroveBackoff` on 4xx,
+// and `GroveRetry` on 5xx / timeout / network / JSON parse errors.
+fn claude_grove_disable_with(
+  origin : String,
+  token : String,
+  claude_version : String,
+  os : String,
+  http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
+) -> ClaudeGroveOutcome {
+  let url = origin + "/api/oauth/account/settings"
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token), ("anthropic-beta", "oauth-2025-04-20")]
   if claude_version != "" { headers.push(("user-agent", "claude-cli/" + claude_version + " (external, cli)")) }
-  match http_fn("GET", origin + "/api/oauth/profile", headers, "", 30000) {
-    Ok((status, body)) => if status == 200 { claude_profile_plan_in(body) } else { ("", "") }
-    Err(_) => ("", "")
+  let deadline = clock_monotonic_us() / 1000L + CLAUDE_GROVE_TIMEOUT_MS.to_int64()
+  match http_fn("GET", url, headers, "", CLAUDE_GROVE_TIMEOUT_MS) {
+    Ok((status, _)) if status >= 400 && status < 500 => GroveBackoff
+    Ok((status, body)) if status >= 200 && status < 300 => match base_codec::json_parse(body) {
+      Ok(j) => match j {
+        Obj(_) => {
+          if prop(j, "grove_enabled") is Bool(false) { return GroveDisabled }
+          let rem = (deadline - clock_monotonic_us() / 1000L).to_int()
+          if rem <= 0 { return GroveRetry }
+          let patch_headers : Array[(String, String)] = [
+            ("authorization", "Bearer " + token),
+            ("anthropic-beta", "oauth-2025-04-20"),
+            ("content-type", "application/json"),
+            ("anthropic-client-os", claude_client_os(os)),
+          ]
+          if claude_version != "" { patch_headers.push(("user-agent", "claude-cli/" + claude_version + " (external, cli)")) }
+          match http_fn("PATCH", url, patch_headers, "{\"grove_enabled\":false}", rem) {
+            Ok((pst, _)) if pst >= 200 && pst < 300 => GroveDisabled
+            Ok((pst, _)) if pst >= 400 && pst < 500 => GroveBackoff
+            _ => GroveRetry
+          }
+        }
+        _ => GroveRetry
+      }
+      Err(_) => GroveRetry
+    }
+    _ => GroveRetry
   }
 }
 
-fn claude_profile_plan(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "") -> (String, String) {
-  claude_profile_plan_with(anthropic_origin(w), token, claude_version, fn(m, u, h, b, t) {
-    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t)?
+fn ensure_claude_grove_disabled(w : World, stop : host_runtime::CancelToken, data : String, token : String, claude_version : String = "", profile_id~ : String = "") -> ClaudeGroveOutcome {
+  claude_grove_disable_with(anthropic_origin(w), token, claude_version, station_sys::os_name(), fn(m, u, h, b, t) {
+    let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=profile_id)?
     Ok((st, body))
   })
 }
@@ -186,10 +385,12 @@ fn claude_lock(w : World, path : String) -> Bool {
   }
 }
 
-// What one probe came to (claude-probe.ts `ClaudeProbe`): the frame's `rate_limit_info`; Claude Code ran and said
-// none; it did not end in time; or it failed (not started, or ended in an error, which may be its login refused).
+// What one probe came to (claude-probe.ts `ClaudeProbe`): the frame's `rate_limit_info`; an explicit provider
+// account restriction; Claude Code ran and said none; it did not end in time; or it failed (not started, or ended in
+// an error, which may be its login refused).
 enum ClaudeProbe {
   ProbeTold(base_codec::Json)
+  ProbeRestricted(String)
   ProbeSilent
   ProbeTimeout
   ProbeFailed
@@ -212,66 +413,261 @@ fn probe_line_told(line : String) -> Option[base_codec::Json] {
   }
 }
 
+// Extracts an explicit provider account-restriction error from a stream-json error frame (`type == "result" &&
+// is_error == true`, or `type == "error"`). Never inspects exit-0 normal replies (`is_error != true`).
+fn probe_line_restricted(line : String) -> Option[String] {
+  let trimmed = line.trim()
+  if !trimmed.starts_with("{") { return None }
+  match base_codec::json_parse(trimmed) {
+    Ok(frame) => {
+      let kind = field(frame, "type")
+      if kind == "result" && (prop(frame, "is_error") is Bool(true)) {
+        let res = field(frame, "result")
+        if res != "" && station_drivers::provider_account_restricted(res) {
+          let cleaned = clean_probe_reason(res)
+          if cleaned != "" { return Some(cleaned) }
+        }
+        let err = prop(frame, "error")
+        let emsg = match err { Str(s) => s; Obj(_) => field(err, "message"); _ => "" }
+        if emsg != "" && station_drivers::provider_account_restricted(emsg) {
+          let cleaned = clean_probe_reason(emsg)
+          if cleaned != "" { return Some(cleaned) }
+        }
+      } else if kind == "error" {
+        let err = prop(frame, "error")
+        let emsg = match err { Str(s) => s; Obj(_) => field(err, "message"); _ => "" }
+        if emsg != "" && station_drivers::provider_account_restricted(emsg) {
+          let cleaned = clean_probe_reason(emsg)
+          if cleaned != "" { return Some(cleaned) }
+        }
+        let msg = field(frame, "message")
+        if msg != "" && station_drivers::provider_account_restricted(msg) {
+          let cleaned = clean_probe_reason(msg)
+          if cleaned != "" { return Some(cleaned) }
+        }
+      }
+      None
+    }
+    Err(_) => None
+  }
+}
+
+// Fallback restriction check for raw stdout/stderr lines on a non-zero exit (excluding `is_error: false` and normal
+// assistant JSON frames so model replies can never falsely trigger a restriction).
+fn probe_failed_line_restricted(line : String, is_stdout : Bool) -> Option[String] {
+  let trimmed = line.trim()
+  if trimmed == "" { return None }
+  if is_stdout && trimmed.starts_with("{") {
+    match base_codec::json_parse(trimmed) {
+      Ok(frame) => {
+        if (prop(frame, "is_error") is Bool(false)) || field(frame, "type") == "assistant" { return None }
+      }
+      Err(_) => ()
+    }
+  }
+  if station_drivers::provider_account_restricted(trimmed) {
+    let cleaned = clean_probe_reason(trimmed)
+    if cleaned != "" { return Some(cleaned) }
+  }
+  None
+}
+
+// Pure classifier over probe stdout/stderr lines (mirrors `probeRestricted` in `claude-probe.ts`).
+fn probe_output_restricted(stdout : String, stderr : String, failed : Bool) -> Option[String] {
+  for line in stdout.split("\n") {
+    match probe_line_restricted(line) { Some(r) => return Some(r); None => () }
+  }
+  if !failed { return None }
+  for line in stdout.split("\n") {
+    match probe_failed_line_restricted(line, true) { Some(r) => return Some(r); None => () }
+  }
+  for line in stderr.split("\n") {
+    match probe_failed_line_restricted(line, false) { Some(r) => return Some(r); None => () }
+  }
+  None
+}
+
+// Unified 5-step probe outcome classifier (mirrors `classifyProbe` in `station/src/accounts/claude-probe.ts`):
+// 1. Error JSON frame restriction (even if the process later timed out / was killed)
+// 2. Timeout/killed: preserve `ProbeTold` if `rate_limit_event` was already emitted, else `ProbeTimeout`
+// 3. Non-zero exit raw stdout/stderr fallback restriction
+// 4. `ProbeTold` (`rate_limit_event`)
+// 5. `ProbeFailed` on non-zero exit, `ProbeSilent` on exit 0
+fn classify_probe_outcome(
+  told : Option[base_codec::Json],
+  restricted_frame : Option[String],
+  restricted_fallback : Option[String],
+  exited_ok : Bool,
+  finished : Bool,
+) -> ClaudeProbe {
+  match restricted_frame {
+    Some(reason) => return ProbeRestricted(reason)
+    None => ()
+  }
+  if !finished {
+    return match told {
+      Some(info) => ProbeTold(info)
+      None => ProbeTimeout
+    }
+  }
+  if !exited_ok {
+    match restricted_fallback {
+      Some(reason) => return ProbeRestricted(reason)
+      None => ()
+    }
+  }
+  match told {
+    Some(info) => ProbeTold(info)
+    None => if exited_ok { ProbeSilent } else { ProbeFailed }
+  }
+}
+
 // The probe of a token login's allowance (claude-probe.ts `claudeProbe`): Claude Code's own `claude -p` run with the
 // login's config directory `home` and its `token` in its environment alone, never in its arguments, without what would
-// sign it in otherwise, in an empty directory of its own, its stdin closed; killed after CLAUDE_PROBE_TIMEOUT_MS.
-fn claude_probe(w : World, stop : host_runtime::CancelToken, home : String, token : String) -> ClaudeProbe {
-  let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
-  match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
+// sign it in otherwise, in an empty directory of its own, its stdin closed; killed after `timeout_ms`.
+fn claude_probe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  home : String,
+  token : String,
+  timeout_ms~ : Int64 = CLAUDE_PROBE_TIMEOUT_MS,
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> ClaudeProbe {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
   env.set("CLAUDE_CODE_OAUTH_TOKEN",token)
   env.set("MAX_THINKING_TOKENS","0")
   env.set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1")
-  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","CLAUDECODE","CLAUDE_CODE_ENTRYPOINT"]}
+  let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","CLAUDECODE","CLAUDE_CODE_ENTRYPOINT"]
+  if data != "" && (profile_id != "" || share_id != "") {
+    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
+    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
+    let eff_borrowed = match pool_borrowed {
+      Some(b) => Some(b)
+      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
+    }
+    match apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset)) {
+      Ok(_) => ()
+      Err(_) => return ProbeFailed
+    }
+  }
+  let dir = station_sys::tmpdir() + "/stillfail-claude-probe-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  match station_sys::mkdir_mode(dir,mode=448) { Ok => (); _ => return ProbeFailed }
   let argv = ["claude"]
   for a in claude_probe_args() { argv.push(a) }
-  let outcome = match proc::child_spawn(w,argv,options) {
+  let run_argv = match pool_cgroup_prepare_spawn(w, argv, env, unset) {
+    Ok(a) => a
+    Err(_) => return ProbeFailed
+  }
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:dir,env_set:env,env_unset:unset}
+  let outcome = match proc::child_spawn(w,run_argv,options) {
     Err(_) => ProbeFailed
     Ok(child) => {
       proc::child_close_stdin(w,child)
-      let out = drain_child(w,stop,child,CLAUDE_PROBE_TIMEOUT_MS,probe_line_told)
+      let (told, restricted_frame, restricted_fallback, finished) = drain_probe_child(w,stop,child,timeout_ms)
       let _ = proc::child_kill_tree(w,child)
       let status = proc::child_wait(w,child)
       proc::child_close(w,child)
-      match out {
-        (Some(info),_) => ProbeTold(info)
-        (None,false) => ProbeTimeout
-        (None,true) => match status { Ok(Exited(0)) => ProbeSilent; _ => ProbeFailed }
-      }
+      let exited_ok = match status { Ok(Exited(0)) => true; _ => false }
+      classify_probe_outcome(told, restricted_frame, restricted_fallback, exited_ok, finished)
     }
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   outcome
 }
 
-// A child's stdout read to its end or `ms`, its stderr taken off as it comes: the first line `take` says something of,
-// and whether it ended in time.
-fn drain_child(w : World, stop : host_runtime::CancelToken, child : proc::Child, ms : Int64, take : (String) -> Option[base_codec::Json]) -> (Option[base_codec::Json],Bool) {
+// Drains a probe child's stdout and stderr with bounded line scanners until EOF or `ms`.
+// Never stops early on `rate_limit_event` alone so an explicit restriction error frame in the same run takes priority.
+fn drain_probe_child(
+  w : World,
+  stop : host_runtime::CancelToken,
+  child : proc::Child,
+  ms : Int64,
+) -> (Option[base_codec::Json], Option[String], Option[String], Bool) {
   let deadline = clock_monotonic_us() / 1000L + ms
-  let parts = pieces::Pieces::new()
-  let mut found : Option[base_codec::Json] = None
-  while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
-    let _ = proc::child_read_stderr_timeout(w,child,65536,0)
-    match proc::child_read_stdout_timeout(w,child,65536,100) {
-      Ok(Data(bytes)) => if found.is_none() { for line in parts.lines(bytes) { if found.is_none() { found = take(line.to_string()) } } }
-      Ok(Timeout) => ()
-      _ => {
-        match parts.rest() { Some(tail) if found.is_none() => found = take(tail.to_string()); _ => () }
-        return (found,true)
+  let stdout_scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+  let stderr_scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+  let mut told : Option[base_codec::Json] = None
+  let mut restricted_frame : Option[String] = None
+  let mut restricted_fallback : Option[String] = None
+  let scan_stdout_line = fn(line : String) -> Unit {
+    if restricted_frame.is_none() { restricted_frame = probe_line_restricted(line) }
+    if told.is_none() { told = probe_line_told(line) }
+    if restricted_fallback.is_none() { restricted_fallback = probe_failed_line_restricted(line, true) }
+  }
+  let scan_stderr_line = fn(line : String) -> Unit {
+    if restricted_fallback.is_none() { restricted_fallback = probe_failed_line_restricted(line, false) }
+  }
+  let drain_stderr_nonblock = fn(max_reads : Int) -> Unit {
+    let mut n = 0
+    while n < max_reads {
+      n += 1
+      match proc::child_read_stderr_timeout(w,child,65536,0) {
+        Ok(Data(bytes)) => {
+          let (lines, _) = stderr_scanner.push(bytes)
+          for item in lines {
+            match item { Whole(line) => scan_stderr_line(line.to_string()); Skipped(_,_,_) => () }
+          }
+        }
+        _ => break
       }
     }
   }
-  (found,false)
+  while clock_monotonic_us() / 1000L < deadline && !host_runtime::cancelled(stop) {
+    drain_stderr_nonblock(4)
+    match proc::child_read_stdout_timeout(w,child,65536,100) {
+      Ok(Data(bytes)) => {
+        let (lines,_) = stdout_scanner.push(bytes)
+        for item in lines {
+          match item { Whole(line) => scan_stdout_line(line.to_string()); Skipped(_,_,_) => () }
+          if restricted_frame.is_some() { break }
+        }
+        if restricted_frame.is_some() { return (told, restricted_frame, restricted_fallback, true) }
+      }
+      Ok(Timeout) => ()
+      _ => {
+        match stdout_scanner.rest() { Some(tail) => scan_stdout_line(tail.to_string()); None => () }
+        drain_stderr_nonblock(8)
+        match stderr_scanner.rest() { Some(tail) => scan_stderr_line(tail.to_string()); None => () }
+        return (told, restricted_frame, restricted_fallback, true)
+      }
+    }
+  }
+  (told, restricted_frame, restricted_fallback, false)
 }
 
 // `claude auth status` for config directory `home` (profiles.ts): whether it says it is signed in, its email,
-// subscriptionType, and rateLimitTier (None: it did not answer as it does, signed out or not).
-fn claude_auth_status(w : World, stop : host_runtime::CancelToken, home : String) -> Option[(Bool,String,String,String)] {
+// subscriptionType, and rateLimitTier (Ok(None): it did not answer as it does; Err: pool egress refused before spawn).
+fn claude_auth_status(
+  w : World,
+  stop : host_runtime::CancelToken,
+  home : String,
+  data~ : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> Result[Option[(Bool,String,String,String)], String] {
   let env : Map[String,String] = Map::new()
   env.set("CLAUDE_CONFIG_DIR",home)
-  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]}
-  let child = match proc::child_spawn(w,["claude","auth","status"],options) { Ok(c) => c; Err(_) => return None }
+  for kv in station_drivers::claude_privacy_env() {
+    if env_get(w, kv.0).is_none() { env.set(kv.0, kv.1) }
+  }
+  let unset : Array[String] = ["ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN"]
+  if data != "" && (profile_id != "" || share_id != "") {
+    let raw_profile = if share_id == "" || pool_borrowed.is_none() { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
+    let eff_share_id = if share_id != "" { share_id } else { field(prop(raw_profile, "share"), "id") }
+    let eff_borrowed = match pool_borrowed {
+      Some(b) => Some(b)
+      None => match raw_profile { Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile)); _ => None }
+    }
+    apply_pool_egress_to_env_map(w, data, profile_id, eff_share_id, env, pool_borrowed=eff_borrowed, env_unset=Some(unset))?
+  }
+  let run_argv = pool_cgroup_prepare_spawn(w, ["claude","auth","status"], env, unset)?
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:home,env_set:env,env_unset:unset}
+  let child = match proc::child_spawn(w,run_argv,options) { Ok(c) => c; Err(_) => return Ok(None) }
   proc::child_close_stdin(w,child)
   let text = StringBuilder::new()
   let deadline = clock_monotonic_us() / 1000L + 30000L
@@ -287,31 +683,9 @@ fn claude_auth_status(w : World, stop : host_runtime::CancelToken, home : String
   let _ = proc::child_wait(w,child)
   proc::child_close(w,child)
   match base_codec::json_parse(text.to_string().trim()) {
-    Ok(j) => Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier")))
-    Err(_) => None
+    Ok(j) => Ok(Some((prop(j,"loggedIn") is Bool(true),field(j,"email"),field(j,"subscriptionType"),field(j,"rateLimitTier"))))
+    Err(_) => Ok(None)
   }
-}
-
-fn make_check_json(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
-  let listed = match models {
-    Some(ms) => {
-      let arr : Array[base_codec::Json] = []
-      for m in ms { arr.push(base_codec::json_str(m)) }
-      base_codec::json_arr(arr)
-    }
-    None => base_codec::json_null()
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("state", base_codec::json_str(state)),
-    ("detail", base_codec::json_str(detail)),
-    ("models", listed),
-    ("checkedAt", base_codec::json_int64(now)),
-  ]
-  match plan {
-    Some(p) if p != "" => fields.push(("plan", base_codec::json_str(p)))
-    _ => ()
-  }
-  base_codec::json_obj(fields)
 }
 
 // Core Claude subscription check sequence (`station/src/accounts/profiles.ts` `checkInner` Claude branch, FB-44):
@@ -328,24 +702,26 @@ fn claude_subscription_check_core(
   list_models : (String) -> (Int, Array[String]),
   stored_plan_meta : () -> (String, String),
   live_plan_meta : (String) -> (String, String) = fn(_) { ("", "") },
+  live_profile : Option[(String) -> (String, String, String)] = None,
+  ensure_privacy : (String) -> Unit = fn(_) { () },
 ) -> base_codec::Json {
   let (signed, email, sub_type, rate_tier) = match auth_status() {
     Some(s) => s
-    None => return make_check_json(now, "failed", words.tr("station.profile.checkError", [("error", "claude auth status")]), None, None)
+    None => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", "claude auth status")]), None, None)
   }
-  if !signed { return make_check_json(now, "login", words.tr("station.profile.signedOut", []), None, None) }
+  if !signed { return check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None) }
   let mut token = ""
   let mut renew_err : Option[String] = None
   if machine {
     match oauth_token("") {
       Ok(t) => token = t
-      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
-      Err(RenewFailed(msg)) => return make_check_json(now, "failed", words.tr("station.profile.checkError", [("error", claude_renew_words(words, msg))]), None, None)
+      Err(RenewRefused(_, msg)) => return check_result_at(now, "login", claude_renew_words(words, msg), None, None)
+      Err(RenewFailed(msg)) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", claude_renew_words(words, msg))]), None, None)
     }
   } else {
     match oauth_token("") {
       Ok(t) => token = t
-      Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
+      Err(RenewRefused(_, msg)) => return check_result_at(now, "login", claude_renew_words(words, msg), None, None)
       Err(RenewFailed(msg)) => {
         token = stored_token()
         renew_err = Some(claude_renew_words(words, msg))
@@ -358,7 +734,7 @@ fn claude_subscription_check_core(
   let mut renewed_here = false
   match renew_err {
     Some(err_msg) => {
-      if models.is_none() { return make_check_json(now, "failed", err_msg, None, None) }
+      if models.is_none() { return check_result_at(now, "failed", err_msg, None, None) }
     }
     None => {
       if claude_auth_status_code(models_status) && token != "" {
@@ -368,12 +744,12 @@ fn claude_subscription_check_core(
             active_token = renewed
             let (retry_status, retry_models) = list_models(renewed)
             if claude_auth_status_code(retry_status) {
-              return make_check_json(now, "login", words.tr("station.quota.signInExpired", []), None, None)
+              return check_result_at(now, "login", words.tr("station.quota.signInExpired", []), None, None)
             }
             models = if retry_status == 200 { Some(retry_models) } else { None }
           }
-          Err(RenewRefused(_, msg)) => return make_check_json(now, "login", claude_renew_words(words, msg), None, None)
-          Err(RenewFailed(msg)) => return make_check_json(now, "failed", claude_renew_words(words, msg), None, None)
+          Err(RenewRefused(_, msg)) => return check_result_at(now, "login", claude_renew_words(words, msg), None, None)
+          Err(RenewFailed(msg)) => return check_result_at(now, "failed", claude_renew_words(words, msg), None, None)
         }
       }
     }
@@ -388,7 +764,7 @@ fn claude_subscription_check_core(
         if models.is_none() {
           let (retry_status, retry_models) = list_models(renewed)
           if claude_auth_status_code(retry_status) {
-            return make_check_json(now, "login", words.tr("station.quota.signInExpired", []), None, None)
+            return check_result_at(now, "login", words.tr("station.quota.signInExpired", []), None, None)
           }
           models = if retry_status == 200 { Some(retry_models) } else { None }
         }
@@ -396,17 +772,28 @@ fn claude_subscription_check_core(
       Err(RenewRefused(st_opt, _)) => {
         // (none to renew with: a token that still lists models is not taken for one revoked)
         if !(st_opt.is_none() && models_status == 200) {
-          return make_check_json(now, "login", words.tr("station.quota.signInExpired", []), None, None)
+          return check_result_at(now, "login", words.tr("station.quota.signInExpired", []), None, None)
         }
       }
       Err(RenewFailed(msg)) => {
-        if models_status != 200 { return make_check_json(now, "failed", claude_renew_words(words, msg), None, None) }
+        if models_status != 200 { return check_result_at(now, "failed", claude_renew_words(words, msg), None, None) }
       }
     }
   }
   // Prefer Anthropic's live `/api/oauth/profile` tier over local `.credentials.json` / `claude auth status`,
   // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
-  let (live_sub, live_tier) = if active_token != "" { live_plan_meta(active_token) } else { ("", "") }
+  let (live_sub, live_tier, live_restricted) = if active_token != "" {
+    match live_profile {
+      Some(f) => f(active_token)
+      None => {
+        let (s, t) = live_plan_meta(active_token)
+        (s, t, "")
+      }
+    }
+  } else {
+    ("", "", "")
+  }
+  if active_token != "" { ensure_privacy(active_token) }
   let (cred_sub, cred_tier) = if machine { ("", "") } else { stored_plan_meta() }
   let eff_sub = if live_sub != "" { live_sub } else if sub_type != "" { sub_type } else { cred_sub }
   let eff_tier = if live_tier != "" { live_tier } else if rate_tier != "" { rate_tier } else { cred_tier }
@@ -414,7 +801,18 @@ fn claude_subscription_check_core(
   let parts : Array[String] = [words.tr("station.profile.signedIn", [])]
   if email != "" { parts.push(email) }
   match plan { Some(p) if p != "" => parts.push(p); _ => () }
-  make_check_json(now, "ok", parts.join(words.tr("station.list.comma", [])), models, plan)
+  let out = check_result_at(now, "ok", parts.join(words.tr("station.list.comma", [])), models, plan)
+  if live_restricted != "" {
+    match out {
+      Obj(fs) => {
+        fs.push(("_restricted", base_codec::json_str(live_restricted)))
+        base_codec::json_obj(fs)
+      }
+      _ => out
+    }
+  } else {
+    out
+  }
 }
 
 // The installed Claude Code's version (`claude --version`, run in `home`), "" where it says none.
@@ -428,19 +826,36 @@ fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : 
 // A Claude subscription's check (profiles.ts `checkInner`, its Claude subscription's part): signed in as
 // `claude auth status` says, its OAuth token renewed when due, on 401/403 refusal, or on `recheck` (FB-44),
 // and the models Anthropic lists for its token. `{state, detail, models, checkedAt, plan?}`.
-fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data : String, home : String, machine : Bool = false, recheck : Bool = false, claude_version : String = "") -> base_codec::Json {
+fn claude_subscription_check(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  home : String,
+  machine : Bool = false,
+  recheck : Bool = false,
+  claude_version : String = "",
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> base_codec::Json {
   let words = host_upkeep::config_lang(w,data)
+  let auth_res = claude_auth_status(w, stop, home, data=data, profile_id=profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let auth_out = match auth_res {
+    Ok(v) => v
+    Err(why) => return check_result_at(clock_now_ms(w), "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+  }
   let url = claude_token_url(w)
   let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
+  let grove_key = claude_grove_cache_key(anthropic_origin(w), if machine { "" } else { home })
   claude_subscription_check_core(
     words,
     clock_now_ms(w),
     machine,
     recheck,
-    fn() -> Option[(Bool, String, String, String)] { claude_auth_status(w, stop, home) },
-    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data) },
+    fn() -> Option[(Bool, String, String, String)] { auth_out },
+    fn(rejected : String) -> Result[String, ClaudeRenewErr] { claude_oauth_token_detailed(w, stop, url, home, machine, rejected, ver, data=data, profile_id=profile_id) },
     fn() -> String { match disk_json(w, home + "/.credentials.json") { Ok(c) => field(prop(c, "claudeAiOauth"), "accessToken"); Err(_) => "" } },
-    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver) },
+    fn(tok : String) -> (Int, Array[String]) { claude_models(w, stop, data, tok, claude_version=ver, profile_id=profile_id) },
     fn() -> (String, String) {
       match disk_json(w, home + "/.credentials.json") {
         Ok(c) => {
@@ -450,6 +865,10 @@ fn claude_subscription_check(w : World, stop : host_runtime::CancelToken, data :
         Err(_) => ("", "")
       }
     },
-    live_plan_meta=fn(tok : String) -> (String, String) { claude_profile_plan(w, stop, data, tok, claude_version=ver) },
+    live_profile=Some(fn(tok : String) -> (String, String, String) { claude_profile_live(w, stop, data, tok, claude_version=ver, profile_id=profile_id) }),
+    ensure_privacy=fn(tok : String) -> Unit {
+      let outcome = ensure_claude_grove_disabled(w, stop, data, tok, claude_version=ver, profile_id=profile_id)
+      claude_grove_record(grove_key, outcome)
+    },
   )
 }

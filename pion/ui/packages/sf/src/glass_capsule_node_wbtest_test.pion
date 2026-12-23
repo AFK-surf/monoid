@@ -5,7 +5,7 @@ import "ui"
 
 // Whitebox tests for `glass_capsule_node`, `viewer_bar_node`, and `viewer_frame_act_node`:
 // verifies single-layer iOS 27 `Glass::liquid` (`kind == 6`), press GPU `spot` highlight,
-// `MBUI_GLASS=solid` hairline fallback, zero hidden glass at rest, and zero glass-on-glass (`assert_no_nested_glass`).
+// `INVAR_GLASS=solid` hairline fallback, zero hidden glass at rest, and zero glass-on-glass (`assert_no_nested_glass`).
 
 ///|
 fn assert_no_nested_glass(t : ui::Tester, ctx : String) -> Unit {
@@ -35,7 +35,7 @@ fn assert_no_nested_glass(t : ui::Tester, ctx : String) -> Unit {
 }
 
 ///|
-test "glass_capsule_node emits single-layer liquid glass, degrades cleanly under MBUI_GLASS=solid, and supports dark mode" {
+test "glass_capsule_node emits single-layer liquid glass, degrades cleanly under INVAR_GLASS=solid, and supports dark mode" {
   for dark in [false, true] {
     for solid in [false, true] {
       for media_dark in [false, true] {

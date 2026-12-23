@@ -1,0 +1,63 @@
+// Unit tests for FB-230: pure-rig (`serve_rig`) handover back to whole station when a full workspace appears.
+
+test "FB-230 has_full_membership_in_raw_cloud_json and should_yield_mode cover rig -> whole and whole -> rig" {
+  let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let rig_only = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"
+  let rig_all_joined = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws2\",\"rig\":{\"owner\":\"u2\",\"person\":\"" + hex + "\"}}]}"
+  let home_full = "{\"workspace\":\"ws1\"}"
+  let joined_full = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"joined\":[{\"workspace\":\"ws2\"}]}"
+  let removed_whole = "{\"workspace\":\"ws1\",\"removed_at\":1700000000}"
+  let removed_rig = "{\"workspace\":\"ws1\",\"removed_at\":1700000000,\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"}}"
+  let rig_with_due = "{\"workspace\":\"ws1\",\"rig\":{\"owner\":\"u1\",\"person\":\"" + hex + "\"},\"rig_due\":[\"ws1\"]}"
+
+  // Pure rig states do not yield to whole.
+  debug_assert(!has_full_membership_in_raw_cloud_json(rig_only), "rig-only home has no full membership")
+  debug_assert(!has_full_membership_in_raw_cloud_json(rig_all_joined), "all-rig joined has no full membership")
+  debug_assert(should_yield_mode(rig_only, false, true) == 0, "serve_rig stays running while rig-only")
+  debug_assert(should_yield_mode(rig_all_joined, false, true) == 0, "serve_rig stays running when all joined are rigs")
+
+  // Promoted home or joined full workspace yields from serve_rig -> whole.
+  debug_assert(has_full_membership_in_raw_cloud_json(home_full), "full home counts as full membership")
+  debug_assert(has_full_membership_in_raw_cloud_json(joined_full), "joined full workspace counts as full membership")
+  debug_assert(should_yield_mode(home_full, false, true) == 2, "serve_rig yields to whole when home becomes full")
+  debug_assert(should_yield_mode(joined_full, false, true) == 2, "serve_rig yields to whole when joined workspace becomes full")
+
+  // Removed or malformed cloud.json must not trigger handover to whole.
+  debug_assert(!has_full_membership_in_raw_cloud_json(removed_whole), "removed station is not full")
+  debug_assert(!has_full_membership_in_raw_cloud_json(removed_rig), "removed rig is not full")
+  debug_assert(!has_full_membership_in_raw_cloud_json("not json"), "malformed json is not full")
+  debug_assert(should_yield_mode(removed_whole, false, true) == 0, "removed station does not trigger rig->whole handover")
+
+  // Existing whole -> rig yield remains intact and respects rig_due.
+  debug_assert(should_yield_mode(rig_only, true, false) == 1, "whole yields to rig when rig-only without rig_due")
+  debug_assert(should_yield_mode(rig_with_due, true, false) == 0, "whole waits while rig_due is pending")
+  debug_assert(should_yield_mode(joined_full, true, false) == 0, "mixed station stays whole")
+}
+
+test "FB-230 run_rig_cloud_sync_watcher yields immediately on startup when yield_on_became_whole is true and cloud.json is full" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rig-whole-yield-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::mkdir_p(dir + "/rig")
+  let home_full = "{\"workspace\":\"ws1\"}"
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", home_full.to_bytes(), 384)
+
+  // Standalone (no launcher station.json): when cloud.json has a full workspace, yield_on_became_whole cancels `stop` immediately.
+  let stop = host_runtime::CancelToken::new()
+  let plane = host_mesh::PlaneInbox::new()
+  let dev_cfg = host_devices::DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: "ws1", self_pid: getpid() }
+  scope(w, fn(s : Scope) -> Unit {
+    match host_devices::DevicesService::start(w, s, dev_cfg, host_runtime::CancelToken::new()) {
+      Err(e) => panic("DevicesService::start failed: " + e)
+      Ok(devices) => {
+        let dev_watch = devices.clone()
+        run_rig_cloud_sync_watcher(w, dir, move dev_watch, plane, stop, yield_on_became_whole=true)
+        let yielded = host_runtime::cancelled(stop)
+        plane.stop(0L)
+        devices.stop()
+        debug_assert(yielded, "serve_rig watcher must cancel stop (handover to whole) when cloud.json has a full workspace")
+      }
+    }
+  })
+  let _ = wt_live_remove_tree(dir)
+}

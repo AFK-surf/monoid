@@ -1,0 +1,114 @@
+// What a few words find (`search`, the `@` menu's `chatSearch`) as it crosses typed (`CoreFrameKind::Typed`): its
+// chats, messages and groups read once on the core's thread into the fields sfbase's `search_view` and
+// `chat_search_items_of` read (`FoundChat`, `FoundMessage`, `FoundGroup`), field for field, beside the value without
+// them (`head`: its words, wait, recent queries, read by the app as before). A key said twice is read by its last
+// value, of any type; an element that is no object reads empty. A chat's row, of many keys, is read in one pass, a
+// message's and a group's by each key's last (`bfield`).
+
+import "base_codec"
+
+/// A chat found: its row (`typed_chat_item`), the part that has the words, and whose it is where it is not the workspace's.
+#derive(Eq)
+pub struct TypedFoundChat {
+  pub item : TypedChatItem, pub found : Option[String], pub marks : ImmArray[(Int, Int)], pub archived : Bool
+  pub outside : String, pub outside_emoji : String, pub outside_icon : String, pub outside_workspace : String, pub other_station : Bool
+}
+
+/// A message found: `ago` its `time.createdAt.ago`.
+#derive(Eq)
+pub struct TypedFoundMessage {
+  pub station : String, pub seq : Double, pub chat : TypedChatItem, pub by : String, pub more_in_chat : Int
+  pub more_in_chat_at_least : Bool, pub text : String, pub marks : ImmArray[(Int, Int)], pub ago : String
+}
+
+/// Where a found thing opens (sfbase `FoundOpen`).
+#derive(Eq)
+pub struct TypedFoundOpen { pub to : String, pub station : String, pub chat : Option[String], pub job : Option[String], pub root : Option[String], pub path : String, pub how : String }
+
+/// Something found besides a chat or a message: `open` only where its `open` is an object.
+#derive(Eq)
+pub struct TypedFoundItem {
+  pub kind : String, pub key : String, pub station : String, pub station_name : String, pub station_emoji : String, pub station_icon : String
+  pub title : String, pub text : String, pub marks : ImmArray[(Int, Int)], pub chat_title : String, pub dir : Bool, pub ago : String, pub open : Option[TypedFoundOpen]
+}
+
+#derive(Eq)
+pub struct TypedFoundGroup { pub kind : String, pub title : String, pub more : Bool, pub items : ImmArray[TypedFoundItem] }
+pub struct TypedSearchView { pub items : ImmArray[TypedFoundChat], pub messages : ImmArray[TypedFoundMessage], pub groups : ImmArray[TypedFoundGroup], pub head : BusJson }
+pub struct TypedChatSearchView { pub items : ImmArray[TypedFoundChat], pub head : BusJson }
+
+fn found_marks(j : Option[base_codec::Json]) -> ImmArray[(Int, Int)] {
+  let xs = jitems(j); let out : Array[(Int, Int)] = Array::with_capacity(xs.length())
+  for m in xs { out.push((bnumber(Some(m), "from").to_int(), bnumber(Some(m), "to").to_int())) }
+  out.take_imm()
+}
+fn found_ago(time : Option[base_codec::Json]) -> String { btext(bfield(time, "createdAt"), "ago") }
+
+fn found_chat(j : base_codec::Json) -> TypedFoundChat {
+  let mut found : Option[String] = None; let mut marks : Option[base_codec::Json] = None; let mut archived = false
+  let mut outside = ""; let mut emoji = ""; let mut icon = ""; let mut ws = ""; let mut other = false
+  for f in bfields(j) {
+    let (k, v) = (f.0, Some(f.1))
+    match k.length() {
+      7 => if k == "outside" { outside = jtext(v) }
+      8 => if k == "archived" { archived = jflag(v) }
+      9 => if k == "foundText" { found = jopt_text(v) }
+      10 => if k == "foundMarks" { marks = v }
+      11 => if k == "outsideIcon" { icon = jtext(v) }
+      12 => if k == "outsideEmoji" { emoji = jtext(v) } else if k == "otherStation" { other = jflag(v) }
+      16 => if k == "outsideWorkspace" { ws = jtext(v) }
+      _ => ()
+    }
+  }
+  TypedFoundChat::{ item: typed_chat_item(j), found, marks: found_marks(marks), archived, outside, outside_emoji: emoji, outside_icon: icon, outside_workspace: ws, other_station: other }
+}
+
+/// `j`'s rows `key`, each the JSON at its place in `was` (what `olds` were read of: the router shares it) taken as read.
+fn found_rows[T](j : Option[base_codec::Json], key : String, read : (base_codec::Json) -> T, olds~ : ImmArray[T] = [], was? : base_codec::Json) -> ImmArray[T] {
+  let rows = bitems(j, key); let said = bitems(was, key); let out : Array[T] = Array::with_capacity(rows.length())
+  for i, r in rows { out.push(if i < said.length() && i < olds.length() && physical_equal(said[i], r) { olds[i] } else { read(r) }) }
+  out.take_imm()
+}
+
+fn found_message(j : base_codec::Json) -> TypedFoundMessage {
+  let o = Some(j); TypedFoundMessage::{
+    station: btext(o, "station"), seq: bnumber(o, "seq"), chat: typed_chat_item(bfield(o, "chat").unwrap_or(base_codec::json_obj([]))), by: btext(o, "by"),
+    more_in_chat: bnumber(o, "moreInChat").to_int(), more_in_chat_at_least: bflag(o, "moreInChatAtLeast"), text: btext(o, "text"),
+    marks: found_marks(bfield(o, "marks")), ago: found_ago(bfield(o, "time")),
+  }
+}
+
+fn found_open(o : Option[base_codec::Json]) -> Option[TypedFoundOpen] {
+  guard bis_obj(o) else { return None }
+  Some(TypedFoundOpen::{ to: btext(o, "to"), station: btext(o, "station"), chat: bopt_text(o, "chat"), job: bopt_text(o, "job"), root: bopt_text(o, "root"), path: btext(o, "path"), how: btext(o, "how") })
+}
+
+fn found_item(j : base_codec::Json) -> TypedFoundItem {
+  let o = Some(j); TypedFoundItem::{
+    kind: btext(o, "kind"), key: btext(o, "key"), station: btext(o, "station"), station_name: btext(o, "stationName"), station_emoji: btext(o, "stationEmoji"),
+    station_icon: btext(o, "stationIcon"), title: btext(o, "title"), text: btext(o, "text"), marks: found_marks(bfield(o, "marks")),
+    chat_title: btext(o, "chatTitle"), dir: bflag(o, "dir"), ago: found_ago(bfield(o, "time")), open: found_open(bfield(o, "open")),
+  }
+}
+
+fn found_group(j : base_codec::Json) -> TypedFoundGroup {
+  let o = Some(j); TypedFoundGroup::{ kind: btext(o, "kind"), title: btext(o, "title"), more: bflag(o, "more"), items: found_rows(o, "items", found_item) }
+}
+
+pub fn typed_search_from_base(j : base_codec::Json, prev? : TypedSearchView, was? : base_codec::Json) -> TypedSearchView {
+  let (s, p) = (Some(j), match prev { Some(v) => (v.items, v.messages, v.groups); None => ([], [], []) })
+  TypedSearchView::{
+    items: found_rows(s, "items", found_chat, olds=p.0, was?=was), messages: found_rows(s, "messages", found_message, olds=p.1, was?=was),
+    groups: found_rows(s, "groups", found_group, olds=p.2, was?=was), head: head_of_value(j, ["items", "messages", "groups"]) }
+}
+
+pub fn typed_chat_search_from_base(j : base_codec::Json, prev? : TypedChatSearchView, was? : base_codec::Json) -> TypedChatSearchView {
+  TypedChatSearchView::{ items: found_rows(Some(j), "items", found_chat, olds=match prev { Some(v) => v.items; None => [] }, was?=was), head: head_of_value(j, ["items"]) }
+}
+
+/// Fields of a row no page reads (`time.lastActiveAt.at`, what `chat_item` leaves) send no frame when they change.
+pub fn typed_search_same(a : TypedSearchView, b : TypedSearchView) -> Bool {
+  rows_same(a.items, b.items) && rows_same(a.messages, b.messages) && rows_same(a.groups, b.groups) && a.head == b.head
+}
+
+pub fn typed_chat_search_same(a : TypedChatSearchView, b : TypedChatSearchView) -> Bool { rows_same(a.items, b.items) && a.head == b.head }

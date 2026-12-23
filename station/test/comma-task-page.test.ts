@@ -343,7 +343,7 @@ test("a workspace change while paging an older peer prevents a Router reply", as
     },
   };
   const sent: any[] = [];
-  const socket = { send: (data: string) => sent.push(JSON.parse(data)) };
+  const socket = { readyState: 1, send: (data: string) => sent.push(JSON.parse(data)) };
   const surface = new CommaSurface({ connect: "one", server: "http://127.0.0.1", token: "test", name: "one",
     tasks: {} as never, store: {} as never, models: () => [], inScope: () => allowed,
     chats: { read: (ref, after, limit) => routerReads(stats, reads, ref, after, limit), say: async () => ({}) } });

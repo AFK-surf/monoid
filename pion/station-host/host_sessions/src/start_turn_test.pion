@@ -23,7 +23,8 @@ fn st_latest(db : sql_db::Db, key : String) -> String {
   }
 }
 
-test "a compact turn started after another is the latest, whatever the clock was last set to" {
+test "a compact turn started after another is the latest, whatever the clock was last set to" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-st-" + station_sys::random_hex(6).unwrap_or("0")
   st_must(station_sys::mkdir_p(dir), "mkdir")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -67,7 +68,8 @@ fn st_bare_starts() -> Array[String] {
   out
 }
 
-test "every turn of this package begins through SessionEngine::start_turn_for" {
+test "every turn of this package begins through SessionEngine::start_turn_for" (w : World) {
+  station_sys::set_world(w)
   let bare = st_bare_starts()
   st_must(bare.length() == 0, "startTurnFor asked of the store elsewhere: " + bare.join(", "))
   let root = match txg_repo_root() { Some(r) => r; None => panic("root") }

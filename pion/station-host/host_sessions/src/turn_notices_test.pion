@@ -1,0 +1,95 @@
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+import "station_store"
+
+// A failed turn's notice in the config's words with its code (sessions/actor.ts `failureNoticeCoded`).
+
+fn tn_words(lang : String) -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }
+}
+
+fn tn_key(n : station_store::EntryNotice) -> String {
+  match n.notice { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => field(v, "key"); Err(_) => "" }; None => "" }
+}
+
+test "a model's own limit is told apart from the account's (agents/runtime.ts modelLimitOf)" {
+  debug_assert(model_limit_of("You've reached your Fable limit. Switch to another model") == Some("Fable"), "reached")
+  debug_assert(model_limit_of("You've hit your Opus 5.5 limit · resets 3pm") == Some("Opus 5.5"), "hit, a dotted name")
+  debug_assert(model_limit_of("You've hit your weekly limit") == None, "the account's weekly limit")
+  debug_assert(model_limit_of("You've reached your usage limit") == None, "the account's usage")
+  debug_assert(model_limit_of("You've hit your 5-hour limit") == None, "an hour count")
+  debug_assert(model_limit_of("429 Too Many Requests") == None, "no name")
+  debug_assert(model_limit_of("you've reached your limits") == None, "limit as a word of its own")
+}
+
+test "a failed turn's notice says the code's words in the config's language, with what failed said under them" {
+  let en = tn_words("en")
+  let (t_rl, n_rl) = failed_turn_notice_payload("rate_limit: 429 Too Many Requests", words=Some(en))
+  debug_assert(tn_key(n_rl) == "station.notice.rateLimit", "rateLimit")
+  debug_assert(t_rl == "⚠️ " + en.tr("station.notice.rateLimit", []) + "\n\n```\n429 Too Many Requests\n```", "said under it: " + t_rl)
+  let (t_ml, n_ml) = failed_turn_notice_payload("You've hit your Fable limit · resets 3pm", words=Some(en), kind=TurnFailKind::RateLimit)
+  debug_assert(tn_key(n_ml) == "station.notice.modelLimit" && t_ml.contains("Fable"), "modelLimit: " + t_ml)
+  let (t_auth, n_auth) = failed_turn_notice_payload("auth: 401", words=Some(tn_words("zh")))
+  debug_assert(tn_key(n_auth) == "station.notice.auth" && t_auth.starts_with("⚠️ " + tn_words("zh").tr("station.notice.auth", [])), "auth in zh: " + t_auth)
+  let (t_mod, n_mod) = failed_turn_notice_payload("API Error: 502\nstack", words=Some(en))
+  debug_assert(tn_key(n_mod) == "station.notice.modelWhy" && t_mod.starts_with("⚠️ " + en.tr("station.notice.modelWhy", [("why", "API Error: 502")])), "modelWhy: " + t_mod)
+  let (_, n_over) = failed_turn_notice_payload("upstream busy", words=Some(en), kind=TurnFailKind::Overloaded)
+  debug_assert(tn_key(n_over) == "station.notice.overloaded", "overloaded")
+  let (t_why, n_why) = failed_turn_notice_payload("boom\nstack", words=Some(en))
+  debug_assert(tn_key(n_why) == "station.notice.failedWhy" && t_why.starts_with("⚠️ " + en.tr("station.notice.failedWhy", [("why", "boom")])), "failedWhy: " + t_why)
+  let (t_none, n_none) = failed_turn_notice_payload("", words=Some(en))
+  debug_assert(tn_key(n_none) == "station.notice.failed" && t_none == "⚠️ " + en.tr("station.notice.failed", []), "failed")
+  // A message that is a notice already is said as it is, with the code of what it tells.
+  let (t_as, n_as) = failed_turn_notice_payload("⚠️ Retrying on another account.", words=Some(en), kind=TurnFailKind::Model)
+  debug_assert(t_as == "⚠️ Retrying on another account." && tn_key(n_as) == "station.notice.modelWhy", "as it is")
+  // The first line is cut at 200 units with "…".
+  let mut long = ""
+  for _ in 0..<300 { long = long + "x" }
+  let mut cut = ""
+  for _ in 0..<199 { cut = cut + "x" }
+  let (_, n_long) = failed_turn_notice_payload(long, words=Some(en))
+  debug_assert(n_long.notice.unwrap_or("").contains(cut + "…"), "first line cut")
+}
+
+test "a restart's cut-off notice is the catalog's, coded" {
+  let (said, code) = cut_off_notice(tn_words("en"))
+  debug_assert(said == tn_words("en").tr("station.notice.cutOffRestart", []) && tn_key(code) == "station.notice.cutOffRestart", "cutOffRestart")
+}
+
+test "a failure said in Japanese is cut by UTF-16 units, never half a character, and a short one is whole" {
+  let ja = host_upkeep::words_for("ja")
+  let not_renewed = ja.tr("station.share.notRenewed", [])
+  let (text, code) = failed_turn_notice_payload(not_renewed, words=Some(ja))
+  debug_assert(tn_key(code) == "station.notice.failedWhy" && text.contains(not_renewed), "the whole Japanese notRenewed is kept: " + text)
+  let long = StringBuilder::new()
+  for _ in 0..<300 { long.write_string("あ") }
+  let (cut, _) = failed_turn_notice_payload(long.to_string(), words=Some(ja))
+  debug_assert(cut.contains("あ…"), "a long one is cut whole characters and marked")
+  debug_assert(!cut.contains("�"), "no broken character")
+  let astral = StringBuilder::new()
+  for _ in 0..<150 { astral.write_string("𠮷") }
+  let (cut2, _) = failed_turn_notice_payload(astral.to_string(), words=Some(ja))
+  debug_assert(cut2.contains("𠮷…") && !cut2.contains("�"), "never half a surrogate pair")
+}
+
+test "non-auth HTTP 403 notices are distinguished from auth failures" {
+  let zh = tn_words("zh")
+  let policy = "403: {\"code\":\"policy_violation\",\"message\":\"The request was blocked by a safety policy.\",\"type\":\"policy_error\",\"param\":\"messages\"}"
+  let (t_den, n_den) = failed_turn_notice_payload(policy, words=Some(zh))
+  debug_assert(tn_key(n_den) == "station.notice.denied", "403 policy_violation -> denied, got: " + tn_key(n_den))
+  debug_assert(t_den.contains("policy_violation") && !t_den.contains("账号认证失败"), "403 policy_violation keeps body and not auth: " + t_den)
+  let (_, n_blk) = failed_turn_notice_payload("unexpected status 403 Forbidden: <html><head><title>Attention Required! | Cloudflare</title>", words=Some(zh))
+  debug_assert(tn_key(n_blk) == "station.notice.blocked", "403 cloudflare -> blocked")
+  let (_, n_ref) = failed_turn_notice_payload("unexpected status 403 Forbidden: Workspace is not authorized in this region.", words=Some(zh))
+  debug_assert(tn_key(n_ref) == "station.notice.refused", "403 region -> refused")
+  let (_, n_auth403) = failed_turn_notice_payload("403: OAuth token does not meet scope requirement", words=Some(zh))
+  debug_assert(tn_key(n_auth403) == "station.notice.auth", "403 scope -> auth")
+  let (_, n_exp_auth) = failed_turn_notice_payload(policy, words=Some(zh), kind=TurnFailKind::Auth)
+  debug_assert(tn_key(n_exp_auth) == "station.notice.auth", "explicit TurnFailKind::Auth stays auth")
+  let (t_pref_den, n_pref_den) = failed_turn_notice_payload("denied: 403: policy_violation", words=Some(zh))
+  debug_assert(tn_key(n_pref_den) == "station.notice.denied", "prefixed denied -> denied, got: " + tn_key(n_pref_den))
+  debug_assert(!t_pref_den.contains("denied: 403") && t_pref_den.contains("403: policy_violation"), "prefixed denied strips prefix: " + t_pref_den)
+  let (_, n_model_403) = failed_turn_notice_payload("403: OAuth token does not meet scope requirement", words=Some(zh), kind=TurnFailKind::Model)
+  debug_assert(tn_key(n_model_403) == "station.notice.modelWhy", "explicit TurnFailKind::Model stays modelWhy, got: " + tn_key(n_model_403))
+}

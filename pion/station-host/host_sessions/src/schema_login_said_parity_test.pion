@@ -162,7 +162,8 @@ fn sls_seed_old_v13(path : String, n_rows : Int) -> Unit {
   db.close()
 }
 
-test "schema parity: exact 63 vs 64 row threshold for login_card and legacy_said upgrades and negative version guards" {
+test "schema parity: exact 63 vs 64 row threshold for login_card and legacy_said upgrades and negative version guards" (w : World) {
+  station_sys::set_world(w)
   // 1. 63 rows (< 64): creates native `entries_login_cards` + `login_card_keys`/`login_card_meta`,
   //    and creates native `entries_said` (NOT `legacy_said*`).
   let p63 = sls_tmp_path("b63")
@@ -284,7 +285,8 @@ test "schema parity: exact 63 vs 64 row threshold for login_card and legacy_said
   sls_cleanup(p64)
 }
 
-test "schema parity: upgraded >= 64 row DB runs end-to-end via readops_core, ReadIndexBuilder, builders_legacy, and live triggers" {
+test "schema parity: upgraded >= 64 row DB runs end-to-end via readops_core, ReadIndexBuilder, builders_legacy, and live triggers" (w : World) {
+  station_sys::set_world(w)
   let path = sls_tmp_path("e2e90")
   sls_seed_old_v13(path, 90)
   let db = match sql_db::Db::attach(path, wait_ms=2000) {
@@ -493,7 +495,8 @@ test "schema parity: upgraded >= 64 row DB runs end-to-end via readops_core, Rea
   sls_cleanup(path)
 }
 
-test "schema parity: two-connection init_schema write-lock contention and in-lock double-check convergence" {
+test "schema parity: two-connection init_schema write-lock contention and in-lock double-check convergence" (w : World) {
+  station_sys::set_world(w)
   let path = sls_tmp_path("conc64")
   sls_seed_old_v13(path, 64)
   let c1 = match sql_db::Db::attach(path, wait_ms=2000) {
@@ -541,7 +544,8 @@ test "schema parity: two-connection init_schema write-lock contention and in-loc
   sls_cleanup(path)
 }
 
-test "schema parity: fresh empty DB gets scanned=1 login_card_meta and zero-write reopen" {
+test "schema parity: fresh empty DB gets scanned=1 login_card_meta and zero-write reopen" (w : World) {
+  station_sys::set_world(w)
   let path = sls_tmp_path("fresh")
   sls_cleanup(path)
   let db = match sql_db::Db::create(path, wait_ms=2000) {

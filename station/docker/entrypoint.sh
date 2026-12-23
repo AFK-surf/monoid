@@ -2,7 +2,9 @@
 # The entrypoint of still.fail's station container (Dockerfile beside it): installs the station on the first start and
 # runs it, starting it again whenever it ends (a restart the installer asks for, a crash), until the container stops.
 #   <token> [<lock>] [rig:<person>]   what 「添加 station」 gives install.sh: used only while the station has joined no
-#                                     workspace, so the same `docker run` line starts the container again unchanged
+#                                     workspace, so the same `docker run` line starts the container again unchanged;
+#                                     a pairing code (six characters) of a new line joins the station already in the
+#                                     volume to its workspace too, once: the code is gone after
 #   STILLFAIL_ORIGIN                  the cloud, https://app.still.fail unless said (another product's, a self-hosted one)
 #   STILLFAIL_CHANNEL=beta            the test channel's release, on the first install
 #   STILLFAIL_LANG=en                 the installer's words: en, zh-TW, ja or ko (zh unless said)
@@ -24,11 +26,18 @@ fi
 install() {
   mkdir -p "$data"
   case "${STILLFAIL_LANG:-zh}" in en|zh-TW|ja|ko) lang=$STILLFAIL_LANG ;; *) lang=zh ;; esac
-  curl -fsSL --retry 5 --retry-all-errors "$origin/install.sh?lang=$lang" -o "$data/install.sh.part"
-  mv "$data/install.sh.part" "$data/install.sh"
-  STILLFAIL_DATA="$data" sh "$data/install.sh" "$@"
+  curl -fsSL --retry 5 --retry-all-errors "$origin/install.sh?lang=$lang" -o "$data/install.sh.part" || return 1
+  mv "$data/install.sh.part" "$data/install.sh" || return 1
+  code=0
+  STILLFAIL_DATA="$data" sh "$data/install.sh" "$@" || code=$?
   rm -f "$data/install.sh"
+  return "$code"
 }
+# Whether $1 is a pairing code, not a token (43 and more).
+is_code() { case "$(printf '%s' "$1" | tr -d ' -')" in ??????) return 0 ;; *) return 1 ;; esac; }
+# The code last given, kept so a start of the same container never tries it again.
+code_file="$data/joined-with"
+keep_code() { ! is_code "${1:-}" || printf '%s\n' "$1" > "$code_file"; }
 
 joined() { [ -f "$data/mesh/cloud.json" ]; }
 if [ -f "$data/uninstalled" ]; then
@@ -42,6 +51,14 @@ if ! joined; then
     exit 2
   fi
   install "$@"
+  keep_code "$1"
+elif [ $# -gt 0 ] && is_code "$1" && [ "$(cat "$code_file" 2>/dev/null || true)" != "$1" ]; then
+  # A new line's code for a station already in the volume. Not let in, it goes on in the workspaces it is in.
+  code=0
+  install "$@" || code=$?
+  # (3 and 0: the code is over either way; anything else, the cloud not reached say, is tried at the next start)
+  case "$code" in 0|3) keep_code "$1" ;; esac
+  [ "$code" = 0 ] || say "the code did not add this station (exit $code); it goes on in the workspaces it is in"
 elif [ ! -x "$data/app/bin/stillfail" ]; then
   # Joined, its release gone (a volume restored without it): installed again, the same station.
   install

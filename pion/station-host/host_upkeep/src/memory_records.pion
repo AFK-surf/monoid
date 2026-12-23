@@ -15,6 +15,7 @@ pub let MEMORY_SKILL_FILES : Int = 200
 pub let MEMORY_BATCH_BYTES : Int = 614400
 pub let MEMORY_PREV_MOST : Int = 16
 pub let MEMORY_PROJECTS : String = "PROJECTS.jsonl"
+pub let EVICTED_DIR : String = "evicted"
 let MAX_SAFE : Double = 9007199254740991.0
 
 pub struct Rec {
@@ -96,7 +97,7 @@ pub fn rec_newer(a : Rec, b : Rec) -> Bool {
 }
 
 pub fn builtin_skills() -> Array[String] {
-  ["stillfail-chats", "stillfail-jobs", "stillfail-show", "stillfail-viz", "stillfail-browser", "stillfail-login", "stillfail-vault", "stillfail-cron", "stillfail-github-ci", "stillfail-move", "stillfail-leading", "stillfail-projects", "stillfail-feedback", "stillfail-retire"]
+  ["stillfail-chats", "stillfail-jobs", "stillfail-show", "stillfail-viz", "stillfail-browser", "stillfail-login", "stillfail-vault", "stillfail-cron", "stillfail-github-ci", "stillfail-move", "stillfail-leading", "stillfail-feedback", "stillfail-retire", "stillfail-projects"]
 }
 
 pub fn skipped_names() -> Array[String] { ["__pycache__", "node_modules", ".venv", ".git", ".DS_Store"] }
@@ -170,11 +171,26 @@ pub fn memory_followed(rel : String) -> Bool {
   true
 }
 
+// Where a workspace's files were last looked at (`Unknown`: pre-`dir` legacy record, omitted in JSON;
+// `Evicted`: another workspace took its directory, serialized as `"dir": "evicted"` (legacy `null` also read); `At(d)`: relative path).
+pub enum KeptDir {
+  Unknown
+  Evicted
+  At(String)
+}
+
+pub fn kept_dir_is(dir : KeptDir, at : String) -> Bool {
+  match dir {
+    KeptDir::At(d) => d == at
+    _ => false
+  }
+}
+
 // A workspace's records (`Kept`).
 pub struct Kept {
   mut clock : Int64
   files : Map[String, Rec]
-  mut dir : Option[String]
+  mut dir : KeptDir
 }
 
 pub fn kept_of(raw : base_codec::Json) -> Kept {
@@ -184,14 +200,24 @@ pub fn kept_of(raw : base_codec::Json) -> Kept {
     _ => ()
   }
   let clock = match base_codec::json_get(raw, "clock") { Some(Num(d, _)) if d == d.floor() && d <= MAX_SAFE && d >= -MAX_SAFE => d.to_int64(); _ => 0L }
-  Kept::{ clock: clock, files: files, dir: match base_codec::json_get(raw, "dir") { Some(Str(d)) => Some(d); _ => None } }
+  let dir = match base_codec::json_get(raw, "dir") {
+    Some(Str(d)) if d == EVICTED_DIR => KeptDir::Evicted
+    Some(Null) => KeptDir::Evicted
+    Some(Str(d)) => KeptDir::At(d)
+    _ => KeptDir::Unknown
+  }
+  Kept::{ clock: clock, files: files, dir: dir }
 }
 
 pub fn Kept::to_json(self : Kept) -> base_codec::Json {
   let files : Array[(String, base_codec::Json)] = []
   for p in self.files.keys() { match self.files.get(p) { Some(r) => files.push((p, r.to_json())); None => () } }
   let f : Array[(String, base_codec::Json)] = [("clock", base_codec::json_int64(self.clock)), ("files", base_codec::json_obj(files))]
-  match self.dir { Some(d) => f.push(("dir", base_codec::json_str(d))); None => () }
+  match self.dir {
+    KeptDir::At(d) => f.push(("dir", base_codec::json_str(d)))
+    KeptDir::Evicted => f.push(("dir", base_codec::json_str(EVICTED_DIR)))
+    KeptDir::Unknown => ()
+  }
   base_codec::json_obj(f)
 }
 

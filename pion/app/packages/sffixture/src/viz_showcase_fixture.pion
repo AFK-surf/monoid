@@ -1,0 +1,228 @@
+import "codec"
+import "collections"
+import "utf16"
+
+// STILLFAIL_FIXTURE=chat-viz-showcase (and -a, -b, -c: one card alone): the made-up chat's last message placing the
+// generative widgets an agent writes (.mbui), every kind drawn at once and nothing else of the chat changed. Card A an
+// interactive calculation (a stepper and a slider driving expressions, aligned key-values and a table, a primary
+// button, its source and when it was seen); card B a metric with its change and real charts (a smooth area to its last
+// point, a bar series to its peak); card C composite controls (a segmented switch, an inline diff in Chinese and
+// English, overlapping time ranges, a check, a safe link, a structured SVG with native words). Every name, number
+// and source in them is made up.
+
+///|
+/// Card A: a bagel recipe scaled from a twelve-bagel base.
+pub let fixture_viz_showcase_a : String =
+#|{
+#|  "title": "贝果配方换算",
+#|  "state": { "bagels": 8, "hydration": 58 },
+#|  "root": {
+#|    "type": "card",
+#|    "title": "贝果配方换算",
+#|    "subtitle": "按 12 个的基础配方等比换算",
+#|    "source": "基础配方：示例烘焙手册 第 3 版",
+#|    "observedAt": "2026-12-19T08:30:00Z",
+#|    "children": [
+#|      { "type": "stepper", "key": "bagels", "label": "贝果个数", "min": 2, "max": 24, "step": 1, "unit": "个" },
+#|      { "type": "slider", "key": "hydration", "label": "含水量", "min": 50, "max": 70, "step": 1, "unit": "%" },
+#|      {
+#|        "type": "kv",
+#|        "items": [
+#|          { "label": "高筋面粉", "value": "${round(600 * bagels / 12)} g" },
+#|          { "label": "温水", "value": "${round(600 * bagels / 12 * hydration / 100)} g" },
+#|          { "label": "盐", "value": "${round(12 * bagels / 12, 1)} g" },
+#|          { "label": "即发酵母", "value": "${round(6 * bagels / 12, 1)} g" },
+#|          { "label": "麦芽糖浆", "value": "${round(2 * bagels / 12, 1)} 汤匙" }
+#|        ]
+#|      },
+#|      {
+#|        "type": "table",
+#|        "columns": ["步骤", "温度", "时长"],
+#|        "rows": [
+#|          ["揉面与一次发酵", "26 °C", "60 min"],
+#|          ["冷藏过夜", "4 °C", "12 h"],
+#|          ["煮面", "95 °C", "60 s"],
+#|          ["烘烤", "220 °C", "20 min"]
+#|        ]
+#|      },
+#|      {
+#|        "type": "row",
+#|        "justify": "between",
+#|        "wrap": false,
+#|        "children": [
+#|          { "type": "text", "text": "每面煮 60 秒，220 °C 烤 20 分钟", "muted": true },
+#|          {
+#|            "type": "button",
+#|            "label": "加入购物清单",
+#|            "tone": "primary",
+#|            "action": { "kind": "follow_up", "text": "按 ${bagels} 个贝果把材料加入购物清单" }
+#|          }
+#|        ]
+#|      }
+#|    ]
+#|  }
+#|}
+
+///|
+/// Card B: a tempo run's numbers, its speed over the last eight runs and its weekly distance.
+pub let fixture_viz_showcase_b : String =
+#|{
+#|  "title": "5 公里节奏跑",
+#|  "root": {
+#|    "type": "card",
+#|    "title": "5 公里节奏跑",
+#|    "subtitle": "周六，河滨公园环线",
+#|    "source": "示例运动手表导出",
+#|    "observedAt": "2026-12-19T23:10:00Z",
+#|    "children": [
+#|      {
+#|        "type": "grid",
+#|        "cols": 3,
+#|        "children": [
+#|          { "type": "stat", "label": "用时", "value": "24:38", "delta": { "value": "18 秒", "direction": "down", "good": true } },
+#|          { "type": "stat", "label": "平均配速", "value": "4:56", "unit": "/km" },
+#|          { "type": "stat", "label": "平均速度", "value": "12.2", "unit": "km/h" }
+#|        ]
+#|      },
+#|      {
+#|        "type": "chart",
+#|        "chart": "area",
+#|        "title": "近 8 次平均速度",
+#|        "unit": "km/h",
+#|        "labels": ["10/31", "11/7", "11/14", "11/21", "11/28", "12/5", "12/12", "12/19"],
+#|        "values": [11.2, 11.4, 11.3, 11.7, 11.8, 11.6, 12.0, 12.2],
+#|        "height": 150
+#|      },
+#|      {
+#|        "type": "chart",
+#|        "chart": "bar",
+#|        "title": "每周跑量",
+#|        "unit": "km",
+#|        "labels": ["第 1 周", "第 2 周", "第 3 周", "第 4 周", "第 5 周", "第 6 周"],
+#|        "values": [18, 22, 19, 27, 24, 31],
+#|        "height": 120
+#|      }
+#|    ]
+#|  }
+#|}
+
+///|
+/// Card C: release notes revised in two languages, and a meeting across three time zones.
+pub let fixture_viz_showcase_c : String =
+#|{
+#|  "title": "发版前核对",
+#|  "state": { "lang": "zh", "notified": true },
+#|  "root": {
+#|    "type": "card",
+#|    "title": "发版前核对",
+#|    "subtitle": "说明改稿与跨时区会议",
+#|    "children": [
+#|      { "type": "segmented", "key": "lang", "options": [{ "id": "zh", "label": "中文稿" }, { "id": "en", "label": "英文稿" }] },
+#|      {
+#|        "type": "diff",
+#|        "when": "lang == zh",
+#|        "segments": [
+#|          { "kind": "del", "text": "我们非常激动地宣布，" },
+#|          { "kind": "same", "text": "新版本" },
+#|          { "kind": "del", "text": "将会在" },
+#|          { "kind": "same", "text": "下周一" },
+#|          { "kind": "del", "text": "正式" },
+#|          { "kind": "same", "text": "上线。" },
+#|          { "kind": "del", "text": "请大家尽快阅读下面的全部内容。" },
+#|          { "kind": "add", "text": "有两处改动与你相关，见下文。" }
+#|        ]
+#|      },
+#|      {
+#|        "type": "diff",
+#|        "when": "lang == en",
+#|        "before": "Hi team, we are super excited to finally announce that we will be launching the new release on Monday. Please read everything below as soon as possible.",
+#|        "after": "Hi team, we launch the new release on Monday. Two changes affect you; both are below."
+#|      },
+#|      {
+#|        "type": "range_bar",
+#|        "title": "会议重叠（东京时间）",
+#|        "min": 0,
+#|        "max": 24,
+#|        "unit": "时",
+#|        "ticks": [0, 6, 12, 18, 24],
+#|        "lanes": [
+#|          { "label": "东京", "start": 9, "end": 18 },
+#|          { "label": "新加坡", "start": 10, "end": 19 },
+#|          { "label": "旧金山", "start": 2, "end": 11 }
+#|        ],
+#|        "overlap": { "start": 10, "end": 11, "label": "10:00–11:00" }
+#|      },
+#|      { "type": "check", "key": "notified", "label": "已通知三地参会人", "note": "日历邀请按各自时区发出" },
+#|      { "type": "link", "url": "https://example.com/notes/release", "label": "完整发布说明", "detail": "example.com" },
+#|      {
+#|        "type": "svg",
+#|        "viewBox": "0 0 320 96",
+#|        "shapes": [
+#|          { "kind": "line", "x1": 16, "y1": 64, "x2": 304, "y2": 64, "stroke": "line", "stroke_width": 1 },
+#|          { "kind": "path", "d": "M 24 64 Q 160 -4 296 64", "stroke": "ink", "stroke_width": 2 },
+#|          { "kind": "circle", "cx": 160, "cy": 30, "r": 10, "fill": "accent", "opacity": 0.18 },
+#|          { "kind": "circle", "cx": 160, "cy": 30, "r": 5, "fill": "accent" }
+#|        ],
+#|        "texts": [
+#|          { "x": 24, "y": 84, "text": "02:00", "anchor": "start", "size": 11, "tone": "muted" },
+#|          { "x": 160, "y": 12, "text": "10:30", "anchor": "middle", "size": 11, "weight": "semibold" },
+#|          { "x": 296, "y": 84, "text": "19:00", "anchor": "end", "size": 11, "tone": "muted" }
+#|        ]
+#|      }
+#|    ]
+#|  }
+#|}
+
+///|
+/// The showcase's files by name, with their words, as the preview fetches them (preview_fixture.mbt preview_files).
+pub fn viz_showcase_files() -> Array[(String, String)] {
+  [("recipe-scaler.mbui", fixture_viz_showcase_a), ("tempo-run.mbui", fixture_viz_showcase_b), ("release-check.mbui", fixture_viz_showcase_c)]
+}
+
+///|
+/// Which of the showcase's files a mode places (each its name and the words linking it): -a, -b or -c one alone, the
+/// bare mode all three.
+fn viz_showcase_names(mode : String) -> Array[(String, String)] {
+  let a = ("recipe-scaler.mbui", "贝果配方换算")
+  let b = ("tempo-run.mbui", "5 公里节奏跑")
+  let c = ("release-check.mbui", "发版前核对")
+  match mode {
+    "chat-viz-showcase-a" => [a]
+    "chat-viz-showcase-b" => [b]
+    "chat-viz-showcase-c" => [c]
+    _ => [a, b, c]
+  }
+}
+
+///|
+/// The chat with an agent's answer at its end that places the showcase's widgets (`mode`'s) under a line of words, its
+/// Markdown tree as the core reads it: a paragraph, then one paragraph a link (each run its UTF-16 offsets).
+pub fn with_viz_showcase_message(v : codec::Json, mode : String) -> codec::Json {
+  guard v is codec::Json::Object(m) else { return v }
+  let names = viz_showcase_names(mode)
+  let intro = "按你的要求做了几张可以直接操作的卡片："
+  let num = fn(x : Int) { codec::Json::Number(x.to_double(), Option::None) }
+  let span = fn(a : Int, b : Int) { codec::Json::Array([num(a), num(b)]) }
+  let mut text = intro
+  let md : Array[codec::Json] = [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([span(0, utf16::len(intro))])])]
+  let files : Array[codec::Json] = []
+  let placed : Array[codec::Json] = []
+  for pair in names {
+    let (name, label) = pair
+    let start = utf16::len(text) + 3
+    text = text + "\n\n[" + label + "](" + name + ")"
+    let attrs = codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(name)), ("path", codec::Json::String(name))]))
+    md.push(codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([span(start, start + utf16::len(label))]), attrs])])]))
+    files.push(file(name, 0, 0, 2000))
+    placed.push(codec::Json::String(name))
+  }
+  let o = m.copy()
+  let all = match collections::ordered_map_get_mapkey(m, "messages") {
+    Some(codec::Json::Array(a)) => a.copy()
+    _ => []
+  }
+  let more : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("attachments", codec::Json::Array(files)), ("placed", codec::Json::Array(placed)), ("md", codec::Json::Array(md)), ("ending", codec::Json::String("all_done"))])
+  all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), text, "1 分钟前", more))
+  o.set("messages", codec::Json::Array(all))
+  codec::Json::Object(o)
+}

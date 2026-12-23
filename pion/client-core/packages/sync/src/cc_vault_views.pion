@@ -21,10 +21,15 @@ import "views"
 /// the runtime's own told by `take_vault_touched`.
 fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
   let deps = self.vault_dependents(ws)
+  let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  self.inbox_sys_settle()
+  if inbox_on {
+    self.device_touch("workspaceMarks")
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    if t.name == "lockPrompts" {
+    if t.name == "lockPrompts" || (inbox_on && t.name == "workspaceMarks") {
       return true
     }
     if t.name == "chat" {
@@ -39,7 +44,7 @@ fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
       }
       return false
     }
-    if t.name != "vaults" && t.name != "vaultItems" && t.name != "vaultUses" {
+    if t.name != "vaults" && t.name != "vaultItems" && t.name != "vaultUses" && t.name != "vaultGrants" {
       return false
     }
     let w = topic_text(t, "workspace")
@@ -54,10 +59,15 @@ fn ClientCore::vault_vaults_touched(self : ClientCore) -> Unit {
 }
 
 fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = false) -> Unit {
+  let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  self.inbox_sys_settle()
+  if inbox_on {
+    self.device_touch("workspaceMarks")
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat"
+    let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "vaultGrants" || t.name == "lockPrompts" || t.name == "chat" || (inbox_on && t.name == "workspaceMarks")
     affected && !(generation_sent && is_vault_topic(t.name))
   })
 }
@@ -459,13 +469,14 @@ fn VaultHere::keyed(self : VaultHere, v : base_codec::Json) -> Bool {
 }
 
 /// Whether an encrypted vault's request lacks a key on this device (`vaultNoKey`).
-fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEdit, r : Option[base_codec::Json], save : Bool) -> Bool {
+fn ClientCore::vault_no_key(self : ClientCore, ws : String, here : VaultHere, h : VaultHeldEdit, r : Option[base_codec::Json], save : Bool) -> Bool {
   let own = fn() -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     match here.me {
       Some((_, s)) => {
-        for v in here.active {
-          if !vault_is_ws(v) && vj_text(v, "owner") == s {
+        for f in h.map("vaults") {
+          let v = f.1
+          if !vj_true(v, "deleted") && !vault_is_ws(v) && vj_text(v, "owner") == s && (self.vault_trusted(here.lock, v) || self.vault_waiting_as(ws, here.lock, v).is_some()) {
             out.push(v)
           }
         }
@@ -475,8 +486,9 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
     out
   }
   let any_keyed = fn(vs : Array[base_codec::Json]) -> Bool {
+    let s = match here.me { Some((_, x)) => x; None => "" }
     for v in vs {
-      if here.keyed(v) {
+      if vault_members(v).contains(s) && here.keyed(v) {
         return true
       }
     }
@@ -488,20 +500,27 @@ fn ClientCore::vault_no_key(self : ClientCore, here : VaultHere, h : VaultHeldEd
         return false
       }
       if base_codec::json_get(req, "save").is_some() {
-        let personal = own()
-        if here.me.is_none() || personal.length() == 0 {
+        if here.me.is_none() {
           return false
         }
-        match h.get_in("vaults", vj_text(req, "vault")) {
+        let s = match here.me { Some((_, x)) => x; None => "" }
+        let rv = vj_text(req, "vault")
+        match h.get_in("vaults", rv) {
           Some(t) => {
-            let s = match here.me { Some((_, x)) => x; None => "" }
-            if !vj_true(t, "deleted") && !vault_is_ws(t) && self.vault_trusted(here.lock, t) && vault_members(t).contains(s) && here.keyed(t) {
+            if !vj_true(t, "deleted") && !vault_is_ws(t) && (self.vault_trusted(here.lock, t) || self.vault_waiting_as(ws, here.lock, t).is_some()) && vault_members(t).contains(s) && here.keyed(t) {
               return false
             }
           }
           None => ()
         }
-        return !any_keyed(personal)
+        let personal = own()
+        if any_keyed(personal) {
+          return false
+        }
+        if personal.length() > 0 {
+          return true
+        }
+        return rv.length() > 0 && rv != VAULT_PLAIN && !(match h.get_in("vaults", rv) { Some(v) => vj_true(v, "deleted"); None => false })
       }
       match h.get_in("vaults", vj_text(req, "vault")) {
         Some(v) => !vj_true(v, "deleted") && !here.keyed(v)
@@ -554,6 +573,10 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     ("requests", base_codec::json_arr([])),
     ("refused", base_codec::json_arr(refused)),
   ]
+  match self.own_device_count() {
+    Some(n) => base.push(("ownDeviceCount", base_codec::json_int(n)))
+    None => ()
+  }
   if self.device_id.length() > 0 {
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }
@@ -700,7 +723,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
           if vault_not_here(Some(r), device, here.box_key) {
             extra.push(("notHere", base_codec::json_bool(true)))
           }
-          if self.vault_no_key(here, h, Some(r), save) {
+          if self.vault_no_key(ws, here, h, Some(r), save) {
             extra.push(("noKey", base_codec::json_bool(true)))
           }
           vault_merge(vault_core::vault_request_row(lang, r, item_name, vault_name, lasts, station), extra)

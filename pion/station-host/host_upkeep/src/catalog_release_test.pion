@@ -1,0 +1,107 @@
+import "station_sys"
+import "crypto"
+import "station_replica"
+
+// A bucket kept in memory, read and written as S3 is.
+fn release_client(bucket : CaBucket) -> station_replica::S3Client {
+  station_replica::S3Client::new(ca_backup_cfg(true,true,15,"kept").s3[0],fn() -> Int64 { 1700000000000L },bucket.send("kept"))
+}
+
+fn release_access(check : () -> Result[Unit,String]) -> CatalogAccess {
+  CatalogAccess::{
+    owner:ORIGIN, formerly:false, pin:None, check:check,
+    save:fn(_pin,_clear){ Ok(()) }, replay:empty_catalog_replay,
+  }
+}
+
+fn release_open(client : station_replica::S3Client, check : () -> Result[Unit,String]) -> Catalog {
+  match Catalog::open(client,"w1",ORIGIN,Some(release_access(check))) { Ok(c) => c; Err(e) => panic(e) }
+}
+
+// One stored item packed into a bundle and committed; its logical id.
+fn release_seed(client : station_replica::S3Client) -> String {
+  let writer = release_open(client,fn() { Ok(()) })
+  let b = "kept".to_bytes()
+  let hash = crypto::sha256_hex(b)
+  match writer.stage_small(hash,b.length(),"",fn() { Ok(b) }) { Ok(_) => (); Err(e) => panic(e) }
+  match writer.commit([],1700000000000L) { Ok(_) => (); Err(e) => panic(e) }
+  "b:s:" + hash
+}
+
+// One raw item (read through the catalog's kept frame) packed into a bundle and committed; its logical id.
+fn release_seed_raw(client : station_replica::S3Client) -> String {
+  let writer = release_open(client,fn() { Ok(()) })
+  let b = "raw".to_bytes()
+  let item = station_replica::BundleItem::{ hash:crypto::sha256_hex(b), stored:false, raw_size:b.length(),
+    tier:"T1", expiry:"", session:"", load:fn() { Ok(b) } }
+  let id = match writer.stage(item) { Ok(v) => v; Err(e) => panic(e) }
+  match writer.commit([],1700000000000L) { Ok(_) => (); Err(e) => panic(e) }
+  id
+}
+
+extern "C" fn release_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
+
+// Objects and bytes the allocator holds live now (slab objects; slab, medium and large bytes).
+fn release_live() -> (Int64,Int64) {
+  let buf = ptr_alloc(104L)
+  release_allocator_stats(buf,13)
+  let objects = ptr_read_i64(buf,72L)
+  let bytes = ptr_read_i64(buf,64L) + ptr_read_i64(buf,80L) + ptr_read_i64(buf,88L)
+  ptr_free(buf)
+  (objects,bytes)
+}
+
+// Opens a catalog, reads the item (keeping its pack in `opened`) and lets the catalog go.
+fn release_read_once(client : station_replica::S3Client, id : String) -> Unit {
+  let cat = release_open(client,fn() { Ok(()) })
+  match cat.read_small(id) { Ok(v) => ca_round_must(v.to_string() == "kept","the item reads back"); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 1,"the pack is kept for the next read")
+}
+
+test "an opened bundle lets its catalog go" (w : World) {
+  station_sys::set_world(w)
+  let client = release_client(CaBucket::new())
+  let id = release_seed(client)
+  for _ in 0..<4 { release_read_once(client,id) }
+  let (objects0,bytes0) = release_live()
+  let rounds = 64
+  for _ in 0..<rounds { release_read_once(client,id) }
+  let (objects1,bytes1) = release_live()
+  // (a catalog kept by its own pack holds well over a hundred objects and tens of KiB: none may stay a round)
+  ca_round_must(objects1 - objects0 < rounds.to_int64(),"live objects grew by " + (objects1 - objects0).to_string())
+  ca_round_must(bytes1 - bytes0 < (rounds * 256).to_int64(),"live bytes grew by " + (bytes1 - bytes0).to_string())
+}
+
+test "an eviction open reads through the proof and keeps nothing" (w : World) {
+  station_sys::set_world(w)
+  let client = release_client(CaBucket::new())
+  let id = release_seed(client)
+  let cat = release_open(client,fn() { Ok(()) })
+  let locator = match cat.get(id) { Ok(Some(v)) => v; _ => panic("no locator") }
+  match cat.open_pack(locator,eviction=true) { Ok(p) => ca_round_must(p.dir.entries.length() == 1,"one entry"); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 0,"an eviction open is not kept")
+  // (without the object's proof the eviction open fails while the plain one reads the object by its ETag)
+  let path = cat.base + "/objects/bundle/" + locator.split(" ")[0] + ".enc"
+  match cat.set("p:" + path,None) { Ok(_) => (); Err(e) => panic(e) }
+  ca_round_must(cat.open_pack(locator,eviction=true).is_err(),"the eviction open goes through verified_tail")
+  ca_round_must(cat.open_pack(locator).is_ok() && cat.opened.length() == 1,"the plain open reads by range and is kept")
+}
+
+test "a commit lets go of what it read and keeps what is read after it" (w : World) {
+  station_sys::set_world(w)
+  let client = release_client(CaBucket::new())
+  let id = release_seed_raw(client)
+  let cat = release_open(client,fn() { Ok(()) })
+  match cat.read_small(id) { Ok(v) => ca_round_must(v.to_string() == "raw","the raw item reads back"); Err(e) => panic(e) }
+  ca_round_must(cat.frame != "" && cat.plain.length() > 0,"a raw read keeps its frame")
+  let b = "more".to_bytes()
+  match cat.stage_small(crypto::sha256_hex(b),b.length(),"",fn() { Ok(b) }) { Ok(_) => (); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 1 && cat.loaded.length() > 0 && cat.pending.length() == 1,"read and staged")
+  let owner = cat.owner
+  let replayed = cat.replayed
+  match cat.commit([],1700000000001L) { Ok(_) => (); Err(e) => panic(e) }
+  ca_round_must(cat.opened.length() == 0 && cat.loaded.length() == 0 && cat.pending.length() == 0,"caches let go")
+  ca_round_must(cat.plain.length() == 0 && cat.frame == "","no frame kept")
+  ca_round_must(cat.committed_hash != "" && cat.owner == owner && cat.replayed == replayed,"what callers read stays")
+  match cat.get(id) { Ok(v) => ca_round_must(v.is_some(),"a read after the commit loads its leaf again"); Err(e) => panic(e) }
+}

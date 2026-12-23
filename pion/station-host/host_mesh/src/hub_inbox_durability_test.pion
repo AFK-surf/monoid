@@ -1,0 +1,1669 @@
+// End-to-end Hub -> Plane -> SQLite durability tests (non-release, keeps debug_assert).
+// Exercises real on-disk SQLite databases through `Plane`, `HubInboxStore`, and
+// `station_store::hub_inbox_*` with a real business table in the SAME SQLite transaction.
+
+import "base_codec"
+import "sql_db"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn hid_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("hub inbox durability failed: " + msg)
+  }
+}
+
+fn hid_temp_dir(tag : String) -> String {
+  let nonce = match station_sys::random_hex(6) {
+    Ok(h) => h
+    Err(_) => "000000000000"
+  }
+  let dir = "/tmp/w2-hub-inbox-" + tag + "-" + nonce
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn hid_cleanup(dir : String) -> Unit {
+  let _ = station_sys::unlink(dir + "/stillfail.db")
+  let _ = station_sys::unlink(dir + "/stillfail.db-wal")
+  let _ = station_sys::unlink(dir + "/stillfail.db-shm")
+  let _ = station_sys::unlink(dir + "/hub.json")
+  let _ = station_sys::rmdir(dir)
+}
+
+fn hid_open_biz_db(db_path : String) -> sql_db::Db {
+  let exists = station_sys::stat_raw(db_path).is_some()
+  let db = if exists {
+    match sql_db::Db::attach(db_path, wait_ms=1000) {
+      Ok(d) => d
+      Err(e) => panic("attach db failed: " + e.message)
+    }
+  } else {
+    match sql_db::Db::create(db_path, wait_ms=1000) {
+      Ok(d) => {
+        let _ = d.set_journal_wal()
+        let _ = d.exec("PRAGMA synchronous = FULL;")
+        d
+      }
+      Err(e) => panic("create db failed: " + e.message)
+    }
+  }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => ()
+    Err(e) => panic("hub_inbox_ensure failed: " + e.message)
+  }
+  match db.exec(
+    "CREATE TABLE IF NOT EXISTS biz_events (" +
+    "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+    "  hub_id TEXT NOT NULL," +
+    "  station_id TEXT NOT NULL," +
+    "  workspace_id TEXT NOT NULL," +
+    "  msg_id TEXT NOT NULL," +
+    "  seq INTEGER NOT NULL," +
+    "  payload TEXT NOT NULL" +
+    ");",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("create biz_events failed: " + e.message)
+  }
+  db
+}
+
+fn hid_biz_count(db : sql_db::Db) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM biz_events", []) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(Num(v, _)) => v.to_int()
+      _ => 0
+    }
+    Ok(None) => 0
+    Err(e) => panic("count biz_events failed: " + e.message)
+  }
+}
+
+fn hid_biz_count_ws(db : sql_db::Db, hub_id : String, station_id : String, ws : String, msg_id : String) -> Int {
+  match db.first(
+    "SELECT COUNT(*) AS n FROM biz_events WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND msg_id = ?4",
+    [
+      base_codec::json_str(hub_id),
+      base_codec::json_str(station_id),
+      base_codec::json_str(ws),
+      base_codec::json_str(msg_id),
+    ],
+  ) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(Num(v, _)) => v.to_int()
+      _ => 0
+    }
+    Ok(None) => 0
+    Err(e) => panic("count biz_events_ws failed: " + e.message)
+  }
+}
+
+fn hid_receipt_count(db : sql_db::Db) -> Int {
+  match db.first("SELECT COUNT(*) AS n FROM hub_inbox_receipts", []) {
+    Ok(Some(row)) => match row.get("n") {
+      Some(Num(v, _)) => v.to_int()
+      _ => 0
+    }
+    Ok(None) => 0
+    Err(e) => panic("count receipts failed: " + e.message)
+  }
+}
+
+fn hid_receipt_outcome(db : sql_db::Db, key : station_store::HubInboxScope) -> String {
+  match station_store::hub_inbox_lookup(db, key) {
+    Ok(Some(r)) => station_store::hub_inbox_outcome_str(r.outcome)
+    Ok(None) => ""
+    Err(e) => panic("lookup failed: " + e.message)
+  }
+}
+
+fn hid_apply_biz(
+  db : sql_db::Db,
+  key : station_store::HubInboxScope,
+  payload : String,
+  at : Int64,
+  fail_before_commit : Bool = false,
+) -> Result[station_store::HubInboxTxResult, sql_db::SqlError] {
+  station_store::hub_inbox_apply_tx(db, key, at, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO biz_events(hub_id, station_id, workspace_id, msg_id, seq, payload) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+      [
+        base_codec::json_str(key.hub_id),
+        base_codec::json_str(key.station_id),
+        base_codec::json_str(key.workspace_id),
+        base_codec::json_str(key.msg_id),
+        sql_db::int64_to_json(key.seq),
+        base_codec::json_str(payload),
+      ],
+    )?
+    if fail_before_commit {
+      return Err(sql_db::SqlError::{ code: 99, message: "simulated crash before commit" })
+    }
+    Ok(())
+  })
+}
+
+fn hid_make_plane(id : String, ws : String, hub_id : String, db_path : String, root : String) -> (Plane, PeerQueue) {
+  let peers_json = "[{\"id\":\"" + id + "\",\"name\":\"self\"}]"
+  let fs = MemFs::{ files: Map::new() }
+  let p = hp_make_plane(id, ws, peers_json, fs, root, "resident", true, true)
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: hub_id, mode: "resident", token: None, fallback: true })
+  p.hub.machine.hub_id = hub_id
+  p.hub.machine.connectors = true
+  p.hub.machine.connected(1000L)
+  p.hub.machine.welcomed = true
+  p.hub.cursor_path = root + "/hub.json"
+  p.hub.inbox_store.set_path(db_path, true)
+  let q = PeerQueue::new()
+  p.serve(["connect.event"], base_codec::json_null(), q, 0L, [], "", None)
+  (p, q)
+}
+
+fn hid_event_frame(ws : String, seq : Int64, msg_id : String, payload : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("inbox.msg")),
+    ("workspace", base_codec::json_str(ws)),
+    ("from", base_codec::json_str(station_mesh::HUB_PEER)),
+    ("seq", base_codec::json_int64(seq)),
+    ("msgId", base_codec::json_str(msg_id)),
+    ("request", base_codec::json_obj([
+      ("type", base_codec::json_str("connect.event")),
+      ("event", base_codec::json_obj([("payload", base_codec::json_str(payload))])),
+    ])),
+  ])
+}
+
+fn hid_max_acked_in_outbox(p : Plane) -> Int64 {
+  let frames = hp_drain_outbox(p)
+  let mut best = 0L
+  for f in frames {
+    if hub_text(f, "type") == "inbox.ack" {
+      let seq = hub_number(f, "seq")
+      if seq > best { best = seq }
+    }
+  }
+  best
+}
+
+test "durable inbox: 7/10/12 out-of-order completion and transient failure never skips 10 across reconnect" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("7-10-12")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HAAAAAAAAAAAAAAAAAAAAAAA"
+  let st = hss_hex_id(41)
+  let hub_id = "hub-alpha"
+  let (p, q) = hid_make_plane(st, ws, hub_id, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  p.hub_peer_frame(hid_event_frame(ws, 7L, "m7", "seven"), 100L, 100L)
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m10", "ten"), 101L, 100L)
+  p.hub_peer_frame(hid_event_frame(ws, 12L, "m12", "twelve"), 102L, 100L)
+  let r7 = match q.try_take() { Some(r) => r; None => panic("missing 7") }
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing 10") }
+  let r12 = match q.try_take() { Some(r) => r; None => panic("missing 12") }
+
+  // 12 commits and finishes FIRST while 7 and 10 are unresolved: ACK must stay 0.
+  let k12 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 12L, msg_id: "m12" }
+  hid_must(hid_apply_biz(biz, k12, "twelve", 102000L) is Ok(Applied), "apply 12")
+  p.answered(r12.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 0L, "12 completing first must not advance ACK past 7/10")
+
+  // 7 commits and finishes -> ACK advances strictly to 7.
+  let k7 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 7L, msg_id: "m7" }
+  hid_must(hid_apply_biz(biz, k7, "seven", 103000L) is Ok(Applied), "apply 7")
+  p.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 7L, "7 completed -> ACK=7")
+  hid_must(hid_max_acked_in_outbox(p) == 7L, "wire inbox.ack emitted 7")
+
+  // 10 exhausts retries with transient failure -> must NOT ACK, cursor stays 7.
+  p.hub_connector_retry(r10.token, "upstream 503", 105L, 100L)
+  p.hub_peer_tick(210L, 100L)
+  let r10_b = match q.try_take() { Some(r) => r; None => panic("missing 10 retry 2") }
+  p.hub_connector_retry(r10_b.token, "upstream 503", 210L, 100L)
+  p.hub_peer_tick(470L, 100L)
+  let r10_c = match q.try_take() { Some(r) => r; None => panic("missing 10 retry 3") }
+  p.hub_connector_retry(r10_c.token, "upstream 503", 470L, 100L)
+  hid_must(p.hub.machine.inbox.acked == 7L, "retry exhaustion on 10 must hold ACK at 7")
+  hid_must(hid_receipt_outcome(biz, station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "m10" }) == "", "no receipt written for transient 10")
+  hid_must(hid_max_acked_in_outbox(p) == 0L, "no inbox.ack past 7 after transient failure")
+
+  // Reconnect with a fresh Plane attached to the same SQLite DB; replay 12 BEFORE 10.
+  p.hub.inbox_store.close()
+  let (p2, q2) = hid_make_plane(st, ws, hub_id, db_path, dir)
+  p2.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p2)
+  hid_must(p2.hub.machine.inbox.acked == 7L, "reloaded durable cursor is 7")
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "m12", "twelve"), 201L, 200L)
+  hid_must(q2.try_take().is_none(), "replayed 12 skipped via SQLite receipt")
+  hid_must(p2.hub.machine.inbox.acked == 7L, "replayed 12 must NOT skip pending 10")
+  hid_must(hid_max_acked_in_outbox(p2) == 0L, "no inbox.ack for 12 while 10 pending")
+
+  // Replay 10 -> succeeds -> commits biz row once -> advances ACK to 12.
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "m10", "ten"), 202L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  let k10 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "m10" }
+  hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10")
+  p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p2.hub.machine.inbox.acked == 12L, "10 completing advances cumulative ACK to 12, got " + p2.hub.machine.inbox.acked.to_string())
+  hid_must(hid_max_acked_in_outbox(p2) == 12L, "wire inbox.ack emitted 12")
+  hid_must(hid_biz_count(biz) == 3, "biz_events has exactly 3 rows (7,10,12)")
+
+  p2.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: deterministic refusal writes rejected receipt and advances cursor" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("reject")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let st = hss_hex_id(42)
+  let hub_id = "hub-beta"
+  let (p, q) = hid_make_plane(st, ws, hub_id, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // seq 1 rejected deterministically by handler
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "m-bad", "bad"), 101L, 100L)
+  let r1 = match q.try_take() { Some(r) => r; None => panic("missing 1") }
+  // seq 2 succeeds first while seq 1 is unresolved
+  p.hub_peer_frame(hid_event_frame(ws, 2L, "m-ok", "ok"), 102L, 100L)
+  let r2 = match q.try_take() { Some(r) => r; None => panic("missing 2") }
+  let k2 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 2L, msg_id: "m-ok" }
+  hid_must(hid_apply_biz(biz, k2, "ok", 102000L) is Ok(Applied), "apply 2")
+  p.answered(r2.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 0L, "2 waits while 1 is undecided")
+
+  // Deterministic rejection on seq 1 via real req.reject -> Plane::answered path persists 'rejected' receipt and unlocks ACK -> 2.
+  r1.reject("schema validation failed")
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered message from r1.reject")
+  }
+  let k1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 1L, msg_id: "m-bad" }
+  hid_must(hid_receipt_outcome(biz, k1) == "rejected", "rejected receipt persisted")
+  hid_must(p.hub.machine.inbox.acked == 2L, "deterministic rejection advances ACK to 2")
+  hid_must(hid_max_acked_in_outbox(p) == 2L, "wire ACK emitted 2")
+
+  // Replaying rejected seq 1 does not re-dispatch.
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "m-bad", "bad"), 104L, 100L)
+  hid_must(q.try_take().is_none(), "replayed rejected message skipped")
+  hid_must(hid_biz_count(biz) == 1, "only accepted message wrote biz_events")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: crash before commit rolls back business write and receipt; crash after commit before ACK replays without duplicate write" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("crash")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HCCCCCCCCCCCCCCCCCCCCCCC"
+  let st = hss_hex_id(43)
+  let hub_id = "hub-gamma"
+
+  // Crash before commit: same transaction rolls back both biz_events and hub_inbox_receipts.
+  let k1 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 1L, msg_id: "m-crash1" }
+  hid_must(hid_apply_biz(biz, k1, "before-crash", 1000L, fail_before_commit=true).is_err(), "injected error fails tx")
+  hid_must(hid_biz_count(biz) == 0, "crash before commit rolled back biz_events")
+  hid_must(hid_receipt_count(biz) == 0, "crash before commit rolled back receipt")
+
+  // Crash after commit before ACK: commit succeeds in SQLite, process dies before cursor/inbox.ack is sent.
+  hid_must(hid_apply_biz(biz, k1, "after-crash", 2000L) is Ok(Applied), "commit succeeds")
+  hid_must(hid_biz_count(biz) == 1 && hid_receipt_count(biz) == 1, "both biz row and receipt persisted")
+
+  // Restart with fresh Plane attached to same SQLite DB (cursor still 0).
+  let (p, q) = hid_make_plane(st, ws, hub_id, db_path, dir)
+  p.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p)
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "m-crash1", "after-crash"), 201L, 200L)
+  hid_must(q.try_take().is_none(), "committed message skipped on post-crash replay")
+  hid_must(p.hub.machine.inbox.acked == 1L, "post-crash replay advances cursor to 1")
+  hid_must(hid_max_acked_in_outbox(p) == 1L, "wire inbox.ack emitted 1")
+  hid_must(hid_biz_count(biz) == 1, "business write executed exactly once")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: stale late Err reply from old conn_gen without receipt is ignored and cannot ACK new connection" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("stale")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+  let st = hss_hex_id(44)
+  let hub_id = "hub-delta"
+  let (p, q) = hid_make_plane(st, ws, hub_id, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  p.hub_peer_frame(hid_event_frame(ws, 5L, "m5", "five"), 101L, 100L)
+  let old_req = match q.try_take() { Some(r) => r; None => panic("missing seq 5") }
+
+  // Disconnect and reconnect (conn_gen advances).
+  p.hub_disconnect(110L, 100L, "network flap")
+  p.hub.handle = Some(2)
+  p.hub.announced = [ws]
+  p.hub.machine.connected(120L)
+  p.hub.machine.welcomed = true
+  p.hub.machine.connectors = true
+  p.hub_peer_welcome(120L)
+  let _ = hp_drain_outbox(p)
+
+  // Late Err reply from old connection (no committed receipt) must be ignored and must NOT ACK seq 5!
+  // (Stale-gen Ok replies persist receipts and settle coalesced waiters; covered by the P0-2 test.)
+  hid_must(p.hub_peer_answer(old_req.token, Err("old conn transient error"), 125L), "old token consumed")
+  hid_must(p.hub.machine.inbox.acked == 0L, "late old-connection Err reply must NOT advance ACK")
+  hid_must(hid_max_acked_in_outbox(p) == 0L, "late old-connection Err reply must NOT emit inbox.ack")
+
+  // Replayed seq 5 on the new connection dispatches immediately (never wedged by old conn_gen).
+  p.hub_peer_frame(hid_event_frame(ws, 5L, "m5", "five"), 130L, 130L)
+  let new_req = match q.try_take() { Some(r) => r; None => panic("replayed seq 5 on new conn_gen must dispatch") }
+  let k5 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 5L, msg_id: "m5" }
+  hid_must(hid_apply_biz(biz, k5, "five", 130000L) is Ok(Applied), "apply 5 on new conn")
+  p.answered(new_req.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 5L, "new connection reply advances ACK to 5")
+  hid_must(hid_biz_count(biz) == 1, "biz written once")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: concurrent same msg_id, cross-domain isolation, empty msg_id non-folding, and >1024 ring durability" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("scope")
+  let db_path = dir + "/stillfail.db"
+  let db_a = hid_open_biz_db(db_path)
+  let db_b = hid_open_biz_db(db_path)
+
+  // 1. Concurrent/racing same msg_id across two independent SQLite connections executes business write once.
+  let k_same = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-1", workspace_id: "ws-1", seq: 1L, msg_id: "shared-id" }
+  let r_a = hid_apply_biz(db_a, k_same, "from-a", 1000L)
+  let r_b = hid_apply_biz(db_b, k_same, "from-b", 1001L)
+  hid_must(r_a is Ok(Applied), "first connection applies")
+  hid_must(r_b is Ok(Duplicate(_)), "second connection deduplicates")
+  hid_must(hid_biz_count_ws(db_a, "hub-1", "st-1", "ws-1", "shared-id") == 1, "same scope written exactly once")
+
+  // 2. Cross-domain same msg_id: different hub_id, different station_id, different workspace_id each apply once.
+  let k_hub2 = station_store::HubInboxScope::{ hub_id: "hub-2", station_id: "st-1", workspace_id: "ws-1", seq: 1L, msg_id: "shared-id" }
+  let k_st2 = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-2", workspace_id: "ws-1", seq: 1L, msg_id: "shared-id" }
+  let k_ws2 = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "st-1", workspace_id: "ws-2", seq: 1L, msg_id: "shared-id" }
+  hid_must(hid_apply_biz(db_a, k_hub2, "h2", 1002L) is Ok(Applied), "different hub_id applies")
+  hid_must(hid_apply_biz(db_a, k_st2, "s2", 1003L) is Ok(Applied), "different station_id applies")
+  hid_must(hid_apply_biz(db_a, k_ws2, "w2", 1004L) is Ok(Applied), "different workspace_id applies")
+  hid_must(hid_biz_count_ws(db_a, "hub-2", "st-1", "ws-1", "shared-id") == 1, "hub-2 isolated")
+  hid_must(hid_biz_count_ws(db_a, "hub-1", "st-2", "ws-1", "shared-id") == 1, "st-2 isolated")
+  hid_must(hid_biz_count_ws(db_a, "hub-1", "st-1", "ws-2", "shared-id") == 1, "ws-2 isolated")
+
+  // 3. Empty msg_id: two distinct messages (seq 10 and seq 11) never fold into each other.
+  let k_e1 = station_store::HubInboxScope::{ hub_id: "hub-e", station_id: "st-e", workspace_id: "ws-e", seq: 10L, msg_id: "" }
+  let k_e2 = station_store::HubInboxScope::{ hub_id: "hub-e", station_id: "st-e", workspace_id: "ws-e", seq: 11L, msg_id: "" }
+  hid_must(hid_apply_biz(db_a, k_e1, "empty-10", 2000L) is Ok(Applied), "empty seq 10 applies")
+  hid_must(hid_apply_biz(db_a, k_e2, "empty-11", 2001L) is Ok(Applied), "empty seq 11 applies")
+  hid_must(hid_biz_count_ws(db_a, "hub-e", "st-e", "ws-e", "") == 2, "two distinct empty msg_id messages both persisted")
+  // Replaying seq 10 with empty msg_id is still deduplicated by (0, "10").
+  hid_must(hid_apply_biz(db_a, k_e1, "empty-10-dup", 2002L) is Ok(Duplicate(_)), "empty seq 10 replay dedups")
+  hid_must(hid_biz_count_ws(db_a, "hub-e", "st-e", "ws-e", "") == 2, "empty dedup keeps count 2")
+
+  // 4. >1024 new messages then replay old msg_id with a newer seq: SQLite keeps full history, never evicts!
+  let hub_big = "hub-big"
+  let st_big = hss_hex_id(45)
+  let ws_big = "01HEEEEEEEEEEEEEEEEEEEEEEE"
+  let k_old = station_store::HubInboxScope::{ hub_id: hub_big, station_id: st_big, workspace_id: ws_big, seq: 1L, msg_id: "m-old-1" }
+  hid_must(hid_apply_biz(db_a, k_old, "old", 3000L) is Ok(Applied), "seed m-old-1")
+  for i in 2..<1055 {
+    let k = station_store::HubInboxScope::{
+      hub_id: hub_big,
+      station_id: st_big,
+      workspace_id: ws_big,
+      seq: i.to_int64(),
+      msg_id: "m-fill-" + i.to_string(),
+    }
+    hid_must(hid_apply_biz(db_a, k, "fill", 3000L + i.to_int64()) is Ok(Applied), "fill " + i.to_string())
+  }
+  // Replay old msg_id through Plane with seq=1060 (>1024 past seq=1): must NOT execute a second time!
+  let (p, q) = hid_make_plane(st_big, ws_big, hub_big, db_path, dir)
+  p.hub_peer_welcome(500L)
+  let _ = hp_drain_outbox(p)
+  p.hub_peer_frame(hid_event_frame(ws_big, 1060L, "m-old-1", "old-replay"), 501L, 500L)
+  hid_must(q.try_take().is_none(), "old msg_id past 1024-entry ring must be skipped via SQLite")
+  hid_must(hid_biz_count_ws(db_a, hub_big, st_big, ws_big, "m-old-1") == 1, "m-old-1 business write executed exactly once")
+
+  p.hub.inbox_store.close()
+  db_a.close()
+  db_b.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: hub pod restart/failover keeps receipts, pending, and cursor keyed by hub url" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("pod-failover")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HFFFFFFFFFFFFFFFFFFFFFFF"
+  let st = hss_hex_id(46)
+  let hub_url = "ws://hub-cluster.example/v1/hub/ws"
+
+  // Pod A: welcome.hubId = "hub-pod-a", cfg.url = hub_url
+  let (p1, q1) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p1.hub.machine.hub_id = "hub-pod-a"
+  p1.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p1)
+  hid_must(p1.hub.hub_effective_id() == hub_url, "hub_effective_id prefers canonical cfg.url over pod hubId")
+
+  p1.hub_peer_frame(hid_event_frame(ws, 7L, "pod-m7", "seven"), 101L, 100L)
+  p1.hub_peer_frame(hid_event_frame(ws, 10L, "pod-m10", "ten"), 102L, 100L)
+  p1.hub_peer_frame(hid_event_frame(ws, 12L, "pod-m12", "twelve"), 103L, 100L)
+  let r7 = match q1.try_take() { Some(r) => r; None => panic("missing 7") }
+  let r10 = match q1.try_take() { Some(r) => r; None => panic("missing 10") }
+  let r12 = match q1.try_take() { Some(r) => r; None => panic("missing 12") }
+
+  let k7 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 7L, msg_id: "pod-m7" }
+  let k12 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 12L, msg_id: "pod-m12" }
+  hid_must(hid_apply_biz(biz, k7, "seven", 101000L) is Ok(Applied), "apply 7")
+  p1.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p1.hub.machine.inbox.acked == 7L, "pod A acked=7")
+  hid_must(hid_apply_biz(biz, k12, "twelve", 103000L) is Ok(Applied), "apply 12")
+  p1.answered(r12.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  p1.hub_connector_retry(r10.token, "transient", 104L, 100L)
+  hid_must(p1.hub.machine.inbox.acked == 7L, "pod A keeps acked=7 while 10 pending")
+  p1.hub.inbox_store.close()
+
+  // Pod B: same cfg.url, ephemeral welcome.hubId rotates to "hub-pod-b"
+  let (p2, q2) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p2.hub.machine.hub_id = "hub-pod-b"
+  p2.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p2)
+  hid_must(p2.hub.hub_effective_id() == hub_url, "pod B still keys by canonical cfg.url")
+  hid_must(p2.hub.machine.inbox.acked == 7L, "pod B restores durable cursor=7")
+
+  // Replaying 12 before 10 must deduplicate and remain blocked behind pending 10.
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "pod-m12", "twelve"), 201L, 200L)
+  hid_must(q2.try_take().is_none(), "pod B skips already-applied 12")
+  hid_must(p2.hub.machine.inbox.acked == 7L, "pod B does not skip pending 10")
+
+  // Replaying 10 succeeds -> advances cumulative ACK to 12.
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "pod-m10", "ten"), 202L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("pod B must replay 10") }
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "pod-m10" }
+  hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10 on pod B")
+  p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p2.hub.machine.inbox.acked == 12L, "pod B advances ACK to 12")
+  hid_must(hid_biz_count(biz) == 3, "exactly 3 business rows across pod switch")
+
+  p2.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: hello carries durable SQLite cursor, welcome resends lagging ACK, and hub.json failure does not suppress inbox.ack" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("cursor-sync")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HGGGGGGGGGGGGGGGGGGGGGGG"
+  let st = hss_hex_id(47)
+  let hub_url = "ws://hub-sync.example/v1/hub/ws"
+
+  // Seed durable SQLite cursor at (epoch=42, last_inbox_seq=7) while hub.json is absent/stale.
+  hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 42L, 7L, 1000L).is_ok(), "seed durable cursor")
+
+  // Part A: hub_signed loads SQLite cursor into hello frame (epoch=42, lastInboxSeq=7).
+  let (p1, _q1) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p1.hub.key = Some(HubIdentity::{ seed: "", public_key: "pk", fingerprint: "fp" })
+  let fake_sig = base_codec::json_obj([("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627))))])
+  hid_must(p1.hub_signed(fake_sig), "hub_signed sends hello")
+  let hello_frames = hp_drain_outbox(p1)
+  hid_must(hello_frames.length() == 1 && hub_text(hello_frames[0], "type") == "hello", "emitted hello frame")
+  hid_must(hub_number(hello_frames[0], "lastInboxSeq") == 7L, "hello carries durable lastInboxSeq=7")
+  hid_must(hub_number(hello_frames[0], "epoch") == 42L, "hello carries durable epoch=42")
+  hid_must(p1.hub.hello_sent_seq == 7L, "hello_sent_seq records 7")
+  // Since hello already sent 7, welcome does NOT emit a duplicate inbox.ack(7).
+  p1.hub_peer_welcome(101L)
+  hid_must(hid_max_acked_in_outbox(p1) == 0L, "no redundant inbox.ack when hello already sent 7")
+  p1.hub.inbox_store.close()
+
+  // Part B: If SQLite leads hello_sent_seq (e.g. advanced after hello or settings=None before welcome),
+  // welcome immediately resends inbox.ack(sql_last).
+  hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 42L, 9L, 1001L).is_ok(), "advance cursor to 9")
+  let (p2, _q2) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p2.hub.hello_sent_seq = 7L
+  p2.hub_peer_welcome(102L)
+  hid_must(p2.hub.machine.inbox.acked == 9L, "welcome loads acked=9")
+  hid_must(hid_max_acked_in_outbox(p2) == 9L, "welcome resends lagging inbox.ack(9)")
+  p2.hub.inbox_store.close()
+
+  // Part C: With SQLite active, failing hub.json mirror write must NOT suppress wire inbox.ack.
+  let peers_json = "[{\"id\":\"" + st + "\",\"name\":\"self\"}]"
+  let fs_base = MemFs::{ files: Map::new() }
+  let p3_base = hp_make_plane(st, ws, peers_json, fs_base, dir, "resident", true, true)
+  let failing_fs = station_cloud::CloudFs::{ ..p3_base.hub.fs, write_private_text: fn(_path : String, _text : String) -> Result[Unit, String] { Err("read-only hub.json") } }
+  let hub3 = HubRuntime::{ ..p3_base.hub, fs: failing_fs }
+  let p3 = Plane::{ ..p3_base, hub: hub3 }
+  p3.hub.settings = Some(station_mesh::HubSettings::{ url: hub_url, mode: "resident", token: None, fallback: true })
+  p3.hub.machine.hub_id = hub_url
+  p3.hub.machine.connectors = true
+  p3.hub.machine.connected(1000L)
+  p3.hub.machine.welcomed = true
+  p3.hub.cursor_path = dir + "/hub.json"
+  p3.hub.inbox_store.set_path(db_path, true)
+  let q3 = PeerQueue::new()
+  p3.serve(["connect.event"], base_codec::json_null(), q3, 0L, [], "", None)
+  p3.hub_peer_welcome(103L)
+  let _ = hp_drain_outbox(p3)
+
+  p3.hub_peer_frame(hid_event_frame(ws, 10L, "sync-m10", "ten"), 104L, 103L)
+  let r10 = match q3.try_take() { Some(r) => r; None => panic("missing 10") }
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "sync-m10" }
+  hid_must(hid_apply_biz(biz, k10, "ten", 104000L) is Ok(Applied), "apply 10")
+  p3.answered(r10.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p3.hub.machine.inbox.acked == 10L, "SQLite commit advances acked=10 despite hub.json write error")
+  hid_must(hid_max_acked_in_outbox(p3) == 10L, "hub.json write failure must NOT suppress inbox.ack(10)")
+
+  p3.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: failed durable cursor write keeps HubInbox.acked unchanged and retains done entries for retry" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("cursor-fail")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HHHHHHHHHHHHHHHHHHHHHHHH"
+  let st = hss_hex_id(48)
+  let hub_url = "ws://hub-cursor-fail.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Inject deterministic cursor persistence failure via SQLite triggers.
+  hid_must(biz.exec("CREATE TRIGGER fail_cur_ins BEFORE INSERT ON hub_inbox_cursor BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "add insert trigger")
+  hid_must(biz.exec("CREATE TRIGGER fail_cur_upd BEFORE UPDATE ON hub_inbox_cursor BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "add update trigger")
+
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "cf-m1", "one"), 101L, 100L)
+  let r1 = match q.try_take() { Some(r) => r; None => panic("missing 1") }
+  let k1 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 1L, msg_id: "cf-m1" }
+  hid_must(hid_apply_biz(biz, k1, "one", 101000L) is Ok(Applied), "apply 1")
+  p.answered(r1.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+
+  // SQLite cursor write failed: acked, last_inbox_seq, and wire ACK must stay 0, and done entry 1 is retained.
+  hid_must(p.hub.machine.inbox.acked == 0L, "failed durable cursor write must not advance inbox.acked")
+  hid_must(p.hub.machine.cursor.last_inbox_seq == 0L, "failed durable cursor write must not advance cursor.last_inbox_seq")
+  hid_must(hid_max_acked_in_outbox(p) == 0L, "failed durable cursor write must not emit inbox.ack")
+  hid_must(p.hub.machine.inbox.peek_ack_top() == Some(1L), "done entry 1 retained for retry after cursor failure")
+
+  // Remove triggers -> redelivering seq=1 self-heals cursor + ACK automatically (P1-6, no manual hub_ack!).
+  hid_must(biz.exec("DROP TRIGGER fail_cur_ins; DROP TRIGGER fail_cur_upd;").is_ok(), "drop triggers")
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "cf-m1", "one"), 102L, 100L)
+  hid_must(q.try_take().is_none(), "self-healing redelivery of seq 1 must NOT re-dispatch handler")
+  hid_must(p.hub.machine.inbox.acked == 1L, "redelivery self-heals inbox.acked=1")
+  hid_must(p.hub.machine.cursor.last_inbox_seq == 1L, "redelivery self-heals cursor.last_inbox_seq=1")
+  hid_must(hid_max_acked_in_outbox(p) == 1L, "redelivery self-heals inbox.ack(1)")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: in-flight pending barrier survives crash when later seq commits first" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("inflight-crash")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HIIIIIIIIIIIIIIIIIIIIIII"
+  let st = hss_hex_id(49)
+  let hub_url = "ws://hub-inflight.example/v1/hub/ws"
+  let (p1, q1) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p1.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p1)
+
+  p1.hub_peer_frame(hid_event_frame(ws, 7L, "if-m7", "seven"), 101L, 100L)
+  p1.hub_peer_frame(hid_event_frame(ws, 10L, "if-m10", "ten"), 102L, 100L)
+  p1.hub_peer_frame(hid_event_frame(ws, 12L, "if-m12", "twelve"), 103L, 100L)
+  let r7 = match q1.try_take() { Some(r) => r; None => panic("missing 7") }
+  let _r10_in_flight = match q1.try_take() { Some(r) => r; None => panic("missing 10") }
+  let r12 = match q1.try_take() { Some(r) => r; None => panic("missing 12") }
+
+  // 7 commits -> ACK=7. 12 commits while 10 is STRICTLY IN-FLIGHT (never called hub_peer_transient!).
+  let k7 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 7L, msg_id: "if-m7" }
+  let k12 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 12L, msg_id: "if-m12" }
+  hid_must(hid_apply_biz(biz, k7, "seven", 101000L) is Ok(Applied), "apply 7")
+  p1.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p1.hub.machine.inbox.acked == 7L, "acked=7")
+  hid_must(hid_apply_biz(biz, k12, "twelve", 103000L) is Ok(Applied), "apply 12")
+  p1.answered(r12.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p1.hub.machine.inbox.acked == 7L, "12 blocked by in-flight 10")
+
+  // Simulate hard process crash while seq 10 is still in flight (no transient failure recorded).
+  p1.hub.inbox_store.close()
+  let (p2, q2) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p2.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p2)
+  hid_must(p2.hub.machine.inbox.acked == 7L, "restarted cursor=7")
+
+  // Replay 12 BEFORE 10: must NOT jump past in-flight 10!
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "if-m12", "twelve"), 201L, 200L)
+  hid_must(q2.try_take().is_none(), "replayed 12 skipped via receipt")
+  hid_must(p2.hub.machine.inbox.acked == 7L, "replayed 12 must NOT skip crashed in-flight 10")
+  hid_must(hid_max_acked_in_outbox(p2) == 0L, "no inbox.ack past 7")
+
+  // Replay 10 -> succeeds -> advances ACK to 12.
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "if-m10", "ten"), 202L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "if-m10" }
+  hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10")
+  p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p2.hub.machine.inbox.acked == 12L, "completing 10 advances ACK to 12")
+  hid_must(hid_biz_count(biz) == 3, "biz_events has exactly 3 rows")
+
+  p2.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: concurrent duplicate msg_id across different seq refuses second dispatch and advances ACK after replay" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("dup-cross-seq")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HJJJJJJJJJJJJJJJJJJJJJJJ"
+  let st = hss_hex_id(50)
+  let hub_url = "ws://hub-dup-seq.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // seq=10, msg_id="dup-x" dispatched and still in-flight (no receipt committed yet).
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "dup-x", "first"), 101L, 100L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10") }
+
+  // Duplicate msg_id="dup-x" arrives under DIFFERENT seq=11 while seq=10 is still in-flight!
+  p.hub_peer_frame(hid_event_frame(ws, 11L, "dup-x", "second"), 102L, 100L)
+  hid_must(q.try_take().is_none(), "concurrent duplicate msg_id across different seq must NOT dispatch a second handler")
+
+  // seq=10 commits and completes -> coalesced waiter seq=11 settles from the committed receipt
+  // and ACK advances cleanly to 11 without stranding or double-dispatching (P1-4).
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "dup-x" }
+  hid_must(hid_apply_biz(biz, k10, "first", 103000L) is Ok(Applied), "apply 10")
+  p.answered(r10.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 11L, "coalesced waiter seq 11 settles and advances ACK to 11")
+  hid_must(hid_max_acked_in_outbox(p) == 11L, "wire ACK emitted 11")
+
+  // Replaying seq=11 after settlement still deduplicates via SQLite receipt with zero second write.
+  p.hub_peer_frame(hid_event_frame(ws, 11L, "dup-x", "second"), 104L, 100L)
+  hid_must(q.try_take().is_none(), "replayed seq 11 deduplicates via SQLite receipt")
+  hid_must(hid_biz_count(biz) == 1, "business write executed strictly once")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: SQLite cursor_advance refuses jumping past pending and failed recovery halts intake" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("p02-barrier")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HKKKKKKKKKKKKKKKKKKKKKKK"
+  let st = hss_hex_id(51)
+  let hub_url = "ws://hub-p02.example/v1/hub/ws"
+
+  // Part A: Inside SQLite tx itself, cursor_advance refuses moving to 12 while pending 10 exists (and keeps 10).
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "p02-m10" }
+  hid_must(station_store::hub_inbox_record_transient(biz, k10, "in_flight", 1000L).is_ok(), "record pending 10")
+  hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 1L, 7L, 1001L).is_ok(), "advance to 7 below pending 10")
+  hid_must(station_store::hub_inbox_cursor_advance(biz, hub_url, st, 1L, 12L, 1002L).is_err(), "cursor_advance MUST refuse jumping from 7 to 12 past pending 10")
+  let cur_after = match station_store::hub_inbox_cursor_load(biz, hub_url, st) {
+    Ok(v) => v
+    Err(e) => panic("load cursor failed: " + e.message)
+  }
+  hid_must(cur_after.1 == 7L, "SQLite cursor remains strictly at 7")
+  let pend_after = match station_store::hub_inbox_load_pending_seqs(biz, hub_url, st) {
+    Ok(v) => v
+    Err(e) => panic("load pending failed: " + e.message)
+  }
+  hid_must(pend_after.length() == 1 && pend_after[0] == 10L, "pending row 10 is preserved untouched")
+
+  // Part B: Failed pending recovery on welcome halts inbox intake (fail closed, never dispatches or ACKs 12).
+  hid_must(biz.exec("ALTER TABLE hub_inbox_pending RENAME TO hub_inbox_pending_bak;").is_ok(), "rename pending table")
+  hid_must(biz.exec("CREATE TABLE hub_inbox_pending (broken INTEGER);").is_ok(), "replace with incompatible pending table")
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(200L)
+  hid_must(p.hub.inbox_store.is_halted(), "failed pending recovery MUST halt inbox_store")
+  p.hub_peer_frame(hid_event_frame(ws, 12L, "p02-m12", "twelve"), 201L, 200L)
+  hid_must(q.try_take().is_none(), "halted inbox MUST NOT dispatch seq 12")
+  hid_must(hid_max_acked_in_outbox(p) == 0L, "halted inbox MUST NOT emit ACK past 7")
+
+  p.hub.inbox_store.close()
+  hid_must(biz.exec("DROP TABLE hub_inbox_pending; ALTER TABLE hub_inbox_pending_bak RENAME TO hub_inbox_pending;").is_ok(), "restore pending table")
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: stale-gen redelivery coalesces onto older-gen handler and settles when receipt commits" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("stale-coalesce")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HLLLLLLLLLLLLLLLLLLLLLLL"
+  let st = hss_hex_id(52)
+  let hub_url = "ws://hub-stale-coal.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Dispatch seq=10, msg_id="sg-m10" on conn_gen=1.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "sg-m10", "first"), 101L, 100L)
+  let r10_gen1 = match q.try_take() { Some(r) => r; None => panic("missing gen1 seq 10") }
+
+  // Reconnect -> conn_gen advances to 2 while gen-1 handler is still in flight.
+  p.hub_disconnect(102L, 100L, "network flap")
+  p.hub.handle = Some(2)
+  p.hub.sending = 0L
+  p.hub.announced = [ws]
+  p.hub.machine.connectors = true
+  p.hub.machine.connected(103000L)
+  p.hub.machine.welcomed = true
+  p.hub_peer_welcome(103L)
+  let _ = hp_drain_outbox(p)
+
+  // Before gen-1 handler replies, Hub redelivers seq=10 on conn_gen=2 -> coalesces without second dispatch.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "sg-m10", "first"), 104L, 103L)
+  hid_must(q.try_take().is_none(), "stale-gen redelivery must coalesce instead of double-dispatching")
+
+  // Now older-gen handler commits receipt in SQLite and calls answer_with_hub_receipt -> settles coalesced waiter!
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "sg-m10" }
+  hid_must(hid_apply_biz(biz, k10, "first", 104000L) is Ok(Applied), "apply gen1 10")
+  r10_gen1.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered message from answer_with_hub_receipt")
+  }
+  hid_must(p.hub.machine.inbox.acked == 10L, "stale-gen committed receipt settles coalesced waiter and advances ACK to 10")
+  hid_must(hid_max_acked_in_outbox(p) == 10L, "wire ACK emitted 10 after stale-gen settle")
+  hid_must(hid_biz_count(biz) == 1, "biz_events has strictly 1 row")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: JSON cursor mirror is scoped by station_id and ignores foreign legacy cursor" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("cursor-scope")
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let ws = "01HMMMMMMMMMMMMMMMMMMMMMMM"
+  let st_a = hss_hex_id(53)
+  let st_b = hss_hex_id(54)
+  let hub_url = "wss://hub-cursor-scope.example/v1/hub/ws"
+  let cfg_text = "{\"hub\":{\"url\":\"" + hub_url + "\",\"mode\":\"resident\",\"fallback\":true}}"
+
+  // Station A saves cursor 42 into its station-scoped cursor file with "station": st_a.
+  let fs = MemFs::{ files: Map::new() }
+  let peers_a = "[{\"id\":\"" + st_a + "\",\"name\":\"a\"}]"
+  let pa = hp_make_plane(st_a, ws, peers_a, fs, dir, "resident", true, true)
+  pa.hub.sending = 0L
+  pa.hub.inbox_store.set_required(false)
+  let _ = (pa.hub.fs.write_private_text)(dir + "/config.json", cfg_text)
+  pa.hub_on_change(100L, 100L)
+  let tag_a = crypto::sha256_hex((st_a + "\n" + hub_url).to_bytes()).slice(0, 16)
+  let path_a = dir + "/mesh/hub-cursor-" + tag_a + ".json"
+  hid_must(pa.hub.cursor_path == path_a, "station A cursor path scoped by (station_id, url)")
+  pa.hub.machine.cursor.last_inbox_seq = 42L
+  hid_must(pa.hub.save_cursor(), "save station A cursor")
+  let saved_a = match (pa.hub.fs.read_text)(path_a) { Ok(Some(t)) => t; _ => "" }
+  hid_must(hub_text(decoded(saved_a), "station") == st_a, "saved cursor JSON records station ownership")
+
+  // Station B sharing the same data dir and Hub URL MUST NOT inherit station A's cursor.
+  let peers_b = "[{\"id\":\"" + st_b + "\",\"name\":\"b\"}]"
+  let pb = hp_make_plane(st_b, ws, peers_b, fs, dir, "resident", true, true)
+  pb.hub.sending = 0L
+  pb.hub.inbox_store.set_required(false)
+  pb.hub_on_change(100L, 100L)
+  let tag_b = crypto::sha256_hex((st_b + "\n" + hub_url).to_bytes()).slice(0, 16)
+  let path_b = dir + "/mesh/hub-cursor-" + tag_b + ".json"
+  hid_must(pb.hub.cursor_path == path_b && path_b != path_a, "station B has distinct cursor path")
+  hid_must(pb.hub.machine.cursor.last_inbox_seq == 0L, "station B starts at 0, not 42")
+
+  // Legacy URL-only cursor with NO "station" field MUST be ignored (fresh fs without path_b).
+  let legacy_tag = crypto::sha256_hex(hub_url.to_bytes()).slice(0, 16)
+  let legacy_path = dir + "/mesh/hub-cursor-" + legacy_tag + ".json"
+  let fs2 = MemFs::{ files: Map::new() }
+  let pb2 = hp_make_plane(st_b, ws, peers_b, fs2, dir, "resident", true, true)
+  pb2.hub.sending = 0L
+  pb2.hub.inbox_store.set_required(false)
+  let _ = (pb2.hub.fs.write_private_text)(dir + "/config.json", cfg_text)
+  let _ = (pb2.hub.fs.write_private_text)(legacy_path, "{\"epoch\":1,\"lastInboxSeq\":99,\"seen\":[]}")
+  pb2.hub_on_change(100L, 100L)
+  hid_must(pb2.hub.machine.cursor.last_inbox_seq == 0L, "legacy cursor without station field ignored")
+
+  // Legacy URL-only cursor belonging to station A MUST be ignored by station B.
+  let fs3 = MemFs::{ files: Map::new() }
+  let pb3 = hp_make_plane(st_b, ws, peers_b, fs3, dir, "resident", true, true)
+  pb3.hub.sending = 0L
+  pb3.hub.inbox_store.set_required(false)
+  let _ = (pb3.hub.fs.write_private_text)(dir + "/config.json", cfg_text)
+  let _ = (pb3.hub.fs.write_private_text)(legacy_path, "{\"epoch\":1,\"lastInboxSeq\":88,\"seen\":[],\"station\":\"" + st_a + "\"}")
+  pb3.hub_on_change(100L, 100L)
+  hid_must(pb3.hub.machine.cursor.last_inbox_seq == 0L, "legacy cursor for foreign station ignored")
+
+  // Legacy URL-only cursor matching station B migrates cleanly.
+  let fs4 = MemFs::{ files: Map::new() }
+  let pb4 = hp_make_plane(st_b, ws, peers_b, fs4, dir, "resident", true, true)
+  pb4.hub.sending = 0L
+  pb4.hub.inbox_store.set_required(false)
+  let _ = (pb4.hub.fs.write_private_text)(dir + "/config.json", cfg_text)
+  let _ = (pb4.hub.fs.write_private_text)(legacy_path, "{\"epoch\":2,\"lastInboxSeq\":15,\"seen\":[],\"station\":\"" + st_b + "\"}")
+  pb4.hub_on_change(100L, 100L)
+  hid_must(pb4.hub.machine.cursor.last_inbox_seq == 15L && pb4.hub.machine.cursor.epoch >= 2L, "matching legacy cursor migrated")
+
+  let _ = station_sys::rmdir(dir + "/mesh")
+  hid_cleanup(dir)
+}
+
+test "durable inbox: stale-gen non-receipt Ok handler persists receipt, settles coalesced waiter, and skips replay" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("stale-ok-noreceipt")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HNNNNNNNNNNNNNNNNNNNNNNN"
+  let st = hss_hex_id(55)
+  let hub_url = "ws://hub-stale-ok.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Dispatch seq=10, msg_id="sg-ok-10" on conn_gen=1.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "sg-ok-10", "first"), 101L, 100L)
+  let r10_gen1 = match q.try_take() { Some(r) => r; None => panic("missing gen1 seq 10") }
+
+  // Reconnect -> conn_gen advances to 2 while gen-1 handler is still in flight.
+  p.hub_disconnect(102L, 100L, "network flap")
+  p.hub.handle = Some(2)
+  p.hub.sending = 0L
+  p.hub.announced = [ws]
+  p.hub.machine.connectors = true
+  p.hub.machine.connected(103000L)
+  p.hub.machine.welcomed = true
+  p.hub_peer_welcome(103L)
+  let _ = hp_drain_outbox(p)
+
+  // Redelivery on conn_gen=2 coalesces onto gen-1 handler without double-dispatching.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "sg-ok-10", "first"), 104L, 103L)
+  hid_must(q.try_take().is_none(), "coalesced redelivery must not double-dispatch")
+
+  // Older-gen handler finishes via plain req.answer(Ok(...)) (no same-tx receipt outcome).
+  r10_gen1.answer(Ok(PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered message from r10_gen1.answer")
+  }
+  let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "sg-ok-10" }
+  hid_must(hid_receipt_outcome(biz, k10) == "applied", "stale-gen Ok persists applied receipt")
+  hid_must(p.hub.machine.inbox.acked == 10L, "coalesced waiter settled and ACK advanced to 10")
+  hid_must(hid_max_acked_in_outbox(p) == 10L, "wire ACK emitted 10")
+
+  // Subsequent replay is skipped with zero dispatches.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "sg-ok-10", "first"), 105L, 104L)
+  hid_must(q.try_take().is_none(), "replay after stale-gen Ok must not re-dispatch")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox: clear_pending_tx clears named msg_id across seqs and unnamed only by seq" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("clear-pending")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  let hub_id = "hub-clear-pending"
+  let st = hss_hex_id(56)
+  let ws = "01HOOOOOOOOOOOOOOOOOOOOOOO"
+  let k10 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "m-dup" }
+  let k11 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 11L, msg_id: "m-other" }
+  let k12 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 12L, msg_id: "" }
+  let k13 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 13L, msg_id: "" }
+  hid_must(station_store::hub_inbox_record_transient(db, k10, "in_flight", 100L).is_ok(), "seed 10")
+  hid_must(station_store::hub_inbox_record_transient(db, k11, "in_flight", 101L).is_ok(), "seed 11")
+  hid_must(station_store::hub_inbox_record_transient(db, k12, "in_flight", 102L).is_ok(), "seed 12")
+  hid_must(station_store::hub_inbox_record_transient(db, k13, "in_flight", 103L).is_ok(), "seed 13")
+
+  // Resolving named msg_id="m-dup" under newer seq=20 clears old pending row seq=10, leaving 11/12/13.
+  let k20 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 20L, msg_id: "m-dup" }
+  match station_store::hub_inbox_clear_pending_tx(db, k20) {
+    Ok(seqs) => hid_must(seqs.length() == 1 && seqs[0] == 10L, "clear_pending_tx returns resolved seq 10")
+    Err(e) => panic("clear named under seq 20: " + e.message)
+  }
+  let pend1 = match station_store::hub_inbox_load_pending_seqs(db, hub_id, st) {
+    Ok(v) => v
+    Err(e) => panic("load pending 1: " + e.message)
+  }
+  hid_must(pend1.length() == 3 && pend1[0] == 11L && pend1[1] == 12L && pend1[2] == 13L, "old seq 10 cleared by msg_id")
+  hid_must(station_store::hub_inbox_cursor_advance(db, hub_id, st, 1L, 10L, 104L).is_ok(), "cursor advances to 10 now that old seq 10 is cleared")
+
+  // Resolving unnamed msg_id="" under seq=12 clears only seq=12, leaving seq=13 intact.
+  match station_store::hub_inbox_clear_pending_tx(db, k12) {
+    Ok(seqs) => hid_must(seqs.length() == 1 && seqs[0] == 12L, "unnamed clear returns only seq 12")
+    Err(e) => panic("clear unnamed seq 12: " + e.message)
+  }
+  let pend2 = match station_store::hub_inbox_load_pending_seqs(db, hub_id, st) {
+    Ok(v) => v
+    Err(e) => panic("load pending 2: " + e.message)
+  }
+  hid_must(pend2.length() == 2 && pend2[0] == 11L && pend2[1] == 13L, "unnamed delete removes only exact seq")
+  db.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox P1-2: halt disconnects active socket and schedules reconnect; cross-seq msg_id unblocks memory pending and advances ACK" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("p12-halt-xseq")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HPPPPPPPPPPPPPPPPPPPPPPP"
+  let st = hss_hex_id(57)
+  let hub_url = "ws://hub-p12.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Part A: seq=10 transiently fails (pending in SQLite + blocked in memory), original worker leaves.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-xseq", "first"), 101L, 100L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10") }
+  p.answered(r10.token, Err("transient db busy"))
+  hid_must(p.hub.machine.inbox.acked == 0L, "seq 10 transient does not ACK")
+
+  // Reconnect arrives with same msg_id="m-xseq" under newer seq=20 and succeeds -> clears memory seq=10 and advances ACK to 20.
+  p.hub_peer_frame(hid_event_frame(ws, 20L, "m-xseq", "second"), 102L, 101L)
+  let r20 = match q.try_take() { Some(r) => r; None => panic("missing seq 20") }
+  p.answered(r20.token, Ok(PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+  hid_must(p.hub.machine.inbox.acked == 20L, "completing seq 20 clears old pending seq 10 from memory and advances ACK to 20")
+  hid_must(hid_max_acked_in_outbox(p) == 20L, "wire ACK emitted 20")
+
+  // Part B: runtime lookup error triggers hub_inbox_halt -> halts store AND disconnects active socket with backoff retry armed.
+  hid_must(p.hub.handle.is_some(), "socket active before halt")
+  hid_must(biz.exec("ALTER TABLE hub_inbox_receipts RENAME TO hub_inbox_receipts_bak; CREATE TABLE hub_inbox_receipts (broken INT);").is_ok(), "break receipts")
+  p.hub_peer_frame(hid_event_frame(ws, 21L, "m-halt", "boom"), 5000L, 105L)
+  hid_must(p.hub.inbox_store.is_halted(), "lookup failure halts inbox_store")
+  hid_must(p.hub.handle.is_none(), "hub_inbox_halt disconnects active socket")
+  hid_must(p.hub.backoff > 0L && p.hub.retry > 5000L, "backoff reconnect scheduled automatically")
+
+  // Restore receipts table so cleanup succeeds.
+  hid_must(biz.exec("DROP TABLE hub_inbox_receipts; ALTER TABLE hub_inbox_receipts_bak RENAME TO hub_inbox_receipts;").is_ok(), "restore receipts")
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox P0-1: immutable PeerRequest.hub_inbox_scope survives timeout and h.inbound clear" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("p01-immut-scope")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HQQQQQQQQQQQQQQQQQQQQQQQ"
+  let st = hss_hex_id(58)
+  let hub_url = "ws://hub-p01.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Dispatch seq=10, msg_id="p01-m10".
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "p01-m10", "delayed"), 101L, 100L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10") }
+  hid_must(r10.hub_inbox_required, "dispatched inbox request sets hub_inbox_required=true")
+  let scope_before = match r10.hub_inbox_key() {
+    Some(s) => s
+    None => panic("dispatched inbox request must carry hub_inbox_scope")
+  }
+  hid_must(scope_before.seq == 10L && scope_before.msg_id == "p01-m10", "scope matches dispatched seq and msg_id")
+
+  // Simulate timeout detaching the reply waiter from h.inbound AND clearing h.inbound on Hub change.
+  p.hub_peer_tick(101L + HANDLE_MS + 1L, 200L)
+  hid_must(p.hub.inbound.length() == 0, "timeout detached reply waiter from h.inbound")
+  p.hub.inbound.clear()
+
+  // Old worker STILL holds its immutable scope and commits business write + receipt atomically.
+  let scope_after = match r10.hub_inbox_key() {
+    Some(s) => s
+    None => panic("timeout/clear MUST NOT erase PeerRequest.hub_inbox_scope")
+  }
+  hid_must(scope_after.seq == 10L && scope_after.msg_id == "p01-m10", "scope preserved intact")
+  hid_must(hid_apply_biz(biz, scope_after, "delayed", 200000L) is Ok(Applied), "old worker commits biz + receipt using immutable scope")
+  r10.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered from late worker")
+  }
+
+  // Redeliver same msg_id -> receipt hit, zero second dispatch, pending cleared, ACK advances to 10.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "p01-m10", "delayed"), 101L + HANDLE_MS + 2L, 201L)
+  hid_must(q.try_take().is_none(), "redelivery after late worker commit must not dispatch again")
+  hid_must(hid_biz_count(biz) == 1, "strictly 1 business write")
+  hid_must(p.hub.machine.inbox.acked == 10L, "ACK advances to 10 on receipt hit")
+  hid_must(hid_max_acked_in_outbox(p) == 10L, "wire ACK emitted 10")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox Fix 1: same-tx handler deleting older pending seq reconciles blocked via resolve_matched and advances ACK" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("fix1-resolve")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HRRRRRRRRRRRRRRRRRRRRRRR"
+  let st = hss_hex_id(59)
+  let hub_url = "ws://hub-fix1.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // seq=10 fails transiently -> pending in SQLite and blocked in memory.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-xseq-tx", "first"), 101L, 100L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10") }
+  p.answered(r10.token, Err("transient db busy"))
+  hid_must(p.hub.machine.inbox.acked == 0L, "seq 10 transient does not ACK")
+
+  // seq=20 carries the same msg_id and runs through a same-tx handler that commits receipt
+  // AND deletes BOTH seq=10 and seq=20 from hub_inbox_pending BEFORE answer_with_hub_receipt runs.
+  p.hub_peer_frame(hid_event_frame(ws, 20L, "m-xseq-tx", "second"), 102L, 101L)
+  let r20 = match q.try_take() { Some(r) => r; None => panic("missing seq 20") }
+  let k20 = match r20.hub_inbox_key() { Some(k) => k; None => panic("missing r20 scope") }
+  hid_must(hid_apply_biz(biz, k20, "second", 102000L) is Ok(Applied), "same-tx apply commits receipt and deletes pending seq 10+20")
+  r20.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered from r20.answer_with_hub_receipt")
+  }
+  hid_must(p.hub.machine.inbox.acked == 20L, "resolve_matched reconciles deleted pending seq 10 and advances ACK to 20")
+  hid_must(hid_max_acked_in_outbox(p) == 20L, "wire ACK emitted 20")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox Contract 2a: unpersisted seq 10 flushed on reconnect blocks receipted 12 until 10 completes" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("c2a-unpersisted")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HSSSSSSSSSSSSSSSSSSSSSSS"
+  let st = hss_hex_id(60)
+  let hub_url = "ws://hub-c2a.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Commit seq 7 normally so ACK frontier starts at 7.
+  p.hub_peer_frame(hid_event_frame(ws, 7L, "m-c2a-7", "s7"), 101L, 100L)
+  let r7 = match q.try_take() { Some(r) => r; None => panic("missing seq 7") }
+  p.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 7L, "ACK starts at 7")
+  let _ = hp_drain_outbox(p)
+
+  // Pre-commit receipt for seq 12 in SQLite (simulating an already-applied later message).
+  let k12 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 12L, msg_id: "m-c2a-12" }
+  hid_must(hid_apply_biz(biz, k12, "s12", 102000L) is Ok(Applied), "pre-commit receipt for seq 12")
+
+  // Trigger rejects hub_inbox_pending INSERT for seq 10 -> fail-closed halt + disconnect + unpersisted_blocked!
+  hid_must(biz.exec("CREATE TRIGGER fail_c2a_pending BEFORE INSERT ON hub_inbox_pending WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install pending trigger")
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-c2a-10", "s10"), 103L, 102L)
+  hid_must(p.hub.inbox_store.is_halted(), "store halted when seq 10 pending write fails")
+  hid_must(p.hub.handle.is_none(), "socket disconnected on halt")
+  hid_must(q.try_take().is_none(), "seq 10 was NOT dispatched")
+  hid_must(p.hub.unpersisted_blocked.length() == 1, "seq 10 recorded in unpersisted_blocked")
+
+  // Reconnect while trigger is still active -> hub_load_durable_cursor MUST stay halted (fail-closed).
+  p.hub_peer_welcome(104L)
+  hid_must(p.hub.inbox_store.is_halted(), "still halted while unpersisted_blocked flush fails")
+
+  // Lift trigger and reconnect -> seq 10 flushed into hub_inbox_pending BEFORE halt lifts.
+  hid_must(biz.exec("DROP TRIGGER fail_c2a_pending;").is_ok(), "drop pending trigger")
+  p.hub.machine.connectors = true
+  p.hub.machine.welcomed = true
+  p.hub.handle = Some(999)
+  p.hub.announced = [ws]
+  p.hub.machine.conn_gen += 1L
+  p.hub_input(station_mesh::HubInput::Welcome, 105L, 105L)
+  hid_must(!p.hub.inbox_store.is_halted(), "halt lifted after unpersisted_blocked flushed")
+  hid_must(p.hub.unpersisted_blocked.length() == 0, "unpersisted_blocked cleared after flush")
+  let pending_10 = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=10", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pending_10 == 1, "seq 10 persisted in hub_inbox_pending")
+
+  // Replay receipted seq 12 BEFORE seq 10 -> ACK MUST stay 7!
+  p.hub_peer_frame(hid_event_frame(ws, 12L, "m-c2a-12", "s12"), 106L, 105L)
+  hid_must(p.hub.machine.inbox.acked == 7L, "receipted seq 12 MUST NOT advance ACK past unpersisted-then-flushed seq 10")
+  hid_must(hid_max_acked_in_outbox(p) <= 7L, "wire ACK stayed <= 7")
+
+  // Now replay seq 10 and complete -> ACK advances to 12!
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-c2a-10", "s10"), 107L, 106L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10 replay") }
+  p.answered(r10.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 12L, "ACK advances to 12 once seq 10 completes")
+  hid_must(hid_max_acked_in_outbox(p) == 12L, "wire ACK emitted 12")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox Contract 2b: late-finishing worker for 12 while 10 is unpersisted-blocked MUST NOT advance ACK past 7" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("c2b-late12")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HTTTTTTTTTTTTTTTTTTTTTTT"
+  let st = hss_hex_id(61)
+  let hub_url = "ws://hub-c2b.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Commit seq 7.
+  p.hub_peer_frame(hid_event_frame(ws, 7L, "m-c2b-7", "s7"), 101L, 100L)
+  let r7 = match q.try_take() { Some(r) => r; None => panic("missing seq 7") }
+  p.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 7L, "ACK starts at 7")
+  let _ = hp_drain_outbox(p)
+
+  // Dispatch seq 12 (stays in-flight).
+  p.hub_peer_frame(hid_event_frame(ws, 12L, "m-c2b-12", "s12"), 102L, 101L)
+  let r12 = match q.try_take() { Some(r) => r; None => panic("missing seq 12") }
+
+  // Seq 10 fails to persist pending -> unpersisted-blocked in memory + halt.
+  hid_must(biz.exec("CREATE TRIGGER fail_c2b_pending BEFORE INSERT ON hub_inbox_pending WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install pending trigger")
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-c2b-10", "s10"), 103L, 102L)
+  hid_must(p.hub.inbox_store.is_halted(), "store halted on seq 10")
+
+  // Late-finishing worker for seq 12 commits and answers while seq 10 is NOT in SQLite pending.
+  let k12 = match r12.hub_inbox_key() { Some(k) => k; None => panic("missing k12") }
+  hid_must(hid_apply_biz(biz, k12, "s12", 104000L) is Ok(Applied), "late worker 12 commits")
+  r12.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered from r12")
+  }
+  hid_must(p.hub.machine.inbox.acked == 7L, "late worker 12 MUST NOT advance ACK past unpersisted-blocked seq 10")
+  hid_must(hid_max_acked_in_outbox(p) <= 7L, "wire ACK stayed <= 7")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R4 P0-1: cross-ws same msg_id cannot unblock unpersisted barrier and flush skips receipted/old frames" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r4-p01-xws")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws_a = "01HAAAAAAAAAAAAAAAAAAAAAAA"
+  let ws_b = "01HBBBBBBBBBBBBBBBBBBBBBBB"
+  let st = hss_hex_id(63)
+  let hub_url = "ws://hub-r4-p01.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws_a, hub_url, db_path, dir)
+  p.hub.announced = [ws_a, ws_b]
+  p.hub.machine.connectors = true
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Commit seq 7 on ws_a.
+  p.hub_peer_frame(hid_event_frame(ws_a, 7L, "m-r4-7", "s7"), 101L, 100L)
+  let r7 = match q.try_take() { Some(r) => r; None => panic("missing seq 7") }
+  p.answered(r7.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 7L, "ACK starts at 7")
+  let _ = hp_drain_outbox(p)
+
+  // Dispatch ws_b:12 with msg_id="shared-id" (stays in-flight).
+  p.hub_peer_frame(hid_event_frame(ws_b, 12L, "shared-id", "sb12"), 102L, 101L)
+  let r12 = match q.try_take() { Some(r) => r; None => panic("missing ws_b:12") }
+
+  // ws_a:10 with the SAME msg_id="shared-id" fails to persist pending -> enters unpersisted_blocked + halts.
+  hid_must(biz.exec("CREATE TRIGGER fail_r4_p01 BEFORE INSERT ON hub_inbox_pending WHEN NEW.seq = 10 BEGIN SELECT RAISE(ABORT, 'disk full'); END;").is_ok(), "install pending trigger")
+  p.hub_peer_frame(hid_event_frame(ws_a, 10L, "shared-id", "sa10"), 103L, 102L)
+  hid_must(p.hub.inbox_store.is_halted(), "store halted on ws_a:10")
+  hid_must(p.hub.unpersisted_blocked.length() == 1, "ws_a:10 recorded in unpersisted_blocked")
+
+  // Late receipt from ws_b:12 arrives with the SAME msg_id="shared-id":
+  // MUST NOT remove ws_a:10's barrier or advance cursor past 7!
+  let k12 = match r12.hub_inbox_key() { Some(k) => k; None => panic("missing k12") }
+  hid_must(hid_apply_biz(biz, k12, "sb12", 104000L) is Ok(Applied), "ws_b:12 commits")
+  r12.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered from ws_b:12")
+  }
+  hid_must(p.hub.unpersisted_blocked.length() == 1, "ws_b:12 MUST NOT clear ws_a:10 from unpersisted_blocked")
+  hid_must(p.hub.machine.inbox.acked == 7L, "ws_b:12 MUST NOT advance ACK past ws_a:10")
+  hid_must(hid_max_acked_in_outbox(p) <= 7L, "wire ACK stayed <= 7")
+
+  // Also test defensive guard in `save_cursor_durable`: cannot save 12 while ws_a:10 is in unpersisted_blocked.
+  hid_must(!p.hub.save_cursor_durable(st, 12L), "save_cursor_durable refuses seq >= min_unpersisted_seq")
+
+  // Verify `hub_load_durable_cursor` flush skips already-acked/old frame (seq 7) and already-receipted frame (ws_b:12)
+  // without creating orphan rows in `hub_inbox_pending`, while still flushing unresolved ws_a:10.
+  p.hub.push_unpersisted_blocked(ws_a, 7L, "m-r4-7")
+  p.hub.push_unpersisted_blocked(ws_b, 12L, "shared-id")
+  hid_must(biz.exec("DROP TRIGGER fail_r4_p01;").is_ok(), "drop pending trigger")
+  p.hub.machine.connectors = true
+  p.hub.announced = [ws_a, ws_b]
+  p.hub.machine.conn_gen += 1L
+  p.hub.handle = Some(999)
+  p.hub_input(station_mesh::HubInput::Welcome, 105L, 105L)
+  hid_must(!p.hub.inbox_store.is_halted(), "halt lifted after flush")
+  let pending_10 = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE workspace_id=?1 AND seq=10", [base_codec::json_str(ws_a)]) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => 0 }
+    _ => 0
+  }
+  let pending_orphans = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq IN (7, 12)", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => 0 }
+    _ => 0
+  }
+  hid_must(pending_10 == 1, "unresolved ws_a:10 flushed into hub_inbox_pending")
+  hid_must(pending_orphans == 0, "old/receipted frames 7 and 12 MUST NOT create orphan pending rows")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R5 P1-1: settled inbound eviction, guarded transient, and stale pending prune" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r5-p11-evict")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HR5P11111111111111111111"
+  let st = hss_hex_id(64)
+  let hub_url = "ws://hub-r5-p11.example/v1/hub/ws"
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub.announced = [ws]
+  p.hub.machine.connectors = true
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // (a) Slow worker receives seq=1, commits receipt in-tx, redelivery of seq=1 hits receipt & ACKs 1,
+  // clock advances past original inbound token deadline -> hub_peer_tick runs:
+  // `h.inbound` MUST already be evicted, `hub_inbox_pending` == 0, and seq=2 advances durable cursor to 2!
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "r5-m1", "ev1"), 100L, 100L)
+  let r1 = match q.try_take() { Some(r) => r; None => panic("missing r1") }
+  let k1 = match r1.hub_inbox_key() { Some(k) => k; None => panic("missing k1") }
+  hid_must(hid_apply_biz(biz, k1, "ev1", 100000L) is Ok(Applied), "commit seq 1 in-tx")
+
+  // Redelivery of seq=1 hits committed receipt -> resolves pending, evicts inbound waiter, ACKs 1.
+  p.hub_peer_frame(hid_event_frame(ws, 1L, "r5-m1", "ev1"), 101L, 101L)
+  hid_must(p.hub.machine.inbox.acked == 1L, "seq 1 ACKed via receipt redelivery")
+  hid_must(p.hub.inbound.length() == 0, "settled inbound waiter evicted immediately")
+
+  // Advance clock past HANDLE_MS + retry deadline and tick!
+  p.hub_peer_tick(100L + HANDLE_MS + 5000L, 200L)
+  let pend_after_tick = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend_after_tick == 0, "hub_inbox_pending MUST stay 0 after tick past deadline")
+
+  // seq=2 arrives and commits -> cursor advances cleanly to 2!
+  p.hub_peer_frame(hid_event_frame(ws, 2L, "r5-m2", "ev2"), 201L, 201L)
+  let r2 = match q.try_take() { Some(r) => r; None => panic("missing r2") }
+  p.answered(r2.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 2L, "seq 2 ACKed cleanly")
+
+  // (b) Pre-seed orphan `hub_inbox_pending(seq=1)` when `last_inbox_seq == 2` -> load prunes orphan!
+  let hub_id = p.hub.hub_effective_id()
+  hid_must(biz.run(
+    "INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES(?1, ?2, ?3, 1, 'r5-m1', 'orphan', 1, 100)",
+    [base_codec::json_str(hub_id), base_codec::json_str(st), base_codec::json_str(ws)],
+  ).is_ok(), "seed orphan pending seq=1")
+  let loaded = match p.hub.inbox_store.load_pending_seqs(hub_id, st) {
+    Ok(xs) => xs
+    Err(e) => panic("load_pending_seqs failed: " + e)
+  }
+  hid_must(loaded.length() == 0, "orphan pending seq=1 pruned by load_pending_seqs")
+  let pend_after_prune = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=1", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend_after_prune == 0, "orphan pending row deleted from SQLite")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R7 P1-2: redelivery and timeout eviction settle coalesced seqs without waiting for a new frame" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r7-p12-coalesced")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HUUUUUUUUUUUUUUUUUUUUUUU"
+  let st = hss_hex_id(63)
+  let hub_url = "ws://hub-r7p12.example/v1/hub/ws"
+
+  // (a) Redelivery eviction with coalesced seq=1 and seq=2 sharing msgId "r7-m1".
+  let (p1, q1) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p1.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p1)
+  p1.hub_peer_frame(hid_event_frame(ws, 1L, "r7-m1", "ev1"), 100L, 100L)
+  let r1 = match q1.try_take() { Some(r) => r; None => panic("missing r1") }
+  // seq=2 arrives while seq=1 is in-flight -> coalesced onto tok1.
+  p1.hub_peer_frame(hid_event_frame(ws, 2L, "r7-m1", "ev1"), 101L, 100L)
+  hid_must(q1.try_take().is_none(), "seq 2 coalesced onto seq 1")
+  // seq=1 commits receipt in-tx, reply delayed.
+  let k1 = match r1.hub_inbox_key() { Some(k) => k; None => panic("missing k1") }
+  hid_must(hid_apply_biz(biz, k1, "ev1", 101000L) is Ok(Applied), "commit seq 1 receipt")
+  // Redelivery of seq=1 evicts tok1 -> MUST advance ACK to 2 with NO new frame!
+  p1.hub_peer_frame(hid_event_frame(ws, 1L, "r7-m1", "ev1"), 102L, 101L)
+  hid_must(p1.hub.machine.inbox.acked == 2L, "redelivery eviction ACKed coalesced seq 2")
+  hid_must(hid_max_acked_in_outbox(p1) == 2L, "wire ACK emitted 2 on redelivery eviction")
+  hid_must(p1.hub.inbound.length() == 0, "inbound waiter evicted")
+  let c1 = match station_store::hub_inbox_cursor_load(biz, p1.hub.hub_effective_id(), st) {
+    Ok((_, last)) => last
+    Err(e) => panic("cursor load: " + e.message)
+  }
+  hid_must(c1 == 2L, "persisted last_inbox_seq == 2")
+  let pend1 = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend1 == 0, "hub_inbox_pending empty after redelivery eviction")
+  // Late answer for evicted token is a safe no-op.
+  p1.answered(r1.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p1.hub.machine.inbox.acked == 2L, "late answer after eviction stays at 2")
+  p1.hub.inbox_store.close()
+
+  // (b) Timeout eviction with coalesced seq=3 and seq=4 sharing msgId "r7-m2".
+  let (p2, q2) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p2.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p2)
+  p2.hub_peer_frame(hid_event_frame(ws, 3L, "r7-m2", "ev2"), 200L, 200L)
+  let r3 = match q2.try_take() { Some(r) => r; None => panic("missing r3") }
+  p2.hub_peer_frame(hid_event_frame(ws, 4L, "r7-m2", "ev2"), 201L, 200L)
+  hid_must(q2.try_take().is_none(), "seq 4 coalesced onto seq 3")
+  let k3 = match r3.hub_inbox_key() { Some(k) => k; None => panic("missing k3") }
+  hid_must(hid_apply_biz(biz, k3, "ev2", 201000L) is Ok(Applied), "commit seq 3 receipt")
+  // No reply, no redelivery: advance clock past HANDLE_MS -> hub_peer_tick -> hub_peer_transient -> Ok(false)!
+  p2.hub_peer_tick(200L + HANDLE_MS + 1L, 300L)
+  hid_must(p2.hub.machine.inbox.acked == 4L, "timeout eviction ACKed coalesced seq 4")
+  hid_must(hid_max_acked_in_outbox(p2) == 4L, "wire ACK emitted 4 on timeout eviction")
+  let c2 = match station_store::hub_inbox_cursor_load(biz, p2.hub.hub_effective_id(), st) {
+    Ok((_, last)) => last
+    Err(e) => panic("cursor load 2: " + e.message)
+  }
+  hid_must(c2 == 4L, "persisted last_inbox_seq == 4")
+  let pend2 = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend2 == 0, "hub_inbox_pending empty after timeout eviction")
+
+  p2.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R8 P1-1(a): same-Hub stale-gen timeout settles committed receipt without new frame and unlocks seq 11" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r8-p11a")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HR8AAAAAAAAAAAAAAAAAAAAA"
+  let st = hss_hex_id(81)
+  let hub_url = "ws://hub-r8-p11a.example/v1/hub/ws"
+
+  let (p, q) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // conn_gen = 1: deliver seq=10 and leave in-flight without reply.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "r8-m10", "ev10"), 100L, 100L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing r10") }
+  let k10 = match r10.hub_inbox_key() { Some(k) => k; None => panic("missing k10") }
+
+  // Same-Hub reconnect: conn_gen = 1 -> 2.
+  p.hub.machine.connected(1001L)
+  p.hub.machine.welcomed = true
+  p.hub_peer_welcome(150L)
+  let _ = hp_drain_outbox(p)
+
+  // Redeliver seq=10 (coalesces onto gen-1 waiter).
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "r8-m10", "ev10"), 150L, 150L)
+  hid_must(q.try_take().is_none(), "gen-2 redelivery of seq 10 coalesced onto gen-1 waiter")
+
+  // Deliver and complete seq=11 while seq=10 is unresolved: ACK MUST stay 0.
+  p.hub_peer_frame(hid_event_frame(ws, 11L, "r8-m11", "ev11"), 160L, 150L)
+  let r11 = match q.try_take() { Some(r) => r; None => panic("missing r11") }
+  let k11 = match r11.hub_inbox_key() { Some(k) => k; None => panic("missing k11") }
+  hid_must(hid_apply_biz(biz, k11, "ev11", 160000L) is Ok(Applied), "commit seq 11")
+  r11.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered message for r11")
+  }
+  hid_must(p.hub.machine.inbox.acked == 0L, "seq 11 alone must not skip unresolved seq 10")
+
+  // Old-gen worker commits k10 receipt in SQLite, but Answered has NOT arrived yet.
+  hid_must(hid_apply_biz(biz, k10, "ev10", 170000L) is Ok(Applied), "commit seq 10 receipt")
+
+  // Timeout fires on gen-1 entry while gen-2 is current -> MUST settle & unlock seq 11 with NO new frame!
+  p.hub_peer_tick(100L + HANDLE_MS + 1L, 200L)
+  hid_must(p.hub.machine.inbox.acked == 11L, "stale-gen timeout settled seq 10 and unlocked seq 11")
+  hid_must(hid_max_acked_in_outbox(p) == 11L, "wire ACK emitted 11 with no new frame")
+  hid_must(p.hub.inbound.length() == 0, "inbound waiter evicted")
+  let cur = match station_store::hub_inbox_cursor_load(biz, p.hub.hub_effective_id(), st) {
+    Ok((_, last)) => last
+    Err(e) => panic("cursor load: " + e.message)
+  }
+  hid_must(cur == 11L, "persisted last_inbox_seq == 11")
+  let pend = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend == 0, "hub_inbox_pending empty after stale-gen timeout settlement")
+
+  // Late Answered is a harmless no-op; biz_events written strictly once.
+  p.answered(r10.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 11L, "late answer stays at 11")
+  hid_must(hid_biz_count_ws(biz, p.hub.hub_effective_id(), st, ws, "r8-m10") == 1, "biz_events for r8-m10 == 1")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R8 P1-1(b): same-Hub stale-gen timeout uncommitted keeps barrier and lookup DB error halts fail-closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r8-p11b")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HR8BBBBBBBBBBBBBBBBBBBBB"
+  let st = hss_hex_id(82)
+  let hub_url = "ws://hub-r8-p11b.example/v1/hub/ws"
+
+  // Sub-case 1: uncommitted receipt at stale-gen timeout keeps pending/blocked barrier.
+  let (p1, q1) = hid_make_plane(st, ws, hub_url, db_path, dir)
+  p1.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p1)
+  p1.hub_peer_frame(hid_event_frame(ws, 10L, "r8-uncomm", "ev10"), 100L, 100L)
+  let r10 = match q1.try_take() { Some(r) => r; None => panic("missing r10") }
+  hid_must(r10.hub_inbox_key().is_some(), "has scope")
+  p1.hub.machine.connected(1001L)
+  p1.hub.machine.welcomed = true
+  p1.hub_peer_welcome(150L)
+  let _ = hp_drain_outbox(p1)
+  p1.hub_peer_frame(hid_event_frame(ws, 10L, "r8-uncomm", "ev10"), 150L, 150L)
+  hid_must(q1.try_take().is_none(), "coalesced")
+  p1.hub_peer_tick(100L + HANDLE_MS + 1L, 200L)
+  hid_must(p1.hub.machine.inbox.acked == 0L, "uncommitted stale-gen timeout MUST NOT advance ACK")
+  hid_must(hid_max_acked_in_outbox(p1) == 0L, "no wire ACK for uncommitted seq 10")
+  hid_must(!p1.hub.inbox_store.is_halted(), "healthy DB Ok(None) does not halt")
+  let pend1 = match biz.first("SELECT COUNT(*) AS n FROM hub_inbox_pending WHERE seq=10", []) {
+    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
+    _ => -1
+  }
+  hid_must(pend1 == 1, "pending row preserved for uncommitted seq 10")
+  p1.hub.inbox_store.close()
+
+  // Sub-case 2: SQLite lookup error on stale-gen timeout halts fail-closed.
+  let (p2, q2) = hid_make_plane(st, ws, hub_url + "/err", db_path, dir)
+  p2.hub_peer_welcome(300L)
+  let _ = hp_drain_outbox(p2)
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "r8-err", "ev10"), 300L, 300L)
+  let _ = match q2.try_take() { Some(r) => r; None => panic("missing r10 err") }
+  p2.hub.machine.connected(2001L)
+  p2.hub.machine.welcomed = true
+  p2.hub_peer_welcome(350L)
+  let _ = hp_drain_outbox(p2)
+  hid_must(biz.exec("ALTER TABLE hub_inbox_receipts RENAME TO hub_inbox_receipts_r8_bak;").is_ok(), "break lookup table")
+  p2.hub_peer_tick(300L + HANDLE_MS + 1L, 400L)
+  hid_must(p2.hub.inbox_store.is_halted(), "stale-gen timeout lookup SQL error MUST halt fail-closed")
+  hid_must(p2.hub.machine.inbox.acked == 0L, "ACK stays 0 on lookup error")
+  hid_must(biz.exec("ALTER TABLE hub_inbox_receipts_r8_bak RENAME TO hub_inbox_receipts;").is_ok(), "restore lookup table")
+  p2.hub.inbox_store.close()
+
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R8 P1-1(c): cross-Hub switch isolates waiters, stale-gen timeout, and late answer" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r8-p11c")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let ws = "01HR8CCCCCCCCCCCCCCCCCCCCC"
+  let st = hss_hex_id(83)
+  let hub_a = "ws://hub-r8-a.example/v1/hub/ws"
+  let hub_b = "ws://hub-r8-b.example/v1/hub/ws"
+
+  let (p, q) = hid_make_plane(st, ws, hub_a, db_path, dir)
+  p.hub_peer_welcome(100L)
+  let _ = hp_drain_outbox(p)
+
+  // Hub A gen=1: deliver seq=10, msgId="r8-cross" and commit Hub A receipt without answering.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "r8-cross", "evA"), 100L, 100L)
+  let rA = match q.try_take() { Some(r) => r; None => panic("missing rA") }
+  let kA = match rA.hub_inbox_key() { Some(k) => k; None => panic("missing kA") }
+  hid_must(hid_apply_biz(biz, kA, "evA", 101000L) is Ok(Applied), "commit Hub A receipt")
+
+  // Switch plane to Hub B (gen=2), leaving Hub A's in-flight waiter entry in `inbound`
+  // to directly exercise cross-Hub isolation guards.
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: hub_b, mode: "resident", token: None, fallback: true })
+  p.hub.hello_sent_seq = 0L
+  p.hub.machine = station_mesh::HubLinkMachine::new(station_mesh::HubCursor::empty())
+  p.hub.machine.hub_id = hub_b
+  p.hub.machine.connectors = true
+  p.hub.machine.connected(2000L)
+  p.hub.machine.welcomed = true
+  p.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p)
+
+  // Hub B delivers SAME seq=10, msgId="r8-cross": MUST NOT coalesce onto Hub A waiter.
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "r8-cross", "evB"), 500L, 200L)
+  let rB = match q.try_take() {
+    Some(r) => r
+    None => panic("Hub B frame with same seq/msgId MUST NOT coalesce onto Hub A waiter")
+  }
+  let kB = match rB.hub_inbox_key() { Some(k) => k; None => panic("missing kB") }
+  hid_must(kB.hub_id == hub_b, "rB carries Hub B scope")
+
+  // Expire Hub A waiter (deadline 100+HANDLE_MS) before Hub B waiter (deadline 500+HANDLE_MS).
+  p.hub_peer_tick(100L + HANDLE_MS + 1L, 300L)
+  hid_must(p.hub.machine.inbox.acked == 0L, "Hub A stale-gen timeout MUST NOT advance Hub B ACK")
+  hid_must(hid_max_acked_in_outbox(p) == 0L, "no wire ACK for Hub B on Hub A timeout")
+  hid_must(p.hub.inbound.contains(rB.token), "Hub B waiter NOT evicted by Hub A timeout")
+
+  // Late answer for Hub A waiter MUST NOT advance Hub B ACK or write Hub B receipt.
+  p.answered(rA.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  hid_must(p.hub.machine.inbox.acked == 0L, "Hub A late answer MUST NOT advance Hub B ACK")
+  hid_must(station_store::hub_inbox_lookup(biz, kB) is Ok(None), "no Hub B receipt created by Hub A late answer")
+
+  // Completing Hub B advances Hub B ACK normally.
+  hid_must(hid_apply_biz(biz, kB, "evB", 501000L) is Ok(Applied), "commit Hub B receipt")
+  rB.answer_with_hub_receipt(Ok(PeerAnswer::of(base_codec::json_obj([]), None)), duplicate=false)
+  match p.inbox.input.try_recv() {
+    Ok(Some(PlaneMessage::Answered(tok, res, _))) => p.answered(tok, res)
+    _ => panic("expected Answered message for rB")
+  }
+  hid_must(p.hub.machine.inbox.acked == 10L, "Hub B advances cleanly to 10 on its own completion")
+  hid_must(hid_max_acked_in_outbox(p) == 10L, "Hub B wire ACK emitted 10")
+
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "durable inbox R9: hub_inbox actions state transitions (starting, cleanup, reset pending, done tx)" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("r9-actions")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  let key = station_store::HubInboxScope::{
+    hub_id: "hub-a",
+    station_id: "st-a",
+    workspace_id: "ws-a",
+    seq: 10L,
+    msg_id: "m-act-1",
+  }
+  hid_must(
+    db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+      station_store::hub_inbox_put_action_tx(t, key, "retry", "s1", 1L, 2L, 100L, target_id="t-old")
+    }) is Ok(true),
+    "put action",
+  )
+  match station_store::hub_inbox_get_action(db, key) {
+    Ok(Some(a)) => hid_must(a.status == "pending" && a.result_turn_id == "" && a.fail_reason == "", "initial pending")
+    _ => panic("expected pending action")
+  }
+  hid_must(station_store::hub_inbox_mark_action_starting(db, key, "t-new", 110L).is_ok(), "mark starting")
+  match station_store::hub_inbox_load_pending_actions(db) {
+    Ok(rows) => hid_must(rows.length() == 1 && rows[0].status == "starting" && rows[0].result_turn_id == "t-new" && rows[0].fail_reason == "", "starting loaded")
+    Err(e) => panic("load starting: " + e.message)
+  }
+  hid_must(station_store::hub_inbox_mark_action_cleanup(db, key, "t-new", "slot denied", 120L).is_ok(), "mark cleanup")
+  match station_store::hub_inbox_load_pending_actions(db) {
+    Ok(rows) => hid_must(rows.length() == 1 && rows[0].status == "cleanup" && rows[0].result_turn_id == "t-new" && rows[0].fail_reason == "slot denied", "cleanup loaded")
+    Err(e) => panic("load cleanup: " + e.message)
+  }
+  hid_must(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      station_store::hub_inbox_reset_action_pending_tx(t, key, 130L)
+    }).is_ok(),
+    "reset pending tx",
+  )
+  match station_store::hub_inbox_get_action(db, key) {
+    Ok(Some(a)) => hid_must(a.status == "pending" && a.result_turn_id == "" && a.fail_reason == "", "reset cleared fields")
+    _ => panic("expected reset pending action")
+  }
+  hid_must(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      station_store::hub_inbox_mark_action_status_tx(t, key, "done", 140L)
+    }).is_ok(),
+    "mark done tx",
+  )
+  match station_store::hub_inbox_load_pending_actions(db) {
+    Ok(rows) => hid_must(rows.length() == 0, "done excluded from pending load")
+    Err(e) => panic("load after done: " + e.message)
+  }
+  match station_store::hub_inbox_get_action(db, key) {
+    Ok(Some(a)) => hid_must(a.status == "done", "point lookup sees done")
+    _ => panic("expected done action")
+  }
+  db.close()
+  hid_cleanup(dir)
+}

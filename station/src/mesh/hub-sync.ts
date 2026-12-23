@@ -14,7 +14,7 @@
 // (lock-sync.ts, person-sync.ts, ways.ts `rigsOnly`).
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { Effect, Exit, Scope, Stream } from "effect";
+import { Effect, Exit, Scope, Stream, SubscriptionRef } from "effect";
 import { log } from "../ops/log.ts";
 import { working } from "../ops/awake.ts";
 import { wall } from "../ops/fibers.ts";
@@ -39,12 +39,16 @@ import { bodiesSyncWith, personSyncWith } from "./person-sync.ts";
 import type { PersonChains } from "./person-chains.ts";
 import { levelMarks, stationMarksOf, type StationMarks } from "./station-marks.ts";
 import { levelWays, waysOf, type Ways } from "./ways.ts";
+import { levelRecords, wsRecordsOf, type WsRecords } from "./ws-records.ts";
+import { WS_RECORDS_READ_MOST, recordFromWire, recordKey } from "../../../shared/ws-records.ts";
 
 export { HUB_PEER };
 
 /// The kinds the stations keep level through the hub, and which of them a station brings level itself (`memory` is
 /// MemorySync's, which asks HUB_PEER as any other).
 export const SYNCED_KINDS: StateKind[] = ["lock", "person", "bodies", "ways", "marks", "memory", "scope", "relays", "describe"];
+/// What a hub that serves records (`HUB_RECORDS`) is asked besides: a hub from before refuses a kind it does not know.
+export const RECORDS_KINDS: StateKind[] = [...SYNCED_KINDS, "records"];
 
 type Kept = { seq: number; from: string; value: Json; deleted: boolean };
 
@@ -134,11 +138,12 @@ export class HubMirror {
   /// Brings what is kept of `ws` up to the hub's (everything when nothing was heard of it, else what came after).
   async load(ws: string): Promise<void> {
     const full = !this.knows(ws);
-    const got = await this.#hub.stateSync(ws, full ? 0 : this.head(ws), SYNCED_KINDS, full);
+    const kinds = this.#hub.servesRecords() ? RECORDS_KINDS : SYNCED_KINDS;
+    const got = await this.#hub.stateSync(ws, full ? 0 : this.head(ws), kinds, full);
     this.take(ws, got.items, false);
     if (got.headSeq > this.head(ws)) this.#heads.set(ws, got.headSeq);
     this.#loaded.add(ws);
-    for (const k of SYNCED_KINDS) this.#told(ws, k);
+    for (const k of kinds) this.#told(ws, k);
   }
 
   /// Writes `kind/key` to the hub: kept here at once (what this station's next sync compares with), let go if the hub
@@ -316,6 +321,35 @@ export class HubMirror {
         await Promise.all(Object.entries(given).map(([id, r]) => this.put(ws, "marks", id, r)));
         return { taken: Object.keys(given) };
       }
+      // The workspace's records (ws-records.ts): one value a row, by its key; a deletion a row too.
+      case "wsRecords.digest": {
+        const rows: unknown[] = [];
+        for (const k of this.#of(ws, "records").values()) {
+          const w = k.deleted ? null : recordFromWire(k.value);
+          if (w !== null) rows.push([w.kind, w.scope, w.owner, w.id, w.updatedAt, w.updatedBy, w.deletedAt !== null]);
+        }
+        return { rows: rows.slice(0, WS_RECORDS_READ_MOST * 4) };
+      }
+      case "wsRecords.get": {
+        const byKey = this.#of(ws, "records");
+        const rows: unknown[] = [];
+        for (const key of Array.isArray(request.keys) ? request.keys : []) {
+          if (!Array.isArray(key) || key.length !== 4) continue;
+          const k = byKey.get(recordKey(String(key[0]), String(key[1]), String(key[2]), String(key[3])));
+          if (k !== undefined && !k.deleted) rows.push(k.value);
+        }
+        return { rows };
+      }
+      case "wsRecords.put": {
+        let changed = 0;
+        for (const raw of Array.isArray(request.rows) ? request.rows : []) {
+          const w = recordFromWire(raw);
+          if (w === null) continue;
+          await this.put(ws, "records", recordKey(w.kind, w.scope, w.owner, w.id), w as unknown as Json);
+          changed++;
+        }
+        return { changed };
+      }
       // The mesh directory (scope-sync.ts): each node's signed announcement (`meshScopes`, by revision) and each relay's
       // signed registration (`meshRelays`, by generation), the newest of each kept.
       case "meshScopes.exchange":
@@ -364,6 +398,8 @@ export type HubSyncParts = {
   chains: PersonChains;
   ways: Ways;
   marks: StationMarks;
+  /// The workspace's records (ws-records.ts), brought level through a hub that serves them.
+  records?: WsRecords;
   /// This station's `describe` in a workspace (remote.ts), written to the hub as it connects and as it changes.
   describe?: (ws: string) => Promise<Json>;
   /// Authoritative list of workspaces carried by this hub (defaults to `hubWorkspaces(cloud)`).
@@ -415,6 +451,7 @@ export class HubSyncBridge {
       chains.watch(() => this.#each("person")),
       ways.listen((ws) => this.#kick("ways", ws)),
       marks.listen(() => this.#each("marks")),
+      ...(this.#p.records ? [this.#p.records.listen((ws) => this.#kick("records", ws))] : []),
     );
     if (this.#hub.connected()) void this.#opened();
   }
@@ -459,7 +496,7 @@ export class HubSyncBridge {
   #all(): void {
     // (a workspace not read yet, the connection opened before the roster came: read now, each kind brought level then)
     if (this.#hub.connected()) for (const ws of this.#workspaces()) if (!this.mirror.knows(ws)) void this.#load(ws);
-    for (const kind of ["lock", "person", "ways", "marks", "describe"] as const) this.#each(kind);
+    for (const kind of ["lock", "person", "ways", "marks", "records", "describe"] as const) this.#each(kind);
   }
 
   describeChanged(): void {
@@ -549,6 +586,11 @@ export class HubSyncBridge {
         if (cloud.rigIn(ws) !== null) return;
         await levelMarks(marks, call, HUB_PEER, ws, home);
         return;
+      case "records":
+        // (a hub that does not keep them: the stations bring them level by asking each other, ws-records.ts)
+        if (this.#p.records === undefined || cloud.rigIn(ws) !== null || !this.#hub.carriesRecords(ws)) return;
+        await levelRecords(this.#p.records, call, HUB_PEER, ws, home);
+        return;
     }
   }
 
@@ -615,6 +657,7 @@ export function effectiveHubSettings(
 }
 
 export type HubStart = {
+  darkWake?: SubscriptionRef.SubscriptionRef<boolean>;
   cloud: Cloud;
   station: string;
   data: string;
@@ -692,7 +735,11 @@ export const followHub = Effect.fnUntraced(function* (
       if (kind === "scope" || kind === "relays") directoryChanged?.(ws);
     });
     active = { key, scope, hub, unsubscribe };
+    if (parts.darkWake) hub.client.setPaused(SubscriptionRef.getUnsafe(parts.darkWake));
   });
+  if (parts.darkWake) yield* Effect.forkScoped(SubscriptionRef.changes(parts.darkWake).pipe(
+    Stream.runForEach((paused) => Effect.sync(() => active?.hub.client.setPaused(paused))),
+  ));
   yield* Effect.addFinalizer(() => close);
   yield* reconcile.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "initial hub reconcile failed (continuing on mesh)", { error: String(e) }))));
   yield* Effect.forkScoped(plane.changes.pipe(
@@ -727,7 +774,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
     );
     const carries = (ws: string) => client.connected() && workspaces().includes(ws);
     const bridge = new HubSyncBridge(client, {
-      cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud),
+      cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud), records: wsRecordsOf(cloud),
       workspaces, cloudManaged: s.cloudManaged,
       describe: async (ws) => (await peers.handle(ws, s.station, { method: "describe", workspace: ws })) as Json,
     });
@@ -768,6 +815,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
         offDisc = client.onDisconnected(notifyHub);
         clientBridge?.start();
         bridge.start();
+        if (s.darkWake) client.setPaused(SubscriptionRef.getUnsafe(s.darkWake));
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),
@@ -799,6 +847,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
         (sleep) => Effect.sync(() => sleep.stop()),
       );
     }
-    return { client, bridge, call, carries };
+    const carriesRecords = (ws: string) => carries(ws) && client.carriesRecords(ws);
+    return { client, bridge, call, carries, carriesRecords };
   });
 }

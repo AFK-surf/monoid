@@ -17,7 +17,7 @@ out="${1:?usage: scripts/examples.sh [--stamp] <out-dir>}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 pionc="${PIONC:-pionc}"
 max_bytes=81920
-examples="sched_vn_affinity tool_linear_demo connect_echo_demo kv_counter hook_audit view_counter_demo provider_cred_demo"
+examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord kv_counter hook_audit view_counter_demo view_main_page_demo view_board_demo provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok"
 
 mkdir -p "$out"
 export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
@@ -25,7 +25,7 @@ export PION_WASM_OPT="${PION_WASM_OPT:-$(bash "$here/scripts/wasm-opt.sh")}"
 
 pids=()
 for ex in $examples; do
-  "$pionc" build --release --target wasm32 --wasm-plugin "$here/examples/$ex" -o "$out/$ex.wasm" &
+  "$pionc" build --release --no-provenance --target wasm32 --wasm-plugin "$here/examples/$ex" -o "$out/$ex.wasm" &
   pids+=("$!")
 done
 for p in "${pids[@]}"; do

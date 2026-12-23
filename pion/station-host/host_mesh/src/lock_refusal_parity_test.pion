@@ -5,6 +5,7 @@ import "lock"
 import "station_cloud"
 import "station_mesh"
 import "station_rules_bridge"
+import "station_common"
 
 // Parity tests for lock-left-out.test.ts, lock-told-out.test.ts, lock-bodies.test.ts, and lock-heads.test.ts.
 
@@ -25,7 +26,7 @@ fn lrp_plane(store : station_cloud::CloudStore, seed : Bytes, st_id : String) ->
     hub: HubRuntime::new("", "", "", store.fs, 0L),
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
-    rescue: RescueSide::new(),
+    rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -35,11 +36,11 @@ fn lrp_plane(store : station_cloud::CloudStore, seed : Bytes, st_id : String) ->
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed, id: st_id }),
     version: "0.1.9300",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -57,7 +58,7 @@ fn lrp_plane(store : station_cloud::CloudStore, seed : Bytes, st_id : String) ->
 }
 
 fn lrp_viewer(ws : String, sub : String, role : String, dev : String, home : Bool = true) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub,
     email: sub + "@example.test",
     name: sub,

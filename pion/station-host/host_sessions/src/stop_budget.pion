@@ -1,0 +1,10 @@
+// Count from the start of station shutdown. Leave 2 s of the 20 s watchdog for handover and worker joins.
+let SESSIONS_TOTAL_STOP_CAP_MS : Int64 = 18000L
+
+fn sessions_stop_step_budget_ms(stop_began_us : Int64, now_us : Int64, step_cap_ms : Int64, reserve_after_ms : Int64, min_ms~ : Int64 = 0L) -> Int64 {
+  if stop_began_us <= 0L { return step_cap_ms }
+  let elapsed_ms = if now_us > stop_began_us { (now_us - stop_began_us) / 1000L } else { 0L }
+  let avail = SESSIONS_TOTAL_STOP_CAP_MS - elapsed_ms - reserve_after_ms
+  let budget = if avail < min_ms { min_ms } else { avail }
+  if budget > step_cap_ms { step_cap_ms } else { budget }
+}

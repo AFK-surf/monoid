@@ -5,7 +5,8 @@ import "sql"
 import "store"
 
 let KEPT_SAVED_MTIME_COLUMN : String = "saved.mtime"
-let KEPT_PART_SCHEMA : String = "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'part') OR name = 'part_bytes' UNION ALL SELECT 'saved.mtime', '' FROM pragma_table_info('saved') WHERE name = 'mtime'"
+let KEPT_COMPLETE_COLUMN : String = "kept.complete"
+let KEPT_PART_SCHEMA : String = "SELECT name, sql FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('part', 'kept')) OR name IN ('part_bytes', 'kept_unfinished_read') UNION ALL SELECT 'saved.mtime', '' FROM pragma_table_info('saved') WHERE name = 'mtime' UNION ALL SELECT 'kept.complete', '' FROM pragma_table_info('kept') WHERE name = 'complete'"
 let KEPT_COUNT_TABLE : String = "CREATE TABLE IF NOT EXISTS part_bytes (id TEXT PRIMARY KEY, bytes INTEGER NOT NULL) WITHOUT ROWID"
 let KEPT_COUNT_RESET : String = "DELETE FROM part_bytes"
 let KEPT_COUNT_REFILL : String = "INSERT INTO part_bytes (id, bytes) SELECT id, sum(length) FROM part GROUP BY id HAVING sum(length) <> 0"
@@ -91,15 +92,7 @@ fn ensure_kept_part_bytes(db : sql::Sql, had : Map[String, String]) -> Bool {
   }) is sql::SqlResult::Ok(_)
 }
 
-/// What all the files of the filtered kinds take together (`DriveKept.#allBytes`).
-fn DriveKept::sum_parts(self : DriveKept, db : sql::Sql, filter : String, params : Array[base_codec::Json]) -> Int64 {
-  match self.sum_parts_checked(db, filter, params) {
-    sql::SqlResult::Ok(n) => n
-    sql::SqlResult::Err(_) => 0L
-  }
-}
-
-/// Same as `sum_parts`, returning `sql::SqlResult` so callers can detect transient SQLite read errors.
+/// What all the files of the filtered kinds take together (`DriveKept.#allBytes`), or the error SQLite read.
 fn DriveKept::sum_parts_checked(self : DriveKept, db : sql::Sql, filter : String, params : Array[base_codec::Json]) -> sql::SqlResult[Int64] {
   let query = if self.part_bytes {
     "SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE " + filter
@@ -110,4 +103,109 @@ fn DriveKept::sum_parts_checked(self : DriveKept, db : sql::Sql, filter : String
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { 0L } else { sql::col_int64(rows[0], 0) })
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
+}
+
+/// What the files of every kind but the chats' take (`usage`), of their parts or (`_COUNTED`) of `part_bytes`.
+pub let KEPT_NOT_CHAT_BYTES : String = "SELECT (SELECT coalesce(sum(p.length), 0) FROM kept k JOIN part p ON p.id = k.id WHERE k.kind < 'chat') + (SELECT coalesce(sum(p.length), 0) FROM kept k JOIN part p ON p.id = k.id WHERE k.kind > 'chat')"
+pub let KEPT_NOT_CHAT_BYTES_COUNTED : String = "SELECT (SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE k.kind < 'chat') + (SELECT coalesce(sum(b.bytes), 0) FROM kept k JOIN part_bytes b ON b.id = k.id WHERE k.kind > 'chat')"
+
+/// What the files of every kind but the chats' take together (`usage`): the kinds before `'chat'` and after it each a
+/// range of `kept_read (kind, used)`, so no chat's row is read.
+fn DriveKept::sum_non_chat_parts_checked(self : DriveKept, db : sql::Sql) -> sql::SqlResult[Int64] {
+  let query = if self.part_bytes { KEPT_NOT_CHAT_BYTES_COUNTED } else { KEPT_NOT_CHAT_BYTES }
+  let total = [0L]
+  match db.query_each(query, [], fn(r : sql::SqlRow) -> Bool {
+    total[0] = r.col_int64(0)
+    false
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(total[0])
+  }
+}
+
+/// Whether all of a file is kept, as `kept.complete` says (this core's alone, the TypeScript core never read it): `1`
+/// only once its parts were seen to hold `[0, size)` as it is (`keep_k` of one part whole, `unfinished` of several), `0`
+/// again as any of its parts goes or moves or it changes (the triggers), so a `1` is never a file not all kept.
+/// `kept_unfinished_read` lists only the others, so `unfinished` reads the files not all kept alone, never every one
+/// read lately and all its parts.
+let KEPT_COMPLETE_ADD : String = "ALTER TABLE kept ADD COLUMN complete INTEGER NOT NULL DEFAULT 0"
+let KEPT_COMPLETE_INDEX_NAME : String = "kept_unfinished_read"
+let KEPT_COMPLETE_INDEX : String = "CREATE INDEX kept_unfinished_read ON kept (kind, used) WHERE complete = 0"
+/// What is kept whole as the column is made (or its triggers made again): of one part from the start, or nothing to
+/// keep; one of several parts is found whole by `unfinished`.
+let KEPT_COMPLETE_FILL : String = "UPDATE kept SET complete = (size <= 0 OR EXISTS (SELECT 1 FROM part p WHERE p.id = kept.id AND p.at = 0 AND p.length >= kept.size))"
+/// A file seen all kept by `unfinished`, as it was read (its mtime and size).
+pub let KEPT_COMPLETE_MARK : String = "UPDATE kept SET complete = 1 WHERE id = ? AND mtime = ? AND size = ? AND complete = 0"
+/// A file whose one part from its start was just written whole, as it is (its row and the part found).
+pub let KEPT_COMPLETE_KEPT : String = "UPDATE kept SET complete = 1 WHERE id = ? AND mtime = ? AND size = ? AND complete = 0 AND EXISTS (SELECT 1 FROM part p WHERE p.id = kept.id AND p.at = 0 AND p.length >= kept.size)"
+
+fn kept_complete_triggers() -> Array[(String, String)] {
+  [
+    ("kept_complete_drop",
+      #|CREATE TRIGGER kept_complete_drop AFTER DELETE ON part
+      #|BEGIN
+      #|  UPDATE kept SET complete = 0 WHERE id = old.id AND complete <> 0;
+      #|END
+    ),
+    ("kept_complete_move",
+      #|CREATE TRIGGER kept_complete_move AFTER UPDATE ON part
+      #|BEGIN
+      #|  UPDATE kept SET complete = 0 WHERE id = old.id AND complete <> 0;
+      #|END
+    ),
+    ("kept_complete_meta",
+      #|CREATE TRIGGER kept_complete_meta AFTER UPDATE OF mtime, size ON kept
+      #|BEGIN
+      #|  UPDATE kept SET complete = 0 WHERE id = new.id AND complete <> 0;
+      #|END
+    ),
+  ]
+}
+
+/// `kept.complete`, its triggers and `kept_unfinished_read` made where missing or not as written, and the column filled
+/// again then, in one transaction: false (`unfinished` reads as before) where any of it cannot be made. Nothing is run
+/// where all of it stands.
+fn ensure_kept_complete(db : sql::Sql, had : Map[String, String]) -> Bool {
+  let column = had.get(KEPT_COMPLETE_COLUMN).is_some()
+  let changed : Array[(String, String)] = []
+  for trigger in kept_complete_triggers() {
+    let (name, statement) = trigger
+    if store::spaced(had.get(name).unwrap_or("")) != store::spaced(statement) {
+      changed.push(trigger)
+    }
+  }
+  let index = had.get(KEPT_COMPLETE_INDEX_NAME)
+  let index_ok = store::spaced(index.unwrap_or("")) == store::spaced(KEPT_COMPLETE_INDEX)
+  if column && changed.is_empty() && index_ok {
+    return true
+  }
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let ddl : Array[String] = []
+    if !column {
+      ddl.push(KEPT_COMPLETE_ADD)
+    }
+    for trigger in changed {
+      let (name, statement) = trigger
+      if had.get(name).is_some() {
+        ddl.push("DROP TRIGGER " + name)
+      }
+      ddl.push(statement)
+    }
+    if !index_ok {
+      if index.is_some() {
+        ddl.push("DROP INDEX " + KEPT_COMPLETE_INDEX_NAME)
+      }
+      ddl.push(KEPT_COMPLETE_INDEX)
+    }
+    for statement in ddl {
+      match b.exec(statement) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    match b.run(KEPT_COMPLETE_FILL) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }) is sql::SqlResult::Ok(_)
 }

@@ -122,11 +122,11 @@ pub fn probe_host_gpus(w : World, stop : host_runtime::CancelToken) -> base_code
       })
     }
   })
-  let result = combine_gpus(apple.lock(), primary.lock(), secondary.lock())
-  secondary.unlock()
-  primary.unlock()
-  apple.unlock()
-  result
+  apple.with_lock(fn(a) {
+    primary.with_lock(fn(p) {
+      secondary.with_lock(fn(s) { combine_gpus(a, p, s) })
+    })
+  })
 }
 
 fn combine_gpus(apple : Option[GpuReading], nvidia : Array[GpuReading], cards : Array[GpuCard]) -> base_codec::Json {

@@ -104,11 +104,11 @@ pub fn overrides_from_json(cfg : json::Json, variant : json::Json) -> ManifestOv
   }
 }
 
-/// The manifest's path: none given or `"@mbui"`, the app's own AndroidManifest.xml (pion/app/android, two up from
+/// The manifest's path: none given or `"@app"`, the app's own AndroidManifest.xml (pion/app/android, two up from
 /// APK_HOME, pion/app/scripts/platform).
 pub fn resolve_manifest_path(cfg : json::Json, base : String, apk_home : String) -> String {
   let raw = text_of(cfg, "manifest")
-  if raw == "" || raw == "@mbui" {
+  if raw == "" || raw == "@app" {
     join(apk_home, "../../android/app/src/main/AndroidManifest.xml")
   } else {
     join(base, raw)
@@ -127,6 +127,15 @@ pub fn set_meta_data(xml : String, name : String, value : String) -> String {
       if at >= 0 { xml.slice(0, at) + "        " + tag + "\n    " + xml.slice(at, xml.length()) } else { xml }
     }
   }
+}
+
+/// Invar's host's `<meta-data>` `dev.invar.<what>` (its MainActivity's `env`, `edge`, `ground`) set to `value`; a manifest
+/// that also says it under the name a host from before Invar's rename read (`dev.mbui.<what>`: an APK of such a host
+/// repacked) has that one set alike, so whichever host the APK carries reads the same.
+pub fn set_host_meta(xml : String, what : String, value : String) -> String {
+  let text = set_meta_data(xml, "dev.invar." + what, value)
+  let old = "dev.mbui." + what
+  if text.contains("android:name=\"" + old + "\"") { set_meta_data(text, old, value) } else { text }
 }
 
 /// A browsable VIEW `<intent-filter>` for a URL scheme.
@@ -190,8 +199,56 @@ pub fn set_application_attr(xml : String, attr : String, value : Option[String])
   xml.slice(0, start) + updated + xml.slice(end, xml.length())
 }
 
-/// The declarative overrides (label, edgeToEdge, ground, env, urlSchemes, permissions) applied.
-pub fn apply_manifest_overrides(xml_in : String, opts : ManifestOverrides) -> String {
+/// The launcher's component (`<activity …>…</activity>` or `<activity-alias …>…</activity-alias>`, the first whose
+/// filters say MAIN and LAUNCHER) given a browsable VIEW filter for each scheme it has none for. Scanned for, not a
+/// pattern (no deep backtracking). Err where no component is the launcher: the schemes would be dropped unsaid.
+pub fn add_url_schemes(text : String, schemes : Array[String]) -> Result[String, String] {
+  let mut pos = 0
+  while pos < text.length() {
+    let rel_start = text.slice(pos, text.length()).index_of("<activity")
+    if rel_start < 0 {
+      break
+    }
+    let start = pos + rel_start
+    let after = start + 9
+    let alias = text.slice(after, text.length()).starts_with("-alias")
+    let name_end = if alias { after + 6 } else { after }
+    // ("<activity" or "<activity-alias", then whitespace or '>')
+    let next_ch = if name_end < text.length() { text.slice(name_end, name_end + 1) } else { "" }
+    if next_ch != " " && next_ch != "\t" && next_ch != "\n" && next_ch != "\r" && next_ch != ">" {
+      pos = name_end
+      continue
+    }
+    let close = if alias { "</activity-alias>" } else { "</activity>" }
+    let rel_end = text.slice(start, text.length()).index_of(close)
+    if rel_end < 0 {
+      break
+    }
+    let block = text.slice(start, start + rel_end + close.length())
+    if block.contains("android.intent.action.MAIN") && block.contains("android.intent.category.LAUNCHER") {
+      let mut add = ""
+      for s in schemes {
+        let esc = xml_escape(s)
+        let has_plain = block.contains("<data android:scheme=\"" + esc + "\" />") ||
+        block.contains("<data android:scheme=\"" + esc + "\"/>")
+        if !has_plain {
+          add = add + build_scheme_intent_filter(s)
+        }
+      }
+      if add == "" {
+        return Ok(text)
+      }
+      let insert_at = start + rel_end
+      return Ok(text.slice(0, insert_at) + add + "        " + text.slice(insert_at, text.length()))
+    }
+    pos = start + rel_end + close.length()
+  }
+  Err("urlSchemes asked, but no <activity> or <activity-alias> of the manifest is the launcher (MAIN, LAUNCHER)")
+}
+
+/// The declarative overrides (label, edgeToEdge, ground, env, urlSchemes, permissions) applied. Err where URL schemes
+/// are asked of a manifest with no launcher component to give them to.
+pub fn apply_manifest_overrides(xml_in : String, opts : ManifestOverrides) -> Result[String, String] {
   let mut text = xml_in
   // 1. the label, on <application ...>
   match opts.label {
@@ -200,58 +257,23 @@ pub fn apply_manifest_overrides(xml_in : String, opts : ManifestOverrides) -> St
   }
   // 2. <meta-data> inside <application>
   match opts.edge_to_edge {
-    Some(true) => text = set_meta_data(text, "dev.mbui.edge", "true")
-    Some(false) => text = set_meta_data(text, "dev.mbui.edge", "false")
+    Some(true) => text = set_host_meta(text, "edge", "true")
+    Some(false) => text = set_host_meta(text, "edge", "false")
     None => ()
   }
   match opts.ground {
-    Some(g) => text = set_meta_data(text, "dev.mbui.ground", g)
+    Some(g) => text = set_host_meta(text, "ground", g)
     None => ()
   }
   match opts.env {
-    Some(e) => text = set_meta_data(text, "dev.mbui.env", e)
+    Some(e) => text = set_host_meta(text, "env", e)
     None => ()
   }
-  // 3. urlSchemes, into the MAIN/LAUNCHER <activity> (scanned for, not a pattern: no deep backtracking)
+  // 3. urlSchemes, into the component holding the MAIN/LAUNCHER filter: an <activity>, or the <activity-alias> the
+  // app's launcher opens (android-pion.sh moves the host activity's filters into the alias of its old name)
   let schemes = dedup_strings(opts.url_schemes)
   if schemes.length() > 0 {
-    let mut pos = 0
-    while pos < text.length() {
-      let rel_start = text.slice(pos, text.length()).index_of("<activity")
-      if rel_start < 0 {
-        break
-      }
-      let act_start = pos + rel_start
-      let after_tag = act_start + 9
-      // ("<activity" and whitespace or '>' after it: not "<activity-alias")
-      let next_ch = if after_tag < text.length() { text.slice(after_tag, after_tag + 1) } else { "" }
-      if next_ch != " " && next_ch != "\t" && next_ch != "\n" && next_ch != "\r" && next_ch != ">" {
-        pos = after_tag
-        continue
-      }
-      let rel_end = text.slice(act_start, text.length()).index_of("</activity>")
-      if rel_end < 0 {
-        break
-      }
-      let block = text.slice(act_start, act_start + rel_end + 11)
-      if block.contains("android.intent.action.MAIN") && block.contains("android.intent.category.LAUNCHER") {
-        let mut add = ""
-        for s in schemes {
-          let esc = xml_escape(s)
-          let has_plain = block.contains("<data android:scheme=\"" + esc + "\" />") ||
-          block.contains("<data android:scheme=\"" + esc + "\"/>")
-          if !has_plain {
-            add = add + build_scheme_intent_filter(s)
-          }
-        }
-        if add != "" {
-          let insert_at = act_start + rel_end
-          text = text.slice(0, insert_at) + add + "        " + text.slice(insert_at, text.length())
-        }
-        break
-      }
-      pos = act_start + rel_end + 11
-    }
+    text = add_url_schemes(text, schemes)?
   }
   // 4. permissions, each once, before <application>
   let perms = dedup_strings(opts.permissions)
@@ -269,7 +291,7 @@ pub fn apply_manifest_overrides(xml_in : String, opts : ManifestOverrides) -> St
       }
     }
   }
-  text
+  Ok(text)
 }
 
 /// The manifest's `${name}` placeholders filled (APP.json's variant's, and applicationId), and its components'
@@ -412,7 +434,7 @@ pub fn manifest_text_of(
     }
     text = text.slice(0, at) + add + text.slice(at, text.length())
   }
-  Ok(apply_manifest_overrides(text, overrides_from_json(cfg, variant)))
+  apply_manifest_overrides(text, overrides_from_json(cfg, variant))
 }
 
 /// Whether a manifest names resources of its own (`@<type>/...`, not `@android:...`).

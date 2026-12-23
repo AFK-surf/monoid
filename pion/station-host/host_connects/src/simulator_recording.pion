@@ -29,29 +29,30 @@ fn SimulatorRecording::remove_file(self : SimulatorRecording) -> Unit {
 }
 
 pub fn SimulatorDebug::drop_recordings(self : SimulatorDebug) -> Unit {
-  let recordings = self.recordings.lock()
-  for id in recordings.keys() { recordings[id].remove_file() }
-  recordings.clear()
-  self.recordings.unlock()
+  self.recordings.with_lock(fn(recordings) {
+    for id in recordings.keys() { recordings[id].remove_file() }
+    recordings.clear()
+  })
 }
 
 fn SimulatorDebug::forget_recording(self : SimulatorDebug, udid : String) -> Unit {
-  let recordings = self.recordings.lock()
-  if let Some(job) = recordings.get(udid) {
-    recordings.remove(udid)
-    host_runtime::cancel(job.discard)
-    if job.finished.load() != 0 { job.remove_file() }
-  }
-  self.recordings.unlock()
+  self.recordings.with_lock(fn(recordings) {
+    if let Some(job) = recordings.get(udid) {
+      recordings.remove(udid)
+      host_runtime::cancel(job.discard)
+      if job.finished.load() != 0 { job.remove_file() }
+    }
+  })
 }
 
 pub fn SimulatorDebug::recording(self : SimulatorDebug, udid : String) -> Bool {
-  let recordings = self.recordings.lock()
-  let result = match recordings.get(udid) {
-    Some(job) => job.claimed.load() == 0
-    None => false
-  }
-  self.recordings.unlock()
+  let result = self.recordings.with_lock(fn(recordings) {
+    let result = match recordings.get(udid) {
+      Some(job) => job.claimed.load() == 0
+      None => false
+    }
+    result
+  })
   result
 }
 
@@ -68,28 +69,50 @@ fn new_simulator_recording(home : String, udid : String, panel : String, turn : 
 }
 
 pub fn SimulatorDebug::start_recording_on(self : SimulatorDebug, home : String, device : SimulatorScreen, panel : String, turn : Int, after_enqueue : () -> Unit) -> Result[String,String] {
+  self.start_recording_with_wait(home,device,panel,turn,after_enqueue,RECORD_FINISH_US/1000L)
+}
+
+fn SimulatorDebug::start_recording_with_wait(self : SimulatorDebug, home : String, device : SimulatorScreen, panel : String, turn : Int, after_enqueue : () -> Unit, finish_ms : Int64) -> Result[String,String] {
   if self.recording(device.udid) { return Ok("{}") }
   let job = new_simulator_recording(home,device.udid,panel,turn)?
-  let mut recordings = self.recordings.lock()
-  if let Some(old) = recordings.get(device.udid) {
-    if old.claimed.load() == 0 { self.recordings.unlock(); job.remove_file(); return Ok("{}") }
-    if old.finished.load() == 0 {
-      self.recordings.unlock()
-      match old.done.recv_timeout(RECORD_FINISH_US/1000L) {
-        Ok(Some(_)) => old.finished.store(1)
-        _ => { job.remove_file(); return Err("the last recording is still finishing") }
+  // (under the lock: the one there let go unless unclaimed, then this one queued; 0 queued, 1 one unclaimed is
+  // there, 2 the recorder is busy)
+  let place = fn(recordings : Map[String,SimulatorRecording], checked : Bool) -> Int {
+    let mut outcome = 0
+    if checked {
+      if let Some(cur) = recordings.get(device.udid) {
+        if cur.claimed.load() == 0 {
+          outcome = 1
+        } else {
+          cur.remove_file()
+          recordings.remove(device.udid)
+        }
       }
-      recordings = self.recordings.lock()
     }
-    if let Some(cur) = recordings.get(device.udid) {
-      if cur.claimed.load() == 0 { self.recordings.unlock(); job.remove_file(); return Ok("{}") }
-      cur.remove_file()
-      recordings.remove(device.udid)
+    if outcome == 0 {
+      if !self.work.try_send(Record(job)) { outcome = 2 } else { recordings.set(device.udid,job) }
     }
+    outcome
   }
-  if !self.work.try_send(Record(job)) { self.recordings.unlock(); job.remove_file(); return Err("the simulator recorder is busy") }
-  recordings.set(device.udid,job)
-  self.recordings.unlock()
+  // (one still finishing is waited for past the lock, then looked at again)
+  let mut finishing : Option[SimulatorRecording] = None
+  let mut outcome = self.recordings.with_lock(fn(recordings) {
+    match recordings.get(device.udid) {
+      Some(old) if old.claimed.load() == 0 => 1
+      Some(old) if old.finished.load() == 0 => { finishing = Some(old); 3 }
+      Some(_) => place(recordings, true)
+      None => place(recordings, false)
+    }
+  })
+  if let Some(old) = finishing {
+    match old.done.recv_timeout(finish_ms) {
+      Ok(Some(_)) => old.finished.store(1)
+      _ => { job.remove_file(); return Err("the last recording is still finishing") }
+    }
+    outcome = self.recordings.with_lock(fn(recordings) { place(recordings, true) })
+  }
+  if outcome == 1 { job.remove_file(); return Ok("{}") }
+  if outcome == 2 { job.remove_file(); return Err("the simulator recorder is busy") }
   after_enqueue()
   match job.ready.recv_timeout(6000L) {
     Ok(Some(Ok(_))) => Ok("{}")
@@ -103,15 +126,19 @@ fn SimulatorDebug::start_recording(self : SimulatorDebug, home : String, device 
 }
 
 pub fn SimulatorDebug::stop_recording(self : SimulatorDebug, udid : String) -> Result[String,String] {
-  let recordings = self.recordings.lock()
-  let existing = recordings.get(udid)
-  let job = match existing {
-    Some(job) if job.claimed.load() == 0 => job
-    _ => { self.recordings.unlock(); return Ok("{}") }
-  }
-  job.claimed.store(1)
-  job.stop.store(1)
-  self.recordings.unlock()
+  // (a recording is a handle of its own flags and channels, shared by design)
+  let mut claimed : Option[SimulatorRecording] = None
+  self.recordings.with_lock(fn(recordings) {
+    match recordings.get(udid) {
+      Some(job) if job.claimed.load() == 0 => {
+        job.claimed.store(1)
+        job.stop.store(1)
+        claimed = Some(job)
+      }
+      _ => ()
+    }
+  })
+  let job = match claimed { Some(job) => job; None => return Ok("{}") }
   match job.ended.recv_timeout(20000L) {
     Ok(Some(Ok(_))) if !host_runtime::cancelled(job.discard) =>
     Ok(base_codec::json_stringify(base_codec::json_obj([input_word("root",job.folder),input_word("path",job.name)])))
@@ -132,7 +159,7 @@ fn simulator_recording_argv(job : SimulatorRecording) -> (Array[String], String)
 
 fn run_simulator_recording(w : World, station_stop : host_runtime::CancelToken, job : SimulatorRecording) -> Unit {
   let (argv,path) = simulator_recording_argv(job)
-  let options = proc::SpawnOptions::{cwd:"",env_set:Map::new(),env_unset:[],clear_env:false}
+  let options = proc::spawn_options()
   let outcome = if host_runtime::cancelled(station_stop) || host_runtime::cancelled(job.discard) { Err("the simulator recording was cancelled") }
   else { host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] { follow_simulator_recording(w,station_stop,job,child,path) }) }
   let result = match outcome { Ok(_) => finish_simulator_movie(path,job.turn); Err(e) => Err(e) }

@@ -1,9 +1,11 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
+import "readops_chats"
 import "sql_db"
 import "station_cloud"
 import "station_drivers"
+import "station_ops"
 
 // Manager push notifications when a subscription profile's login expires or is restricted
 // (`station/src/cloud/notify.ts` `ProfileLoginCooldown`, `Notifier.notifyProfileLogin`;
@@ -92,7 +94,8 @@ fn cloud_full_workspaces(cloud : base_codec::Json) -> Array[String] {
 
 fn profile_allowed_in_workspace(profile : base_codec::Json, ws : String, home : String) -> Bool {
   if ws == "" { return true }
-  if field(profile,"runtime") == "acp" && ws != home { return false }
+  if kept_local(profile, ws) { return false }
+  if station_drivers::custom_acp(profile) && !acp_at_home(ws, Some(home)) { return false }
   let share = prop(profile, "share")
   if prop(share, "borrowed") is Bool(true) {
     return match prop(share, "workspaces") {
@@ -154,6 +157,11 @@ fn plan_profile_login_notices_with_rollback(
   let seen : Map[String, Bool] = Map::new()
   let msg_key = if info.restricted { "station.notice.profileRestricted" } else { "station.notice.profileLogin" }
   let text = words.tr(msg_key, [("profile", info.profile), ("runtime", info.runtime_title), ("station", info.station_name)])
+  // (the same words as a code, for each device to say in its language; both keys whole, as Node writes them)
+  let args = [("profile", base_codec::json_str(info.profile)), ("runtime", base_codec::json_str(info.runtime_title)), ("station", base_codec::json_str(info.station_name))]
+  let code = readops_chats::notice_for_push(
+    if info.restricted { station_ops::notice_code("station.notice.profileRestricted", args=args) } else { station_ops::notice_code("station.notice.profileLogin", args=args) },
+  )
   for ws in info.workspaces {
     if seen.contains(ws) { continue }
     seen.set(ws, true)
@@ -163,7 +171,7 @@ fn plan_profile_login_notices_with_rollback(
       None => continue
     }
     rollback.push((ws, prev))
-    let notice = base_codec::json_obj([
+    let fields : Array[(String, base_codec::Json)] = [
       ("to", base_codec::json_arr([])),
       ("audience", base_codec::json_str("managers")),
       ("kind", base_codec::json_str("failed")),
@@ -173,8 +181,13 @@ fn plan_profile_login_notices_with_rollback(
       ("title", base_codec::json_str(info.station_name)),
       ("by", base_codec::json_str(info.runtime_title)),
       ("text", base_codec::json_str(text)),
-      ("at", sql_db::int64_to_json(info.at)),
-    ])
+    ]
+    match code {
+      Some(c) => fields.push(("noticeCode", c))
+      None => ()
+    }
+    fields.push(("at", sql_db::int64_to_json(info.at)))
+    let notice = base_codec::json_obj(fields)
     let target : Option[String] = if ws == home { None } else { Some(ws) }
     out.push((target, notice))
   }
@@ -190,7 +203,7 @@ fn post_profile_login_notices(
   let mut sent = 0
   for item in batches {
     let (ws_opt, notice) = item
-    post_cloud_notify_batch(w, stop, data, ws_opt, [notice])?
+    post_cloud_notify_batch(w, stop, data, ws_opt, [notice], [])?
     sent += 1
   }
   Ok(sent)

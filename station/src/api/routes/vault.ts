@@ -435,14 +435,6 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
           return refuse(400, "vault_invalid", "a box certificate's timestamp is too far in the future");
         }
         const signerKey = typeof cert.sig?.key === "string" ? cert.sig.key : "";
-        const devSigners: string[] = [];
-        const primarySigner = l.devices.get(cert.device)?.sign_key;
-        if (primarySigner) devSigners.push(primarySigner);
-        for (const extra of l.extraDevices ?? []) {
-          if (extra.device.id === cert.device && extra.device.sign_key && !devSigners.includes(extra.device.sign_key)) {
-            devSigners.push(extra.device.sign_key);
-          }
-        }
         for (let attempt = 0; attempt < 3; attempt++) {
           const held = vaults.boxSnapshot(l.ws, cert.device, signerKey), had = held?.value ?? null;
           // An older one than held changes nothing, including when it was replaced during this write.
@@ -452,7 +444,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
               return refuse(503, "vault_busy", "the box certificate or a pending request changed while it was being reboxed");
             return json(200, JSON.stringify({ box: had }));
           }
-          if (!vaults.putBoxIf(cert, held?.body ?? null, devSigners)) continue;
+          if (!vaults.putBoxIf(cert, held?.body ?? null)) continue;
           tell("vault-box", cert, `vault-box\0${cert.device}\0${signerKey}`, { workspace: cert.ws });
           if (boxed?.(l, cert) === false) return refuse(503, "vault_busy", "the box certificate or a pending request changed while it was being reboxed");
           return json(200, JSON.stringify({ box: cert }));
@@ -503,14 +495,6 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
         if (why !== null) return refuseIn(l, 400, "vault_invalid", why);
         if (deviceOf(l, r) !== next.device || !askOwners(l, next).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own key ask");
         const signerKey = typeof next.sig?.key === "string" ? next.sig.key : "";
-        const devSigners: string[] = [];
-        const primarySigner = l.devices.get(next.device)?.sign_key;
-        if (primarySigner) devSigners.push(primarySigner);
-        for (const extra of l.extraDevices ?? []) {
-          if (extra.device.id === next.device && extra.device.sign_key && !devSigners.includes(extra.device.sign_key)) {
-            devSigners.push(extra.device.sign_key);
-          }
-        }
         for (let attempt = 0; attempt < 3; attempt++) {
           const heldVault = vaults.vaultSnapshot(l.ws, next.vault), vault = heldVault?.value ?? null;
           if (vault === null || !sees(vault, r.viewer) || vault.deleted) return refuse(404, "vault_unknown", "no such vault here, or not one of yours");
@@ -526,7 +510,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
           const held = vaults.askSnapshot(l.ws, next.vault, next.device, signerKey), had = held?.value ?? null;
           // An older-or-equal valid ask changes nothing; an invalidated ask (e.g. rotated signing key) is always replaced.
           if (had !== null && had.at >= next.at && askOk(l, had) === null) return json(200, JSON.stringify({ ask: had }));
-          if (!vaults.putAskIf(next, heldVault!.body, held?.body ?? null, devSigners)) continue;
+          if (!vaults.putAskIf(next, heldVault!.body, held?.body ?? null)) continue;
           tell("vault-ask", next, `vault-ask\0${next.vault}\0${next.device}\0${signerKey}`, { workspace: vault.ws, subs: vault.members, vault: vault.id });
           return json(200, JSON.stringify({ ask: next }));
         }

@@ -5,6 +5,8 @@
 // after a while, a few times, before it is left for a person.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { AgyNoCatalog } from "../src/agents/agy.ts";
+import { AccountCapError } from "../src/sessions/accounts.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { type FakeDriver, Rig, message, reply, say, settle, testClock } from "./hub-fakes.ts";
 
@@ -12,6 +14,7 @@ const STOPPED = "已停止当前任务";
 const TIMED_OUT = "⚠️ 无法启动 agent：启动超时，稍后自动重试";
 /// Its tries again spent (actor_run_transient.pion `OPEN_RETRY_MOST`): left for a person.
 const TIMED_OUT_LAST = "⚠️ 无法启动 agent：启动超时，回复即可重试";
+const NET_RETRYING = "⚠️ 无法启动 agent：与模型服务的连接中断，恢复后自动继续";
 
 /// `driver`'s opens held while `on` (each counted in `started` as it is asked, the signal it was given in `signals`), all
 /// let go at once by `release`.
@@ -481,6 +484,109 @@ test("stop after a failed start with no new message or queue hold keeps pending 
     assert.equal(r.claude.count(), 1);
     const prompt = r.claude.last().prompts.at(-1)!;
     assert.ok(prompt.includes("hello") && prompt.includes("world"), prompt);
+  } finally {
+    await r.close();
+  }
+});
+
+test("a startup network error (AgyNoCatalog) is tried again after 30 s, 60 s, 120 s, keeping runtimeSessionId; then left for a reply with original error text", async () => {
+  const { time, r, m, key, first } = await idleSession();
+  const realOpen = r.claude.open.bind(r.claude);
+  let attempts = 0;
+  let failTimes = 10;
+  r.claude.open = async (...args) => {
+    attempts++;
+    if (failTimes > 0) {
+      failTimes--;
+      throw new AgyNoCatalog();
+    }
+    return realOpen(...args);
+  };
+  try {
+    await r.accept(reply(m, "9999.1", "again"));
+    await settle();
+    assert.equal(attempts, 1);
+    assert.equal(r.chat.lastText(), NET_RETRYING);
+    assert.equal(r.session(key).runtimeSessionId, first.sessionId, "runtimeSessionId kept on startup network error");
+    for (const [i, wait] of [30_000, 60_000, 120_000].entries()) {
+      await time.adjust(wait - 1);
+      await settle();
+      assert.equal(attempts, i + 1, `not before ${wait} ms`);
+      await time.adjust(1);
+      await settle();
+      assert.equal(attempts, i + 2, `retried after ${wait} ms`);
+      assert.equal(r.session(key).runtimeSessionId, first.sessionId, "runtimeSessionId kept across retries");
+    }
+    assert.equal(r.chat.texts().filter((t) => t === NET_RETRYING).length, 1, r.chat.texts().join("\n"));
+    const last = r.chat.lastText();
+    assert.ok(last.includes("⚠️ 无法启动 agent：与模型服务的连接中断"), last);
+    assert.ok(last.includes("Antigravity CLI could not load its model catalog: connection failed"), last);
+    await time.adjust(3_600_000);
+    await settle();
+    assert.equal(attempts, 4, "no more automatic retries once spent");
+    assert.equal(r.session(key).running, false);
+  } finally {
+    await r.close();
+  }
+});
+
+test("a startup network error (AgyNoCatalog) that recovers on retry continues automatically and hands the pending message once", async () => {
+  const { time, r, m, key, first } = await idleSession();
+  const realOpen = r.claude.open.bind(r.claude);
+  let attempts = 0;
+  let failTimes = 2;
+  r.claude.open = async (...args) => {
+    attempts++;
+    if (failTimes > 0) {
+      failTimes--;
+      throw new AgyNoCatalog();
+    }
+    return realOpen(...args);
+  };
+  try {
+    await r.accept(reply(m, "9999.1", "recover-me"));
+    await settle();
+    assert.equal(attempts, 1);
+    assert.equal(r.chat.lastText(), NET_RETRYING);
+    // 1st retry at 30 s: fails again.
+    await time.adjust(30_000);
+    await settle();
+    assert.equal(attempts, 2);
+    // 2nd retry at 60 s: succeeds and hands the pending message once.
+    await time.adjust(60_000);
+    await settle();
+    assert.equal(attempts, 3);
+    const now = r.claude.last();
+    assert.ok(!now.disposed);
+    assert.equal(now.sessionId, first.sessionId);
+    const handed = r.claude.sessions.flatMap((s) => [...s.prompts, ...s.steers]).filter((p) => p.includes("recover-me")).length;
+    assert.equal(handed, 1, "pending message handed once on recovery");
+    assert.equal(r.chat.texts().filter((t) => t === NET_RETRYING).length, 1);
+  } finally {
+    await r.close();
+  }
+});
+
+test("an AccountCapError whose profile name contains 'timeout' is not misclassified as openNetwork and still queues on session cap", async () => {
+  const { time, r, m } = await idleSession();
+  const realOpen = r.claude.open.bind(r.claude);
+  let attempts = 0;
+  r.claude.open = async (...args) => {
+    attempts++;
+    if (attempts === 1) {
+      throw new AccountCapError("timeout", "p-timeout", 1, 1);
+    }
+    return realOpen(...args);
+  };
+  try {
+    await r.accept(reply(m, "9999.1", "queued-on-cap"));
+    await settle();
+    assert.equal(attempts, 1);
+    assert.equal(r.chat.texts().filter((t) => t === NET_RETRYING).length, 0, "AccountCapError must never emit networkRetrying");
+    // Advancing 30s must NOT trigger an openNetwork backoff retry.
+    await time.adjust(30_000);
+    await settle();
+    assert.equal(attempts, 1, "AccountCapError waits on cap queue, not openNetwork backoff timer");
   } finally {
     await r.close();
   }

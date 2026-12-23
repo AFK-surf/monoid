@@ -74,7 +74,7 @@ grep -q 'the station answered 400: {"error":"unknown job"}' "$work/err" || fail 
 if STILLFAIL_JOB_NOTIFY= job notify x 2>"$work/err"; then fail "notify outside a job ended 0"; fi
 grep -q 'STILLFAIL_JOB_NOTIFY' "$work/err" || fail "no notify URL said: $(cat "$work/err")"
 
-usage="usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
+usage="usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
 set +e
 job 2>"$work/err"; code=$?
 set -e

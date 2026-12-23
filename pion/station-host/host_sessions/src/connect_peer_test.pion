@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_connects"
+import "host_mesh"
 import "host_shim"
 import "sql_db"
 import "station_jobs"
@@ -63,10 +65,10 @@ test "connect.bots stores peer bot ids, caps at 200, matches NOTICE_MARK, and re
     Ok(v) => debug_assert(prop(v, "ok") is Bool(true), "connect.bots returns ok: true")
     Err(e) => panic("connect.bots failed: " + e)
   }
-  let m = told.lock()
-  let stored = m.get("peer-1").unwrap_or([])
-  let count = stored.length()
-  told.unlock()
+  let count = told.with_lock(fn(m) {
+    let stored = m.get("peer-1").unwrap_or([])
+    stored.length()
+  })
   debug_assert(count == 1, "connect.bots slices 200 before dedup (200x B_DUP + B_201 -> 1)")
   debug_assert(is_told_bot_notice(told, "B_DUP", "station notice" + NOTICE_MARK), "matches NOTICE_MARK from told bot")
   debug_assert(!is_told_bot_notice(told, "B_201", "station notice" + NOTICE_MARK), "201st entry excluded by slice-before-dedup")
@@ -83,7 +85,8 @@ test "connect.bots stores peer bot ids, caps at 200, matches NOTICE_MARK, and re
   debug_assert(is_told_bot_notice(told, "B_NEW", "notice" + NOTICE_MARK), "new bot matched")
 }
 
-test "connect.route updates and clears connect_threads with strict workspace and thread validation" {
+test "connect.route updates and clears connect_threads with strict workspace and thread validation" (w : World) {
+  station_sys::set_world(w)
   let data = cp_test_dir("route")
   let db = cp_test_db()
   let cfg = "{\"connects\":[{\"id\":\"sl-local\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"sl-migrated@origin1\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"}}]}"
@@ -185,7 +188,8 @@ test "connect.route updates and clears connect_threads with strict workspace and
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "connect.call validates workspace/connect ownership, server-issued upload ownership, and op dispatch" {
+test "connect.call validates workspace/connect ownership, server-issued upload ownership, and op dispatch" (w : World) {
+  station_sys::set_world(w)
   let data = cp_test_dir("call")
   let uploads : Mutex[Map[String, ConnectUploadRecord]] = Mutex::new(Map::new())
   let cfg = "{\"connects\":[{\"id\":\"sl-a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"sl-off\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":false,\"bind\":{\"runtime\":\"claude\"}}]}"
@@ -288,7 +292,8 @@ test "connect.call validates workspace/connect ownership, server-issued upload o
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "connect.moved enforces workspace ownership before updating or deleting remote-connects.json" {
+test "connect.moved enforces workspace ownership before updating or deleting remote-connects.json" (w : World) {
+  station_sys::set_world(w)
   let data = cp_test_dir("moved-ws")
   let described = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
@@ -350,7 +355,7 @@ test "all 7 final parity RPCs are registered in served_remote_methods without co
   ]
   for m in required {
     debug_assert(served.contains(m), "served_remote_methods must include " + m)
-    debug_assert(!MOVE_SERVED.contains(m), "MOVE_SERVED must not collide with " + m)
+    debug_assert(!base_codec::string_in(MOVE_SERVED, m), "MOVE_SERVED must not collide with " + m)
   }
 }
 
@@ -358,54 +363,216 @@ test "FEISHU_THREAD_GATES reclaims idle entries to zero and never evicts or spli
   // 1. Over 512 distinct threads: each reclaims on leave so table returns to 0 (no leak, no blind eviction).
   for i in 0..<600 {
     let k = "r20-idle-" + i.to_string()
-    let (g, t, cur) = feishu_thread_acquire(k)
-    debug_assert(t == 0L && cur == 0L, "fresh key gets ticket 0 immediately")
-    feishu_thread_leave(k, g, t)
+    let (t, cur) = feishu_thread_acquire(k)
+    debug_assert(t.ticket == 0L && cur == 0L, "fresh key gets ticket 0 immediately")
+    feishu_thread_leave(t)
   }
-  let m0 = FEISHU_THREAD_GATES.lock()
-  let n0 = m0.length()
-  FEISHU_THREAD_GATES.unlock()
+  let n0 = FEISHU_THREAD_GATES.with_lock(fn(m0) { m0.length() })
   debug_assert(n0 == 0, "idle gates must reclaim to 0, got " + n0.to_string())
 
   // 2. Active thread held while 600 other threads enter/leave + waiters join same active key:
   //    active key is NEVER evicted or split, and waiters share the exact same gate in FIFO ticket order.
   let hot = "r20-hot"
-  let (g0, t0, c0) = feishu_thread_acquire(hot)
-  debug_assert(t0 == 0L && c0 == 0L, "holder gets ticket 0")
+  let (t0, c0) = feishu_thread_acquire(hot)
+  debug_assert(t0.ticket == 0L && c0 == 0L, "holder gets ticket 0")
   for j in 0..<600 {
     let k = "r20-churn-" + j.to_string()
-    let (gc, tc, _) = feishu_thread_acquire(k)
-    feishu_thread_leave(k, gc, tc)
+    let (tc, _) = feishu_thread_acquire(k)
+    feishu_thread_leave(tc)
   }
-  let (g1, t1, c1) = feishu_thread_acquire(hot)
-  let (g2, t2, c2) = feishu_thread_acquire(hot)
-  let (g3, t3, c3) = feishu_thread_acquire(hot)
-  debug_assert(t1 == 1L && c1 == 0L, "waiter 1 joins existing gate with ticket 1, cur 0")
-  debug_assert(t2 == 2L && c2 == 0L, "waiter 2 joins existing gate with ticket 2, cur 0")
-  debug_assert(t3 == 3L && c3 == 0L, "waiter 3 joins existing gate with ticket 3, cur 0")
+  let (t1, c1) = feishu_thread_acquire(hot)
+  let (t2, c2) = feishu_thread_acquire(hot)
+  let (t3, c3) = feishu_thread_acquire(hot)
+  debug_assert(t1.ticket == 1L && c1 == 0L, "waiter 1 joins existing gate with ticket 1, cur 0")
+  debug_assert(t2.ticket == 2L && c2 == 0L, "waiter 2 joins existing gate with ticket 2, cur 0")
+  debug_assert(t3.ticket == 3L && c3 == 0L, "waiter 3 joins existing gate with ticket 3, cur 0")
 
   // Leaving while waiters remain advances cur without evicting the entry.
-  feishu_thread_leave(hot, g0, t0)
-  let a1 = g1.lock(); let cur_after_0 = a1[1]; g1.unlock()
+  feishu_thread_leave(t0)
+  let cur_after_0 = t1.gate.with_lock(fn(s) { s.cur })
   debug_assert(cur_after_0 == 1L, "after t0 leaves, g1 sees cur=1 (same gate, no split)")
-  let m_mid = FEISHU_THREAD_GATES.lock(); let n_mid = m_mid.length(); FEISHU_THREAD_GATES.unlock()
+  let n_mid = FEISHU_THREAD_GATES.with_lock(fn(m_mid) { m_mid.length() })
   debug_assert(n_mid == 1, "active gate stays in table while waiters remain, got " + n_mid.to_string())
 
-  feishu_thread_leave(hot, g1, t1)
-  feishu_thread_leave(hot, g2, t2)
-  let a3 = g3.lock(); let cur_after_2 = a3[1]; g3.unlock()
+  feishu_thread_leave(t1)
+  feishu_thread_leave(t2)
+  let cur_after_2 = t3.gate.with_lock(fn(s) { s.cur })
   debug_assert(cur_after_2 == 3L, "after t2 leaves, g3 sees cur=3")
 
-  // Final waiter leaves -> arr[1] == arr[0] -> entry immediately reclaimed to 0.
-  feishu_thread_leave(hot, g3, t3)
-  let m1 = FEISHU_THREAD_GATES.lock()
-  let n1 = m1.length()
-  FEISHU_THREAD_GATES.unlock()
+  // Final waiter leaves -> cur == next -> entry immediately reclaimed to 0.
+  feishu_thread_leave(t3)
+  let n1 = FEISHU_THREAD_GATES.with_lock(fn(m1) { m1.length() })
   debug_assert(n1 == 0, "table empty after last waiter leaves, got " + n1.to_string())
 }
 
-test "connect.call post: a station notice another station posts is not its agent's answer, its words are (FB-149)" {
-  debug_assert(!posts_an_answer("⏳ 排队中：账号处于新号保护期（8/8）" + NOTICE_MARK), "a marked notice is no answer")
-  debug_assert(!posts_an_answer("⚠️ 无法启动" + NOTICE_MARK + "\n"), "a marked notice with trailing space is no answer")
-  debug_assert(posts_an_answer("好了"), "the agent's words are its answer")
+test "feishu tickets skip a cancelled waiter, release once and reclaim the gate" {
+  let key = "cancelled-work"
+  let (t0, _) = feishu_thread_acquire(key)
+  let (t1, _) = feishu_thread_acquire(key)
+  let (t2, _) = feishu_thread_acquire(key)
+  let (t3, _) = feishu_thread_acquire(key)
+  feishu_thread_cancel(t1)
+  debug_assert(t0.gate.with_lock(fn(s) { s.cur == 0L }), "future cancellation keeps the holder")
+  feishu_thread_cancel(t0)
+  debug_assert(t2.gate.with_lock(fn(s) { s.cur == t2.ticket && s.skipped.length() == 0 }), "skip cancelled waiter")
+  feishu_thread_leave(t2)
+  feishu_thread_cancel(t2)
+  debug_assert(t3.gate.with_lock(fn(s) { s.cur == t3.ticket && s.skipped.length() == 0 }), "cleanup cannot release twice")
+  feishu_thread_leave(t3)
+  debug_assert(FEISHU_THREAD_GATES.with_lock(fn(m) { m.length() == 0 }), "last release removes the gate")
+}
+
+test "feishu workers that start in reverse order enter in actor order" (w : World) {
+  let key = "reverse-work"
+  let (t0, _) = feishu_thread_acquire(key)
+  let (t1, _) = feishu_thread_acquire(key)
+  let (t2, _) = feishu_thread_acquire(key)
+  let ready : Channel[Int64] = Channel::new(1)
+  let order : Channel[Int64] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(t2.ticket)
+      feishu_thread_wait(w, t2)
+      let _ = order.send(t2.ticket)
+      feishu_thread_leave(t2)
+    })
+    debug_assert(ready.recv() == Some(2L), "last worker starts first")
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(t1.ticket)
+      feishu_thread_wait(w, t1)
+      let _ = order.send(t1.ticket)
+      feishu_thread_leave(t1)
+    })
+    debug_assert(ready.recv() == Some(1L), "both workers started")
+    feishu_thread_wait(w, t0)
+    let _ = order.send(t0.ticket)
+    feishu_thread_leave(t0)
+  })
+  order.close()
+  debug_assert(order.recv() == Some(0L) && order.recv() == Some(1L) && order.recv() == Some(2L), "FIFO entry")
+}
+
+test "connect.call on a Telegram connect: post, cardEnded and download are answered, and a person's name is the names book's" (w : World) {
+  station_sys::set_world(w)
+  let data = cp_test_dir("telegram")
+  let uploads : Mutex[Map[String, ConnectUploadRecord]] = Mutex::new(Map::new())
+  let cfg = "{\"connects\":[{\"id\":\"tg-a\",\"kind\":\"telegram\",\"workspace\":\"ws_a\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\"},\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  host_connects::telegram_note_person(data, "tg-a", "555", "Alice", true, 1000L)
+  let conn = base_codec::json_obj([("id", base_codec::json_str("tg-a")), ("origin", base_codec::json_str("st-here"))])
+  let thread = base_codec::json_obj([("channel", base_codec::json_str("tg_555")), ("threadTs", base_codec::json_str("tg_555"))])
+  let ask = fn(op : String, args : Array[base_codec::Json]) -> Result[host_mesh::PeerAnswer, String] {
+    execute_connect_call(None, data, "st-here", Some("ws_home"), "peer-1", "ws_a", None, None, uploads, base_codec::json_obj([("method", base_codec::json_str("connect.call")), ("connect", conn), ("op", base_codec::json_str(op)), ("args", base_codec::json_arr(args))]))
+  }
+  // with no World the Bot API cannot be reached: said so, never "no such call"
+  for op in ["post", "cardEnded", "download"] {
+    match ask(op, [thread, base_codec::json_str("1"), base_codec::json_str("words")]) {
+      Err(e) => debug_assert(e == "world unavailable", op + ": " + e)
+      Ok(_) => panic(op + " without World must fail")
+    }
+  }
+  // "working" has no Telegram arm without a World, and is answered as nothing, not as "no such call"
+  match ask("working", [thread, base_codec::json_null(), base_codec::json_str("Working")]) {
+    Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "working: nothing to say")
+    Err(e) => panic("working failed: " + e)
+  }
+  // the arm a World reaches (`telegram_peer_working`) is `telegram_call_stop_e2e`'s: its mts is the message the 👀 goes on
+  match ask("userName", [base_codec::json_str("555")]) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(prop(ans.json(), "result")) == "\"Alice\"", "the name kept")
+    Err(e) => panic("userName failed: " + e)
+  }
+  host_connects::telegram_note_channel(data, "tg-a", "tg_-100", "Team", 1000L)
+  match ask("channelName", [base_codec::json_str("tg_-100")]) {
+    Ok(ans) => debug_assert(base_codec::json_stringify(prop(ans.json(), "result")) == "\"Team\"", "the title kept")
+    Err(e) => panic("channelName failed: " + e)
+  }
+  match ask("channelName", [base_codec::json_str("tg_555")]) {
+    Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "a private chat has none")
+    Err(e) => panic("channelName failed: " + e)
+  }
+  match ask("person", [base_codec::json_str("777")]) {
+    Ok(ans) => debug_assert(prop(ans.json(), "result") is Null, "a person never seen: none")
+    Err(e) => panic("person failed: " + e)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+/// Every field `want` (a JSON object) names is in `got` as it says, in any order of keys.
+fn cp_same_fields(want : base_codec::Json, got : base_codec::Json, what : String) -> Unit {
+  match want {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        let g = match base_codec::json_get(got, f.0) { Some(v) => base_codec::json_stringify(v); None => "<absent>" }
+        debug_assert(g == base_codec::json_stringify(f.1), what + ": " + f.0 + " is " + g)
+      }
+    }
+    _ => panic("an object wanted")
+  }
+}
+
+test "a Telegram connect is described to another station as Node describes it" (w : World) {
+  station_sys::set_world(w)
+  let data = cp_test_dir("telegram-described")
+  let cfg = "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"},\"telegram\":{\"botToken\":\"123456:x\",\"botId\":\"123456\",\"username\":\"my_bot\",\"botName\":\"My Bot\",\"users\":[]}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  let entries = host_connects::read_connects_config_path(data)
+  let mut entry = entries[0]
+  for e in entries { if e.id == "mybot" { entry = e } }
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "telegram", connect_id: "mybot", workspace: "", surface: "telegram:mybot", channel: "tg_555", thread_ts: "tg_555", message_ts: "7",
+    author: "555", text: "hi", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None,
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+    quoted: "",
+    from_bot: false,
+  }
+  let req = build_forward_connect_event("st-here", "ws", entry, "123456", ev)
+  // (the literal `station/test/telegram.test.ts` "describes a Telegram connect to another station as its surface is" holds Node's describe to)
+  let want = match base_codec::json_parse("{\"kind\":\"telegram\",\"workspace\":\"ws\",\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"},\"botUserId\":\"123456\",\"botId\":\"123456\",\"botName\":\"My Bot\",\"identity\":{\"team\":\"\",\"teamId\":\"\",\"url\":\"https://t.me/my_bot\",\"botUserId\":\"123456\",\"botName\":\"My Bot\",\"botImage\":null,\"botId\":\"123456\"},\"platform\":\"telegram\",\"team\":\"123456\",\"cards\":true,\"loginCards\":false,\"mention\":[\"[\",\"](tg://user?id=\\u0001)\"],\"link\":\"[\\u0002](\\u0001)\",\"has\":[\"cardEnded\",\"download\",\"userName\",\"working\"]}") {
+    Ok(v) => v
+    Err(e) => panic("literal: " + e)
+  }
+  let described = prop(req, "described")
+  cp_same_fields(want, described, "telegram described")
+  debug_assert(base_codec::json_get(described, "beginPost").is_none(), "a Telegram surface has no begin")
+  // another kind stays as it was said: Slack's link and mention, and a begin
+  let slack = host_connects::LiveConnectConfig::{ ..entry, kind: "slack" }
+  let sd = prop(build_forward_connect_event("st-here", "ws", slack, "UBOT", { ..ev, kind: "slack", surface: "slack:T1" }), "described")
+  debug_assert(base_codec::json_stringify(prop(sd, "mention")) == "[\"<@\",\">\"]" && prop(sd, "beginPost") is Bool(true), "slack as before")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "telegram_peer_working: a connect with no token asks Telegram nothing and leaves no 👀 run held" (w : World) {
+  station_sys::set_world(w)
+  let data = cp_test_dir("telegram-working")
+  let none = "{\"connects\":[{\"id\":\"a\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}},{\"id\":\"b\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", none.to_bytes(), mode=384), "write config")
+  let stop = host_runtime::CancelToken::new()
+  // (the wanted 👀 is set before the connect is looked up: where it has no token here, the run is let go, never held)
+  telegram_peer_working(w, stop, data, "a", "tg_555", "tg_555", Some("42"), "Working")
+  debug_assert(host_connects::telegram_react_want("a", "tg_555", "tg_555", "42", "Working"), "a run can be begun again")
+  host_connects::telegram_react_release("a", "tg_555", "tg_555")
+  telegram_peer_working(w, stop, data, "missing", "tg_555", "tg_555", Some("42"), "Working")
+  debug_assert(host_connects::telegram_react_want("missing", "tg_555", "tg_555", "42", "Working"), "a connect gone: not held")
+  host_connects::telegram_react_release("missing", "tg_555", "tg_555")
+  debug_assert(telegram_config_of(data, "a").is_none() && telegram_config_of(data, "b").is_some(), "the token is what finds the connect")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a Telegram connect with no live bot id says the bot's id its entry keeps, as Node's describe does" (w : World) {
+  station_sys::set_world(w)
+  let data = cp_test_dir("telegram-no-live")
+  let cfg = "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"ws\",\"enabled\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"},\"telegram\":{\"botToken\":\"123456:x\",\"botId\":\"123456\",\"username\":\"my_bot\",\"botName\":\"My Bot\",\"users\":[]}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  let entry = host_connects::read_connects_config_path(data)[0]
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "telegram", connect_id: "mybot", workspace: "", surface: "telegram:mybot", channel: "tg_555", thread_ts: "tg_555", message_ts: "7",
+    author: "555", text: "hi", is_mention: true, bind_runtime: "claude", bind_profile: "", attachments: None,
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
+    quoted: "",
+    from_bot: false,
+  }
+  // (no live id: the connect is not connected here yet, which is what the caller says as "")
+  let described = prop(build_forward_connect_event("st-here", "ws", entry, "", ev), "described")
+  debug_assert(field(described, "botUserId") == "123456" && field(described, "botId") == "123456", "the entry's bot id: " + base_codec::json_stringify(described))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

@@ -237,10 +237,10 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         ]))
       }
     }
-  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_picker_messages() {
+  } else if stmt == store::sql_hydrate_listed_messages() || stmt == store::sql_hydrate_search_messages() || stmt == store::sql_hydrate_picker_messages() {
     let keys = match base_codec::json_parse(b3_p_str(p, 0)) { base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => ks; _ => [] }
     for idx in 0..<keys.length() {
-      rows.push(base_codec::json_arr([
+      let row = [
         base_codec::json_int(idx),
         base_codec::json_str("chat1"),
         base_codec::json_int(0),
@@ -248,7 +248,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
         base_codec::json_null(),
         base_codec::json_null(),
         base_codec::json_null(),
-      ]))
+      ]
+      if stmt == store::sql_hydrate_search_messages() { row.push(base_codec::json_int(0)) }
+      rows.push(base_codec::json_arr(row))
     }
   } else if stmt == store::sql_chat_by_thread() {
     let st = b3_p_str(p, 0)
@@ -475,9 +477,10 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("settings failed")
   }
-  assert_opt_eq(j_opt_int(st_j, "decisionsOn"), Some(1))
-  assert(!j_bool(st_j, "hintNoReview"))
-  assert_eq(j_str(st_j, "hintReviewText"), "")
+  // (the workspace's settings say no archive review: it is gone)
+  assert(j_opt_int(st_j, "decisionsOn") is None)
+  assert(base_codec::json_get(st_j, "hintNoReview") is None)
+  assert_opt_eq(j_opt_int(st_j, "progressMinutes"), Some(10))
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
     sql::SqlResult::Ok(v) => v
@@ -554,7 +557,7 @@ test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy l
     StationBrief::{ address: "ws-1/st-1", id: "st-1", name: "S1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
     StationBrief::{ address: "ws-1/st-2", id: "st-2", name: "S2", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
-  let sc : Map[String, (String, Array[Array[base_codec::Json]])] = Map::new()
+  let sc : Map[String, (String, Array[ArchivedRow])] = Map::new()
   let mut offset_calls = 0
   let r1 = match project_archive(db, "ws-1", briefs, now_ms, search_cache=Some(sc), query="warp", limit=1, offset_at=fn(_) { offset_calls += 1; 0 }) {
     sql::SqlResult::Ok(v) => v

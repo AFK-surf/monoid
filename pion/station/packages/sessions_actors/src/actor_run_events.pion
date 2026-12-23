@@ -15,7 +15,7 @@ pub fn ActorsGen::is_current(self : ActorsGen, a : Actor, generation : Int) -> B
   }
 }
 
-/// Record threads `a` is actively working for and emit `"thinking"` (`actor_run.mbt:1740-1755`).
+/// Record the threads to tell once the turn runs (`actor_run.mbt:1740-1755`).
 pub fn ActorsGen::work_for(
   self : ActorsGen,
   a : Actor,
@@ -54,7 +54,6 @@ pub fn ActorsGen::work_for(
       })
     }
   }
-  self.say(a, sessions_core::jstr("thinking"))
 }
 
 /// Emit `node.working` status line to Node (`actor_run.mbt:1760-1765`).
@@ -65,10 +64,10 @@ pub fn ActorsGen::say(self : ActorsGen, a : Actor, status : base_codec::Json) ->
   if a.working_for.length() == 0 {
     return
   }
-  // (FB-149: waiting on its account's concurrency cap, its people told so, it says nothing of working until it has its
-  // process: every turn ending elsewhere wakes it, and a try meeting the cap again would only take back what it said,
-  // a Feishu card posted and recalled each time. `say_now` says it once the process stands.)
-  if a.cap_wait_notified && !is_some(a.agent) && sessions_core::str_of(Some(status)) != Some("") {
+  // Even a warm process needs a slot before `say_now` can announce the turn. A Feishu card opened for a try that
+  // never ran would be left saying the turn was done (FB-149, FB-145), or each wake of a queued session would post
+  // another. An empty status can still clear a previous one.
+  if (a.cap_wait_notified || !is_some(a.agent)) && sessions_core::str_of(Some(status)) != Some("") {
     return
   }
   let items : Array[base_codec::Json] = []
@@ -212,9 +211,6 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         Some(_) => ()
       }
       t.last_live_at = self.gen.counters.now
-      if kind == "start" || kind == "delta" {
-        a.turn_had_output = true
-      }
       if kind == "start" &&
       opt_str_is(sessions_core::str_of(sessions_core::jget(event, "step")), "tool") {
         t.tools_count = t.tools_count + 1
@@ -248,7 +244,6 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
             }
             t.open_tools = kept
             if closed_tool {
-              a.stall_retries = 0
               if t.open_tools.length() == 0 {
                 self.maybe_active_progress(a, t)
               }
@@ -345,7 +340,11 @@ pub fn ActorsGen::hear_words(self : ActorsGen, a : Actor, event : base_codec::Js
           a.saying = Some((id, next))
           let trimmed = next.trim()
           if trimmed != "" {
+            let had = a.last_said != ""
             a.last_said = trimmed
+            if !had && !a.posted {
+              self.mirror(a)
+            }
           }
         }
       }
@@ -587,20 +586,101 @@ pub fn ActorsGen::on_event_k(
   }
   if ev_type == "loadReplay" {
     // Confirmed agy session/load ghost history replay: discard live output/tool progress from
-    // the replayed history and restore the pre-turn stall streak before the driver resends.
+    // the replayed history before the driver resends.
     if self.is_current(a, generation) {
       match a.turn {
         Some(t) => {
-          a.turn_had_output = false
           t.tools_count = 0
           t.open_tools = []
-          a.stall_retries = a.turn_stall_retries_start
           a.saying = None
         }
         None => ()
       }
     }
     k(effect::Exit::Succeeded(()))
+    return
+  }
+  if ev_type == "steerRead" {
+    if !self.is_current(a, generation) {
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    let req_turn_id : Option[String] = match a.turn {
+      Some(t) => Some(t.id)
+      None => None
+    }
+    let same_turn = fn() -> Bool {
+      match (a.turn, req_turn_id) {
+        (Some(t), Some(id)) => t.id == id
+        (None, None) => true
+        _ => false
+      }
+    }
+    self.enqueue_k(
+      a,
+      fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        if !self.is_current(a, generation) || !same_turn() || a.steer_batches.length() == 0 {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
+        self.undeclare_k(a, fn(ex_u : effect::Exit[Unit]) -> Unit {
+          match ex_u {
+            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(_) => {
+              if !self.is_current(a, generation) || !same_turn() || a.steer_batches.length() == 0 {
+                tk(effect::Exit::Succeeded(()))
+                return
+              }
+              let batch = a.steer_batches[0]
+              let next_batches : Array[SteerBatch] = []
+              for i in 1..<a.steer_batches.length() {
+                next_batches.push(a.steer_batches[i])
+              }
+              a.steer_batches = next_batches
+              let max_drop = a.unread.length() - a.unread_preparing
+              let drop = if batch.unread_count <= 0 || max_drop <= 0 {
+                0
+              } else if batch.unread_count > max_drop {
+                max_drop
+              } else {
+                batch.unread_count
+              }
+              if drop > 0 {
+                let tail : Array[base_codec::Json] = []
+                for i in drop..<a.unread.length() {
+                  tail.push(a.unread[i])
+                }
+                a.unread = tail
+              }
+              if batch.steered_upto > 0 {
+                let next_su : Array[SteeredUnread] = []
+                for i in 0..<a.steered_unread.length() {
+                  if a.steered_unread[i].seq > batch.steered_upto {
+                    next_su.push(a.steered_unread[i])
+                  }
+                }
+                a.steered_unread = next_su
+              }
+              if batch.notices_upto > 0 {
+                let next_sn : Array[SteeredNotice] = []
+                for i in 0..<a.steered_notices.length() {
+                  if a.steered_notices[i].seq > batch.notices_upto {
+                    next_sn.push(a.steered_notices[i])
+                  }
+                }
+                a.steered_notices = next_sn
+              }
+              if drop > 0 {
+                self.mirror(a)
+              }
+              tk(effect::Exit::Succeeded(()))
+            }
+          }
+        })
+      },
+      k,
+    )
     return
   }
   if ev_type == "live" {
@@ -618,7 +698,8 @@ pub fn ActorsGen::on_event_k(
       }
       k(effect::Exit::Succeeded(()))
     }
-    if opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "kind")), "phase") &&
+    if a.runtime != "vibe" &&
+    opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "kind")), "phase") &&
     opt_str_is(sessions_core::str_of(sessions_core::jget(ev, "phase")), "requesting") {
       let keep = a.unread_preparing
       let removable = a.unread.length() - keep
@@ -626,7 +707,13 @@ pub fn ActorsGen::on_event_k(
       let removable_steered = a.steered_unread.length() - keep_steered
       let steered_upto = if removable_steered > 0 { a.steered_unread[removable_steered - 1].seq } else { 0 }
       let notices_upto = if a.steered_notices.length() > 0 { a.steered_notices[a.steered_notices.length() - 1].seq } else { 0 }
-      if removable > 0 || steered_upto > 0 || notices_upto > 0 {
+      let batch_upto = if a.steer_batches.length() > 0 { a.steer_batches[a.steer_batches.length() - 1].id } else { 0 }
+      let mut batched_unread = 0
+      for i in 0..<a.steer_batches.length() {
+        batched_unread = batched_unread + a.steer_batches[i].unread_count
+      }
+      let unbatched_unread = if removable > batched_unread { removable - batched_unread } else { 0 }
+      if removable > 0 || steered_upto > 0 || notices_upto > 0 || batch_upto > 0 {
         let req_turn_id : Option[String] = match a.turn {
           Some(t) => Some(t.id)
           None => None
@@ -654,8 +741,34 @@ pub fn ActorsGen::on_event_k(
                     tk(effect::Exit::Succeeded(()))
                     return
                   }
-                  if removable > 0 {
-                    let drop = if removable > a.unread.length() { a.unread.length() } else { removable }
+                  let mut batch_unread_drop = 0
+                  if batch_upto > 0 || steered_upto > 0 || notices_upto > 0 {
+                    let next_sb : Array[SteerBatch] = []
+                    for i in 0..<a.steer_batches.length() {
+                      let b = a.steer_batches[i]
+                      if batch_upto > 0 && b.id <= batch_upto {
+                        batch_unread_drop = batch_unread_drop + b.unread_count
+                      } else if (steered_upto > 0 && b.steered_upto > 0 && b.steered_upto <= steered_upto) ||
+                      (notices_upto > 0 && b.notices_upto > 0 && b.notices_upto <= notices_upto) {
+                        // In-flight steer committed while this requesting task was queued; its
+                        // unread count is already accounted for in `unbatched_unread`.
+                        ()
+                      } else {
+                        next_sb.push(b)
+                      }
+                    }
+                    a.steer_batches = next_sb
+                  }
+                  let want_drop = unbatched_unread + batch_unread_drop
+                  let max_drop = a.unread.length() - a.unread_preparing
+                  let drop = if want_drop <= 0 || max_drop <= 0 {
+                    0
+                  } else if want_drop > max_drop {
+                    max_drop
+                  } else {
+                    want_drop
+                  }
+                  if drop > 0 {
                     let tail : Array[base_codec::Json] = []
                     for i in drop..<a.unread.length() {
                       tail.push(a.unread[i])
@@ -680,7 +793,7 @@ pub fn ActorsGen::on_event_k(
                     }
                     a.steered_notices = next_sn
                   }
-                  if removable > 0 {
+                  if drop > 0 {
                     self.mirror(a)
                   }
                   tk(effect::Exit::Succeeded(()))

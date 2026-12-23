@@ -188,22 +188,58 @@ pub fn FileStore::put_chunk(
   let key = upload_key(caller_workspace, session_id, caller_peer_id, rel)
   let scoped_target_rel = prefix + "/" + rel
 
-  // Lock ordering: always `uploads` then `counters`, released before disk I/O.
-  let ups = self.uploads.lock()
-  let cnt = self.counters.lock()
+  // Take uploads before counters. Write the chunk outside both locks.
+  let (next_received, active_stage) = self.uploads.with_lock(fn(ups) {
+    self.counters.with_lock(fn(cnt) {
+      self.reserve_chunk(ups, cnt, key, msg, prefix, chunk_len)
+    })
+  })?
+
+  // Stream chunk bytes directly to disk via base_dir-rooted O_NOFOLLOW + pwrite.
+  let fd = mesh_open_rel_nofollow(self.base_dir.as_cstr(), active_stage.as_cstr(), 1, 1)
+  if fd < 0 {
+    self.discard_chunk(key)
+    return Err((403, "cannot open staging file safely (symlink or unsafe path)"))
+  }
+  if msg.offset == 0L {
+    let _ = mesh_ftruncate_fd(fd, 0L)
+  }
+  let raw_str = raw.to_string()
+  let written = mesh_pwrite_fd(fd, raw_str.as_cstr(), raw.length(), msg.offset)
+  let _ = mesh_close_fd(fd)
+  if written != raw.length() {
+    self.discard_chunk(key)
+    return Err((500, "staging chunk write failed"))
+  }
+
+  self.uploads.with_lock(fn(ups) {
+    self.counters.with_lock(fn(cnt) {
+      self.finish_chunk(ups, cnt, key, msg, next_received, scoped_target_rel, active_stage)
+    })
+  })
+}
+
+fn FileStore::discard_chunk(self : FileStore, key : String) -> Unit {
+  self.uploads.with_lock(fn(ups) {
+    self.counters.with_lock(fn(cnt) {
+      cleanup_staging(ups, cnt, key, self.base_dir)
+    })
+  })
+}
+
+fn FileStore::reserve_chunk(
+  self : FileStore, ups : Array[StagingUpload], cnt : Array[Int64], key : String,
+  msg : FileChunkMsg, prefix : String, chunk_len : Int64,
+) -> Result[(Int64, String), (Int, String)] {
   if msg.offset == 0L {
     let existing_idx = find_upload_idx(ups, key)
     if existing_idx >= 0 {
       if ups[existing_idx].in_flight {
-        self.counters.unlock()
-        self.uploads.unlock()
         return Err((409, "concurrent chunk already in flight for this upload"))
       }
       cleanup_staging(ups, cnt, key, self.base_dir)
     }
     if cnt[0] + chunk_len > self.max_staging_quota {
-      self.counters.unlock()
-      self.uploads.unlock()
       return Err((507, "staging quota exceeded"))
     }
     let uid = cnt[1]
@@ -222,38 +258,26 @@ pub fn FileStore::put_chunk(
   }
   let cur_idx = find_upload_idx(ups, key)
   if cur_idx < 0 {
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((400, "missing initial chunk at offset 0"))
   }
   let cur = ups[cur_idx]
   if cur.in_flight {
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((409, "concurrent chunk already in flight for this upload"))
   }
   if cur.total_size != msg.total_size {
     cleanup_staging(ups, cnt, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((400, "total_size changed mid-upload"))
   }
   if msg.offset != cur.received {
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((409, "out-of-order chunk offset"))
   }
   let next_received = cur.received + chunk_len
   if next_received > cur.total_size || next_received > self.max_file_bytes {
     cleanup_staging(ups, cnt, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((413, "chunk exceeds declared file size"))
   }
   if cnt[0] + chunk_len > self.max_staging_quota {
     cleanup_staging(ups, cnt, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((507, "staging quota exceeded"))
   }
   ups[cur_idx] = StagingUpload::{
@@ -266,44 +290,19 @@ pub fn FileStore::put_chunk(
   }
   cnt[0] = cnt[0] + chunk_len
   let active_stage = cur.stage_rel
-  self.counters.unlock()
-  self.uploads.unlock()
+  Ok((next_received, active_stage))
+}
 
-  // Stream chunk bytes directly to disk via base_dir-rooted O_NOFOLLOW + pwrite.
-  let fd = mesh_open_rel_nofollow(self.base_dir.as_cstr(), active_stage.as_cstr(), 1, 1)
-  if fd < 0 {
-    let u2 = self.uploads.lock()
-    let c2 = self.counters.lock()
-    cleanup_staging(u2, c2, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
-    return Err((403, "cannot open staging file safely (symlink or unsafe path)"))
-  }
-  if msg.offset == 0L {
-    let _ = mesh_ftruncate_fd(fd, 0L)
-  }
-  let raw_str = raw.to_string()
-  let written = mesh_pwrite_fd(fd, raw_str.as_cstr(), raw.length(), msg.offset)
-  let _ = mesh_close_fd(fd)
-  if written != raw.length() {
-    let u2 = self.uploads.lock()
-    let c2 = self.counters.lock()
-    cleanup_staging(u2, c2, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
-    return Err((500, "staging chunk write failed"))
-  }
-
-  let u3 = self.uploads.lock()
-  let c3 = self.counters.lock()
-  let st_idx = find_upload_idx(u3, key)
+fn FileStore::finish_chunk(
+  self : FileStore, ups : Array[StagingUpload], cnt : Array[Int64], key : String,
+  msg : FileChunkMsg, next_received : Int64, scoped_target_rel : String, active_stage : String,
+) -> Result[(Int64, Bool), (Int, String)] {
+  let st_idx = find_upload_idx(ups, key)
   if st_idx < 0 {
-    self.counters.unlock()
-    self.uploads.unlock()
     return Err((409, "upload state disappeared"))
   }
-  let done_u = u3[st_idx]
-  u3[st_idx] = StagingUpload::{
+  let done_u = ups[st_idx]
+  ups[st_idx] = StagingUpload::{
     key: done_u.key,
     total_size: done_u.total_size,
     received: next_received,
@@ -312,38 +311,28 @@ pub fn FileStore::put_chunk(
     stage_rel: done_u.stage_rel,
   }
   if !msg.final_chunk {
-    self.counters.unlock()
-    self.uploads.unlock()
     return Ok((next_received, false))
   }
   if next_received != msg.total_size {
-    cleanup_staging(u3, c3, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
+    cleanup_staging(ups, cnt, key, self.base_dir)
     return Err((400, "final chunk ended before declared total_size"))
   }
   let target_check = mesh_open_rel_nofollow(self.base_dir.as_cstr(), scoped_target_rel.as_cstr(), 1, 1)
   if target_check < 0 {
-    cleanup_staging(u3, c3, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
+    cleanup_staging(ups, cnt, key, self.base_dir)
     return Err((403, "target path rejected (symlink or unsafe parent)"))
   }
   let _ = mesh_close_fd(target_check)
   let rc = mesh_rename_rel_nofollow(self.base_dir.as_cstr(), active_stage.as_cstr(), scoped_target_rel.as_cstr())
   if rc != 0 {
-    cleanup_staging(u3, c3, key, self.base_dir)
-    self.counters.unlock()
-    self.uploads.unlock()
+    cleanup_staging(ups, cnt, key, self.base_dir)
     return Err((500, "atomic file commit failed"))
   }
-  c3[0] = c3[0] - next_received
-  if c3[0] < 0L {
-    c3[0] = 0L
+  cnt[0] = cnt[0] - next_received
+  if cnt[0] < 0L {
+    cnt[0] = 0L
   }
-  remove_upload_idx(u3, st_idx)
-  self.counters.unlock()
-  self.uploads.unlock()
+  remove_upload_idx(ups, st_idx)
   Ok((next_received, true))
 }
 

@@ -1,0 +1,186 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+fn lg_must[T](r : Result[T, sql_db::SqlError]) -> T {
+  match r { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn lg_to(ws : String) -> LocalTo { LocalTo::{ workspace: ws, email: "Lin@example.com", sub: "u1" } }
+
+fn lg_db() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  lg_must(db.exec(
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT); CREATE TABLE threads (id INTEGER PRIMARY KEY, created_by TEXT);" +
+    "CREATE TABLE thread_sessions (thread INTEGER, session TEXT); CREATE TABLE entries (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT);" +
+    "CREATE TABLE pins (viewer TEXT, session TEXT, PRIMARY KEY (viewer, session)); CREATE TABLE dismissed (viewer TEXT, thread INTEGER, n INTEGER);" +
+    "CREATE TABLE kept_chats (viewer TEXT, thread INTEGER); CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT);" +
+    "CREATE TABLE usage_15m (scope TEXT, bucket INTEGER);",
+  ))
+  db
+}
+
+test "this machine's own chats given to a workspace are its person's there, no one else's chat touched" {
+  let db = lg_db()
+  let local = host_mesh::LOCAL_WORKSPACE
+  lg_must(db.exec(
+    "INSERT INTO sessions VALUES ('a','" + local + "'),('b','w2'),('c',NULL);" +
+    "INSERT INTO threads VALUES (1,'local'),(2,'local'); INSERT INTO thread_sessions VALUES (1,'a'),(2,'b');" +
+    "INSERT INTO entries VALUES (1,1,'person','local'),(1,2,'agent','local'),(2,1,'person','local');" +
+    "INSERT INTO pins VALUES ('local','a'); INSERT INTO session_creators VALUES ('a','local','local'),('b','local','local');",
+  ))
+  if local_chats_given(db, lg_to("w1")) != Ok(1) { panic("not given") }
+  let said = fn(q : String) -> String {
+    let out : Array[String] = []
+    for r in lg_must(db.all(q, [])) { out.push(base_codec::json_stringify(sql_db::row_val(r, "v"))) }
+    out.join(",")
+  }
+  let eq = fn(got : String, want : String) { if got != want { panic("got " + got + ", want " + want) } }
+  eq(said("SELECT ws AS v FROM sessions ORDER BY key"), "\"w1\",\"w2\",null")
+  eq(said("SELECT author AS v FROM entries ORDER BY thread, n"), "\"lin@example.com\",\"local\",\"local\"")
+  eq(said("SELECT created_by AS v FROM threads ORDER BY id"), "\"lin@example.com\",\"local\"")
+  eq(said("SELECT viewer AS v FROM pins"), "\"lin@example.com\"")
+  eq(said("SELECT sub AS v FROM session_creators ORDER BY session_key"), "\"u1\",\"local\"")
+}
+
+test "chats are given only to a workspace named whole, never back to this machine's own" {
+  let of = fn(text : String) -> Option[LocalTo] { match base_codec::json_parse(text) { Ok(j) => local_to_of(j); Err(e) => panic(e) } }
+  if of("{}").is_some() || of("{\"localTo\":null}").is_some() { panic("none kept") }
+  if of("{\"localTo\":{\"workspace\":\"w1\",\"email\":\"\",\"sub\":\"u\"}}").is_some() { panic("no address") }
+  if of("{\"localTo\":{\"workspace\":\"" + host_mesh::LOCAL_WORKSPACE + "\",\"email\":\"a@b\",\"sub\":\"u\"}}").is_some() { panic("its own") }
+  if of("{\"localTo\":{\"workspace\":\"w1\",\"email\":\"a@b\",\"sub\":\"u\"}}").is_none() { panic("one named whole") }
+}
+
+test "a workspace left gives its chats back to this machine, with a colleague's words in one all but it" {
+  for colleague in [false, true] {
+    let db = lg_db()
+    let local = host_mesh::LOCAL_WORKSPACE
+    lg_must(db.exec(
+      "INSERT INTO sessions VALUES ('a','w1'),('b',NULL),('c','w2'),('d',NULL);" +
+      "INSERT INTO threads VALUES (1,'lin@example.com'),(2,'lin@example.com'),(3,'lin@example.com'),(4,'');" +
+      "INSERT INTO thread_sessions VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d');" +
+      "INSERT INTO entries VALUES (1,1,'person','Lin@example.com'),(1,2,'agent','bot'),(2,1,'person','lin@example.com'),(3,1,'person','lin@example.com'),(4,1,'person','U0SLACK');" +
+      "INSERT INTO pins VALUES ('lin@example.com','a'); INSERT INTO session_creators VALUES ('a','lin@example.com','u1');",
+    ))
+    if colleague { lg_must(db.exec("INSERT INTO entries VALUES (2,2,'person','alice@example.com')")) }
+    if local_chats_back(db, "w1", "lin@example.com") != Ok(if colleague { 1 } else { 2 }) { panic("how many") }
+    let said = fn(q : String) -> String {
+      let out : Array[String] = []
+      for r in lg_must(db.all(q, [])) { out.push(base_codec::json_stringify(sql_db::row_val(r, "v"))) }
+      out.join(",")
+    }
+    let mine = "\"" + local + "\""
+    let ws = if colleague { mine + ",null,\"w2\",null" } else { mine + "," + mine + ",\"w2\",null" }
+    if said("SELECT ws AS v FROM sessions ORDER BY key") != ws { panic("whose they are: " + said("SELECT ws AS v FROM sessions ORDER BY key")) }
+    if !colleague {
+      if said("SELECT author AS v FROM entries ORDER BY thread, n") != "\"local\",\"bot\",\"local\",\"lin@example.com\",\"U0SLACK\"" { panic("whose words") }
+      if said("SELECT viewer AS v FROM pins") != "\"local\"" || said("SELECT sub AS v FROM session_creators") != "\"local\"" { panic("whose pins") }
+      // (given again as its person joins it anew)
+      if local_chats_given(db, lg_to("w3")) != Ok(2) { panic("not given again") }
+    }
+  }
+}
+
+test "with who gave them known, a workspace left gives back chat by chat: theirs, and none a colleague wrote in or began" {
+  let db = lg_db()
+  let local = host_mesh::LOCAL_WORKSPACE
+  lg_must(db.exec(
+    "INSERT INTO sessions VALUES ('a',NULL),('b',NULL),('c',NULL),('d','w1'),('e','w2');" +
+    "INSERT INTO threads VALUES (1,'lin@example.com'),(2,'alice@example.com'),(3,'lin@example.com'),(4,'lin@example.com'),(5,'lin@example.com');" +
+    "INSERT INTO thread_sessions VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e');" +
+    // (a: Lin's alone; b: Alice's alone; c: both; d: no person's words; e: another workspace's)
+    "INSERT INTO entries VALUES (1,1,'person','lin@example.com'),(2,1,'person','alice@example.com'),(3,1,'person','lin@example.com'),(3,2,'person','alice@example.com'),(4,1,'agent','bot'),(5,1,'person','lin@example.com');" +
+    "INSERT INTO session_creators VALUES ('a','lin@example.com','u1'),('b','alice@example.com','u2');",
+  ))
+  let ws = fn() -> String {
+    let out : Array[String] = []
+    for r in lg_must(db.all("SELECT key || '=' || coalesce(ws,'') AS v FROM sessions ORDER BY key", [])) { out.push(text_column(r, "v")) }
+    out.join(" ")
+  }
+  if local_chats_back(db, "w1", "Lin@example.com") != Ok(2) { panic("how many: " + ws()) }
+  if ws() != "a=" + local + " b= c= d=" + local + " e=w2" { panic(ws()) }
+  // left beside its home one: only what says it, never the home one's
+  if local_chats_back(db, "w2", "lin@example.com", home=false) != Ok(1) { panic("w2: " + ws()) }
+  if ws() != "a=" + local + " b= c= d=" + local + " e=" + local { panic(ws()) }
+}
+
+test "which workspace was left: the one the chats were given to, home or beside, and none while it is in it" {
+  let of = fn(text : String, owner : String) -> Option[(String, Bool)] {
+    let cloud = match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+    left_workspace(cloud, if owner == "" { None } else { Some(lg_to(owner)) })
+  }
+  let both = "{\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}"
+  let home_out = "{\"workspace\":\"w1\",\"removed_at\":1,\"joined\":[{\"workspace\":\"w2\"}]}"
+  if of(both, "w1").is_some() || of(both, "w2").is_some() || of(both, "").is_some() { panic("in both") }
+  if of(home_out, "w1") != Some(("w1", true)) || of(home_out, "w2").is_some() || of(home_out, "").is_some() { panic("out of its home one") }
+  if of("{\"workspace\":\"w1\",\"joined\":[]}", "w2") != Some(("w2", false)) { panic("out of one beside") }
+  if of("{\"workspace\":\"w1\",\"removed_at\":1}", "") != Some(("w1", true)) { panic("out of the only one") }
+  if of("{}", "w1").is_some() { panic("nothing said") }
+}
+
+test "a workspace left is settled once, across restarts: a colleague's chats alone there after are never taken for its person's" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-left-" + clock_monotonic_us().to_string()
+  let put = fn(name : String, text : String) { if !station_sys::write_file_atomic(dir + name, text.to_bytes(), mode=384) { panic(name) } }
+  if !station_sys::mkdir_p(dir + "/mesh") { panic("no directory") }
+  put("/config.json", "{\"profiles\":[],\"localOwner\":{\"workspace\":\"w1\",\"email\":\"lin@example.com\",\"sub\":\"u1\"}}")
+  put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w1\",\"removed_at\":1}")
+  let db = lg_db()
+  let local = host_mesh::LOCAL_WORKSPACE
+  lg_must(db.exec(
+    "INSERT INTO sessions VALUES ('a',NULL),('b',NULL); INSERT INTO threads VALUES (1,'lin@example.com'),(2,'alice@example.com');" +
+    "INSERT INTO thread_sessions VALUES (1,'a'),(2,'b'); INSERT INTO entries VALUES (1,1,'person','lin@example.com'),(2,1,'person','alice@example.com');",
+  ))
+  let ws = fn() -> String {
+    let out : Array[String] = []
+    for r in lg_must(db.all("SELECT key || '=' || coalesce(ws,'') AS v FROM sessions ORDER BY key", [])) { out.push(text_column(r, "v")) }
+    out.join(" ")
+  }
+  if !LocalBack::new(w, dir).look(w, db, dir, false) || ws() != "a=" + local + " b=" { panic("first: " + ws()) }
+  // the next process of it, and one after its home workspace changed with nobody kept: Alice's stays
+  let next = LocalBack::new(w, dir)
+  if next.owner.is_some() || next.left != ["w1"] { panic("not kept settled") }
+  let _ = next.look(w, db, dir, true)
+  if ws() != "a=" + local + " b=" { panic("after a restart: " + ws()) }
+  put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w2\",\"removed_at\":2}")
+  let _ = LocalBack::new(w, dir).look(w, db, dir, true)
+  if ws() != "a=" + local + " b=" { panic("another left: " + ws()) }
+  // given to it anew: its person's come back once more as it is left again
+  if local_owner_keep(w, dir, lg_to("w1")) != Ok(()) || local_left_kept(w, dir) != ["w2"] { panic("not open again") }
+  lg_must(db.exec("UPDATE sessions SET ws = 'w1' WHERE key = 'a'; UPDATE entries SET author = 'lin@example.com' WHERE thread = 1"))
+  put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w1\",\"removed_at\":3}")
+  if !LocalBack::new(w, dir).look(w, db, dir, false) || ws() != "a=" + local + " b=" { panic("left again: " + ws()) }
+  // in another still: each process's door says which was left, till the app here opens it
+  put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w3\"}")
+  if !station_sys::mkdir_p(dir + "/run") { panic("no run directory") }
+  for _ in 0..<2 {
+    put("/run/app.json", "{\"port\":1}")
+    let _ = LocalBack::new(w, dir).look(w, db, dir, false)
+    let door = match station_sys::read_file_strict(dir + "/run/app.json") { Ok(b) => b.to_string(); Err(_) => "" }
+    if !door.contains("\"back\":\"w1\"") || !door.contains("\"port\":1") { panic("not said: " + door) }
+  }
+  aas_rm(dir)
+}
+
+test "whose the chats are is never guessed: with nobody kept who gave them, none is moved" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-guess-" + clock_monotonic_us().to_string()
+  if !station_sys::mkdir_p(dir + "/mesh") { panic("no directory") }
+  let put = fn(name : String, text : String) { if !station_sys::write_file_atomic(dir + name, text.to_bytes(), mode=384) { panic(name) } }
+  put("/config.json", "{\"profiles\":[]}")
+  put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w1\",\"removed_at\":1}")
+  let db = lg_db()
+  lg_must(db.exec("INSERT INTO sessions VALUES ('b',NULL); INSERT INTO thread_sessions VALUES (2,'b'); INSERT INTO entries VALUES (2,1,'person','alice@example.com'); INSERT INTO session_creators VALUES ('b','alice@example.com','u2')"))
+  let _ = LocalBack::new(w, dir).look(w, db, dir, true)
+  let ws = lg_must(db.all("SELECT coalesce(ws,'') AS v FROM sessions", []))
+  if text_column(ws[0], "v") != "" { panic("taken with nobody known") }
+  // and they are given only where the station came by itself: not said, or of another workspace, it was put there by hand
+  if local_came_alone(dir, "w1") != Some(false) { panic("put there by hand") }
+  // (not readable now, a directory in its place, is neither)
+  if !station_sys::mkdir_p(dir + "/mesh/came-alone") || local_came_alone(dir, "w1") is Some(_) { panic("taken for one put there by hand") }
+  let _ = station_sys::rmdir(dir + "/mesh/came-alone")
+  put("/mesh/came-alone", "w2")
+  if local_came_alone(dir, "w1") != Some(false) || local_came_alone(dir, "w2") != Some(true) { panic("which it came into") }
+  aas_rm(dir)
+}

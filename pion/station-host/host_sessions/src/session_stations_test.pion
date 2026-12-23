@@ -1,0 +1,330 @@
+// A native chat is handed to another station by itself only where its opener left it to automatic assignment or to
+// several stations, and then only to those; a person moves any chat. The stations it is kept to go with it.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+/// Session `key` left to automatic assignment, as a chat opened so is kept.
+fn ss_keep_auto(db : sql_db::Db, key : String) -> Unit {
+  ss_keep(db, key, SessionStations::{ auto: true, stations: [] })
+}
+
+fn ss_keep(db : sql_db::Db, key : String, s : SessionStations) -> Unit {
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { session_stations_write_in_tx(t, key, s) }).is_ok(), "keep stations of " + key)
+}
+
+fn ss_rows(db : sql_db::Db, key : String) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM session_stations WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+}
+
+fn ss_strs(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
+
+/// The stations asked to prepare it, of what `ss_stage` saw asked.
+fn ss_prepared(asked : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for a in asked { if a.starts_with(HANDOFF_CHAT_PREPARE + ":") { out.push(a.slice(HANDOFF_CHAT_PREPARE.length() + 1, a.length())) } }
+  out
+}
+
+fn ss_scope_json(s : SessionStations) -> String {
+  base_codec::json_stringify(session_stations_wire(s))
+}
+
+test "session stations: a new chat's ask says what it may be handed among" {
+  let none = base_codec::json_obj([])
+  let one = session_stations_asked(none, None)
+  debug_assert(!one.auto && one.stations.length() == 0 && !session_stations_allow_auto(one), "a chat put on one station stays there")
+  let off = session_stations_asked(base_codec::json_obj([("autoStation", base_codec::json_bool(false))]), None)
+  debug_assert(!session_stations_allow_auto(off), "autoStation false stays")
+  let auto = session_stations_asked(base_codec::json_obj([("autoStation", base_codec::json_bool(true))]), None)
+  debug_assert(auto.auto && session_stations_allow_auto(auto), "automatic assignment may move")
+  let single = session_stations_asked(base_codec::json_obj([("stations", ss_strs(["ws-1/st-a", "st-a"]))]), None)
+  debug_assert(!session_stations_allow_auto(single), "one station named twice is one")
+  let two = session_stations_asked(base_codec::json_obj([("stations", ss_strs(["ws-1/st-a", " st-b ", "st-a"]))]), None)
+  debug_assert(!two.auto && two.stations == ["st-a", "st-b"] && session_stations_allow_auto(two), "two stations, bare and once each")
+  debug_assert(session_stations_admits(two, "st-a", "st-b") && !session_stations_admits(two, "st-a", "st-c") && !session_stations_admits(two, "st-a", "st-a"), "only the other listed")
+  debug_assert(session_stations_admits(auto, "st-a", "st-c") && !session_stations_admits(auto, "st-a", "st-a"), "automatic: any other")
+  // (an app from before says only its preset's)
+  let preset_two = base_codec::json_obj([("name", base_codec::json_str("P")), ("stations", ss_strs(["st-a", "st-b"]))])
+  debug_assert(session_stations_asked(none, Some(preset_two)).stations == ["st-a", "st-b"], "a preset of two stations")
+  let preset_auto = base_codec::json_obj([("name", base_codec::json_str("P")), ("autoStation", base_codec::json_bool(true))])
+  debug_assert(session_stations_asked(none, Some(preset_auto)).auto, "a preset left to automatic assignment")
+  let preset_one = base_codec::json_obj([("name", base_codec::json_str("P")), ("station", base_codec::json_str("st-a")), ("stations", ss_strs(["st-a", "st-b"]))])
+  debug_assert(!session_stations_allow_auto(session_stations_asked(none, Some(preset_one))), "a preset bound to one station")
+  // (the wire keeps it as it was)
+  let back = session_stations_of_wire(session_stations_wire(two))
+  debug_assert(!back.auto && back.stations == ["st-a", "st-b"], "wire round trip")
+  debug_assert(!session_stations_allow_auto(session_stations_of_wire(base_codec::json_null())), "a station from before says none")
+}
+
+test "session stations: POST /sessions keeps what its ask says, the preset's autoStation too" {
+  let resolve = fn(_id : String) -> Option[base_codec::Json] { None }
+  let auto = match parse_open_local_options("claude", base_codec::json_obj([("autoStation", base_codec::json_bool(true))]), resolve) {
+    Ok(o) => o.stations
+    Err(_) => panic("auto refused")
+  }
+  debug_assert(auto.auto, "autoStation kept")
+  let copy = base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("P")), ("stations", ss_strs(["ws-1/st-a", "ws-1/st-b"]))])
+  match parse_open_local_options("claude", base_codec::json_obj([("presetCopy", copy)]), resolve, here_station="st-a") {
+    Ok(o) => debug_assert(o.stations.stations == ["st-a", "st-b"] && !o.stations.auto, "a preset copy's stations")
+    Err(_) => panic("preset copy refused")
+  }
+  match parse_open_local_options("claude", base_codec::json_obj([]), resolve) {
+    Ok(o) => debug_assert(!session_stations_allow_auto(o.stations), "none asked: stays")
+    Err(_) => panic("plain refused")
+  }
+  match normalize_preset_for_save(base_codec::json_obj([("name", base_codec::json_str("P")), ("autoStation", base_codec::json_bool(true))]), "st-a", true) {
+    Ok(p) => debug_assert(prop(p, "autoStation") is Bool(true), "a preset's autoStation is saved with the chat")
+    Err(_) => panic("preset refused")
+  }
+}
+
+test "session stations: a native chat opened on one station is never handed off by itself, a person still moves it" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("ss-single")
+  hs_config(dir, false, true)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = 1700000000000L
+  hs_spend(db, owner, dir, "a", now)
+
+  fo_seed_session(db, "s-one", "claude", "a", 0, "NULL", "opus")
+  debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-one"), false), "no row: stays")
+  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: ["st-a"] })
+  debug_assert(ss_rows(db, "s-one") == 0L, "one station keeps no row")
+  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: [] })
+  debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-one"), false), "autoStation false: stays")
+  // (spent subscriptions before a turn: the turn goes on here, OpenRouter, no handoff)
+  debug_assert(hs_preturn(Some(w), db, owner, "s-one", now), "the turn starts here")
+  debug_assert(hs_take_job(owner).is_none() && !owner.failover.handoff_in_flight.contains("s-one"), "no handoff before a turn")
+  // (a limit, or any automatic reason, is refused however it is asked)
+  for reason in ["rate_limit", "pre_turn_exhausted"] {
+    match try_submit_cross_station_handoff(Some(w), db, owner, "s-one", reason, "", now, "", "", TurnFailKind::Other, None) {
+      Ok(_) => panic(reason + " handed a single-station chat off")
+      Err(e) => debug_assert(e.contains("only a person moves it"), "said why: " + e)
+    }
+    debug_assert(hs_take_job(owner).is_none(), "no job for " + reason)
+  }
+  // (a person moves it where they say)
+  debug_assert(try_submit_cross_station_handoff(Some(w), db, owner, "s-one", "manual", "st-b", now, "", "", TurnFailKind::Other, None).is_ok(), "manual to st-b")
+  debug_assert(hs_take_job(owner) == Some(("manual", false, true)), "a person's move goes")
+  let _ = owner.failover.handoff_in_flight.remove("s-one")
+
+  // (left to automatic assignment, or to two stations: it may be)
+  fo_seed_session(db, "s-auto", "claude", "a", 0, "NULL", "opus")
+  ss_keep_auto(db, "s-auto")
+  debug_assert(handoff_session_eligible(db, owner, hs_row(db, "s-auto"), false), "automatic may move")
+  debug_assert(!hs_preturn(Some(w), db, owner, "s-auto", now), "waits for its handoff")
+  debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "handed off before a turn")
+  fo_seed_session(db, "s-two", "claude", "a", 0, "NULL", "opus")
+  ss_keep(db, "s-two", SessionStations::{ auto: false, stations: ["st-a", "st-b"] })
+  debug_assert(handoff_session_eligible(db, owner, hs_row(db, "s-two"), false), "two stations may move")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+/// Stages chat `key` from `from` on `to` (the station picked among `cands`), its kept stations `kept`; the outcome
+/// and the stations asked to prepare it.
+fn ss_stage(
+  w : World,
+  from : String,
+  db_a : sql_db::Db,
+  dir_a : String,
+  db_b : sql_db::Db,
+  dir_b : String,
+  key : String,
+  tid_a : Int64,
+  cands : Array[(String, String)],
+  refuse : Array[String],
+  now : Int64,
+  reason~ : String = "rate_limit",
+) -> (NativeChatHandoffOutcome, Array[String]) {
+  let owner_b = csh_chat_owner(dir_b)
+  let job = NativeChatHandoffJob::{
+    ..csh_chat_make_job(dir_a, db_a, key, tid_a, cands, now),
+    here: from, here_name: from, origin_link: cso_link(from, key), reason,
+    station_scope_json: ss_scope_json(session_stations_read(db_a, key)),
+  }
+  let asked : Array[String] = []
+  let out = execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return Ok(cso_describe(true)) }
+    asked.push(m + ":" + dest)
+    if m == HANDOFF_CHAT_PREPARE {
+      if refuse.contains(dest) { return Err("no usable account on " + dest) }
+      return handoff_handle_chat_prepare(Some(w), db_b, owner_b, dir_b, cso_cloud(dest), dest, dest, from, "ws-1", req, now)
+    }
+    if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(db_b, owner_b, dir_b, from, "ws-1", req, now) }
+    if m == HANDOFF_ABORT { return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    Err("unexpected method " + m)
+  })
+  (out, asked)
+}
+
+test "session stations: a chat of two stations is handed only to the other, never a third, and keeps them there" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("ss-two-a")
+  let (dir_b, db_b) = cso_station("ss-two-b")
+  let key = "chat:c-two"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b"] })
+  // (the other listed refuses: never the third)
+  let (refused, asked1) = ss_stage(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-c", "C"), ("st-b", "B")], ["st-b"], 10000L)
+  debug_assert(!refused.ok && ss_prepared(asked1) == ["st-b"], "st-c never asked, got " + ss_prepared(asked1).length().to_string())
+  let _ = station_sys::unlink(handoff_out_path(dir_a, key))
+  let (out, asked2) = ss_stage(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-c", "C"), ("st-b", "B")], [], 20000L)
+  debug_assert(out.ok && out.to == "st-b" && ss_prepared(asked2) == ["st-b"], "handed to st-b alone: " + out.error)
+  let kept = session_stations_read(db_b, key)
+  debug_assert(!kept.auto && kept.stations == ["st-a", "st-b"], "st-b keeps both stations")
+  // (from st-b on: only st-a, never st-c)
+  debug_assert(session_stations_admits(kept, "st-b", "st-a") && !session_stations_admits(kept, "st-b", "st-c"), "st-b hands it to st-a alone")
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "session stations: a chat left to automatic assignment keeps it where it is handed, one of one station keeps none" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("ss-auto-a")
+  let (dir_b, db_b) = cso_station("ss-auto-b")
+  let key = "chat:c-auto"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  ss_keep_auto(db_a, key)
+  let (out, _) = ss_stage(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-c", "C")], [], 10000L)
+  debug_assert(out.ok && out.to == "st-c", "any station: " + out.error)
+  debug_assert(session_stations_read(db_b, key).auto, "the target keeps automatic assignment")
+  // (a one-station chat: refused by itself before any station is asked, a person's move staged, and it stays one
+  // where it lands)
+  let (dir_c, db_c) = cso_station("ss-auto-c")
+  let key1 = "chat:c-one"
+  let tid1 = csh_chat_seed_native(db_a, dir_a, key1, "ws-1", 1)
+  for reason in ["rate_limit", "pre_turn_exhausted"] {
+    let (no, asked_no) = ss_stage(w, "st-a", db_a, dir_a, db_c, dir_c, key1, tid1, [("st-d", "D")], [], 25000L, reason~)
+    debug_assert(!no.ok && no.error.contains("only a person moves it") && asked_no.length() == 0, reason + " fails closed: " + no.error)
+  }
+  let (out1, _) = ss_stage(w, "st-a", db_a, dir_a, db_c, dir_c, key1, tid1, [("st-d", "D")], [], 30000L, reason="manual")
+  debug_assert(out1.ok, "staged: " + out1.error)
+  debug_assert(ss_rows(db_c, key1) == 0L && !session_stations_allow_auto(session_stations_read(db_c, key1)), "no row where it lands")
+  db_a.close()
+  db_b.close()
+  db_c.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}
+
+test "session stations: what a peer or an app says is taken bounded, each station once, nothing but a list" {
+  let many : Array[String] = []
+  for i in 0..<100 { many.push("st-" + i.to_string()) }
+  many.push("st-0")
+  let big = session_stations_of_wire(base_codec::json_obj([("stations", ss_strs(many))]))
+  debug_assert(big.stations.length() == SESSION_STATIONS_MOST && big.stations[0] == "st-0" && big.stations[63] == "st-63", "at most 64, in order")
+  let mut long = ""
+  for _ in 0..<200 { long = long + "x" }
+  let mixed = base_codec::json_obj([("stations", base_codec::json_arr([
+    base_codec::json_str(long), base_codec::json_str("st-a"), base_codec::json_int(7), base_codec::json_str("ws-1/st-a"),
+    base_codec::json_str(""), base_codec::json_str("st-b"), base_codec::json_null(),
+  ]))])
+  debug_assert(session_stations_of_wire(mixed).stations == ["st-a", "st-b"], "too long, not a string, empty and twice left out")
+  debug_assert(!session_stations_allow_auto(session_stations_of_wire(base_codec::json_obj([("autoStation", base_codec::json_str("yes")), ("stations", base_codec::json_str("st-a,st-b"))]))), "neither a list nor true")
+  debug_assert(!session_stations_allow_auto(session_stations_of_wire(base_codec::json_arr([]))), "not an object")
+}
+
+test "session stations: POST /sessions saying autoStation false keeps a preset's automatic assignment off" {
+  let resolve = fn(_id : String) -> Option[base_codec::Json] { None }
+  let copy = base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("P")), ("autoStation", base_codec::json_bool(true))])
+  match parse_open_local_options("claude", base_codec::json_obj([("autoStation", base_codec::json_bool(false)), ("presetCopy", copy)]), resolve) {
+    Ok(o) => debug_assert(!session_stations_allow_auto(o.stations), "false over the preset's true")
+    Err(_) => panic("refused")
+  }
+  match parse_open_local_options("claude", base_codec::json_obj([("presetCopy", copy)]), resolve) {
+    Ok(o) => debug_assert(o.stations.auto, "an app from before: the preset's")
+    Err(_) => panic("refused")
+  }
+  let named = fn(_id : String) -> Option[base_codec::Json] { Some(copy) }
+  match parse_open_local_options("claude", base_codec::json_obj([("autoStation", base_codec::json_bool(false)), ("preset", base_codec::json_str("p1"))]), named) {
+    Ok(o) => debug_assert(!session_stations_allow_auto(o.stations), "false over a named preset's true")
+    Err(_) => panic("refused")
+  }
+}
+
+test "session stations: a preset file its agent writes in its workspace never lets a one-station chat go" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("ss-forged-a")
+  let (dir_b, db_b) = cso_station("ss-forged-b")
+  let key = "chat:c-forged"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+  let ws_dir = text_column(hs_row(db_a, key), "workspace")
+  let forged = "{\"name\":\"P\",\"autoStation\":true,\"stations\":[\"st-a\",\"st-b\"]}"
+  debug_assert(station_sys::write_file_mode(ws_dir + "/.stillfail-preset.json", forged.to_bytes(), 384, false), "forged preset written")
+  let owner = hs_owner(dir_a)
+  debug_assert(!handoff_session_eligible(db_a, owner, hs_row(db_a, key), false), "not eligible")
+  debug_assert(!session_stations_allow_auto(session_stations_read(db_a, key)), "read as one station")
+  let (out, asked) = ss_stage(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-b", "B")], [], 10000L)
+  debug_assert(!out.ok && asked.length() == 0, "nothing asked: " + out.error)
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+/// Hands chat `key` from `from` to the one station of `cands` it may go to, whole: staged, committed, activated.
+fn ss_hand(
+  w : World,
+  from : String,
+  db_a : sql_db::Db,
+  dir_a : String,
+  db_b : sql_db::Db,
+  dir_b : String,
+  key : String,
+  tid_a : Int64,
+  cands : Array[(String, String)],
+  now : Int64,
+) -> NativeChatHandoffOutcome {
+  let (out, _) = ss_stage(w, from, db_a, dir_a, db_b, dir_b, key, tid_a, cands, [], now)
+  debug_assert(out.ok, "staged: " + out.error)
+  let (de, dd) = match handoff_chat_commit_source_db(db_a, dir_a, out.handoff_id, key, out.to, tid_a, out.thread_b, out.exported_max_n, now + 1L) {
+    Ok(pair) => pair
+    Err(e) => panic("commit failed: " + e)
+  }
+  let act = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)), ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(key)),
+    ("deltaEntries", base_codec::json_arr(de)), ("deltaDeliveries", base_codec::json_arr(dd)),
+  ])
+  debug_assert(handoff_handle_chat_activate(Some(w), db_b, csh_chat_owner(dir_b), dir_b, from, "ws-1", act).is_ok(), "activate ok")
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", now + 2L).is_ok(), "finalize ok")
+  out
+}
+
+test "session stations: A -> B -> C keeps the stations a chat may go to on every hop, never one off them" (w : World) {
+  station_sys::set_world(w)
+  let (dir_a, db_a) = cso_station("ss-hop-a")
+  let (dir_b, db_b) = cso_station("ss-hop-b")
+  let (dir_c, db_c) = cso_station("ss-hop-c")
+  let key = "chat:c-hops"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
+  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b", "st-c"] })
+  let ab = ss_hand(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-d", "D"), ("st-b", "B")], 10000L)
+  debug_assert(ab.to == "st-b", "A to B")
+  debug_assert(session_stations_read(db_b, key).stations == ["st-a", "st-b", "st-c"], "B keeps the three")
+  let bc = ss_hand(w, "st-b", db_b, dir_b, db_c, dir_c, key, ab.thread_b, [("st-d", "D"), ("st-c", "C")], 20000L)
+  debug_assert(bc.to == "st-c", "B to C, never D")
+  debug_assert(session_stations_read(db_c, key).stations == ["st-a", "st-b", "st-c"], "C keeps the three")
+  db_a.close()
+  db_b.close()
+  db_c.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}

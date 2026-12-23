@@ -1,0 +1,261 @@
+// A station's `/events` stream opened again as its P2P link is replaced binds the link it opened on as its head comes,
+// never the one held before it was asked, while the replaced link stays usable till it is retired: its first chunk is
+// told, not taken for a link replaced again; a link that moves after the head still lets the stream go with nothing of
+// it written. A new stream taking over from one open (`StreamProbe`) binds the link its head came on, so a link that
+// moved before it was taken over still lets it go. A head come late on a link the transport no longer holds is never
+// told as the new link's (`open_events_k`).
+
+import "effect"
+import "outbox"
+import "sql"
+import "store"
+
+fn d263_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d263 stale link uid: " + msg)
+  }
+}
+
+/// One `event: thread` chunk of thread 7 whose entry is `n`, its `id:` `abcdef.<n>`.
+fn d263_entry(n : Int) -> Bytes {
+  ("id: abcdef." + n.to_string() + "\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":" + n.to_string() +
+    ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"m" + n.to_string() + "\"}]}\n\n").to_bytes()
+}
+
+/// The highest entry of thread 7 written for `station` (0: none).
+fn d263_held(db : sql::Sql, station : String) -> Int {
+  match store::log_max_n(db, "entry", station, 7) {
+    sql::SqlResult::Ok(n) => n
+    _ => -1
+  }
+}
+
+fn d263_db(rt : effect::Runtime, name : String) -> sql::Sql {
+  let sim = SimAccountDb::new(rt)
+  match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(_) => panic("d263 stale link uid: sql open failed")
+  }
+}
+
+fn d263_pump(rt : effect::Runtime, ms : Int) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let _ = rt.run_ready()
+    rt.advance(50)
+    left -= 50
+  }
+  let _ = rt.run_ready()
+}
+
+/// A stream asked of the stand-in station: what it is told by, as it was asked.
+struct D263Open {
+  on_headers : (Array[(String, String)]) -> Unit
+  on_chunk : (Bytes) -> Unit
+}
+
+struct D263Rig {
+  rt : effect::Runtime
+  db : sql::Sql
+  ev : StationEvents
+  opens : Array[D263Open]
+  serving : Array[Int]
+  watches : Array[effect::Deferred[Unit]]
+}
+
+/// A station's events on a P2P link (`serving`, 10 to begin with) whose replacement is told by `watches`; each stream
+/// asked is kept in `opens`, and `on_open` runs as one is asked (its index, what it is told by).
+fn d263_rig(name : String, on_open : (Int, D263Open) -> Unit) -> D263Rig {
+  let rt = effect::Runtime::new()
+  let db = d263_db(rt, name)
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let opens : Array[D263Open] = []
+  let serving : Array[Int] = [10]
+  let watches : Array[effect::Deferred[Unit]] = []
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, _on_chunk, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+  }
+  let es = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_p, _h, on_headers, on_chunk, _k) -> Unit {
+      let o = D263Open::{ on_headers, on_chunk }
+      opens.push(o)
+      on_open(opens.length() - 1, o)
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/st", db, ob, tr)
+  ev.set_event_stream(Some(es))
+  ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (serving[0], 1L) }))
+  ev.woke.mesh_replaced_k = Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let d : effect::Deferred[Unit] = effect::Deferred::new()
+    watches.push(d)
+    d.wait_k(k)
+  })
+  D263Rig::{ rt, db, ev, opens, serving, watches }
+}
+
+test "d263 replaced: the stream opened again on the new link tells its first chunk; a link moved after its head lets it go" {
+  let serving_box : Array[Array[Int]] = []
+  let rig = d263_rig("d263-replaced", fn(i : Int, o : D263Open) -> Unit {
+    // (the second stream: the transport moves to the new link as it opens it, its head and first chunk at once)
+    if i == 1 {
+      serving_box[0][0] = 20
+      (o.on_headers)([])
+      (o.on_chunk)(d263_entry(2))
+    }
+  })
+  serving_box.push(rig.serving)
+  rig.ev.start(rig.rt)
+  let _ = rig.rt.run_ready()
+  d263_must(rig.opens.length() == 1, "a stream asked")
+  (rig.opens[0].on_headers)([])
+  (rig.opens[0].on_chunk)(d263_entry(1))
+  let _ = rig.rt.run_ready()
+  d263_must(d263_held(rig.db, "ws/st") == 1, "the first stream's chunk written")
+  d263_must(rig.watches.length() == 1, "its link watched as it opened")
+  // (its link replaced: the mesh's current link is another, the one it is on still usable, so still the one held)
+  let _ = rig.watches[0].succeed(())
+  d263_pump(rig.rt, 5000)
+  d263_must(rig.opens.length() == 2, "opened again on the new link once, not let go of at its first chunk: " + rig.opens.length().to_string() + " opened")
+  d263_must(d263_held(rig.db, "ws/st") == 2, "the new stream's first chunk written: " + d263_held(rig.db, "ws/st").to_string())
+  d263_must(rig.ev.connection_state() is ConnectionState::Connected, "connected on the new link")
+  // (the link moves on after the new stream's head: let go of at once, nothing of the chunk written)
+  rig.serving[0] = 30
+  (rig.opens[1].on_chunk)(d263_entry(3))
+  d263_pump(rig.rt, 5000)
+  d263_must(rig.opens.length() == 3, "a link moved after its head lets the stream go and opens it again: " + rig.opens.length().to_string())
+  d263_must(d263_held(rig.db, "ws/st") == 2, "nothing of a chunk on a link moved from written")
+  rig.ev.stop()
+  let _ = rig.rt.run_ready()
+}
+
+/// A stream open on link 10, then a new one asked in its place (`set_wants_open`): the rig, the new one asked.
+fn d263_probe_rig(name : String) -> D263Rig {
+  let rig = d263_rig(name, fn(_i : Int, _o : D263Open) -> Unit {})
+  rig.ev.start(rig.rt)
+  let _ = rig.rt.run_ready()
+  (rig.opens[0].on_headers)([])
+  (rig.opens[0].on_chunk)(d263_entry(1))
+  let _ = rig.rt.run_ready()
+  d263_must(d263_held(rig.db, "ws/st") == 1, "the first stream's chunk written")
+  rig.ev.set_wants_open(rig.rt, Some(["k1"]))
+  let _ = rig.rt.run_ready()
+  d263_must(rig.opens.length() == 2, "a new stream asked in its place: " + rig.opens.length().to_string())
+  rig
+}
+
+test "d263 handoff: a new stream opened on a new link and taken over tells its chunks there" {
+  let rig = d263_probe_rig("d263-probe")
+  rig.serving[0] = 20
+  (rig.opens[1].on_headers)([])
+  (rig.opens[1].on_chunk)(d263_entry(2))
+  d263_pump(rig.rt, 5000)
+  d263_must(rig.opens.length() == 2, "taken over, never let go of: " + rig.opens.length().to_string())
+  d263_must(d263_held(rig.db, "ws/st") == 2, "its chunk written: " + d263_held(rig.db, "ws/st").to_string())
+  (rig.opens[1].on_chunk)(d263_entry(3))
+  d263_pump(rig.rt, 500)
+  d263_must(rig.opens.length() == 2 && d263_held(rig.db, "ws/st") == 3, "and what comes on it after")
+  rig.ev.stop()
+  let _ = rig.rt.run_ready()
+}
+
+test "d263 handoff: a link moved after the new stream's head but before it is taken over lets it go, nothing of it written" {
+  let rig = d263_probe_rig("d263-probe-moved")
+  rig.serving[0] = 20
+  (rig.opens[1].on_headers)([])
+  // (before the loop takes it over: the link moves on, then a chunk the new stream held from link 20)
+  rig.serving[0] = 30
+  (rig.opens[1].on_chunk)(d263_entry(2))
+  d263_pump(rig.rt, 5000)
+  d263_must(d263_held(rig.db, "ws/st") == 1, "nothing of a chunk on a link moved from written: " + d263_held(rig.db, "ws/st").to_string())
+  d263_must(rig.opens.length() == 3, "let go of and opened again: " + rig.opens.length().to_string())
+  rig.ev.stop()
+  let _ = rig.rt.run_ready()
+}
+
+/// The requests asked of the station for its `/events` stream, whatever their query.
+fn d263_events_asked(net : LfNet) -> Array[LfReq] {
+  let out : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.starts_with(HD_EVENTS) { out.push(r) }
+  }
+  out
+}
+
+test "d263 mesh: a stream let go of as its link is replaced opens again on the new link once, its first chunk told" {
+  let (net, ctrl, m, first) = hd_fixture(["https://only.example.test/"])
+  let db = d263_db(net.rt, "d263-mesh")
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev = StationEvents::new(LF_WS, LF_WS + "/st", db, ob, ctrl.transport())
+  ev.set_event_stream(Some(ctrl.event_stream()))
+  ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }))
+  ev.woke.mesh_replaced_k = Some(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.events_replaced_k(k) })
+  ev.start(net.rt)
+  net.settle()
+  let asks = d263_events_asked(net)
+  d263_must(asks.length() == 1, "a stream asked: " + asks.length().to_string())
+  net.answer(asks[0], 200, bytes_to_str(d263_entry(1)), hold=true)
+  net.settle()
+  d263_must(d263_held(db, LF_WS + "/st") == 1, "the first stream's chunk written")
+  // (its link replaced by the mesh: the one it is on left open, retired later)
+  for cid in net.conns.keys() {
+    net.muted.set(cid, true)
+  }
+  m.wake(network=true)
+  let mut waited = 0
+  while waited < 20000 && d263_events_asked(net).length() < 2 {
+    net.settle(ms=20)
+    waited += 20
+  }
+  let again = d263_events_asked(net)
+  d263_must(again.length() == 2, "opened again on the new link after " + waited.to_string() + "ms")
+  d263_must(hd_conn(net, again[1]) != hd_conn(net, again[0]), "on the new link")
+  d263_must(first.usable(), "the replaced link still usable while the stream opens again")
+  net.answer(again[1], 200, bytes_to_str(d263_entry(2)), hold=true)
+  net.settle(ms=500)
+  d263_must(d263_events_asked(net).length() == 2, "never let go of at its first chunk: " + d263_events_asked(net).length().to_string() + " asked")
+  d263_must(d263_held(db, LF_WS + "/st") == 2, "its first chunk written: " + d263_held(db, LF_WS + "/st").to_string())
+  ev.stop()
+  hd_close(net, ctrl)
+}
+
+test "d263 mesh: a stream's head come on a link no longer held is let go of, never told" {
+  let (net, ctrl, _, link) = hd_fixture(["https://only.example.test/"])
+  // (another link: what the transport holds for the station after its head was asked)
+  let (net2, ctrl2, _, other) = hd_fixture(["https://other.example.test/"])
+  d263_must(other.uid != link.uid, "two links")
+  let (ev, _) = hd_events(net, ctrl)
+  let asks = hd_asked(net, HD_EVENTS)
+  d263_must(asks.length() == 1, "asked on its link")
+  ctrl.active_link = Some(other)
+  net.answer(asks[0], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  d263_must(ev.heads.length() == 0 && ev.chunks.length() == 0, "its head never told")
+  d263_must(ev.ends.length() == 1, "failed")
+  match ev.ends[0] {
+    effect::Exit::Failed(e) => d263_must(effect_error_text(e).contains("events stream link superseded"), "as a link superseded: " + effect_error_text(e))
+    _ => panic("d263 stale link uid: failed")
+  }
+  d263_must(net.ended.contains(asks[0].sid), "its reply let go of on the station")
+  ctrl.active_link = Some(link)
+  hd_close(net, ctrl)
+  hd_close(net2, ctrl2)
+}
+
+test "d263 mesh: a stream's head come on the link held, or on a standby way of it, is told" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let (net, ctrl, m, link) = hd_fixture([a, b])
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let (ev, _) = hd_events(net, ctrl)
+  net.settle(ms=m.hedge_after(link) + 300)
+  let asks = hd_asked(net, HD_EVENTS)
+  d263_must(asks.length() == 2, "hedged on the standby way")
+  net.answer(asks[1], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  d263_must(ev.heads.length() == 1 && ev.chunks.length() == 1 && ev.ends.length() == 0, "the standby's head told")
+  d263_must(match ctrl.active_link { Some(l) => l.uid == link.uid; None => false }, "the link held stays its own")
+  hd_close(net, ctrl)
+}

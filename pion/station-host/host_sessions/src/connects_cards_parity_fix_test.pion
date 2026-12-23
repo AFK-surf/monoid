@@ -1,0 +1,665 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn ccpf_open_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  debug_assert(open_station_said(db).is_ok(), "enable station said notes")
+  db
+}
+
+fn ccpf_tmp_dir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/ccpf_" + tag + "_" + host_shim::pid().to_string() + "_" + host_shim::now_ms().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp dir")
+  dir
+}
+
+test "B3 F-11 F-12: connect_shown_more keeps comma workerBind and feishu team/botImage" {
+  let db = ccpf_open_db()
+  // Comma with workerBind
+  let cm_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("cm1")),
+    ("kind", base_codec::json_str("comma")),
+    ("workerBind", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-5"))])),
+  ])
+  let cm_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("cm1")), ("kind", base_codec::json_str("comma"))]
+  connect_shown_more(db, cm_fs, cm_entry)
+  let cm_out = base_codec::json_obj(cm_fs)
+  debug_assert(field(prop(cm_out, "workerBind"), "runtime") == "codex", "F-11: connect_shown_more fills comma workerBind")
+
+  // Comma without workerBind -> null
+  let cm2_entry = base_codec::json_obj([("id", base_codec::json_str("cm2")), ("kind", base_codec::json_str("comma"))])
+  let cm2_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("cm2")), ("kind", base_codec::json_str("comma"))]
+  connect_shown_more(db, cm2_fs, cm2_entry)
+  match base_codec::json_get(base_codec::json_obj(cm2_fs), "workerBind") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("F-11: comma without workerBind must set null")
+  }
+
+  // Feishu real team + botImage
+  let fs_entry = base_codec::json_obj([
+    ("id", base_codec::json_str("fs1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("feishu", base_codec::json_obj([
+      ("botImage", base_codec::json_str("https://img.example.com/fs.png")),
+      ("tenant", base_codec::json_obj([("key", base_codec::json_str("t1")), ("name", base_codec::json_str("Feishu Org"))])),
+    ])),
+  ])
+  let fs_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("fs1")), ("kind", base_codec::json_str("feishu"))]
+  connect_shown_more(db, fs_fs, fs_entry)
+  let fs_out = base_codec::json_obj(fs_fs)
+  debug_assert(field(fs_out, "team") == "Feishu Org", "F-12: feishu team preserved")
+  debug_assert(field(fs_out, "botImage") == "https://img.example.com/fs.png", "F-12: feishu botImage preserved")
+}
+
+test "B3 F-34: local Feishu card closure queues FeishuCardEndedJob with sender and i18n, skips card- button press" {
+  let db = ccpf_open_db()
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-fs','fs1','thread','claude','p','/tmp','t1',1,1,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'feishu:fs1','oc_1','om_root',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'s-fs','fs1',1);",
+    ).is_ok(),
+    "seed feishu thread",
+  )
+  let card_json = "{\"type\":\"text\",\"placeholder\":\"enter key\"}"
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(10,1,'om_card_1','message','agent','s-fs','API key?',?1,100)",
+      [base_codec::json_str(card_json)],
+    ).is_ok(),
+    "insert feishu card",
+  )
+
+  let shown = SlackCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+  shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=0L, now_ms=1000L)
+  debug_assert(shown.open.length() == 1, "F-34: SlackCardsShown tracks local feishu pending card")
+
+  // Simulate user reply closing the card (delivered to session)
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(10,2,'om_reply_2','message','person','ou_alice','my-key',200)",
+      [],
+    ).is_ok(),
+    "insert person reply",
+  )
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(10,2,'s-fs')", []).is_ok(), "insert delivery for reply")
+  debug_assert(db.run("DELETE FROM pending_cards WHERE thread=10 AND n=1", []).is_ok(), "close pending_card")
+
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  match build_feishu_card_ended_job(db, "/tmp", "ws1", words, SlackAnswered::new(), 10L, 1L) {
+    Some(job) => {
+      debug_assert(job.connect_id == "fs1", "F-34: connect_id")
+      debug_assert(job.ts == "om_card_1", "F-34: card message ts")
+      debug_assert(job.end_why == "message", "F-34: end_why is message")
+      debug_assert(job.end_by == "ou_alice", "F-34: end_by carries sender open_id")
+      debug_assert(job.end_by_ts == "om_reply_2", "F-34: end_by_ts carries reply ts")
+    }
+    None => panic("F-34: expected FeishuCardEndedJob for replied feishu card")
+  }
+
+  // Trigger via SlackCardsShown::look_with_limit and verify it submits to pool and marks answered
+  shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=1L, now_ms=2000L)
+  debug_assert(answered.has("om_card_1"), "F-34: look_with_limit fired feishu card ended and marked answered")
+  debug_assert(pool.held.load() == 1, "F-34: FeishuCardEndedJob submitted to pool")
+
+  // Card closed by button press (`card-...`) must be skipped
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(10,3,'om_card_3','message','agent','s-fs','Pick?',?1,300)",
+      [base_codec::json_str("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}")],
+    ).is_ok(),
+    "insert options card",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(10,4,'card-btn-1','message','person','ou_alice','Yes',400)",
+      [],
+    ).is_ok(),
+    "insert card button reply",
+  )
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(10,4,'s-fs')", []).is_ok(), "insert delivery for button reply")
+  debug_assert(
+    build_feishu_card_ended_job(db, "/tmp", "ws1", words, SlackAnswered::new(), 10L, 3L).is_none(),
+    "F-34: card- button reply must skip feishu_card_ended",
+  )
+}
+
+test "B3 F-35: Slack login code submission updates original card via chat.update removing input/actions" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let payload = base_codec::json_obj([
+    ("channel", base_codec::json_obj([("id", base_codec::json_str("C_LOGIN"))])),
+    ("user", base_codec::json_obj([("id", base_codec::json_str("U_BOB"))])),
+    ("message", base_codec::json_obj([
+      ("ts", base_codec::json_str("1700.55")),
+      ("thread_ts", base_codec::json_str("1700.10")),
+      ("text", base_codec::json_str("Sign in to GitHub")),
+      ("blocks", base_codec::json_arr([
+        base_codec::json_obj([("type", base_codec::json_str("section")), ("text", base_codec::json_obj([("type", base_codec::json_str("mrkdwn")), ("text", base_codec::json_str("Sign in to GitHub"))]))]),
+        base_codec::json_obj([("type", base_codec::json_str("input")), ("block_id", base_codec::json_str("sf_code"))]),
+        base_codec::json_obj([("type", base_codec::json_str("actions")), ("elements", base_codec::json_arr([]))]),
+      ])),
+    ])),
+  ])
+  let blocks = slack_login_entered_blocks(payload, "Bob", words)
+  debug_assert(blocks.length() == 2, "F-35: keeps section block + appends context block")
+  for b in blocks {
+    let t = sfield(b, "type")
+    debug_assert(t != "input" && t != "actions", "F-35: input and actions blocks removed")
+  }
+  let ctx_str = base_codec::json_stringify(blocks[1])
+  debug_assert(ctx_str.contains("Bob"), "F-35: context block names submitter")
+
+  // End-to-end SlackPressJob::run with ended == "login_ok" against local HTTP stub
+  let data = ccpf_tmp_dir("b3-slack-login-update")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl1")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("ws1")),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "bind stub failed")
+  let port = tcp_local_port(w, listener)
+  let prev_slack_api = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+
+  let update_ch : Channel[String] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<2 {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        let raw = tcp_read(w, peer, 8192)
+        let resp_body = if raw.contains("/users.info") {
+          "{\"ok\":true,\"user\":{\"id\":\"U_BOB\",\"profile\":{\"display_name\":\"Bob\"}}}"
+        } else {
+          let _ = update_ch.send(raw)
+          "{\"ok\":true,\"ts\":\"1700.55\"}"
+        }
+        let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
+        let _ = tcp_write(w, peer, http_resp)
+        tcp_close(w, peer)
+      }
+    })
+    let job = SlackPressJob::{
+      data, connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
+      channel: "C_LOGIN", user: "U_BOB", thread: "1700.10", asked: "1700.55",
+      tell: "", payload: base_codec::json_stringify(payload), said: "", words,
+      ended: "login_ok", card_type: "", text: "",
+    }
+    job.run(w)
+  })
+  tcp_close(w, listener)
+  match prev_slack_api {
+    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
+  }
+  match update_ch.try_recv() {
+    Ok(Some(req)) => {
+      debug_assert(req.contains("/chat.update"), "F-35: must call Slack chat.update")
+      debug_assert(req.contains("Bob"), "F-35: chat.update payload includes submitter name")
+      debug_assert(!req.contains("sf_code"), "F-35: chat.update payload removes login input block")
+    }
+    _ => panic("F-35: expected chat.update request on login_ok")
+  }
+}
+
+test "B3 F-21: run_station_says_out preserves platform ts via Request::StationSaidTs and record_station_said_ts writes it to entries" (w : World) {
+  station_sys::set_world(w)
+  let db = ccpf_open_db()
+  let data = ccpf_tmp_dir("b3-station-says-ts")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl1")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("w1")),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-sl','sl1','thread','claude','p1','/tmp','w1','tok1',1,1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','1700.1',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-sl','sl1',1);",
+    ).is_ok(),
+    "seed slack session",
+  )
+
+  let _ = take_station_said(db)
+  let (n, _) = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    station_says_in_tx(t, "s-sl", 1L, "notice body", 1700000000100L)
+  }) { Ok(v) => v; Err(e) => panic(e.message) }
+
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  let poster = ConnectPoster::{ data, box, comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new() }
+  let sayer = StationSayer::{ stop: host_runtime::CancelToken::new(), pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+  let job = match station_said_post(db, poster, sayer, "w1", 1L, n, "s-sl") {
+    Some(j) => j
+    None => panic("expected ConnectPostJob")
+  }
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "bind stub failed")
+  let port = tcp_local_port(w, listener)
+  let prev_slack_api = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        let _ = tcp_read(w, peer, 4096)
+        let resp_body = "{\"ok\":true,\"ts\":\"1700000099.000100\"}"
+        let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
+        let _ = tcp_write(w, peer, http_resp)
+        tcp_close(w, peer)
+      }
+    })
+    run_station_says_out(w, job, n, sayer.pending_said_ts)
+  })
+  tcp_close(w, listener)
+  match prev_slack_api {
+    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
+  }
+
+  match box.try_recv() {
+    Ok(Some(Request::StationSaidTs(tid, entry_n, pts, _))) => {
+      debug_assert(tid == 1L && entry_n == n && pts == "1700000099.000100", "F-21: StationSaidTs carries returned platform ts")
+      debug_assert(record_station_said_ts(w, db, tid, entry_n, pts), "F-21: record_station_said_ts succeeds")
+    }
+    _ => panic("F-21: run_station_says_out must send Request::StationSaidTs")
+  }
+  match db.first("SELECT ts FROM entries WHERE thread=1 AND n=?1", [sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000099.000100", "F-21: entries.ts updated to platform ts")
+    _ => panic("F-21: entry not found")
+  }
+}
+
+test "B3 F-23: MemberEvents::changed handles identities change by emitting chat-changed for viewer" {
+  let db = ccpf_open_db()
+  let ev = open_member_events(ccpf_tmp_dir("b3-identities-ev"), db, None)
+  let before_n = match base_codec::json_get(ev.log.kept_json(), "seq") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+  ev.changed([base_codec::json_obj([("type", base_codec::json_str("identities")), ("viewer", base_codec::json_str("alice@example.com"))])])
+  let kept = ev.log.kept_json()
+  let after_n = match base_codec::json_get(kept, "seq") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+  debug_assert(after_n > before_n, "F-23: identities row change must emit event to EventLog")
+  let mut found = false
+  match base_codec::json_get(kept, "events") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let txt = field(item, "text")
+        if txt.contains("event: chat-changed") && field(prop(item, "to"), "email") == "alice@example.com" {
+          found = true
+        }
+      }
+    }
+    _ => ()
+  }
+  debug_assert(found, "F-23: EventLog must contain chat-changed targeted at viewer email")
+}
+
+test "B3 review P1-3 & P1-4: Feishu multi-session picks external connect, remote cardEnded RPC payload, and full-pool retry without premature answered" {
+  let db = ccpf_open_db()
+  let data = ccpf_tmp_dir("b3-feishu-multi-remote")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-fs','fs1','thread','claude','p','/tmp','t1',1,1,'ws1'),('s-chat','chat','thread','claude','p','/tmp','t2',2,2,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(20,'feishu:fs1','oc_room','om_root_20',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(20,'s-fs','fs1',1),(20,'s-chat','chat',10);",
+    ).is_ok(),
+    "seed multi-session feishu thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(20,1,'om_c20','message','agent','s-fs','Confirm?',?1,100)",
+      [base_codec::json_str("{\"type\":\"text\",\"placeholder\":\"ok\"}")],
+    ).is_ok(),
+    "insert card",
+  )
+  let shown = SlackCardsShown::new()
+  let full_pool = WaitPool::new(1, 0)
+  let ok_pool = WaitPool::new(1, 8)
+  let answered = SlackAnswered::new()
+  shown.look_with_limit(None, db, data, full_pool, answered, transport_seq=0L, now_ms=1000L)
+  debug_assert(shown.open.length() == 1, "tracked open feishu card")
+
+  // Close card via person message + delivery
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(20,2,'om_r20','message','person','ou_bob','yes',200)", []).is_ok(), "insert reply")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(20,2,'s-fs')", []).is_ok(), "insert delivery")
+  debug_assert(db.run("DELETE FROM pending_cards WHERE thread=20 AND n=1", []).is_ok(), "close pending")
+
+  // P1-3: Multi-session thread must pick external `fs1`, NOT later-joined internal `chat`
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  match build_feishu_card_ended_job(db, data, "ws1", words, answered, 20L, 1L) {
+    Some(job) => {
+      debug_assert(job.connect_id == "fs1", "P1-3: must pick external feishu connect fs1, not internal chat")
+      debug_assert(job.channel == "oc_room" && job.thread_ts == "om_root_20", "P1-3: carries thread channel and thread_ts")
+      let card = match base_codec::json_parse(job.card_raw) { Ok(c) => c; Err(e) => panic(e) }
+      let req = build_feishu_remote_card_ended_request(data, "st-remote:fs1", "ws1", job.channel, job.thread_ts, job.ts, job.said, card, job.end_why, job.end_by, job.end_by_ts)
+      debug_assert(field(req, "method") == "connect.call" && field(req, "op") == "cardEnded", "P1-3: remote RPC is connect.call cardEnded")
+      match base_codec::json_get(req, "args") {
+        Some(base_codec::Json::Arr(args)) => {
+          debug_assert(args.length() == 5, "P1-3: cardEnded args has 5 elements")
+          debug_assert(field(args[0], "channel") == "oc_room" && field(args[0], "threadTs") == "om_root_20", "P1-3: args[0] thread ref")
+          debug_assert(field(args[4], "why") == "message" && field(args[4], "by") == "ou_bob" && field(args[4], "byTs") == "om_r20", "P1-3: args[4] end carries why/by/byTs")
+        }
+        _ => panic("P1-3: expected args array")
+      }
+    }
+    None => panic("P1-3: expected FeishuCardEndedJob")
+  }
+
+  // P1-4: Full pool must NOT drop card from self.open and must NOT mark answered prematurely
+  shown.look_with_limit(None, db, data, full_pool, answered, transport_seq=1L, now_ms=2000L)
+  debug_assert(shown.open.length() == 1, "P1-4: full pool keeps card in self.open for retry")
+  debug_assert(!answered.has("om_c20"), "P1-4: full pool must not mark answered prematurely")
+  debug_assert(shown.retry_pending, "P1-4: full pool sets retry_pending")
+
+  // Once pool has space, next tick submits and marks answered
+  shown.look_with_limit(None, db, data, ok_pool, answered, transport_seq=2L, now_ms=3000L)
+  debug_assert(shown.open.length() == 0, "P1-4: retry clears self.open once accepted")
+  debug_assert(answered.has("om_c20"), "P1-4: answered marked after pool accepts")
+  debug_assert(ok_pool.held.load() == 1, "P1-4: job submitted on retry")
+}
+
+test "B3 review P1-4 & P2-8: login card update retries on full pool without re-submitting code, handles msg_too_long fallback, and marks answered on queued local replay" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let answered = SlackAnswered::new()
+  let ok_pool = WaitPool::new(1, 2)
+  let ok_job = SlackPressJob::{
+    data: "/tmp", connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
+    channel: "C1", user: "U1", thread: "1.1", asked: "1.99",
+    tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", text: "Sign in",
+  }
+  // Saturate ok_pool so submit defers ONLY the card update job and does not mark answered until capacity frees
+  ok_pool.held.store(2)
+  debug_assert(!submit_slack_press_with_retry(ok_pool, ok_job, Some((answered, "1.99"))), "P1-4: full pool defers login_ok card update")
+  debug_assert(!answered.has("1.99"), "P1-4: answered not set before pool accepts")
+  debug_assert(drain_pending_slack_press(ok_pool) == 0, "P1-4: still full keeps deferred job queued")
+  ok_pool.held.store(0)
+  let drained = drain_pending_slack_press(ok_pool)
+  debug_assert(drained == 1, "P1-4: drain submits deferred card update once same pool has room")
+  debug_assert(answered.has("1.99"), "P1-4: answered marked once drained into pool")
+
+  // P2-8: handle_slack_login_code_with_answer marks slc.answered on local replay
+  let db = ccpf_open_db()
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-sl2','sl1','thread','claude','p','/tmp','t1',1,1,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(30,'slack:T1','C1','2.1',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(30,'s-sl2','sl1',1);",
+    ).is_ok(),
+    "seed slack thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(30,1,'2.5','message','agent','s-sl2','Login please',?1,100)",
+      [base_codec::json_str("{\"type\":\"login\",\"login\":\"log-1\"}")],
+    ).is_ok(),
+    "insert login card",
+  )
+  let login_ev = host_connects::ConnectInboundEvent::{
+    kind: "slack-login-code", connect_id: "sl1", workspace: "ws1", surface: "slack:T1",
+    channel: "C1", thread_ts: "2.1", message_ts: "2.5", author: "U1", text: "123456",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+  let slc = SlackLoginCodeLocal::{
+    ev: login_ev, home: "ws1", channel: "C1", thread: "2.1", asked: "2.5", user: "U1", code: "123456",
+    ok_job: SlackPressJob::{ ..ok_job, asked: "2.5" }, err_job: ok_job, answered: Some((answered, "2.5")),
+  }
+  let mut code_submits = 0
+  handle_slack_login_code_with_answer(db, ok_pool, slc, fn(_lid, _code, _inws) { code_submits += 1; Ok(()) })
+  debug_assert(code_submits == 1, "P2-8: login code submitted once")
+  debug_assert(answered.has("2.5"), "P2-8: queued local replay marks answered")
+
+  // P2-8: SlackPressJob::run with ended=="login_ok" retries chat.update with shorter text on msg_too_long
+  let data = ccpf_tmp_dir("b3-slack-login-long")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl1")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("ws1")),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  let mut long_text = ""
+  for _ in 0..<40 { long_text = long_text + "0123456789" }
+  let payload = base_codec::json_obj([
+    ("channel", base_codec::json_obj([("id", base_codec::json_str("C_LONG"))])),
+    ("user", base_codec::json_obj([("id", base_codec::json_str("U_BOB"))])),
+    ("message", base_codec::json_obj([
+      ("ts", base_codec::json_str("1700.88")),
+      ("thread_ts", base_codec::json_str("1700.10")),
+      ("text", base_codec::json_str("short")),
+      ("blocks", base_codec::json_arr([
+        base_codec::json_obj([("type", base_codec::json_str("section")), ("text", base_codec::json_obj([("type", base_codec::json_str("mrkdwn")), ("text", base_codec::json_str("Sign in"))]))]),
+        base_codec::json_obj([("type", base_codec::json_str("input")), ("block_id", base_codec::json_str("sf_code"))]),
+      ])),
+    ])),
+  ])
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let prev = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let update_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        let raw = tcp_read(w, peer, 8192)
+        let resp = if raw.contains("/users.info") {
+          "{\"ok\":true,\"user\":{\"id\":\"U_BOB\",\"profile\":{\"display_name\":\"Bob\"}}}"
+        } else {
+          let ncall = update_calls.fetch_add(1)
+          if ncall == 0 { "{\"ok\":false,\"error\":\"msg_too_long\"}" } else { "{\"ok\":true,\"ts\":\"1700.88\"}" }
+        }
+        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        tcp_close(w, peer)
+      }
+    })
+    let job = SlackPressJob::{
+      data, connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
+      channel: "C_LONG", user: "U_BOB", thread: "1700.10", asked: "1700.88",
+      tell: "", payload: base_codec::json_stringify(payload), said: "", words,
+      ended: "login_ok", card_type: "", text: long_text,
+    }
+    job.run(w)
+  })
+  tcp_close(w, listener)
+  match prev { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+  debug_assert(update_calls.load() == 2, "P2-8: login_ok chat.update retries shorter text on msg_too_long")
+}
+
+test "B3 review P1-5 & P1-1/2: full mailbox stashes StationSaidTs and flushes to entries.ts, SQL error returns false, person_name_in cold-start & comma_learn_author persist" (w : World) {
+  station_sys::set_world(w)
+  let db = ccpf_open_db()
+  let data = ccpf_tmp_dir("b3-mailbox-full")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl1")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("workspace", base_codec::json_str("w1")),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-1")), ("botToken", base_codec::json_str("xoxb-1"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-sl','sl1','thread','claude','p1','/tmp','w1','tok1',1,1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','1700.1',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-sl','sl1',1);",
+    ).is_ok(),
+    "seed slack session",
+  )
+  let _ = take_station_said(db)
+  let (n, _) = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    station_says_in_tx(t, "s-sl", 1L, "notice on full box", 1700000000200L)
+  }) { Ok(v) => v; Err(e) => panic(e.message) }
+
+  // Mailbox of capacity 1 pre-filled so try_send returns false
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::StationSaid(0L, 0L, "")), "fill mailbox")
+
+  let poster = ConnectPoster::{ data, box, comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new() }
+  let sayer = StationSayer::{ stop: host_runtime::CancelToken::new(), pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+  let job = match station_said_post(db, poster, sayer, "w1", 1L, n, "s-sl") { Some(j) => j; None => panic("expected job") }
+
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let prev = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        let _ = tcp_read(w, peer, 4096)
+        let resp = "{\"ok\":true,\"ts\":\"1700000088.000200\"}"
+        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        tcp_close(w, peer)
+      }
+    })
+    run_station_says_out(w, job, n, sayer.pending_said_ts)
+  })
+  tcp_close(w, listener)
+  match prev { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+
+  // Drain stashed receipt onto DB (actor-owned PendingStationSaidTs — isolated from any other actor)
+  let other_actor_pending = PendingStationSaidTs::new()
+  debug_assert(other_actor_pending.drain_said_ts(w, db) == 0, "Wave2 Item 3: other actor queue does not drain this actor's receipts")
+  // Transient SQL error retains receipt in queue for retry instead of dropping it
+  let bad_db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!record_station_said_ts(w, bad_db, 1L, 1L, "1700.1"), "P1-5: SQL error returns false")
+  debug_assert(sayer.pending_said_ts.drain_said_ts(w, bad_db) == 0, "Wave2 Item 3: transient SQL error applies 0")
+  debug_assert(sayer.pending_said_ts.len() == 1, "Wave2 Item 3: transient SQL error retains receipt in actor queue")
+
+  let flushed = sayer.pending_said_ts.drain_said_ts(w, db)
+  debug_assert(flushed == 1, "P1-5: full mailbox stashed receipt flushed after transient DB recovery")
+  debug_assert(sayer.pending_said_ts.len() == 0, "Wave2 Item 3: queue empty after successful flush")
+  match db.first("SELECT ts FROM entries WHERE thread=1 AND n=?1", [sql_db::int64_to_json(n)]) {
+    Ok(Some(r)) => debug_assert(text_column(r, "ts") == "1700000088.000200", "P1-5: entries.ts updated after flush")
+    _ => panic("P1-5: entry not found")
+  }
+  // 0 rows affected returns false (does not falsely report success)
+  debug_assert(!record_station_said_ts(w, db, 999L, 999L, "1700.9"), "Wave2 Item 3: 0-row UPDATE returns false")
+  // Overflow counter is observable
+  let ov_q = PendingStationSaidTs::new()
+  for i in 0..<(PENDING_STATION_SAID_TS_MAX + 3) {
+    ov_q.push(None, 1L, i.to_int64() + 1L, "ts_" + i.to_string())
+  }
+  debug_assert(ov_q.dropped_count() == 3, "Wave2 Item 3: PendingStationSaidTs overflow increments dropped counter")
+
+  // P1-1 & P1-2 & Wave2 Item 2: comma_learn_author persists to comma-names.json and person_name_in enforces surface scoping
+  comma_learn_author("cm9", "u_comma", base_codec::json_obj([("kind", base_codec::json_str("person")), ("name", base_codec::json_str("Comma Eve")), ("email", base_codec::json_str("eve@example.com"))]), data=data, now=1700000000000L)
+  let empty_people = host_connects::PeopleNames::new()
+  debug_assert(person_name_in("cm9", "u_comma", data, Some(empty_people), surface="comma:cm9") == Some("Comma Eve"), "P1-1/2: person_name_in resolves exact surface disk NameBook cold-start")
+  debug_assert(person_name_in("cm9", "u_comma", data, Some(empty_people), surface="slack:T_OTHER") == None, "Wave2 Item 2: person_name_in isolates cross-platform lookup")
+  debug_assert(person_name_in("cm9", "u_comma", data, Some(empty_people), surface="") == None, "Wave2 Item 2: person_name_in returns None when surface unknown")
+}
+
+test "B3 Wave2 Items 4 & 5 + Wave3 P2-1/P2-3: per-actor PendingSlackPress isolation/overflow/wake_on_free race and single-lock SlackAnswered" (w : World) {
+  // Item 5 + Wave 3 P2-3: SlackAnswered::add is idempotent and single-mutex concurrent add/drop keeps seen & order in sync
+  let ans = SlackAnswered::new()
+  ans.add("ts_keep")
+  ans.add("ts_keep")
+  for i in 0..<499 {
+    ans.add("ts_other_" + i.to_string())
+  }
+  debug_assert(ans.has("ts_keep"), "Wave2 Item 5: duplicate add must not prematurely evict ts_keep")
+  let (s0, o0) = ans.counts()
+  debug_assert(s0 == o0 && s0 == 500, "Wave3 P2-3: seen and order lengths match")
+
+  let conc_ans = SlackAnswered::new()
+  scope(w, fn(s : Scope) -> Unit {
+    for tid in 0..<4 {
+      let a = conc_ans
+      let id = tid
+      spawn(s, fn() -> Unit {
+        for j in 0..<40 {
+          let k = "ts_" + ((id * 10 + j) % 25).to_string()
+          a.add(k)
+          if j % 3 == 0 { a.drop(k) }
+          a.add("u_" + id.to_string() + "_" + j.to_string())
+        }
+      })
+    }
+  })
+  let (cs, co) = conc_ans.counts()
+  debug_assert(cs == co, "Wave3 P2-3: concurrent add/drop must keep seen and order identical in length")
+  for i in 0..<500 {
+    conc_ans.add("evict_" + i.to_string())
+  }
+  let (es, eo) = conc_ans.counts()
+  debug_assert(es == 500 && eo == 500 && !conc_ans.has("u_0_0"), "Wave3 P2-3: all older entries cleanly evicted with zero orphans")
+
+  // Item 4: per-pool PendingSlackPress isolation, wake_on_free arming, and observable overflow
+  let pool_a = WaitPool::new(1, 0)
+  let pool_b = WaitPool::new(1, 0)
+  let words = failover_words_for(None, "")
+  let mk_job = fn(tag : String) -> SlackPressJob {
+    SlackPressJob::{
+      data: "", connect_id: "sl1", workspace: "ws1", home_ws: "ws1",
+      channel: "C1", user: "U1", thread: "1700.1", asked: tag,
+      tell: "", payload: "{}", said: "", words, ended: "login_ok", card_type: "", text: "",
+    }
+  }
+  debug_assert(!submit_slack_press_with_retry(pool_a, mk_job("a1"), None), "Wave2 Item 4: full pool_a defers job")
+  debug_assert(pool_a.is_wake_on_free_armed(), "Wave2 Item 4: deferring arms pool_a.wake_on_free")
+  debug_assert(pool_a.pending_press.len() == 1 && pool_b.pending_press.len() == 0, "Wave2 Item 4: pending_press is isolated per pool/actor")
+  debug_assert(drain_pending_slack_press(pool_b) == 0 && pool_a.pending_press.len() == 1, "Wave2 Item 4: draining pool_b never touches pool_a")
+  for i in 0..<(PENDING_SLACK_PRESS_MAX + 2) {
+    let _ = submit_slack_press_with_retry(pool_b, mk_job("ov_" + i.to_string()), None)
+  }
+  debug_assert(pool_b.pending_press.dropped_count() == 2, "Wave2 Item 4: PendingSlackPress overflow increments dropped counter")
+
+  // Wave 3 P2-1: deterministic race-window test (worker frees slot BETWEEN submit failure and arm_wake_on_free)
+  let race_pool = WaitPool::new(1, 2)
+  race_pool.held.store(2)
+  // Step 1: submit fails while full, worker frees slot before actor arms wake_on_free
+  debug_assert(!race_pool.has_room(), "Wave3 P2-1: saturated pool has no room")
+  debug_assert(!take_wake_flag(race_pool.wake_on_free), "Wave3 P2-1: worker releasing before arm sees false")
+  race_pool.held.store(1)
+  // Step 2: actor now arms wake_on_free -> re-checks has_room() -> sees room -> immediately wakes and returns true!
+  debug_assert(race_pool.arm_wake_on_free(), "Wave3 P2-1: arm_wake_on_free detects freed slot and wakes immediately")
+  debug_assert(!race_pool.is_wake_on_free_armed(), "Wave3 P2-1: wake flag cleared after immediate wake")
+  // Step 3: reverse order (actor arms while still full, then worker releases slot and atomically takes flag)
+  race_pool.held.store(2)
+  debug_assert(!race_pool.arm_wake_on_free(), "Wave3 P2-1: full pool stays armed without spurious immediate wake")
+  debug_assert(race_pool.is_wake_on_free_armed(), "Wave3 P2-1: wake flag armed while full")
+  race_pool.held.store(1)
+  debug_assert(take_wake_flag(race_pool.wake_on_free), "Wave3 P2-1: worker release atomically consumes armed flag")
+  debug_assert(!take_wake_flag(race_pool.wake_on_free), "Wave3 P2-1: second take_wake_flag sees cleared flag")
+}

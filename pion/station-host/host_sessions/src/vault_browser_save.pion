@@ -59,15 +59,16 @@ fn capture_elsewhere_on(
 ) -> Result[String, String] {
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
-  let away = away_map.lock()
-  let stopping = stopped.load() != 0
-  if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: done, remote: None }) }
-  away_map.unlock()
+  let stopping = away_map.with_lock(fn(away) {
+    let stopping = stopped.load() != 0
+    if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: done, remote: None }) }
+    stopping
+  })
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let forget = fn() -> Unit {
-    let m = away_map.lock()
-    let _ = m.remove(id)
-    away_map.unlock()
+    away_map.with_lock(fn(m) {
+      let _ = m.remove(id)
+    })
   }
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("vault.capture")),
@@ -187,7 +188,7 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
           Err(e) => Err(e)
         }
       },
-      fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] { self.door.save(w, caller, home, final_args) },
+      fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] { self.door.save(w, caller, home, final_args, said=vault_card_said(w, self.door.data)) },
     )
   }
   for key in ["value","command","path","station","oauth"] {
@@ -216,5 +217,5 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
   for site in sites { scoped.push(base_codec::json_str(site)) }
   base_codec::json_obj_set(fields,"hosts",base_codec::json_arr(scoped))
   base_codec::json_obj_set(fields,"cookies",base_codec::json_str(capture))
-  self.door.save(w,caller,home,base_codec::json_obj(fields),expected_owner=owner)
+  self.door.save(w,caller,home,base_codec::json_obj(fields),expected_owner=owner,said=vault_card_said(w,self.door.data))
 }

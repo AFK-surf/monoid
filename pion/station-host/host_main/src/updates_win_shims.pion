@@ -55,8 +55,9 @@ fn win_node_module_dir(dir : String, pkg : String) -> String {
 /// Windows shim update plan (`station/src/platform/windows.ts` `shimUpdate`):
 /// winget package -> `winget upgrade --id ...` (with `no_update: 0x8a15002b`),
 /// adjacent `vp.exe` -> `vp.exe install -g <pkg>@latest`,
-/// `.cmd` in npm prefix with `node_modules/<pkg>` -> `npm.cmd install -g <pkg>@latest --prefix <dir>`.
-fn win_shim_update(path : String, local_app_data : String, found : Found, pkg : String, name : String, os : String) -> Option[Plan] {
+/// `.cmd` in npm prefix with `node_modules/<pkg>` -> `npm.cmd install -g <pkg>@latest --prefix <target>`,
+/// migrating legacy `<data>/node/node-v*` prefixes to `<data>/node/global` so Windows npm never unlinks `node.exe`.
+fn win_shim_update(path : String, local_app_data : String, found : Found, pkg : String, name : String, os : String, data : String = "") -> Option[Plan] {
   if os != "win32" { return None }
   match winget_package(found.real) {
     Some(id) => {
@@ -79,8 +80,13 @@ fn win_shim_update(path : String, local_app_data : String, found : Found, pkg : 
     } else {
       match find_command_for_os(path, "npm", os) { Some(f) => Some(f.on_path); None => None }
     }
+    let target = if data != "" && is_own_node_dir(dir, data, os) {
+      if !data.contains("\\") && data.contains("/") { win_join_sep(win_join_sep(data, "node"), "global") } else { own_node_global_for(data, os) }
+    } else {
+      dir
+    }
     return match npm {
-      Some(p) => Some(how(p, ["install", "-g", pkg + "@latest", "--prefix", dir]))
+      Some(p) => Some(how(p, ["install", "-g", pkg + "@latest", "--prefix", target]))
       None => Some(Plan::Unable("station.updates.noNpm", [("name", name)]))
     }
   }

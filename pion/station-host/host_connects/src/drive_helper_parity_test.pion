@@ -24,7 +24,8 @@ test "parity(drive-helper): files.access parsing and helper_parse_response" {
   debug_assert(helper_parse_response("not-json").is_err(), "invalid JSON rejected")
 }
 
-test "parity(drive-helper): non-helper OS permission errors and path_escape stay enforced" {
+test "parity(drive-helper): non-helper OS permission errors and path_escape stay enforced" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base = station_sys::tmpdir() + "/drive-helper-perm-" + station_sys::random_hex(6).unwrap_or("000000")
   let docs = base + "/Documents"
@@ -48,7 +49,8 @@ test "parity(drive-helper): non-helper OS permission errors and path_escape stay
   let _ = station_sys::rmdir(base)
 }
 
-test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view grant transition, and protected watch refusal" {
+test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view grant transition, and protected watch refusal" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/drive-helper-http-" + station_sys::random_hex(6).unwrap_or("000000")
   debug_assert(station_sys::mkdir_p(base_raw), "mkdir base")

@@ -11,6 +11,8 @@ import { readdir, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { LANGS, type Lang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { threadCommand } from "../sessions/args.ts";
+import type { ServedTarget } from "../sessions/hub.ts";
 import { wall } from "../ops/fibers.ts";
 import { pidAlive } from "../platform/processes.ts";
 import { MbProcess } from "../read/mb-reader.ts";
@@ -21,8 +23,9 @@ import { READS_PENDING } from "../read/pool.ts";
 import { LAST_KNOWN } from "../store/store.ts";
 import { codedError, thrownAnswer } from "../api/request.ts";
 
-/// The routes answered there (api/routes/chats.ts, sessions.ts), every one a read moved to the reader; `*` a segment.
-export const SERVED_ROUTES = [
+/// Routes the front may hand directly to a reader: reads, read progress, and sends (which claim with
+/// Admin before writing). Other writes need Admin's admission before they reach the store. `*` is a segment.
+export const FRONT_ROUTES = [
   "GET /admin/api/chats",
   "GET /admin/api/sessions", "GET /admin/api/sessions/*", "GET /admin/api/sessions/*/timeline",
   "GET /admin/api/threads", "GET /admin/api/threads/*", "GET /admin/api/threads/*/entries", "GET /admin/api/threads/*/letters",
@@ -34,14 +37,20 @@ export const SERVED_ROUTES = [
   "POST /admin/api/changed/chats", "POST /admin/api/changed/shared", "POST /admin/api/changed/sessions", "POST /admin/api/changed/threads",
   // (what changes, as it changes: made by Node's events, carried and compressed by the program, `relay`)
   "GET /admin/api/events",
-  // (a member's own marks, written there: api/routes/marks.ts; what changed told the store's followers)
-  "PUT /admin/api/threads/*/read", "PUT /admin/api/threads/*/hidden", "PUT /admin/api/threads/*/muted",
-  "PUT /admin/api/threads/*/keep", "DELETE /admin/api/threads/*/keep", "PUT /admin/api/sessions/*/pin", "DELETE /admin/api/sessions/*/pin",
+  "PUT /admin/api/threads/*/read",
   // (a person's message in words and quotes: written there, delivered by Node; with files or copies Node's: `say`)
   "POST /admin/api/threads/*/messages",
-  // (names given by hand, and a card the member will not take up: marks.ts)
+];
+
+/// The full reader capability set also includes these direct writes. Their notification to Node is after
+/// the write, too late to refuse a change to a moving chat, so the front leaves them with Admin.
+export const SERVED_ROUTES = [
+  ...FRONT_ROUTES,
+  "PUT /admin/api/threads/*/hidden", "PUT /admin/api/threads/*/muted",
+  "PUT /admin/api/threads/*/keep", "DELETE /admin/api/threads/*/keep", "PUT /admin/api/sessions/*/pin", "DELETE /admin/api/sessions/*/pin",
   "POST /admin/api/sessions/*/title", "PUT /admin/api/threads/*/title", "PUT /admin/api/threads/*/dismissed",
 ];
+
 /// How many of the program answer at once (each one read at a time, as a reader of the pool's).
 const SERVERS = 2;
 /// A program that ran this long before it ended is started again at once; one that ends sooner backs off exponentially
@@ -208,7 +217,7 @@ export class Served {
   /// (admin.ts `claimSay`, `saidElsewhere`).
   says: {
     claim(viewer: any, path: string, key: string | null, lang: Lang): Promise<{ kept: Handled } | { refused: Handled } | { ts: string; settle: (answer: Handled | null) => void }>;
-    said(thread: number, n: number, text: string, row: Record<string, unknown>): void;
+    said(thread: number, n: number, text: string, row: Record<string, unknown>, targets?: ServedTarget[]): void;
   } | undefined;
   /// What settles each claim's key once its answer is here, by its program and the claim's number (each program numbers
   /// its own from 0).
@@ -463,6 +472,7 @@ export class Served {
       // (a device's reads say no words: the client says them, read/pool.ts `WORDED`; what it is refused writing is said)
       updateApp: tr(lang, "station.admin.updateApp"), badN: tr(lang, "station.admin.badN"),
       postOnlyStillfail: tr(lang, "station.admin.postOnlyStillfail"), emptyMessage: tr(lang, "station.admin.emptyMessage"),
+      tooManyQuotes: tr(lang, "station.admin.tooManyQuotes"),
       renameOnlyStillfail: tr(lang, "station.admin.renameOnlyStillfail"), nothingWaiting: tr(lang, "station.admin.nothingWaiting"), updateClientForOption: tr(lang, "station.admin.updateClientForOption"),
       // (a write to a chat handed to another station: seen.ts `went`)
       movedThere: tr(lang, "station.move.movedThere"),
@@ -607,7 +617,7 @@ export class Served {
     batch.seen.add(n);
   }
 
-  async #claim(server: Server, said: { claim: number; conn: number; path: string; key?: string | null; lang?: string }) {
+  async #claim(server: Server, said: { claim: number; conn: number; path: string; key?: string | null; lang?: string; enqueue?: boolean; candidate?: string }) {
     const n = said.claim;
     const viewer = this.#viewerOf(Number(said.conn));
     const give = (m: Record<string, unknown>) => server.process.postMessage({ claimed: n, ...m });
@@ -622,18 +632,33 @@ export class Served {
       let claims = this.#claims.get(server.process);
       if (claims === undefined) this.#claims.set(server.process, (claims = new Map()));
       claims.set(n, got.settle);
-      give({ ts: got.ts });
+      try {
+        // Older programs send no candidate, even for commands. They leave delivery to Node.
+        give(said.enqueue ? { ts: got.ts, command: threadCommand(said.candidate ?? "") !== null } : { ts: got.ts });
+      } catch (e) {
+        claims.delete(n);
+        got.settle(null);
+        throw e;
+      }
     } catch (e) {
       give({ refused: { status: 500, headers: { "content-type": "application/json" }, text: (thrownAnswer(e, 500).body as Buffer).toString() } });
     }
   }
 
-  #said(server: Server, said: { said: { thread: number; n: number; text: string; row: Record<string, unknown> } | null; of: number; answer?: { status: number; headers: Record<string, string>; text: string } }) {
-    if (said.said !== null) this.says?.said(said.said.thread, said.said.n, said.said.text, said.said.row);
+  #said(server: Server, said: { said: { thread: number; n: number; text: string; row: Record<string, unknown>; targets?: ServedTarget[] } | null; of: number; answer?: { status: number; headers: Record<string, string>; text: string } }) {
     const claims = this.#claims.get(server.process);
     const settle = claims?.get(said.of);
-    claims?.delete(said.of);
-    settle?.(said.answer === undefined ? null : { status: said.answer.status, headers: said.answer.headers, body: Buffer.from(said.answer.text) });
+    if (!settle) return;
+    claims!.delete(said.of);
+    // Keep the committed answer even if a listener fails or the program exits during notification.
+    settle(said.answer === undefined ? null : { status: said.answer.status, headers: said.answer.headers, body: Buffer.from(said.answer.text) });
+    if (said.said === null) return;
+    const { thread, n, text, row, targets } = said.said;
+    try {
+      this.says?.said(thread, n, text, row, targets);
+    } catch {
+      log.warn("served", "could not notify the station of a saved message", { thread, n });
+    }
   }
 
   async close() {

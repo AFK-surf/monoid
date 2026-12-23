@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_mesh"
@@ -32,7 +33,7 @@ struct SkillShare {
 fn agent_home(w : Option[World], data : String) -> String {
   let given = match sh_read_json(w,data + "/config.json") { Ok(cfg) => jstr(cfg,"agentHome").trim(); Err(_) => "" }
   let at = if given == "" { "agent" } else { given }
-  if at.starts_with("/") { at } else { data + "/" + at }
+  station_sys::resolve_under(data, at)
 }
 
 fn workspace_id_ok(ws : String) -> Bool {
@@ -45,10 +46,13 @@ fn workspace_id_ok(ws : String) -> Bool {
 }
 
 // The agents' skills of workspace `ws` ("": the home one's, where this station's own shared skills are; a joined
-// one's in its agent home, sessions/agent-home.ts `workspaceAgentHomePath`).
-fn Sharing::skills_root(self : Sharing, w : Option[World], ws : String) -> String {
+// one's in its agent home, sessions/agent-home.ts `workspaceAgentHomePath`). Fails closed when `ws` is explicit and
+// the station has no home workspace enrolled.
+fn Sharing::skills_root(self : Sharing, w : Option[World], ws : String) -> Option[String] {
   let home = agent_home(w,self.data)
-  if ws == "" || self.rosters.home == "" || ws == self.rosters.home || !workspace_id_ok(ws) { home + "/skills" } else { home + "/workspaces/" + ws + "/skills" }
+  if ws == "" { return Some(home + "/skills") }
+  if self.rosters.home == "" || !workspace_id_ok(ws) { return None }
+  if ws == self.rosters.home { Some(home + "/skills") } else { Some(home + "/workspaces/" + ws + "/skills") }
 }
 
 // The skills this station shares (index.ts `sharedSkills`): an id alone is every station's.
@@ -89,7 +93,7 @@ fn Sharing::unwatch(self : Sharing, key : String) -> Unit {
 // Shared skills whose directory is gone (index.ts `followSkills`): shared under the name it was renamed to (the same
 // directory, by its `dir`), or no longer once it is deleted. Not while there are no skills to look in.
 fn Sharing::follow_skills(self : Sharing, w : Option[World]) -> Unit {
-  let root = self.skills_root(w,"")
+  let root = match self.skills_root(w,"") { Some(r) => r; None => return }
   let names = match station_sys::read_dir(root) { Some(n) => n; None => return }
   let shared = shared_skills(w,self.data)
   let gone : Array[SkillShare] = []
@@ -151,7 +155,7 @@ fn set_unread(hosted : Array[(String,base_codec::Json)], why : String) -> Bool {
 // followed by a watch. Written before anyone is told.
 fn Sharing::sync_skills(self : Sharing, w : Option[World]) -> Array[SkillShare] {
   let shares = shared_skills(w,self.data)
-  let root = self.skills_root(w,"")
+  let root = match self.skills_root(w,"") { Some(r) => r; None => return shares }
   for key in self.watched.keys() {
     if !key.starts_with("hosted:") { continue }
     let mut still = false
@@ -282,7 +286,7 @@ fn Sharing::serve_skill(self : Sharing, w : Option[World], req : host_mesh::Peer
   if !self.rosters.known { req.answer(Err(STATIONS_UNKNOWN)); return }
   if !self.skill_reaches(peer) { req.answer(Err(NOT_THERE)); return }
   let version = match self.state.hosted.get(sk.id) { Some(h) => version_of(h); None => base_codec::json_int(0) }
-  let dir = self.skills_root(w,"") + "/" + sk.name
+  let dir = match self.skills_root(w,"") { Some(r) => r + "/" + sk.name; None => { req.answer(Err(NOT_THERE)); return } }
   match method {
     "share.version" => {
       // (a copy not shown there, as one of that station's own has its name, or shown again)
@@ -368,7 +372,7 @@ fn Sharing::share_skill(self : Sharing, w : Option[World], name : String, body :
   let mut had = ""
   for sk in shared_skills(w,self.data) { if sk.name == name { had = sk.id } }
   if on {
-    let dir = self.skills_root(w,"") + "/" + name
+    let dir = match self.skills_root(w,"") { Some(r) => r + "/" + name; None => return refused(503,"station not enrolled") }
     match entry_kind(dir) {
       "" => return refused(409,"ENOENT: no such file or directory, lstat '" + dir + "'")
       "link" => return refused_coded(409,"this skill is another station's","station.refused.share.skillBorrowed")

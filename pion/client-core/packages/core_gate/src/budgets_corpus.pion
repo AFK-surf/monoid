@@ -1,0 +1,466 @@
+// The real-size fixture interns repeated subtrees. Walk the declared schema
+// independently from the values so absent collections cannot pass unnoticed.
+import "base_codec"
+import "present"
+import "protocol"
+import "views"
+/// The fixture supplies projected values. The subscription, keep token, diff, and wire encoder are the core's.
+fn budget_replay(args : base_codec::Json, sess : BudgetDb) -> Result[Array[base_codec::Json],String] {
+  let topic = match protocol::parse_topic(j_get(args, "topic")) {
+    Some(t) => t
+    None => return Err("invalid fixture topic")
+  }
+  let state = [j_get(args, "first")]
+  let router = protocol::Slice1Router::new(sess.db, sess.core.router.md_store, workspace="ws")
+  router.set_topic_evaluator(fn(id : Int64, _topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Value(id, state[0], None))
+  })
+  let gen = sess.core.auth.wire_out_gen(topic)
+  let frames : Array[base_codec::Json] = []
+  let record = fn(ev : Option[protocol::CoreEvent]) -> Unit {
+    match ev {
+      Some(e) => {
+        let (wire, _) = protocol::encode_sub_event_with_auth(e, gen)
+        let (event, _) = protocol::encode_core_event(e)
+        frames.push(base_codec::json_obj([("wire", base_codec::json_str(wire)), ("event", base_codec::json_str(event))]))
+      }
+      None => frames.push(base_codec::json_null())
+    }
+  }
+  record(router.handle(protocol::CoreRequest::Subscribe(1L, topic, true, None, None, protocol::SubGen::none())))
+  for value in get_arr(args, "next") {
+    if j_b(args, "keep") {
+      let token = match router.handle(protocol::CoreRequest::Unsubscribe(1L, true, true)) {
+        Some(protocol::CoreEvent::Unsubscribed(_, Some(v))) => v
+        _ => return Err("no keep token")
+      }
+      state[0] = value
+      record(router.handle(protocol::CoreRequest::Subscribe(1L, topic, true, None, Some(token), protocol::SubGen::none())))
+    } else {
+      state[0] = value
+      record(router.refresh_sub(1L))
+    }
+  }
+  Ok(frames)
+}
+
+/// A schema.ts type as the test writes it (`"String"`, `{ "opt": … }`, …).
+fn psh_ty(v : base_codec::Json) -> present::SchTy {
+  match v {
+    base_codec::Json::Str(s) => match present::shape_of(s) { Some(_) => present::SchTy::Named(s); None => present::SchTy::Prim(s) }
+    _ =>
+    match base_codec::json_get(v, "opt") {
+      Some(t) => present::SchTy::Opt(psh_ty(t))
+      None =>
+      match base_codec::json_get(v, "vec") {
+        Some(t) => present::SchTy::Vec(psh_ty(t))
+        None => match base_codec::json_get(v, "map") { Some(t) => present::SchTy::Map(psh_ty(t)); None => present::SchTy::Prim("Value") }
+      }
+    }
+
+  }
+}
+
+fn ba_first_limit(name : String) -> Int {
+  match name {
+    "chat six pages" => 264
+    "chat compact six pages" => 264
+    "vaultUses" => 128
+    "jobLog 400" => 96
+    "jobLog 300" => 72
+    "drive" => 72
+    "chats mine" => 40
+    "history" => 56
+    "chat" => 56
+    "chat compact" => 56
+    "chatLetters" => 40
+    _ => 32
+  }
+}
+
+fn ba_change_limit(name : String) -> Int {
+  match name {
+    "chats mine/grown" => 24
+    "chats/grown" => 24
+    "chats grouped/grown" => 24
+    "vaultUses/used" => 128
+    "drive/file" => 72
+    "chatLetters/letter" => 40
+    "devices/device" => 24
+    "connects/down" => 24
+    "connect/session" => 24
+    "connectCandidates/session" => 24
+    "longJobs/down" => 24
+    "chatThings/thing" => 16
+    "chatThings q/thing" => 16
+    "driveBrowse phone/file" => 16
+    "driveBrowse columns/file" => 16
+    "archive/down" => 16
+    "notices/card" => 16
+    "longJobs/job" => 16
+    "resources/sample" => 8
+    "connects mine/down" => 8
+    _ => 4
+  }
+}
+
+fn ba_int(j : base_codec::Json) -> Int { match j { base_codec::Json::Num(n,_) => n.to_int(); _ => panic("expected integer") } }
+fn ba_keys(j : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for f in fields(j) { out.push(f.0) }
+  out
+}
+fn ba_same_keys(a : Array[String],b : Array[String],why : String) -> Result[Unit,String] {
+  a.sort()
+  b.sort()
+  ba_eq(ba_ids(a),ba_ids(b),why)
+}
+fn ba_expand(raw : base_codec::Json) -> Result[base_codec::Json,String] {
+  let nodes : Array[base_codec::Json] = []
+  for node in ba_arr(raw,"nodes") {
+    let parts = as_arr(node)
+    match ba_int(parts[0]) {
+      0 => nodes.push(parts[1])
+      1 => {
+        let a : Array[base_codec::Json] = []
+        for i in 1..<parts.length() { a.push(nodes[ba_int(parts[i])]) }
+        nodes.push(jarr(a))
+      }
+      2 => {
+        let obj : Array[(String,base_codec::Json)] = []
+        let mut i = 1
+        while i < parts.length() { obj.push((as_text(parts[i]),nodes[ba_int(parts[i+1])])) ; i += 2 }
+        nodes.push(jobj(obj))
+      }
+      _ => return Err("corpus node kind")
+    }
+  }
+  let values : Array[base_codec::Json] = []
+  for index in ba_arr(raw,"values") { values.push(nodes[ba_int(index)]) }
+  Ok(patch(omit(raw,"nodes"),[("values",jarr(values))]))
+}
+fn ba_path(path : String,k : String) -> String { if path == "" { k } else { path+"."+k } }
+fn ba_field(k : String) -> Bool {
+  if k.length() < 1 || k.length() > 24 { return false }
+  for i in 0..<k.length() {
+    let c = k.code_unit_at(i)
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122) { return false }
+  }
+  true
+}
+fn ba_found(v : base_codec::Json,path : String,all : Map[String,Bool],held : Map[String,Bool]) -> Unit {
+  if v is base_codec::Json::Arr(_) || v is base_codec::Json::Obj(_) {
+    all.set(path,true)
+    if as_arr(v).length() + fields(v).length() > 0 { held.set(path,true) }
+    for x in as_arr(v) { ba_found(x,path+"[]",all,held) }
+    for f in fields(v) { ba_found(f.1,if ba_field(f.0) { ba_path(path,f.0) } else { path+"{}" },all,held) }
+  }
+}
+
+// None walks the declared collections, Some walks those populated in a value.
+fn ba_walk(shapes : base_codec::Json,ty : base_codec::Json,path : String,out : Map[String,Bool],within : Array[String],sample : Option[base_codec::Json]) -> Unit {
+  if sample is Some(base_codec::Json::Null) { return }
+  let v = sample.unwrap_or(base_codec::Json::Null)
+  if has(ty,"opt") { ba_walk(shapes,j_get(ty,"opt"),path,out,within,sample); return }
+  for k in ["vec","map"] {
+    if has(ty,k) {
+      let child = j_get(ty,k)
+      let sub = path + (if k == "vec" { "[]" } else { "{}" })
+      if sample.is_none() { out.set(path,true); ba_walk(shapes,child,sub,out,within,None) }
+      else {
+        for x in as_arr(v) { out.set(path,true); ba_walk(shapes,child,sub,out,within,Some(x)) }
+        if k == "map" { for f in fields(v) { out.set(path,true); ba_walk(shapes,child,sub,out,within,Some(f.1)) } }
+      }
+      return
+    }
+  }
+  if has(ty,"tuple") {
+    let tuple = get_arr(ty,"tuple")
+    for i in 0..<tuple.length() {
+      let p = path+"["+i.to_string()+"]"
+      if sample.is_none() { ba_walk(shapes,tuple[i],p,out,within,None) }
+      else if i < as_arr(v).length() { ba_walk(shapes,tuple[i],p,out,within,Some(as_arr(v)[i])) }
+    }
+    return
+  }
+  let name = as_text(ty)
+  if sample.is_none() && within.contains(name) { return }
+  let shape = j_get(shapes,name)
+  if sample.is_none() { within.push(name) }
+  if j_s(shape,"kind") == "tagged" {
+    let content = j_s(shape,"content")
+    for f in fields(j_get(shape,"variants")) {
+      let p = ba_path(path,content)+"("+f.0+")"
+      if sample.is_none() { ba_walk(shapes,f.1,p,out,within,None) }
+      else if j_s(v,j_s(shape,"tag")) == f.0 { ba_walk(shapes,f.1,p,out,within,Some(j_get(v,content))) }
+    }
+  } else {
+    for field in get_arr(shape,"fields") {
+      let k = j_s(field,"name")
+      ba_walk(shapes,j_get(field,"ty"),ba_path(path,k),out,within,if sample.is_none() { None } else { Some(j_get(v,k)) })
+    }
+  }
+  if sample.is_none() { let _ = within.pop() }
+}
+fn ba_shape(c : base_codec::Json,name : String,v : base_codec::Json) -> Result[Unit,String] {
+  ensure(!(v is base_codec::Json::Null) && !j_b(v,"loading"),name)?
+  let all : Map[String,Bool] = Map::new()
+  let held : Map[String,Bool] = Map::new()
+  let shapes = ba_get(c,"shapes")
+  match base_codec::json_get(j_get(c,"types"),name) {
+    None => ba_found(v,"",all,held)
+    Some(ty) => { ba_walk(shapes,ty,"",all,[],None); ba_walk(shapes,ty,"",held,[],Some(v)) }
+  }
+  let missing : Array[String] = []
+  for p in all.keys() { if !held.contains(p) { missing.push(p) } }
+  let roots : Array[String] = []
+  for p in missing {
+    let mut under = false
+    for other in missing {
+      if other != p && p.starts_with(other) && (other == "" || "[{.(".contains(p.slice(other.length(),other.length()+1))) { under = true }
+    }
+    if !under { roots.push(if p == "" { "(whole)" } else { p }) }
+  }
+  ba_same_keys(roots,ba_keys(j_get(j_get(c,"empty"),name)),name)
+}
+fn ba_clean_profiles(v : base_codec::Json) -> base_codec::Json {
+  let out = omit(omit(v,"machineLogins"),"manages")
+  for k in ["items","profiles"] {
+    if j_get(v,k) is base_codec::Json::Arr(xs) {
+      let rows : Array[base_codec::Json] = []
+      for x in xs { rows.push(omit(x,"login")) }
+      put_field(out,k,jarr(rows))
+    }
+  }
+  out
+}
+fn ba_weigh(g : Budgets,world : World,label : String,frame : base_codec::Json,limit : Int,ts : base_codec::Json,first : Bool = false) -> Result[base_codec::Json,String] {
+  let text = match j_os(frame,if first { "event" } else { "wire" }) { Some(t) => t; None => return Err(label+" missing frame") }
+  let size = text.to_bytes().length()
+  if g.print {
+    let auth = j_s(frame,"wire").to_bytes().length()
+    io_println(world,encoded(jobj([("label", js(label)), ("bytes", ji(size)), ("authenticatedBytes", ji(auth)), ("tsBytes", ts), ("limit", ji(limit*1024))])))
+  }
+  ensure(size <= limit*1024,label+" bytes "+size.to_string())?
+  decoded(text)
+}
+/// real-size first frames, subscribed changes, and kept subscriptions fit their wire budgets
+fn budget_corpus_frames(g : Budgets, world : World) -> Result[Unit, String] {
+  let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-fixture.json.gz")?
+  let c = ba_expand(decoded(arc_asked(data.to_string()))?)?
+  g.corpus = c
+  let asked = ba_get(c,"asked")
+  let values = ba_arr(c,"values")
+  let first = ba_get(c,"first")
+  let changed = ba_arr(c,"changed")
+  let topics = get_str_arr(c,"topics")
+  let measured : Map[String,Bool] = Map::new()
+  let changing : Map[String,Bool] = Map::new()
+  changing.set("live",true)
+  for x in changed { changing.set(j_s(x,"name"),true) }
+  let still : Array[String] = []
+  let pairs : Array[String] = []
+  for f in fields(asked) {
+    let topic = j_s(f.1,"topic")
+    measured.set(topic,true)
+    if !changing.contains(f.0) { still.push(f.0) }
+    if ["workspace","stations","stationNet","profiles","connects","usage","archive","chat"].contains(topic) {
+      for cause in ["host","quota","message","minute"] { pairs.push(f.0+"/"+cause) }
+    }
+  }
+  let unmeasured : Array[String] = []
+  for t in topics { if !measured.contains(t) { unmeasured.push(t) } }
+  ba_same_keys(ba_keys(ba_get(c,"unmeasured")),unmeasured,"unmeasured")?
+  let source = fs_read_bytes(world,g.root+"/pion/client-core/packages/protocol/src/protocol.pion")?
+  let registry = source.to_string().split("fn topic_spec_fields(")[1].split("\n}")[0].split("name == \"")
+  let names : Map[String,Bool] = Map::new()
+  for i in 1..<registry.length() { names.set(registry[i].split("\"")[0],true) }
+  ba_same_keys(names.keys(),topics,"protocol registry")?
+  ba_same_keys(ba_keys(ba_get(c,"still")),still,"unchanged")?
+  ensure(fields(asked).length() == 94 && ba_arr(c,"causes").length() == 45 && changed.length() == 146,"corpus size")?
+  ba_same_keys(ba_keys(first),ba_keys(asked),"first frames")?
+  for f in fields(first) {
+    let name = f.0
+    let base = values[ba_int(f.1)]
+    let frames = budget_replay(jobj([("topic", ba_get(asked,name)), ("first", base)]),g.shared)?
+    let v = ba_weigh(g,world,name,frames[0],ba_first_limit(name),j_get(j_get(c,"initialBytes"),name),first=true)?
+    ba_eq(ba_get(v,"value"),base,name)?
+    ba_shape(c,name,ba_get(v,"value"))?
+  }
+  for change in changed {
+    let name = j_s(change,"name")
+    let label = name+"/"+j_s(change,"cause")
+    let mut held = values[j_i(change,"base")]
+    let next : Array[base_codec::Json] = []
+    for idx in ba_arr(change,"next") { next.push(values[ba_int(idx)]) }
+    let frames = budget_replay(jobj([("topic", ba_get(asked,name)), ("first", held), ("next", jarr(next))]),g.shared)?
+    ensure(frames.length() == next.length()+1,label)?
+    for i in 0..<next.length() {
+      let m = ba_weigh(g,world,label,frames[i+1],ba_change_limit(label),ba_arr(change,"tsBytes")[i])?
+      held = match base_codec::json_get(m,"value") { Some(x) => x; None => protocol::apply_keyed(held,ba_arr(m,"delta")) }
+      ba_eq(held,next[i],label)?
+    }
+  }
+  let actual : Array[String] = []
+  for k in ba_arr(c,"kept") {
+    let name = j_s(k,"name")
+    let pair = name+"/"+j_s(k,"cause")
+    actual.push(pair)
+    let topic = ba_get(asked,name)
+    let old = values[j_i(k,"base")]
+    let next = values[j_i(k,"next")]
+    let frames = budget_replay(jobj([("topic", topic), ("first", old), ("next", jarr([next])), ("keep", jb(true))]),g.shared)?
+    let m = ba_weigh(g,world,pair+"/again",frames[1],4,base_codec::Json::Null)?
+    let clean = if j_s(topic,"topic") == "profiles" { ba_clean_profiles(old) } else { old }
+    let held = if has(m,"same") { old } else if has(m,"kept") { protocol::apply_keyed(clean,ba_arr(m,"delta")) } else { ba_get(m,"value") }
+    ba_eq(held,next,pair)?
+  }
+  ba_same_keys(actual,pairs,"kept pairs")?
+  Ok(())
+}
+
+// Restore the redacted enum vocabulary from the production shape, matching
+// JavaScript string lengths, before checking that decoration is idempotent.
+fn ba_restore(shapes : base_codec::Json,ty : base_codec::Json,v : base_codec::Json) -> base_codec::Json {
+  if v is base_codec::Json::Null || ty is base_codec::Json::Null { return v }
+  if has(ty,"opt") { return ba_restore(shapes,j_get(ty,"opt"),v) }
+  if v is base_codec::Json::Arr(xs) && (has(ty,"vec") || has(ty,"tuple")) {
+    let tuple = get_arr(ty,"tuple")
+    let out : Array[base_codec::Json] = []
+    for i in 0..<xs.length() { out.push(ba_restore(shapes,if i < tuple.length() { tuple[i] } else { j_get(ty,"vec") },xs[i])) }
+    return jarr(out)
+  }
+  if has(ty,"map") && v is base_codec::Json::Obj(fs) {
+    let out : Array[(String,base_codec::Json)] = []
+    for f in fs { out.push((f.0,ba_restore(shapes,j_get(ty,"map"),f.1))) }
+    return jobj(out)
+  }
+  let name = as_text(ty)
+  if name == "" { return v }
+  if v is base_codec::Json::Str(s) {
+    if present::shape_of(name) is Some(present::Shape::Words(words,_,_)) && !words.contains(s) {
+      for word in words { if u16_len(word) == u16_len(s) { return js(word) } }
+      return js(words[0])
+    }
+    return v
+  }
+  let shape = j_get(shapes,name)
+  if !(v is base_codec::Json::Obj(_)) { return v }
+  if j_s(shape,"kind") == "tagged" {
+    let key = j_s(shape,"content")
+    let sub = j_get(j_get(shape,"variants"),j_s(v,j_s(shape,"tag")))
+    if has(v,key) { return patch(v,[(key,ba_restore(shapes,sub,j_get(v,key)))]) }
+  }
+  if j_s(shape,"kind") != "struct" { return v }
+  let out = patch(v,[])
+  for field in get_arr(shape,"fields") {
+    let key = j_s(field,"name")
+    if has(v,key) { put_field(out,key,ba_restore(shapes,j_get(field,"ty"),j_get(v,key))) }
+  }
+  out
+}
+fn ba_clock() -> present::PresentClock { present::PresentClock::{now:BA_NOW,offset_min:0,lang:"zh",origin:""} }
+fn ba_output(name : String,ty : base_codec::Json,v : base_codec::Json) -> Result[base_codec::Json,String] {
+  let timed = present::present_times(v,ba_clock())
+  if ty is base_codec::Json::Null { return Ok(timed) }
+  let shaped = if ty is base_codec::Json::Str(s) { present::as_shaped(s,timed) } else { present::conform_ty(psh_ty(ty),timed).unwrap_or(base_codec::Json::Null) }
+  if shaped is base_codec::Json::Null { return Err(name+" does not conform") }
+  Ok(shaped)
+}
+fn ba_buckets(last : Int,length : Int,station : Int) -> base_codec::Json {
+  let models = [
+    ("claude","claude-opus-5-5"),("claude","claude-fable-5-2[1m]"),("claude","claude-sonnet-5-5"),
+    ("agy","claude-opus-5-5"),("agy","gemini-4-neon"),("agy","gemini-4-hydrogen-high"),
+    ("codex","gpt-6.2-sol"),("codex","gpt-6.1-terra"),("kiro","claude-sonnet-5-5"),
+    ("grok","grok-5-code"),("cursor","composer-2"),("devin","swe-2"),
+    ("hermes","anthropic/claude-opus-5.5"),("pi","openrouter/kimi-k3"),
+  ]
+  let out : Array[base_codec::Json] = []
+  for offset in 0..<length {
+    let mut i = 0
+    for k in 0..<models.length() {
+      if k >= 3 && k%4 == station%4 { continue }
+      let (runtime,model) = models[k]
+      let bucket = jobj([("at", ji(last-offset)), ("runtime", js(runtime)), ("model", js(model)), ("totalIn", ji(2400000+i*10000)), ("cacheRead", ji(2000000-(i+offset)*1000)), ("cont", ji(32)), ("drop", ji(3)), ("dropHot", ji(1)), ("dropTtl", ji(1)), ("dropSwitch", ji(1)), ("expTok", ji(2880000)), ("lostTok", ji(240000))])
+      if i%7 != 6 { put_field(bucket,"penaltyUsd",base_codec::json_num(0.93)) }
+      out.push(bucket)
+      i += 1
+    }
+  }
+  jarr(out)
+}
+fn ba_job(v : base_codec::Json) -> base_codec::Json {
+  let c = ba_clock()
+  present::as_shaped("Job",present::present_times(present::job_shown(v,c),c))
+}
+/// real-size output decoration is repeatable for every ASKED variant
+fn budget_decoration(g : Budgets, world : World) -> Result[Unit, String] {
+  let c = g.corpus
+  let asked = ba_get(c,"asked")
+  let first = ba_get(c,"first")
+  let values = ba_arr(c,"values")
+  let src = fs_read_bytes(world,g.root+"/pion/client-core/test/scale/asked.ts")?
+  let names : Array[String] = []
+  for line in src.to_string().split("export const ASKED:")[1].split("\n};")[0].split("\n") {
+    if line.starts_with("  \"") && line.contains("\": { topic:") { names.push(line.split("\"")[1]) }
+  }
+  let known = ba_keys(asked)
+  known.push("modelCache")
+  known.push("modelCache/h6")
+  ba_same_keys(known,names,"ASKED")?
+  ba_same_keys(ba_keys(first),ba_keys(asked),"first")?
+  for f in fields(first) {
+    let name = f.0
+    let ty = j_get(j_get(c,"types"),name)
+    let once = ba_output(name,ty,ba_restore(j_get(c,"shapes"),ty,values[ba_int(f.1)]))?
+    ba_shape(c,name,once)?
+    ba_eq(ba_output(name,ty,once)?,once,name)?
+    let topic = ba_get(asked,name)
+    if j_s(topic,"topic") == "chat" && j_b(topic,"compact") {
+      let mut jobs = false
+      for agent in ba_arr(once,"agents") { if j_b(agent,"hasJobs") { jobs = true } }
+      ensure(jobs,name+" jobs")?
+      ba_eq(views::compact_chat_json(once),once,name)?
+    }
+  }
+  let addresses : Array[String] = []
+  let hour = (BA_NOW/3600000L).to_int()
+  let quarter = (BA_NOW/900000L).to_int()
+  let pace : Map[String,base_codec::Json] = Map::new()
+  for i in 0..<6 {
+    let addr = "ws/cache-"+i.to_string()
+    addresses.push(addr)
+    pace.set(addr,jobj([("cacheHours", ba_buckets(hour,193,i)), ("cacheQuarters", ba_buckets(quarter,quarter-(hour-8)*4+1,i))]))
+  }
+  for span in ["d7","h6"] {
+    let v = present::model_caches(addresses,fn(st : String) -> base_codec::Json { pace.get(st).unwrap_or(base_codec::Json::Null) },BA_NOW,span,"zh")
+    let ty = js("ModelCacheView")
+    let once = ba_output(span,ty,v)?
+    let rows = ba_arr(once,"rows")
+    ensure(rows.length() == 12 && j_i(once,"hidden") == 14-rows.length(),span)?
+    let mut trends = 0
+    for row in rows { ensure(j_os(row,"trend").is_some(),"trend")?; if j_s(row,"trend").length() > 0 { trends += 1 } }
+    ensure(trends == 8,span+" trends")?
+    ba_eq(ba_output(span,ty,once)?,once,span)?
+  }
+  for name in ["chat","chat six pages","job"] {
+    let v = values[ba_int(ba_get(first,name))]
+    let job = if name == "job" { v } else { ba_arr(ba_arr(v,"agents")[0],"jobs")[0] }
+    ensure(has(job,"port") == (name != "job"),name)?
+    let hours = if name == "job" { 20L } else { 5L }
+    let once = ba_job(patch(job,[("state",js("running")),("startedAt",ji64(BA_NOW-hours*3600000L))]))
+    let twice = ba_job(once)
+    if name == "job" {
+      ensure(j_s(once,"detail") == "运行中 · 20 小时 · 20 条通知" && j_s(twice,"detail") == "运行中 · 0 秒 · 20 条通知",name)? // non-ui: search and wire fixture
+    } else {
+      ensure(j_s(ba_arr(once,"meta")[1],"text") == " · 5 小时" && j_s(ba_arr(twice,"meta")[1],"text") == " · 0 秒",name)? // non-ui: search and wire fixture
+    }
+  }
+  let peek = values[ba_int(ba_get(first,"messagePeek"))]
+  ensure(j_os(peek,"text").is_some(),"peek text")?
+  let clock = ba_clock()
+  let shown = match present::message_peek(peek,clock) { Some(x) => present::as_shaped("MessagePeek",present::present_times(x,clock)); None => base_codec::Json::Null }
+  ensure(shown is base_codec::Json::Null,"peek carries no source entries")?
+  g.corpus = base_codec::Json::Null
+  Ok(())
+}

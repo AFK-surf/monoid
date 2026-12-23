@@ -493,6 +493,10 @@ fn HistoriesStepper::collect_session_entries_with(
     }
     fields.push(("chat", key))
     fields.push(("chatTitle", base_codec::json_str(chat_title)))
+    match json_text_of(row_field(session, "ws")) {
+      Some(w) if sql_db::is_handed_ws(w) => fields.push(("handedOver", base_codec::json_bool(true)))
+      _ => ()
+    }
     match thread_row {
       Some(t) => fields.push(("thread", row_field(t, "id")))
       None => ()
@@ -951,6 +955,22 @@ pub fn hist_step_prod(
 
 // ── ActiveQuery combining ReadingStepper + HistoriesStepper ──
 
+/// The most of a bounded query's time its reading (messages, chats, jobs) keeps when the history is asked for too.
+let READING_CAP_MS : Int64 = 1500L
+/// The most a wire `budgetMs` asks.
+let WIRE_BUDGET_MOST_MS : Double = 60000.0
+
+/// The wire's `budgetMs`: a positive finite number of milliseconds, at most a minute; anything else is none.
+pub fn wire_budget_ms(told : base_codec::Json) -> Option[Int64] {
+  match builders_core::json_get_last(told, "budgetMs") {
+    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 && d > 0.0 => {
+      let c = if d > WIRE_BUDGET_MOST_MS { WIRE_BUDGET_MOST_MS } else if d < 1.0 { 1.0 } else { d }
+      Some(c.to_int64())
+    }
+    _ => None
+  }
+}
+
 enum QueryStage {
   Reading
   History(Array[String], HistoriesStepper)
@@ -972,9 +992,13 @@ pub struct ActiveQuery {
   limit : Int
   offset : Int
   wants_history : Bool
+  /// When the whole query ends (the earlier of the caller's `until_ms` and the wire's `budgetMs`); none: unbounded.
   until_ms : Option[Int64]
+  now_ms : () -> Int64
   reading : ReadingStepper
   mut reading_yielded : Bool
+  mut history_us : Int64
+  mut history_deadline_truncated : Bool
   mut stage : QueryStage
 }
 
@@ -985,6 +1009,9 @@ pub fn ActiveQuery::new(
   told : base_codec::Json,
   words : Array[String],
   until_ms : Option[Int64] = None,
+  now_ms : () -> Int64 = host_shim::now_ms,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
   let kinds : Option[Array[String]] = match builders_core::json_get_last(told, "kinds") {
@@ -1018,6 +1045,23 @@ pub fn ActiveQuery::new(
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let start = now_ms()
+  let deadline = match (wire_budget_ms(told), until_ms) {
+    (Some(b), Some(at)) => Some(if start + b < at { start + b } else { at })
+    (Some(b), None) => Some(start + b)
+    (None, at) => at
+  }
+  // The messages, chats and jobs keep at most half of a bounded query's time, 1.5 s at most, when the history is asked
+  // for too: it begins whatever they left unread.
+  let reading_until = match deadline {
+    Some(dl) if wants_history => {
+      let total = if dl > start { dl - start } else { 0L }
+      let half = total / 2L
+      let cap = if half < READING_CAP_MS { half } else { READING_CAP_MS }
+      Some(if start + cap < dl { start + cap } else { dl })
+    }
+    other => other
+  }
   ActiveQuery::{
     id_json: id_json,
     key: id_json,
@@ -1028,11 +1072,44 @@ pub fn ActiveQuery::new(
     limit: limit,
     offset: offset,
     wants_history: wants_history,
-    until_ms: until_ms,
-    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset),
+    until_ms: deadline,
+    now_ms: now_ms,
+    reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
+    history_us: 0L,
+    history_deadline_truncated: false,
     stage: QueryStage::Reading,
   }
+}
+
+pub fn ActiveQuery::truncated_threads(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads
+}
+
+pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
+  self.reading.truncated_jobs
+}
+
+pub fn ActiveQuery::deadline_truncated(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads || self.reading.truncated_jobs || self.reading.truncated_memory || self.history_deadline_truncated
+}
+
+pub fn ActiveQuery::more_hits(self : ActiveQuery) -> Bool {
+  self.reading.pages.has_more_hits()
+}
+
+pub fn ActiveQuery::kind_ms(self : ActiveQuery) -> (Int64, Int64, Int64, Int64, Int64) {
+  (
+    self.reading.msg_us / 1000L,
+    self.reading.chat_us / 1000L,
+    self.history_us / 1000L,
+    self.reading.job_us / 1000L,
+    self.reading.other_us / 1000L,
+  )
+}
+
+pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {
+  self.reading.sidecar_telemetry()
 }
 
 pub fn ActiveQuery::cleanup(self : ActiveQuery, client : builders_core::ShellClient) -> Unit {
@@ -1063,22 +1140,7 @@ pub fn ActiveQuery::step(
       if self.reading_yielded && is_cancelled {
         return QueryStepResult::Failed("the search took too long")
       }
-      match self.until_ms {
-        Some(at) if host_shim::now_ms() >= at => {
-          let groups : Array[String] = []
-          for raw in self.reading.pages.result_raw() {
-            match base_codec::json_parse(raw) {
-              Ok(Obj(fields)) => {
-                base_codec::json_obj_set(fields,"more",base_codec::json_bool(true))
-                groups.push(base_codec::json_stringify(base_codec::json_obj(fields)))
-              }
-              _ => ()
-            }
-          }
-          return QueryStepResult::Done(stringify_raw_array(groups))
-        }
-        _ => ()
-      }
+      // A bounded reading stops each part at its own deadline and says which kinds it left (`result_raw`).
       match self.reading.step(db, client) {
         ReadStepResult::Yielded => {
           self.reading_yielded = true
@@ -1086,9 +1148,16 @@ pub fn ActiveQuery::step(
         }
         ReadStepResult::Failed(e) => QueryStepResult::Failed(e)
         ReadStepResult::Finished => {
-          let groups = self.reading.pages.result_raw()
+          let groups = self.reading.result_raw()
           if !self.wants_history {
             return QueryStepResult::Done(stringify_raw_array(groups))
+          }
+          match self.until_ms {
+            Some(at) if (self.now_ms)() >= at => {
+              self.history_deadline_truncated = true
+              return QueryStepResult::Done(stringify_raw_array(groups))
+            }
+            _ => ()
           }
           let hist = HistoriesStepper::new(
             self.data,
@@ -1097,18 +1166,23 @@ pub fn ActiveQuery::step(
             self.asker,
             self.limit,
             self.offset,
-            host_shim::now_ms(),
+            (self.now_ms)(),
             until_ms=self.until_ms,
           )
           self.stage = QueryStage::History(groups, hist)
           // Immediately take first history step (matches MoonBit continuing without extra pause into Histories::hits)
-          match hist_step_prod(hist, db, client, finder, is_cancelled) {
+          let ht0 = clock_monotonic_us()
+          let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+          let hdt = clock_monotonic_us() - ht0
+          if hdt > 0L { self.history_us = self.history_us + hdt }
+          match hres {
             HistStepResult::Yielded => QueryStepResult::Yielded
             HistStepResult::Failed(e) => {
               hist_close_text_handle(hist, client)
               QueryStepResult::Failed(e)
             }
             HistStepResult::Finished(grp_opt) => {
+              if hist.expired { self.history_deadline_truncated = true }
               hist_close_text_handle(hist, client)
               match grp_opt {
                 Some(g) => groups.push(g)
@@ -1121,13 +1195,18 @@ pub fn ActiveQuery::step(
       }
     }
     QueryStage::History(groups, hist) => {
-      match hist_step_prod(hist, db, client, finder, is_cancelled) {
+      let ht0 = clock_monotonic_us()
+      let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+      let hdt = clock_monotonic_us() - ht0
+      if hdt > 0L { self.history_us = self.history_us + hdt }
+      match hres {
         HistStepResult::Yielded => QueryStepResult::Yielded
         HistStepResult::Failed(e) => {
           hist_close_text_handle(hist, client)
           QueryStepResult::Failed(e)
         }
         HistStepResult::Finished(grp_opt) => {
+          if hist.expired { self.history_deadline_truncated = true }
           hist_close_text_handle(hist, client)
           match grp_opt {
             Some(g) => groups.push(g)

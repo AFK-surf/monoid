@@ -147,7 +147,8 @@ fn bus_count_connects(p : Plane, peer : String, method : String) -> Int {
   n
 }
 
-test "parity(bus): ask before transport attach waits for attach and times out with not ready" {
+test "parity(bus): ask before transport attach waits for attach and times out with not ready" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let root = spool_scratch("bus-preattach")
   let p = stream_test_plane(root, peer, true)
@@ -203,7 +204,8 @@ test "parity(bus): ask before transport attach waits for attach and times out wi
   }
 }
 
-test "parity(bus): detach releases only its own transport identity and re-queues asks" {
+test "parity(bus): detach releases only its own transport identity and re-queues asks" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let p = stream_test_plane(spool_scratch("bus-detach"), peer, true)
   p.net.bus.wait_ms = 50L

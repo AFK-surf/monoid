@@ -15,7 +15,7 @@ import { Store } from "../src/store/store.ts";
 import { takeQueries } from "../src/store/timed.ts";
 import { HOME, ORIGIN, chat, dataDir } from "./replica-fakes.ts";
 
-const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed"];
+const THREAD_MARKS = ["reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"];
 
 test("every read the export makes searches by an index, the rowid or a key", () => {
   const store = Store.open(":memory:");

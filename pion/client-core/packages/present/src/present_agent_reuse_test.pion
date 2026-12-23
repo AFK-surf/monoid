@@ -1,0 +1,21 @@
+import "base_codec"
+
+test "agent parts preserve the last profile, attention and serialized overview" {
+  let c = PresentClock::{ now: 600000L, offset_min: 0, lang: "en", origin: "" }
+  let raw = base_codec::json_obj([("profile", base_codec::json_str("p"))])
+  let own = base_codec::json_obj([("id", base_codec::json_str("p")), ("check", base_codec::json_obj([("state", base_codec::json_str("login"))]))])
+  let other = base_codec::json_obj([("id", base_codec::json_str("q"))])
+  let old = base_codec::json_obj([("id", base_codec::json_str("p"))])
+  for ps in [[], [own], [other], [old, other, own]] {
+    let overview = base_codec::json_obj([("profiles", base_codec::json_arr(ps)), ("disk", base_codec::json_obj([]))])
+    let expected = cj_with(overview, "profiles", base_codec::json_arr(if ps.length() == 1 && cj_string(ps[0], "id") == Some("p") || ps.length() == 3 { [own] } else { [] }))
+    let (session, part, profile) = chat_agent_part(overview, raw, None)
+    if base_codec::json_stringify(part) != base_codec::json_stringify(expected) { panic("overview bytes") }
+    let before = base_codec::json_arr(agent_attention(expected, session, c))
+    let after = base_codec::json_arr(agent_attention_with_profile(part, session, c, profile))
+    if base_codec::json_stringify(before) != base_codec::json_stringify(after) { panic("attention bytes") }
+    let fields = base_codec::json_obj(chat_agent_overview_parts(overview, raw, None, c))
+    let single = base_codec::json_obj(chat_agent_overview_parts(expected, raw, None, c))
+    if base_codec::json_stringify(fields) != base_codec::json_stringify(single) { panic("agent bytes") }
+  }
+}

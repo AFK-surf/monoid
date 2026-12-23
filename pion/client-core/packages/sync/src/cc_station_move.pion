@@ -10,6 +10,8 @@
 import "base_codec"
 import "present"
 import "protocol"
+import "sql"
+import "store"
 
 /// One read of `GET /move` on its way: its pages so far.
 struct MoveRun {
@@ -156,6 +158,49 @@ pub fn ClientCore::moves_again(self : ClientCore, st : String) -> Unit {
   }
 }
 
+/// A target uses only move, updates and disk. Keep readings and optimistic writes outside the stored part.
+fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, stations : Array[present::StationInfo]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  let missing : Array[String] = []
+  self.sync_overview_cache()
+  for s in stations {
+    let st = s.address
+    if st == source || !s.online || !self.can_read_station_key(st, "chats:" + st) { continue }
+    self.note_overview_read(st)
+    let hit = match self.overview_row_gen(st) {
+      Some(gen) => self.overview_cache.kept_at_gen(self.db.id, st, gen)
+      None => None
+    }
+    match hit {
+      Some(Some(doc)) => out.set(st, doc)
+      Some(None) => ()
+      None => match self.warm_overview_fields(st) {
+        Some((_, fields)) => out.set(st, base_codec::json_obj(fields))
+        None => missing.push(st)
+      }
+    }
+  }
+  if missing.length() > 0 {
+    match store::station_part_chat_for_ws(self.db, ws, missing) {
+      sql::SqlResult::Ok(rows) => {
+        for st in rows.keys() {
+          let doc = store::station_part_parsed(rows.get(st).unwrap_or(""))
+          if present::cj_is_obj(doc) { out.set(st, doc) }
+        }
+      }
+      sql::SqlResult::Err(_) => {
+        for st in missing {
+          match self.overview_raw_cached(st) {
+            Some(doc) => out.set(st, doc)
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
 /// `#moveShown`: what was read as the page draws it, with the workspace's other stations as it has them now.
 fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base_codec::Json) -> base_codec::Json {
   let st = topic_text(topic, "station")
@@ -164,11 +209,16 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let first : Array[base_codec::Json] = []
   let rest : Array[base_codec::Json] = []
   let names : Array[(String, String)] = []
-  for s in self.station_infos(ws).unwrap_or([]) {
+  let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
+  let docs = self.move_overviews(ws, st, stations)
+  for s in stations {
     if s.address == st {
       continue
     }
-    let overview = match self.choose_overview(s.address) { Some(o) => o; None => base_codec::Json::Null }
+    let overview = match self.overview_with_held(s.address, docs.get(s.address)) {
+      Some(o) => self.puts_overview_shown(s.address, o, whole=false)
+      None => base_codec::Json::Null
+    }
     let why = present::move_why(s.online, overview, self.lang)
     let row = base_codec::json_obj([
       ("station", base_codec::json_str(s.id)),
@@ -186,13 +236,15 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let to_id = if to != "" { to } else { cj_string(present::cj_at(raw, "last"), "station").unwrap_or("") }
   let mut to_name = ""
   if to_id != "" {
-    to_name = self.station_display_name(ws + "/" + to_id)
+    let mut found = false
     for n in names {
       if n.0 == to_id {
+        found = true
         to_name = n.1
         break
       }
     }
+    if !found { to_name = self.station_display_name(ws + "/" + to_id) }
   }
   let role = self.choose_role(ws)
   let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin" }

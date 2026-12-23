@@ -15,7 +15,8 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Events } from "../../../../station/src/api/events.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
 import { Store } from "../../../../station/src/store/store.ts";
@@ -69,7 +70,7 @@ async function launch(data: string, app: string, env: Record<string, string>, fl
   const fd = (s: Server) => (s as any)._handle.fd as number;
   const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat", ...flags], {
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
-    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", ...env, PATH: env.PATH ?? toolsPath() },
+    env: { HOME: fresh("home"), TMPDIR: tmpdir(), STILLFAIL_HELD_EVERY_MS: "300", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_TEST_HOST: "1", npm_config_registry: "http://127.0.0.1:9", STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:9", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:9", ...env, PATH: env.PATH ?? toolsPath() },
   });
   children.push(child);
   mcp.close();
@@ -147,6 +148,26 @@ function events(port: number, path: string) {
   return { opened, close: () => close(), told: () => toldIn(heard.join("")) };
 }
 
+async function stopped(s: Launched, label: string, ms = 20_000): Promise<number | null> {
+  const ac = new AbortController();
+  const race = await Promise.race([
+    s.ended.then((code) => ({ timedOut: false as const, code })),
+    delay(ms, undefined, { signal: ac.signal }).then(
+      () => ({ timedOut: true as const, code: null }),
+      () => ({ timedOut: false as const, code: null }),
+    ),
+  ]);
+  ac.abort();
+  if (race.timedOut) {
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    const acKill = new AbortController();
+    await Promise.race([s.ended, delay(3000, undefined, { signal: acKill.signal }).catch(() => {})]);
+    acKill.abort();
+    throw new Error(`${label} did not exit within ${ms}ms after stop; said=${JSON.stringify(s.said)}; stderr=${s.err()}`);
+  }
+  return race.code;
+}
+
 /// What comes true within `ms` (a real process's doing, which nothing here can be told of).
 async function given<T>(what: string, look: () => Promise<T | null | false | undefined> | T | null | false | undefined, ms = 20_000): Promise<T> {
   const until = Date.now() + ms;
@@ -209,6 +230,7 @@ async function nodeStream(events: Events, since: string | null) {
   return { resumed: (answer.headers as Record<string, string>)["stillfail-resumed"] === "1", told: () => toldIn(heard.join("")), close: () => it.return?.() };
 }
 
+describe("live-accounts-handover", { concurrency: 2 }, () => {
 test("the event streams' handover: the program's to the program's, to Node's, and Node's to the program's, each stream resumed with nothing missed", { skip }, async () => {
   const { data, app, thread } = stationData();
   // ── the program, then the program again ──
@@ -223,7 +245,7 @@ test("the event streams' handover: the program's to the program's, to Node's, an
   assert.equal((await ask(doorA, `/admin-api/threads/${thread}/title`, { method: "PUT", body: JSON.stringify({ title: "renamed twice" }) })).status, 200);
   await given("the second, told", () => streamA.told().filter((t) => t.event === "chat-changed" && t.id).length >= 2);
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
   const handed = readJson(join(data, "run", "events.json"));
   assert.ok(handed !== null, `run/events.json written (${a.err()})`);
   assert.equal(handed.pid, a.child.pid, "written by the process that stopped");
@@ -244,7 +266,7 @@ test("the event streams' handover: the program's to the program's, to Node's, an
   const third = await given("B's own change", () => streamB.told().filter((t) => t.event === "chat-changed" && t.id).at(-1)?.id !== first.id && streamB.told().filter((t) => t.event === "chat-changed" && t.id).at(-1));
   assert.equal(third.id!.split(".")[0], first.id!.split(".")[0], "the same run");
   b.tell({ op: "stop" });
-  assert.equal(await b.ended, 0, b.err());
+  assert.equal(await stopped(b, "handover b"), 0, b.err());
 
   // ── the program's, taken up by Node's ──
   const { events: node, change } = nodeEvents(data, b.child.pid!);
@@ -272,7 +294,7 @@ test("the event streams' handover: the program's to the program's, to Node's, an
   assert.equal(streamC.told().some((t) => t.event === "missed"), false, JSON.stringify(streamC.told()));
   streamC.close();
   c.tell({ op: "stop" });
-  assert.equal(await c.ended, 0, c.err());
+  assert.equal(await stopped(c, "handover c"), 0, c.err());
 });
 
 test("the page's restart asks the launcher to start the front again where it hands its sockets down and hears the heartbeat", { skip }, async () => {
@@ -290,7 +312,7 @@ test("the page's restart asks the launcher to start the front again where it han
   assert.deepEqual(await a.next("restartFront", (m) => m.restartFront !== undefined), { restartFront: true });
   assert.equal(stand.exitCode === null && stand.signalCode === null, true, "the launcher's process is not signalled");
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 /// A Codex id token naming `email` (its signature not checked here).
@@ -364,7 +386,7 @@ test("a sign-in for a new profile run by the program's own sign-ins: its page an
   await given("dropped from the overview", async () => !(JSON.parse((await ask(door, "/admin-api/overview")).body).logins ?? []).some((x: any) => x.id === again.id));
   await given("its home removed", () => !existsSync(join(data, "homes", again.id)));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 test("the machine's own logins read, and a profile made on the machine's Codex login", { skip }, async () => {
@@ -388,7 +410,7 @@ test("the machine's own logins read, and a profile made on the machine's Codex l
   const profile = (readJson(join(data, "config.json"))?.profiles ?? []).find((p: any) => p.id === "machine-codex");
   assert.equal(profile?.machine, true, JSON.stringify(readJson(join(data, "config.json"))));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 test("a machine that only runs tasks keeps its own release: `stillfail update --beta` answered by SIGHUP", { skip }, async () => {
@@ -420,7 +442,7 @@ test("a machine that only runs tasks keeps its own release: `stillfail update --
   assert.equal(answer, "ok beta\n");
   assert.equal(readJson(join(data, "config.json"))?.updateChannel ?? readJson(join(data, "config.json"))?.channel, "beta", JSON.stringify(readJson(join(data, "config.json"))));
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
 });
 
 /// What the parts said to the station, asked through `STILLFAIL_PARTS_DOOR`'s place (live_p5_3.mbt `/parts/…`).
@@ -467,5 +489,6 @@ test("a session archived keeps its jobs that ended and their logs, and a hand-ov
     store.close();
   }
   a.tell({ op: "stop" });
-  assert.equal(await a.ended, 0, a.err());
+  assert.equal(await stopped(a, "handover a"), 0, a.err());
+});
 });

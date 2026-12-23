@@ -10,11 +10,12 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const put = (path: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, ""); };
 
-test("the reader reads a session's widget state and transcript file as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads a session's widget state and transcript file as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-session-files-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "own", home: "homes/own" }, { id: "abs", home: join(data, "abs") }] }));

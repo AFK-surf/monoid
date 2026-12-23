@@ -4,6 +4,8 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
+import "sfdesk"
 import "ui"
 
 // The settings search is the same list on every screen. Exercise the field, filtering, clearing and opening a result
@@ -31,11 +33,11 @@ test "settings search filters, clears and opens a nested page on every screen wi
     t.click(.Button, label="清除筛选")
     t.run_for(ui::move_most_ms)
     if !(t.find("没有匹配的结果") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:25: " + at) }
-    if !(t.find("安全") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:26: " + at) }
+    if !(t.find("通用") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:26: " + at) }
     t.type_text("字体")
     t.run_for(ui::move_most_ms)
     if !(t.find("字体") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:29: " + at) }
-    if !(t.find("安全") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:30: " + at) }
+    if !(t.find("通用") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:30: " + at) }
     t.tap_text("字体")
     t.run_for(ui::move_most_ms)
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts)) { panic("assertion failed at settings_search_wbtest.mbt:33: " + at) }
@@ -157,7 +159,7 @@ test "settings search shows a row's own page's settings only where the words say
     settings_search_for(t, "通知类别")
     if !(t.find("通知类别") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:153: " + at) }
     settings_search_for(t, "归档")
-    if !(t.find("归档") is Some(_) && t.find("归档建议") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:155: " + at) }
+    if !(t.find("归档") is Some(_) && t.find("归档建议") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:155: " + at) }
     if !(t.find("提示归档") is Option::None && t.find("自动归档") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:156: " + at) }
     settings_search_for(t, "自动归档")
     if !(t.find("自动归档") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:158: " + at) }
@@ -243,7 +245,7 @@ test "settings search opens by Enter, goes along its results by the arrows in th
     if !(t.find("没有匹配的结果") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:238: " + at) }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    if !(t.find("没有匹配的结果") is Option::None && t.find("安全") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:241: \{at}: Escape empties it") }
+    if !(t.find("没有匹配的结果") is Option::None && t.find("通用") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:241: \{at}: Escape empties it") }
   }
 }
 
@@ -254,12 +256,12 @@ test "settings search is let go as the settings are left beside the rail, kept a
     settings_search_for(t, "字体")
     t.tap_text("字体")
     t.run_for(ui::move_most_ms)
-    if !(t.find("安全") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:252: \{place}: the search kept on its page") }
+    if !(t.find("通用") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:252: \{place}: the search kept on its page") }
     t.click(.Button, label=place)
     t.run_for(ui::move_most_ms)
     t.click(.Button, label=sf::t("web-pages.settings.title"))
     t.run_for(ui::move_most_ms)
-    if !(t.find("安全") is Some(_) && t.find("外观") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:257: \{place}: the settings whole again") }
+    if !(t.find("通用") is Some(_) && t.find("外观") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:257: \{place}: the settings whole again") }
     if !(t.find("没有匹配的结果") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:258: " + place) }
   }
 }
@@ -274,14 +276,84 @@ test "settings search's results hold every rule on each screen, in each language
     let at = "\{win.0} \{lang} at \{dmath::format_double_shortest(scale)}"
     let t = screen_in("settings-home", win, lang, font_scale=scale, loc="src/sfapp/settings_search_wbtest.mbt:270:13-270:68@stillfail")
     let before = t.audit()
+    // The same pane divider is reported with the first result's changing label.
+    let geometry = fn(f : String) {
+      let parts = aw_plain(f).split("」 (a node of the window")
+      if f.starts_with("apart: 「") && parts.length() == 2 && parts[1].contains("and a box") { parts[1] } else { aw_plain(f) }
+    }
     let asked = if lang == "zh" { ["安全模式", "中继", "价目表", "通知", "不存在的设置项"] } else { ["relay", "dark", "price", "nothing like it"] }
     for words in asked {
       settings_search_for(t, words)
       // (the sidebar's list over the pane's edge, there at rest too, is said by the words it starts with)
       let faults = collections::arr_filter(t
-        .audit(), fn(f) { !collections::arr_map(before, aw_plain).contains(aw_plain(f)) && !f.contains("ui/src/controls/edge_node.mbt:37") })
+        .audit(), fn(f) { !collections::arr_map(before, geometry).contains(geometry(f)) && !f.contains("ui/src/controls/edge_node.mbt:37") })
 
       if !(faults == []) { panic("assert_eq failed at settings_search_wbtest.mbt:279: \{at}: \{words}: \{faults.join(" | ")}") }
     }
   }
+}
+
+///|
+test "Comma search buttons open the home search on narrow and desktop windows" {
+  for pair in [(360.0, 2), (1280.0, 0)] {
+    let (width, platform) = pair
+    let t = screen_in("home", ("", width, 844.0, platform, ""), "zh", comma=true)
+    list_up_to_top(t)
+    if t.find("搜索全部内容") is Some(_) { panic("Home still has the tucked search field") }
+    let label = sf::t("web-main.switcher.search")
+    let rect = t.get(.Button, label=label).rect
+    if rect.2 <= 0.0 || rect.0 < 0.0 || rect.0 + rect.2 > width { panic("Home search is outside the bar") }
+    t.click(.Button, label=label)
+    t.run_for(ui::move_most_ms)
+    if platform == 0 {
+      if !sfdesk::switcher_open() || sfpages::search_opened() { panic("Desktop search must open only the switcher") }
+      t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+      t.frame()
+      if sfdesk::switcher_open() || sfpages::search_opened() { panic("Shortcut must toggle the same search") }
+    } else if !sfpages::search_opened() || sfdesk::switcher_open() { panic("Phone search must open only the page") }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma search buttons focus filter and close settings on phone and desktop" {
+  for pair in [(390.0, 2), (1280.0, 0)] {
+    let (width, platform) = pair
+    let t = screen_in("settings-home", ("", width, 844.0, platform, ""), "zh", comma=true)
+    let label = sf::t("web-pages.settings.search")
+    if sfpages::settings_search_shown() || t.find(label) is Some(_) { panic("Settings search started expanded") }
+    for escape in [false, true] {
+      t.click(.Button, label=label)
+      t.run_for(ui::move_most_ms)
+      t.type_text("没有这样的设置")
+      t.run_for(ui::move_most_ms)
+      if t.find("没有匹配的结果") is None { panic("Opened settings search did not filter") }
+      if escape {
+        t.drive("key escape\nwait 400\n") |> ignore
+        if !sfpages::settings_search_shown() || sfpages::settings_search_text() != "" { panic("First Escape must leave the empty field open") }
+        t.type_text("没有这样的设置")
+        t.run_for(ui::move_most_ms)
+        if t.find("没有匹配的结果") is None { panic("Search lost focus after Escape") }
+        t.drive("key escape\nwait 400\nkey escape\nwait 400\n") |> ignore
+      } else { t.click(.Button, label=sf::t("common.close")) }
+      t.run_for(ui::move_most_ms)
+      if sfpages::settings_search_shown() { panic("Settings search did not close") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+test "settings search scrolls the active hit into sight and new words return to the top" {
+  let t = screen_in("settings-home", ("wide", 1280.0, 400.0, 0, ""), "en", loc="src/sfapp/settings_search_wbtest.pion@stillfail")
+  settings_search_for(t, "a")
+  let lists = fn() { scrolled_lists(t, fn(b) { b.x < 120.0 && b.w < 320.0 && b.h > 200.0 }) }
+  for _ in 0..<12 {
+    t.key(ui::key_code_down)
+    t.run_for(ui::move_most_ms)
+  }
+  if !collections::arr_iter(lists()).any(fn(p) { p.0 > 1.0 }) { panic("Down did not move the sidebar") }
+  if settings_side_lit(t) != 1 { panic("The selected row is offscreen") }
+  t.type_text("c")
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(lists()).any(fn(p) { p.0 > 0.5 }) { panic("New words kept the previous scroll offset") }
 }

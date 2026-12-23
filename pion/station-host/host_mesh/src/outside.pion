@@ -5,15 +5,15 @@
 // part's to say (host_sessions `xshare*.pion`); the plane only keeps every other request of theirs out.
 
 // What a station of another workspace may ask (OUTSIDE_METHODS of xshare/index.ts, and a host's `xshare.changed`).
-pub let OUTSIDE_METHODS : Array[String] = [
+pub let OUTSIDE_METHODS : ImmArray[String] = [
   "describe", "xshare.list", "xshare.roster", "xshare.changed", "session.read", "session.file", "session.put", "session.message",
 ]
 
-// What a consumer of an account pool may ask of this pool station across workspaces (share/pool.ts
-// POOL_CONSUMER_ASKS, each naming `as`), answered by the part serving `share.` (host_upkeep `share_pool.pion`). A pool's
-// notices to a consumer (`share.changed`, `share.slots`, `share.copilotInvalidate`) are not heard here: this host
-// borrows from no pool yet. Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
-pub let OUTSIDE_SHARE_METHODS : Array[String] = [
+// What crosses between an account pool and its consumer across workspaces (share/pool.ts OUTSIDE_SHARE_METHODS:
+// POOL_HOST_TELLS and POOL_CONSUMER_ASKS), answered by the part serving `share.` (host_upkeep `share_pool.pion`).
+// Never `share.take`, `share.borrow`, `share.put` or `share.autoChats`.
+pub let OUTSIDE_SHARE_METHODS : ImmArray[String] = [
+  "share.changed", "share.slots", "share.copilotInvalidate",
   "share.list", "share.version", "share.get", "share.lend", "share.status", "share.slotClaim", "share.slotRelease", "share.slotRenew",
   "share.copilotLease", "share.quotaReset",
 ]
@@ -52,24 +52,26 @@ pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Bool {
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let prev = self.pairs.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.pairs.set(now)
-  self.pairs.unlock()
+  self.pairs.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
 pub fn Reaches::has(self : Reaches, station : String, ws : String) -> Bool {
-  let pairs = self.pairs.lock()
-  let found = pairs.get(reach_key(station, ws)).unwrap_or(false)
-  self.pairs.unlock()
+  let found = self.pairs.with_lock(fn(pairs) {
+    let found = pairs.get(reach_key(station, ws)).unwrap_or(false)
+    found
+  })
   if found { return true }
-  let pool = self.pool.lock()
-  let pooled = pool.get(reach_key(station, ws)).unwrap_or(false)
-  self.pool.unlock()
+  let pooled = self.pool.with_lock(fn(pool) {
+    let pooled = pool.get(reach_key(station, ws)).unwrap_or(false)
+    pooled
+  })
   pooled
 }
 
@@ -80,13 +82,13 @@ pub fn Reaches::set_pool(self : Reaches, pairs : Array[(String, String)]) -> Boo
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let prev = self.pool.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.pool.set(now)
-  self.pool.unlock()
+  self.pool.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
@@ -96,16 +98,15 @@ pub fn Reaches::set_owed(self : Reaches, pairs : Array[(String, String)]) -> Uni
     let (station, ws) = p
     if station != "" && ws != "" { now.set(reach_key(station, ws), true) }
   }
-  let _ = self.owed.lock()
-  self.owed.set(now)
-  self.owed.unlock()
+  self.owed.update(fn(_) { now })
 }
 
 pub fn Reaches::can_dial(self : Reaches, station : String, ws : String) -> Bool {
   if self.has(station, ws) { return true }
-  let owed = self.owed.lock()
-  let found = owed.get(reach_key(station, ws)).unwrap_or(false)
-  self.owed.unlock()
+  let found = self.owed.with_lock(fn(owed) {
+    let found = owed.get(reach_key(station, ws)).unwrap_or(false)
+    found
+  })
   found
 }
 
@@ -115,20 +116,21 @@ pub fn Reaches::set_read_grants(self : Reaches, grants : Array[(String, String, 
     let (peer, as_ws, chat) = g
     if peer != "" && as_ws != "" && chat != "" { now.set(read_grant_key(peer, as_ws, chat), true) }
   }
-  let prev = self.read_grants.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    if !now.get(k).unwrap_or(false) { shrunk = true; break }
-  }
-  self.read_grants.set(now)
-  self.read_grants.unlock()
+  self.read_grants.update(fn(prev) {
+    for k in prev.keys() {
+      if !now.get(k).unwrap_or(false) { shrunk = true; break }
+    }
+    now
+  })
   shrunk
 }
 
 pub fn Reaches::can_read(self : Reaches, peer : String, as_ws : String, chat : String) -> Bool {
-  let grants = self.read_grants.lock()
-  let found = grants.get(read_grant_key(peer, as_ws, chat)).unwrap_or(false)
-  self.read_grants.unlock()
+  let found = self.read_grants.with_lock(fn(grants) {
+    let found = grants.get(read_grant_key(peer, as_ws, chat)).unwrap_or(false)
+    found
+  })
   found
 }
 
@@ -145,27 +147,28 @@ pub fn Reaches::set_put_grants(self : Reaches, grants : Array[(String, String, S
       None => now.set(k, exp)
     }
   }
-  let prev = self.put_grants.lock()
   let mut shrunk = false
-  for k in prev.keys() {
-    let old_exp = prev.get(k).unwrap_or(-1L)
-    match now.get(k) {
-      None => { shrunk = true; break }
-      Some(new_exp) => if (old_exp == 0L && new_exp != 0L) || (old_exp > 0L && new_exp > 0L && new_exp < old_exp) { shrunk = true; break }
+  self.put_grants.update(fn(prev) {
+    for k in prev.keys() {
+      let old_exp = prev.get(k).unwrap_or(-1L)
+      match now.get(k) {
+        None => { shrunk = true; break }
+        Some(new_exp) => if (old_exp == 0L && new_exp != 0L) || (old_exp > 0L && new_exp > 0L && new_exp < old_exp) { shrunk = true; break }
+      }
     }
-  }
-  self.put_grants.set(now)
-  self.put_grants.unlock()
+    now
+  })
   shrunk
 }
 
 pub fn Reaches::can_put(self : Reaches, peer : String, as_ws : String, target_ws : String, to : String, now_ms : Int64) -> Bool {
-  let grants = self.put_grants.lock()
-  let allowed = match grants.get(put_grant_key(peer, as_ws, target_ws, to)) {
-    Some(exp) => exp == 0L || now_ms < exp
-    None => false
-  }
-  self.put_grants.unlock()
+  let allowed = self.put_grants.with_lock(fn(grants) {
+    let allowed = match grants.get(put_grant_key(peer, as_ws, target_ws, to)) {
+      Some(exp) => exp == 0L || now_ms < exp
+      None => false
+    }
+    allowed
+  })
   allowed
 }
 
@@ -229,13 +232,19 @@ pub fn PlaneInbox::serve_outside(self : PlaneInbox, queue : PeerQueue, wake : In
   self.input.send(move message)
 }
 
+fn outside_declared_as(env : station_mesh::PeerRequestEnvelope, method : String) -> Bool {
+  if !base_codec::string_in(OUTSIDE_METHODS, method) || method == "xshare.changed" { return false }
+  let caller = station_common::json_str_field(env.request, "as").unwrap_or("")
+  caller != "" && caller != env.workspace
+}
+
 // Whether a request of station `peer`, not one of workspace `ws` here, is heard as one of another workspace's
 // (peer.ts `peerChecks` `outsider`, `answerPeerRequest`): a part hears them, the roster is current, this station is in a
 // workspace and a full station of `ws` (a rig serves no outside workspace), `peer` is not this station, and the method
 // is one open to them. `bytes`: whether bytes follow its head (a file staged for a chat, `session.put`, alone).
 fn outside_admits(store : station_cloud::CloudStore, self_id : String, served : Bool, ws : String, peer : String, method : String, bytes : Bool, secs : Int64) -> Bool {
   if !served || !store.peers_current || store.removed() || store.home().is_none() || peer == self_id { return false }
-  if !(OUTSIDE_METHODS.contains(method) || OUTSIDE_SHARE_METHODS.contains(method)) || (bytes && method != "session.put") { return false }
+  if !(base_codec::string_in(OUTSIDE_METHODS, method) || base_codec::string_in(OUTSIDE_SHARE_METHODS, method)) || (bytes && method != "session.put") { return false }
   if store.rig_in(ws).is_some() { return false }
   for m in store.full_memberships(secs.to_double()) {
     if m.workspace == ws { return true }
@@ -304,7 +313,7 @@ fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchang
     let ok = if q.outside_owed { reach.can_dial(q.peer, q.workspace) } else { reach.has(q.peer, q.workspace) }
     return ok && store.membership(q.workspace, secs.to_double()).is_none()
   }
-  if store.rig_in(q.workspace).is_some() || store.membership(q.workspace, secs.to_double()).is_none() { return false }
+  if !full_member_of(store, q.workspace, secs) { return false }
   if q.outside_put_to != "" {
     return reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L)
   }
@@ -321,7 +330,7 @@ fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchang
 // another workspace's (`outside_admits`) by the part keeping the shares, else refused as ever.
 fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRequestEnvelope, method : String, secs : Int64) -> Unit {
   // (an account pool's ask: the part serving `share.`, never xshare's)
-  let part = if OUTSIDE_SHARE_METHODS.contains(method) {
+  let part = if base_codec::string_in(OUTSIDE_SHARE_METHODS, method) {
     match select_sink(self.net.sinks, method) { Some(sink) => Some((sink.queue, sink.wake)); None => None }
   } else {
     self.net.outside
@@ -348,7 +357,7 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_v2_only_fields(env.request) } else { env.request }
   let asked = PeerRequest::{
     workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(eff_req), raw: raw, spool: spool,
-    allow_rig: false, bootstrap_peer: false, outside: true, token: token, inbox: self.inbox, cancelled: req_cancelled,
+    allow_rig: false, bootstrap_peer: false, outside: true, hub_inbox_scope: None, hub_inbox_required: false, token: token, inbox: self.inbox, cancelled: req_cancelled,
   }
   match queue.try_put(move asked) {
     Some(true) => {

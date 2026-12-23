@@ -1,4 +1,4 @@
-// File-backed `secure.*` host for E2E runs (`STILLFAIL_CORE=pion` in `client/core-ts/e2e/device.ts`), implementing
+// File-backed `secure.*` host for E2E runs (`e2e/device.ts`, `e2e/pion-core-driver.ts`), implementing
 // `core_secure.h` without touching the OS Keychain or Secret Service:
 // - Values are kept under `<dir>/secure/<key_hex>[.user]` (0700 directory, 0600 files, atomic rename).
 // - When `STILLFAIL_E2E_ASKED_LOG` is set, every user-presence read (`get`/`getMany` with `user=1`) and `ask`

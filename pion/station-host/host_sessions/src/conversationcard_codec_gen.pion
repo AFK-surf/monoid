@@ -18,6 +18,10 @@ pub fn ConversationCard::to_json_value(self : ConversationCard) -> base_codec::J
     Some(_v) => _fields.push(("options", { let _arr0 : Array[base_codec::Json] = []; for _i0 in 0..<_v.length() { _arr0.push(_v[_i0].to_json_value()) }; base_codec::json_arr(_arr0) }))
     None => ()
   }
+  match self.multiple {
+    Some(_v) => _fields.push(("multiple", base_codec::json_bool(_v)))
+    None => ()
+  }
   base_codec::json_obj(_fields)
 }
 
@@ -65,11 +69,21 @@ fn ConversationCard::_from_json_at(v : base_codec::Json, path : String) -> Resul
       Err(e) => return Err(e)
     }
   }
+  let f_multiple = match base_codec::json_obj_get(_fs, "multiple") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_bool(_raw, path + "." + "multiple") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(ConversationCard::{
     kind: f_kind,
     assignee: f_assignee,
     placeholder: f_placeholder,
     options: f_options,
+    multiple: f_multiple,
   })
 }
 

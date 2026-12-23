@@ -311,6 +311,9 @@ export function previewFiles(annotate = ""): Record<string, string> {
     // Only reached before the service worker runs, or when a frame opens this host by itself.
     "404.html": `<!doctype html><meta charset="utf-8"><title>still.fail preview</title><p>${tr("zh", "cloud.preview.host")}</p><script>document.querySelector("p").textContent = ${browserWords("cloud.preview.host")};</script>`,
     // The service worker is the whole host's.
-    "_headers": PREVIEW_PREFIXES.map((prefix) => `/${prefix}/sw.js\n  Service-Worker-Allowed: /\n  Cache-Control: no-cache\n/${prefix}/frame\n  Cache-Control: no-cache\n/${prefix}/annotate.js\n  Cache-Control: no-cache\n/${prefix}/socket.js\n  Cache-Control: no-cache\n`).join(""),
+    "_headers": PREVIEW_PREFIXES.map((prefix) => `/${prefix}/sw.js\n  Service-Worker-Allowed: /\n  Cache-Control: no-cache\n/${prefix}/frame\n  Cache-Control: no-cache\n/${prefix}/annotate.js\n  Cache-Control: no-cache\n/${prefix}/socket.js\n  Cache-Control: no-cache\n`).join("")
+      // HSTS (src/hsts.ts says why so) and no sniffing for every file; never a frame rule: the web app frames this host
+      // (web/src/pages/service.tsx). A self-hosted cloud drops the HSTS over plain HTTP (selfhost/static.ts).
+      + "/*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n",
   };
 }

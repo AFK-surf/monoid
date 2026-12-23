@@ -1,0 +1,336 @@
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn ofo_updates(i : Int) -> base_codec::Json {
+  base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("tool-" + i.to_string())), ("state", base_codec::json_str("idle")),
+    ("version", base_codec::json_str("1.0." + i.to_string())), ("checkedAt", base_codec::json_int64(1797225000000L + i.to_int64())),
+  ])])
+}
+
+fn ofo_changes(i : Int) -> Array[(String, base_codec::Json)] {
+  let n = i.to_string()
+  [
+    ("updates", ofo_updates(i)),
+    ("permissions", base_codec::json_obj([("revision", base_codec::json_int(i))])),
+    ("machineLogins", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("email", base_codec::json_str("lin" + n + "@example.com"))])])),
+    ("mesh", base_codec::json_obj([("origin", base_codec::json_str("edge-" + n)), ("reached", base_codec::json_bool(i % 2 == 1))])),
+    ("builtAt", base_codec::json_int(1000 + i)),
+  ]
+}
+
+fn ofo_fields(ps : Array[base_codec::Json], i : Int, notes : Int = 0) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = []
+  for pair in ocs_fields(ps, "Station A", 1, notes) {
+    if pair.0 == "disk" || !store::is_overview_overlay_field(pair.0) { fs.push(pair) }
+  }
+  if i >= 0 { for pair in ofo_changes(i) { fs.push(pair) } }
+  fs
+}
+
+fn ofo_check(core : ClientCore, i : Int) -> Unit {
+  let db = core.db
+  let all = pcb_ok(store::get_station_docs_many(db, [(OR_ST, "overview")]))
+  let many = match all.get(store::station_doc_key(OR_ST, "overview")) { Some(r) => r.json; None => panic("missing overview") }
+  let docs = [ocs_overview_json(db), pcb_ok(store::list_stations(db))[0].json, pcb_ok(store::list_workspace_station_docs(db, "ws"))[0].json, many]
+  let model = occ_json(pcb_ok(store::get_station_model_overview(db, OR_ST)).unwrap_or("{}"))
+  let pc = occ_json(pcb_ok(store::pc_station_overview_slice(db, OR_ST)).unwrap_or("{}"))
+  let ultra = store::station_ultra_overview(db, OR_ST)
+  let chat = occ_json(pcb_ok(store::station_part_source(db, OR_ST, "chat")).0.unwrap_or("{}"))
+  let profiled = occ_json(pcb_ok(store::station_part_source(db, OR_ST, "profiled")).0.unwrap_or("{}"))
+  for pair in ofo_changes(i) {
+    let want = if i < 0 { None } else { Some(base_codec::json_stringify(pair.1)) }
+    let check = fn(doc : base_codec::Json) -> Unit {
+      let got = match base_codec::json_get(doc, pair.0) { Some(v) => Some(base_codec::json_stringify(v)); None => None }
+      ocs_must(got == want, pair.0 + " expected " + want.unwrap_or("absent") + " got " + got.unwrap_or("absent"))
+    }
+    for text in docs { check(occ_json(text)) }
+    if pair.0 == "updates" { check(model); check(chat) }
+    if pair.0 == "machineLogins" { check(pc); check(profiled) }
+    if pair.0 == "mesh" { check(profiled) }
+  }
+  let ids = base_codec::json_stringify(base_codec::json_arr(present::cj_arr(ultra, "updates")))
+  ocs_must(ids == (if i < 0 { "[]" } else { "[{\"id\":\"tool-" + i.to_string() + "\"}]" }), "ultra " + ids)
+  let mesh = oph_text(base_codec::json_get(pc, "mesh"))
+  if i < 0 {
+    ocs_must(base_codec::json_get(pc, "mesh").is_none(), "mesh removed")
+  } else {
+    ocs_must(mesh == "{\"reached\":" + (i % 2 == 1).to_string() + "}", "account slice " + mesh)
+  }
+  let expected = read_overview_fit_db(db, OR_ST)
+  mt_run(db, "DELETE FROM station_fit WHERE address='ws/a'")
+  ocs_must(expected.is_some() && core.keep_missing_overview_fits("ws") && read_overview_fit_db(db, OR_ST) == expected, "fit rebuilt from merged overview")
+}
+
+test "overview fields overlay: add replace delete cold start and projection fallback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ofo")
+  owf_whole(core, ofo_fields(ocs_profiles(3), -1))
+  mt_run(core.db, "DELETE FROM pc_dirty")
+  let at = sh.ran.length()
+  or_patch(core, ofo_changes(1))
+  ocs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty WHERE address='ws/a'") == 1, "account fields mark dirty")
+  ofo_check(core, 1)
+  or_patch(core, [("permissions", base_codec::json_null())])
+  let partial = pcb_ok(store::get_station_docs_many(core.db, [(OR_ST, "overview")]))
+  let text = match partial.get(store::station_doc_key(OR_ST, "overview")) { Some(r) => r.json; None => panic("missing partial") }
+  ocs_must(text == ocs_overview_json(core.db) && text.contains("\"permissions\":null"), "explicit null survives both merges")
+  or_patch(core, ofo_changes(2))
+  ofo_check(core, 2)
+  let cold = ocs_reopen(rt, sh, "ofo", core)
+  or_patch(cold, [ofo_changes(3)[0]])
+  ocs_must(cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_some(), "cold proof with added fields")
+  or_patch(cold, [ofo_changes(3)[1]])
+  owf_event(cold, "overview-patch", "{\"del\":[\"updates\",\"permissions\",\"mesh\",\"machineLogins\",\"builtAt\"]}")
+  ocs_must(pcs_int(cold, "SELECT count(*) FROM station_overview_field WHERE present=0 AND json IS NULL") == 5, "tombstones")
+  ofo_check(cold, -1)
+  let again = ocs_reopen(rt, sh, "ofo", cold)
+  or_patch(again, ofo_changes(4))
+  ocs_must(again.events.rd.profiles_split_proven && ocs_station_writes(sh, at) == 0, "no primary after deletion or reopen")
+  ocs_must(ocs_profile_updates(sh, at) + ocs_profile_puts(sh, at) + ocs_profile_deletes(sh, at) == 0, "no profile writes")
+  mt_run(again.db, "DELETE FROM station_part WHERE address='ws/a'")
+  mt_run(again.db, "DELETE FROM station_part_profiles WHERE address='ws/a'")
+  ofo_check(again, 4)
+  sh.dispose()
+}
+
+test "overview fields overlay: malformed override blocks cold proof and arrays remain intact" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ofo-invalid")
+  owf_whole(core, ofo_fields(ocs_profiles(3), 1))
+  let original = ocs_overview_json(core.db)
+  or_patch(core, [ofo_changes(2)[0]])
+  mt_run(core.db, "UPDATE station_overview_field SET json='{' WHERE field='updates'")
+  ocs_must(pcs_int(core, "SELECT count(*) FROM station_overview_field WHERE json='{'") == 1, "invalid override present")
+  let cold = ocs_reopen(rt, sh, "ofo-invalid", core)
+  let query = "SELECT " + store::overview_fields_sql(cold.db) + " FROM station s WHERE s.kind='overview' AND s.address='ws/a'"
+  ocs_must(sql::col_text(mt_rows(cold.db, query)[0], 0) == oph_row(cold), "SQL ignores malformed JSON")
+  ocs_must(ocs_overview_json(cold.db) == original, "merged document remains readable")
+  let fields = pcb_ok(cold.events.overview_kept_fields(sql::Burst::new(cold.db)))
+  ocs_must(fields.is_some() && !cold.events.rd.profiles_split_proven, "invalid override blocks cold proof")
+  mt_run(cold.db, "UPDATE station SET json='[1,2]' WHERE kind='overview'")
+  mt_run(cold.db, "INSERT INTO station_overview_field VALUES ('ws/a','updates',1,'[]')")
+  ocs_must(sql::col_text(mt_rows(cold.db, query)[0], 0) == "[1,2]", "array preserved")
+  sh.dispose()
+}
+
+test "overview fields overlay: whole tagged and mixed profiles, guarded primary reverting to its original bytes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ofo-whole")
+  let ps = ocs_profiles(3)
+  let original = ofo_fields(ps, 0)
+  owf_whole(core, original)
+  let raw = oph_row(core)
+  let at = sh.ran.length()
+  owf_whole(core, ofo_fields(ps, 1))
+  ofo_check(core, 1)
+  let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core.events.write_overview(b, base_codec::json_obj(ofo_fields(ps, 2)), [], overview_tag=Some(("etag", "scope")))
+  }))
+  ocs_must(core.events.read_sync_tag("overview") == Some(("etag", "scope")), "tag")
+  ofo_check(core, 2)
+  ocs_must(ocs_station_writes(sh, at) == 0 && ocs_profile_updates(sh, at) + ocs_profile_puts(sh, at) == 0, "whole companion only")
+  // Supply the patch base explicitly to force a full write without the shortcut.
+  let prior = ofo_fields(ps, 2)
+  let n = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core.events.write_overview(b, base_codec::json_obj(original), [], prev_fields=Some(prior))
+  }))
+  ocs_must(n > 0 && oph_row(core) == raw && pcs_int(core, "SELECT count(*) FROM station_overview_field") == 0, "guarded no-op clears overrides")
+  ofo_check(core, 0)
+  let before = sh.ran.length()
+  // The direct write above shares its input with the cache. A new event owns a separate array.
+  let next = ps.copy()
+  next[1] = ocs_slot_profile(1, 91, "ok")
+  let mixed = ofo_fields(next, 0)
+  for i in 0..<mixed.length() {
+    if mixed[i].0 == "disk" { mixed[i] = ("disk", or_disk(501)) }
+    if mixed[i].0 == "builtAt" { mixed[i] = ofo_changes(3)[4] }
+    if mixed[i].0 == "updates" { mixed[i] = ofo_changes(3)[0] }
+  }
+  owf_whole(core, mixed)
+  ocs_must(ocs_station_writes(sh, before) == 0 && ocs_profile_updates(sh, before) == 1, "one changed slot beside two fields")
+  ocs_must(oph_slot(core, 1) == base_codec::json_stringify(next[1]) && core.events.rd.held.of(core.db.id, OR_ST).length() == 1, "disk held")
+  sh.dispose()
+}
+
+test "overview fields overlay: empty profiles read latest account fields, rollback and external write" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "ofo-empty")
+  owf_whole(core, ofo_fields([], 0))
+  mt_exec(core.db, "CREATE TEMP TRIGGER ofo_stop BEFORE UPDATE OF json ON station WHEN new.json LIKE '%boom%' BEGIN SELECT RAISE(ABORT,'boom'); END")
+  or_patch(core, ofo_changes(1))
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
+  let parts = pcb_ok(views::profile_station_parts(core.db, "ws", present::fm_served, decorate=Some(decorate), keep_rows=true))
+  ocs_must(parts.length() == 1 && base_codec::json_stringify(parts[0].1).contains("lin1@example.com") && base_codec::json_stringify(parts[0].1).contains("edge-1"), "roster fallback")
+  let old = ocs_overview_json(core.db)
+  let result = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"builtAt\":999}}" },
+    wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"name\":\"boom\"}}" },
+  ])
+  ocs_must(result is sql::SqlResult::Err(_) && ocs_overview_json(core.db) == old, "rollback restored fields")
+  ocs_must(core.events.rd.kept_json.is_none() && !core.events.rd.profiles_split_proven, "rollback invalidated text")
+  or_patch(core, [ofo_changes(2)[1]])
+  ocs_must(!ocs_overview_json(core.db).contains("\"builtAt\":999"), "dirty text never reused")
+  mt_run(core.db, "UPDATE station SET json=json_set(json,'$.builtAt',77) WHERE kind='overview'")
+  ocs_must(pcs_int(core, "SELECT count(*) FROM station_overview_field") == 0 && ocs_overview_json(core.db).contains("\"builtAt\":77"), "external writer wins")
+  sh.dispose()
+}
+
+fn ofo_read_only(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  let ro = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let answer = sh.sh.ask(op, args)
+      if op == "sql.open" && answer is shell::AskResult::Ok(v) {
+        let q = base_codec::json_obj([("id", base_codec::json_int(j_int(v, "id"))), ("sql", base_codec::json_str("PRAGMA query_only=ON"))])
+        ocs_must(sh.sh.ask("sql.exec", q) is shell::AskResult::Ok(_), "query_only")
+      }
+      answer
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  pcb_ok(store::open_account_db(ro, name)).db
+}
+
+test "overview fields overlay: read-only requires all four definitions and incompatible tables stay untouched" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  for n in ["station_ins_overview_fields", "station_drop_overview_fields", "station_upd_overview_fields", "station_overview_field"] {
+    let db = css_real_db(sh, n)
+    db.close()
+    let good = ofo_read_only(rt, sh, n)
+    ocs_must(good.is_read_only() && store::has_overview_fields(good), "valid " + n)
+    good.close()
+    let rw = pcb_ok(store::open_account_db(sh.sh, n)).db
+    let table = n == "station_overview_field"
+    if table {
+      mt_exec(rw, "ALTER TABLE station_overview_field ADD COLUMN future TEXT")
+    } else {
+      mt_exec(rw, "DROP TRIGGER " + n)
+    }
+    rw.close()
+    let bad = ofo_read_only(rt, sh, n)
+    ocs_must(!store::has_overview_fields(bad), "rejected " + n)
+    bad.close()
+    let reopened = pcb_ok(store::open_account_db(sh.sh, n)).db
+    ocs_must(store::has_overview_fields(reopened) != table, "only triggers repaired")
+    if table { ocs_must(mt_rows(reopened, "SELECT future FROM station_overview_field").length() == 0, "unknown layout retained") }
+    reopened.close()
+  }
+  sh.dispose()
+}
+
+/// The very same 50 events on both handles, including six complete snapshots.
+fn ofo_trace(ps : Array[base_codec::Json], initial : Array[(String, base_codec::Json)]) -> Array[wire::Event] {
+  let trace : Array[wire::Event] = []
+  let current = initial.copy()
+  for i in 1..<51 {
+    let changes = ofo_changes(i)
+    let whole = i > 25 && i <= 31
+    let set : Array[(String, base_codec::Json)] = if i <= 25 { [changes[0]] } else if whole {
+      [changes[0], changes[4], ("disk", or_disk(500 + i % 3))]
+    } else if i <= 36 { [changes[1]] } else if i <= 40 { [changes[2]] } else if i <= 44 { [changes[3]] } else if i <= 47 {
+      [("counts", och_counts(i, 1, 0)), changes[0]]
+    } else { [changes[2]] }
+    if whole || i > 47 { ps[i % 40] = ocs_profile(i % 40, i + 40, "ok") }
+    for j in 0..<current.length() {
+      for pair in set { if pair.0 == current[j].0 { current[j] = pair } }
+      if current[j].0 == "profiles" { current[j] = ("profiles", base_codec::json_arr(ps)) }
+    }
+    let patch = [("set", base_codec::json_obj(set))]
+    if i > 47 {
+      patch.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([ps[i % 40]]))])))
+    }
+    trace.push(wire::Event::{ id: None, name: if whole { "overview" } else { "overview-patch" }, data: base_codec::json_stringify(base_codec::json_obj(if whole { current } else { patch })) })
+  }
+  trace
+}
+
+fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/ofo-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("ofo", path)
+  let bound = [0L]
+  let counted = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.run" {
+        for p in present::cj_arr(args, "params") {
+          match p {
+            base_codec::Json::Str(s) => bound[0] += s.to_bytes().length().to_int64()
+            base_codec::Json::Arr(xs) => bound[0] += xs.length().to_int64()
+            base_codec::Json::Null => ()
+            _ => bound[0] += 8L
+          }
+        }
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  let db = pcb_ok(store::open_account_db(counted, "ofo")).db
+  mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  if !overlay {
+    mt_exec(db, "DROP TRIGGER station_ins_overview_fields; DROP TRIGGER station_drop_overview_fields; DROP TRIGGER station_upd_overview_fields; DROP TABLE station_overview_field")
+    db.verified_tables.remove("station_overview_field")
+  }
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let ps = ocs_profiles(40)
+  let initial = ofo_fields(ps, 0, 312)
+  owf_whole(core, initial)
+  let _ = pcb_ok(db.flush_soon())
+  let size = oph_row(core).to_bytes().length()
+  let trace = ofo_trace(ps.copy(), initial)
+  let page = pcs_int(core, "PRAGMA page_size")
+  let truncated = mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")
+  ocs_must(sql::col_int(truncated[0], 0) == 0, "truncate")
+  db.clear_wal_dirty_writes()
+  let at = sh.ran.length()
+  bound[0] = 0L
+  let start = clock_monotonic_us()
+  for event in trace {
+    let _ = pcb_ok(core.events.apply_sse_batch([event]))
+    let _ = pcb_ok(db.flush_soon())
+  }
+  let us = clock_monotonic_us() - start
+  let dirty = db.wal_dirty_bytes()
+  let writes = ocs_station_writes(sh, at)
+  let (busy, frames, done) = wci_ckpt_now(db)
+  ocs_must(busy == 0L && frames > 0L && done == frames, "complete WAL")
+  let bytes = 32L + frames * (page + 24).to_int64()
+  cw_say("ofo-csv," + round.to_string() + "," + order.to_string() + "," + (if overlay { "overlay" } else { "baseline" }) + "," +
+    size.to_string() + "," + page.to_string() + "," + frames.to_string() + "," + bytes.to_string() + "," + dirty.to_string() + "," +
+    bound[0].to_string() + "," + writes.to_string() + "," + us.to_string())
+  db.close()
+  sh.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+test "overview fields overlay: alternating file WAL benchmark" {
+  let p = smf_getenv(str_data_ptr("OVERVIEW_FIELD_BENCH\u{0}"))
+  if !ptr_is_null(p) && cstr_to_str(p) == "1" {
+    for round in 1..<6 {
+      ofo_measure(round, 1, round % 2 == 0)
+      ofo_measure(round, 2, round % 2 != 0)
+    }
+  }
+}

@@ -1,0 +1,38 @@
+// `pion/plugin_sdk/examples/provider_stt_grok` (xAI's real-time Grok speech-to-text) as the pinned toolchain builds it
+// (`pion/plugin_sdk/scripts/examples.sh`: its `provider_stt_grok.wasm`, as `builtin_stt_grok.wasm` beside this file) and its committed `manifest.json`: one of
+// the speech-to-text providers this app carries built in (builtin_stt.pion), run as any other on this device
+// (plugin_stt_device.pion). Written again whenever the example is stamped again (`pion/plugin_sdk/AGENTS.md`);
+// `pion/plugin_sdk/scripts/check-app-fixture.py` (its ci.sh) holds both to the example byte for byte.
+
+/// Its `manifest.json`.
+pub let stt_grok_manifest : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.stt.grok",
+#|  "version": "0.1.0",
+#|  "name": "xAI Grok",
+#|  "summary": "Turns speech into text as it is spoken with xAI's real-time Grok speech-to-text.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "provider.stt": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "c5e23d7586fdd27965744fae21c110dc92842cd474dccb9e1fad7992ebdd749c", "profile": "core1+bulk+signext" },
+#|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
+#|  "capabilities": {
+#|    "ws": { "outbound": ["wss://api.x.ai/v1/stt"], "allowPrivateIp": false },
+#|    "secrets": [
+#|      {
+#|        "key": "api_key",
+#|        "label": "xAI API Key",
+#|        "mode": "inject",
+#|        "inject": { "hosts": ["api.x.ai"], "header": "Authorization", "prefix": "Bearer " }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 4, "maxConcurrentOps": 2 }
+#|}
+
+let stt_grok_wasm_data : ImmBytes = include_bytes("builtin_stt_grok.wasm")
+
+/// Its module.
+pub fn stt_grok_wasm() -> Bytes {
+  stt_grok_wasm_data.to_bytes()
+}

@@ -1,0 +1,318 @@
+// Only the fields the inbox reads. A change to the projection needs a fresh table or a purge.
+import "sql"
+import "base_codec"
+
+pub let CHAT_MARKS_ROW : String = "chat_marks_row"
+pub let MARKS_ROW_PENDING_MOST : Int = 1024
+let MARKS_ROW_KEYS : Array[String] = ["id", "session", "thread", "origin", "title", "named", "autoTitle", "archived", "opener", "mine", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last", "creator", "state", "unsent"]
+
+fn marks_row_ready(names : Map[String, Bool]) -> Bool {
+  names.contains(CHAT_MARKS_ROW) && names.contains("chat_marks_row_drop_ins") && names.contains("chat_marks_row_drop_upd") && names.contains("chat_marks_row_drop_del")
+}
+
+pub fn sql_ensure_chat_marks_row() -> String {
+  // REPLACE can remove a marked row without firing a delete trigger.
+  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id)) WITHOUT ROWID;" +
+  "DELETE FROM chat_marks_row;" +
+  marks_drop_defs(false).join(";").replace("CREATE TRIGGER ", "CREATE TRIGGER IF NOT EXISTS ") + ";"
+}
+
+pub let MARKS_SUM_TABLE : String = "CREATE TABLE chat_marks_sum (station TEXT PRIMARY KEY, viewer TEXT NOT NULL, ver INTEGER NOT NULL, base TEXT NOT NULL) WITHOUT ROWID"
+
+// INSERT can replace a live mark with an unmarked row without firing DELETE.
+// The only unique key is (station, archived, id), so an archived insert cannot replace a live row.
+fn marks_drop_defs(sums : Bool) -> Array[String] {
+  let moved = if sums { " OR (NEW.archived = 0 AND (NEW.station IS NOT OLD.station OR NEW.id IS NOT OLD.id OR OLD.archived <> 0))" } else { "" }
+  let finish = fn(station : String) -> String {
+    if sums { "; DELETE FROM chat_marks_sum WHERE station " + station + "; END" } else { "; END" }
+  }
+  [
+    "CREATE TRIGGER chat_marks_row_drop_ins AFTER INSERT ON chat WHEN NEW.archived = 0 BEGIN DELETE FROM chat_marks_row WHERE station = NEW.station AND id = NEW.id" + finish("= NEW.station"),
+    "CREATE TRIGGER chat_marks_row_drop_upd AFTER UPDATE OF station, archived, id, last_active, unread, tone, asks, led, json ON chat " +
+    "WHEN (OLD.archived = 0 AND (OLD.tone IS NOT NULL OR OLD.asks = 1)) OR (NEW.archived = 0 AND (NEW.tone IS NOT NULL OR NEW.asks = 1))" + moved + " BEGIN " +
+    "DELETE FROM chat_marks_row WHERE station = OLD.station AND id = OLD.id; " +
+    "DELETE FROM chat_marks_row WHERE (NEW.station IS NOT OLD.station OR NEW.id IS NOT OLD.id) AND station = NEW.station AND id = NEW.id" + finish("IN (OLD.station,NEW.station)"),
+    "CREATE TRIGGER chat_marks_row_drop_del AFTER DELETE ON chat WHEN OLD.archived = 0 AND (OLD.tone IS NOT NULL OR OLD.asks = 1) BEGIN DELETE FROM chat_marks_row WHERE station = OLD.station AND id = OLD.id" + finish("= OLD.station"),
+  ]
+}
+
+// None means verification failed: do not replace the table on a read error.
+pub fn marks_sum_ready(db : sql::Sql) -> Option[Bool] {
+  if db.is_read_only() || !db.verified_tables.contains(CHAT_MARKS_ROW) || !db.verified_tables.contains("chat_marks") || db.indexes_later.contains("chat_marks") { return None }
+  if let Some(ready) = db.verified_tables.get("chat_marks_sum") { return Some(ready) }
+  let params = [base_codec::json_str(MARKS_SUM_TABLE)]
+  for stmt in marks_drop_defs(true) { params.push(base_codec::json_str(stmt)) }
+  // The four exact definitions are unique and installed together. Walk from
+  // the newest object and stop on the fourth match, wherever they are.
+  match db.all("SELECT 1 FROM sqlite_master WHERE name IN ('chat_marks_sum','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del') AND sql IN (?,?,?,?) ORDER BY rowid DESC LIMIT 1 OFFSET 3", params~) {
+    sql::SqlResult::Ok(rows) => {
+      let ready = rows.length() == 1
+      // Only a schema installed inside a still-open batch can disappear on rollback.
+      if !ready || !db.has_soon_open() { db.verified_tables.remove("chat_marks_sum_provisional") }
+      if !db.verified_tables.contains("chat_marks_sum_provisional") { db.verified_tables.set("chat_marks_sum", ready) }
+      Some(ready)
+    }
+    _ => None
+  }
+}
+
+// Install only at flush, in the transaction that writes the first counts. Older
+// triggers left any existing counts unguarded. Keep every chat_marks_row.
+fn install_marks_sum() -> String {
+  "DROP TRIGGER IF EXISTS chat_marks_row_drop_ins; DROP TRIGGER IF EXISTS chat_marks_row_drop_upd; DROP TRIGGER IF EXISTS chat_marks_row_drop_del; " +
+  "DROP TABLE IF EXISTS chat_marks_sum; " + MARKS_SUM_TABLE + ";" + marks_drop_defs(true).join(";") + ";"
+}
+
+fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
+  let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_ensure_chat_marks_row()) })
+  if made is sql::SqlResult::Ok(_) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+}
+
+/// The record's `MARKS_ROW_KEYS` alone, in its order (a key said twice: where first, as last said), or the text as it
+/// is where it is no object: the rest only checked, never built (a chat's `opened` alone can be tens of KB).
+pub fn chat_marks_slim_json(raw_json : String) -> String {
+  match chat_marks_slim_parsed(raw_json) {
+    Some(slim) => base_codec::json_stringify(slim)
+    None => raw_json
+  }
+}
+
+/// `chat_marks_slim_json`'s record before it is written out: what reading its text again would give, `None` where it
+/// keeps the text as it is. A reader of a missed row takes it as it is, so nothing is written out and read back.
+pub fn chat_marks_slim_parsed(raw_json : String) -> Option[base_codec::Json] {
+  base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS)
+}
+
+/// Use the same key order and duplicate handling as json_parse_fields without parsing opened again.
+pub fn chat_marks_slim_from_json(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Obj(fields) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if MARKS_ROW_KEYS.contains(f.0) { base_codec::json_obj_set(kept, f.0, f.1) }
+      }
+      base_codec::json_stringify(base_codec::json_obj(kept))
+    }
+    _ => base_codec::json_stringify(v)
+  }
+}
+
+/// Restore the row dropped by the chat trigger in the same transaction. Unread lives outside chat.json.
+pub fn sync_chat_marks_row(b : sql::Burst, station : String, id : String, archived : Int, is_led : Bool, tone : Option[String], asks : Int, at : Int64, unread : Option[Int64], clean : base_codec::Json) -> sql::SqlResult[Int] {
+  if archived != 0 || is_led || (tone.is_none() && asks != 1) || !b.db.verified_tables.contains(CHAT_MARKS_ROW) { return sql::SqlResult::Ok(0) }
+  let slim = MarksRowSlim::Text(chat_marks_slim_from_json(clean))
+  b.run_typed(sql_chat_marks_row_put(), marks_row_params(MarksRowFill::{ station, id, at, unread, slim }))
+}
+
+fn sql_chat_marks_row_put() -> String {
+  "INSERT INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)) ON CONFLICT (station, id) DO UPDATE SET last_active = excluded.last_active, unread = excluded.unread, json = excluded.json WHERE chat_marks_row.last_active IS NOT excluded.last_active OR chat_marks_row.unread IS NOT excluded.unread OR chat_marks_row.json IS NOT excluded.json"
+}
+
+/// A row held to be kept: its text, or its record (`chat_marks_slim_parsed`) written out only as it is kept.
+enum MarksRowSlim {
+  Text(String)
+  Parsed(base_codec::Json)
+}
+
+struct MarksRowFill {
+  station : String
+  id : String
+  at : Int64
+  unread : Option[Int64]
+  slim : MarksRowSlim
+}
+
+// Hold only one snapshot. A write or rollback makes all queued fills obsolete.
+pub struct MarksRowPending {
+  mut db : Option[sql::Sql]
+  mut gen : Int64
+  mut losses : Int64
+  mut sums : Array[(String, String, Int, String)]
+  sums_idx : Map[String, Int]
+  mut fills : Array[MarksRowFill]
+  seen : Map[String, Bool]
+}
+
+pub fn MarksRowPending::new() -> MarksRowPending {
+  MarksRowPending::{ db: None, gen: -1L, losses: -1L, fills: [], sums: [], sums_idx: Map::new(), seen: Map::new() }
+}
+
+pub fn MarksRowPending::clear(self : MarksRowPending) -> Unit {
+  self.sums = []
+  self.sums_idx.clear()
+  self.fills = []
+  self.seen.clear()
+  self.db = None
+}
+
+fn MarksRowPending::current(self : MarksRowPending, db : sql::Sql) -> Bool {
+  match self.db {
+    Some(d) => physical_equal(db, d) && self.gen == db.table_generation("chat") && self.losses == db.soon_rollback_count()
+    None => false
+  }
+}
+
+pub fn MarksRowPending::hold(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : String) -> Unit {
+  self.hold_slim(db, station, id, at, unread, MarksRowSlim::Text(slim))
+}
+
+/// `hold` of the record `chat_marks_slim_parsed` read, written out only as `flush` keeps it.
+pub fn MarksRowPending::hold_parsed(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : base_codec::Json) -> Unit {
+  self.hold_slim(db, station, id, at, unread, MarksRowSlim::Parsed(slim))
+}
+
+fn MarksRowPending::hold_slim(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : MarksRowSlim) -> Unit {
+  if db.is_read_only() { return }
+  self.start_snapshot(db)
+  if self.fills.length() >= MARKS_ROW_PENDING_MOST { return }
+  let k = station.length().to_string() + ":" + station + id
+  if self.seen.contains(k) { return }
+  self.seen.set(k, true)
+  self.fills.push(MarksRowFill::{ station, id, at, unread, slim })
+}
+
+fn MarksRowPending::start_snapshot(self : MarksRowPending, db : sql::Sql) -> Unit {
+  if !self.current(db) {
+    self.clear()
+    self.db = Some(db)
+    self.gen = db.table_generation("chat")
+    self.losses = db.soon_rollback_count()
+  }
+}
+
+/// A station's counts (`base`, of the form version `ver` says: `views` `marks_cold.pion`) held to be written at `flush`.
+/// Deduplicated by `station` with O(1) in-place overwrite so repeated warm updates never exhaust `MARKS_ROW_PENDING_MOST`.
+pub fn MarksRowPending::hold_sum(self : MarksRowPending, db : sql::Sql, station : String, viewer : String, ver : Int, base : String) -> Unit {
+  if db.is_read_only() { return }
+  self.start_snapshot(db)
+  match self.sums_idx.get(station) {
+    Some(idx) => self.sums[idx] = (station, viewer, ver, base)
+    None => if self.sums.length() < MARKS_ROW_PENDING_MOST {
+      self.sums_idx.set(station, self.sums.length())
+      self.sums.push((station, viewer, ver, base))
+    }
+  }
+}
+
+/// Remove any queued count for `station` (for instance when `marks_sum_pack` returns `None` after waits exceed 64).
+pub fn MarksRowPending::drop_sum(self : MarksRowPending, station : String) -> Unit {
+  match self.sums_idx.get(station) {
+    None => ()
+    Some(idx) => {
+      let last_idx = self.sums.length() - 1
+      self.sums_idx.remove(station)
+      if idx == last_idx {
+        let _ = self.sums.pop()
+      } else {
+        let moved = self.sums[last_idx]
+        let _ = self.sums.pop()
+        self.sums[idx] = moved
+        self.sums_idx.set(moved.0, idx)
+      }
+      if self.sums.length() == 0 && self.fills.length() == 0 {
+        self.clear()
+      }
+    }
+  }
+}
+
+fn marks_row_params(fill : MarksRowFill) -> Array[sql::SqlParam] {
+  let text = match fill.slim {
+    MarksRowSlim::Text(t) => t
+    MarksRowSlim::Parsed(j) => base_codec::json_stringify(j)
+  }
+  [sql::SqlParam::Text(fill.station), sql::SqlParam::Text(fill.id), sql::SqlParam::Int64(fill.at),
+    match fill.unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }, sql::SqlParam::Text(text)]
+}
+
+pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
+  if self.fills.length() == 0 && self.sums.length() == 0 { return sql::SqlResult::Ok(0) }
+  let valid = !db.is_closed() && !db.is_read_only() && db.verified_tables.contains(CHAT_MARKS_ROW) && self.current(db)
+  let sum_state = db.verified_tables.get("chat_marks_sum")
+  let sums = if sum_state.is_some() { self.sums } else { [] }
+  let fills = self.fills
+  self.clear()
+  if !valid { return sql::SqlResult::Ok(0) }
+  let install = sums.length() > 0 && sum_state == Some(false)
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let mut n = 0
+    for fill in fills {
+      match b.run_typed(sql_chat_marks_row_put(), marks_row_params(fill)) {
+        sql::SqlResult::Ok(c) => n += c
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    if install {
+      match b.exec(install_marks_sum()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    for sum in sums {
+      let (station, viewer, ver, base) = sum
+      match b.run_typed("INSERT INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?) ON CONFLICT(station) DO UPDATE SET viewer = excluded.viewer, ver = excluded.ver, base = excluded.base WHERE chat_marks_sum.viewer IS NOT excluded.viewer OR chat_marks_sum.ver IS NOT excluded.ver OR chat_marks_sum.base IS NOT excluded.base",
+        [sql::SqlParam::Text(station), sql::SqlParam::Text(viewer), sql::SqlParam::Int64(ver.to_int64()), sql::SqlParam::Text(base)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(n)
+  }
+  let result = match in_soon {
+    Some(defer_write) if !install => defer_write(write)
+    _ => sql::Burst::new(db).in_tx(write)
+  }
+  if install && result is sql::SqlResult::Ok(_) {
+    // RELEASE alone cannot confirm the schema until the outer transaction commits.
+    if db.has_soon_open() {
+      db.verified_tables.remove("chat_marks_sum")
+      db.verified_tables.set("chat_marks_sum_provisional", true)
+    } else {
+      db.verified_tables.remove("chat_marks_sum_provisional")
+      db.verified_tables.set("chat_marks_sum", true)
+    }
+  }
+  result
+}
+
+pub fn MarksRowPending::has_pending(self : MarksRowPending) -> Bool {
+  self.fills.length() > 0 || self.sums.length() > 0
+}
+
+/// Carry pending rows and counts over a known span of chat writes. Drop the station's counts and its touched
+/// rows, or all its rows when requested. Undo drops all rows of each extra station. An unnamed span carries nothing.
+/// The database, generation and rollback count must still match. Flush checks the final generation again.
+pub fn MarksRowPending::advance_over_chat_writes(self : MarksRowPending, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
+  marks_noop : Bool = false) -> Unit {
+  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.has_pending() { return }
+  let stood = match self.db {
+    Some(d) => physical_equal(d, db) && self.gen == gen_before && self.losses == db.soon_rollback_count()
+    None => false
+  }
+  if !stood { return }
+  // Archived pages never write the live rows counted here.
+  if archived_only { self.gen = gen_after; return }
+  let keep_station_sums = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
+  let sums : Array[(String, String, Int, String)] = []
+  for s in self.sums {
+    if (s.0 != station || keep_station_sums) && !extra_stations.contains(s.0) { sums.push(s) }
+  }
+  let fills : Array[MarksRowFill] = []
+  for f in self.fills {
+    if extra_stations.contains(f.station) || (f.station == station && (drop_station_all || touched_keys.contains(f.id))) {
+      self.seen.remove(f.station.length().to_string() + ":" + f.station + f.id)
+    } else {
+      fills.push(f)
+    }
+  }
+  if sums.length() == 0 && fills.length() == 0 {
+    self.clear()
+    return
+  }
+  self.sums = sums
+  self.sums_idx.clear()
+  for i, s in self.sums { self.sums_idx.set(s.0, i) }
+  self.fills = fills
+  self.gen = gen_after
+}

@@ -25,8 +25,8 @@ test "runtime: 4H-19b history.tool and chat.publishPreview answered through the 
   let tool = emitted_text()
   rst_must(tool.contains("\"id\":80,\"ok\":{\"call\":[{\"kind\":\"code\",\"text\":\"ls -la\",\"lang\":\"sh\"},{\"kind\":\"facts\",\"items\":[{\"key\":\"timeout\",\"value\":\"5\"}]}]"), "its call: " + tool)
   rst_must(tool.contains("\"result\":[{\"kind\":\"facts\",\"items\":[{\"key\":") && tool.contains("{\"kind\":\"output\",\"text\":\"ok\\n\"}"), "its result: " + tool)
-  h.canned.set("SELECT count(*), coalesce(max(n), 0) FROM entry WHERE station = ? AND thread = ?", [
-    base_codec::json_arr([base_codec::json_int(2), base_codec::json_int(2)]),
+  h.canned.set("SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1", [
+    base_codec::json_arr([base_codec::json_int(2)]),
   ])
   h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
     base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("{\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"a@x.com\",\"text\":\"key sk-ant-aaaaaaaaaaaaaaaaaaaa\",\"at\":1767605400000}")]),

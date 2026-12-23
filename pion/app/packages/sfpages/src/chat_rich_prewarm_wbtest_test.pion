@@ -1,0 +1,601 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// A chat of 50 long Markdown messages (chat_history_scroll_cost's) at 351×805, 120 Hz, its agents' messages laid out
+// ahead (chat_rich_prewarm.pion) by a prewarmer told it (RichPrewarmer::new_inline: shaped as it is asked, so the run
+// is the same every time): opened, the rows over what it shows given once; at rest nothing more; scrolled up into its
+// history, the rows coming in found laid out at their column's width and shaping (almost) nothing on the frames'
+// thread; another width giving them anew; the page gone, its prewarmer closed. Beside a run whose prewarmer takes
+// nothing (closed as it is made): what the frames' thread does either way.
+
+///|
+/// What one run saw: its prewarmer, the open (frames summed), bindings held once open, each scroll frame's counts, the
+/// shapes the frames' thread asked of the host as it scrolled (less those it asked for the prewarmer, inline), and
+/// each words node of an agent's paragraph drawn after (its width, size, and whether it wraps).
+struct CrpRun {
+  t : ui::Tester
+  p : ui::RichPrewarmer
+  shown : signals::Signal[Bool]
+  open : (Int, Int, Int, Int)
+  held : Int
+  frames : Array[(Int, Int, Int, Int)]
+  scroll_shapes : Int
+  // (at the open: given, laid out, found kept already)
+  opened : (Int, Int, Int)
+}
+
+///|
+/// chat_history_scroll_cost's agent answer `i`, each paragraph's words its own (no two messages share a shape, so what
+/// the frames' thread shapes as rows come is what they bring).
+fn crp_agent_text(i : Int) -> (String, codec::Json) {
+  let h = "第 \{i} 条回答的小结"
+  let p1 = "第 \{i} 条：这一段说明为什么历史消息滚入时会在界面线程上排版：每个段落第一次出现都要量字和断行，长消息一次带进好几个段落。"
+  let p2 = "Answer \{i}: the renderer keeps paragraphs it has laid out by their runs and width, so a row coming back is found there."
+  let p3 = "第 \{i} 条第三段混排 English words 和中文，并带一个很长的路径 pion/app/packages/sfpages/src/row_\{i}.pion 让它多折几行。"
+  let code = "fn answer_\{i}() {\n  let rows = list.rows()\n  for r in rows { draw(r, \{i}) }\n}"
+  let text = "## \{h}\n\n\{p1}\n\n**加粗 \{i}**\{p2}\n\n\{p3} `inline_\{i}`\n\n```rust\n\{code}\n```"
+  let md = codec::Json::Array([
+    codec::Json::Array([hs_s("h"), codec::Json::Array([hs_s(h)]), hs_obj([("depth", codec::Json::Number(2.0, Option::None))])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(p1)])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([codec::Json::Array([hs_s("b"), codec::Json::Array([hs_s("加粗 \{i}")])]), hs_s(p2)])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(p3 + " "), codec::Json::Array([hs_s("code"), hs_obj([("content", hs_s("inline_\{i}"))])])])]),
+    codec::Json::Array([hs_s("pre"), hs_obj([("code", hs_s(code)), ("lang", hs_s("rust")), ("ink", hs_s(""))])]),
+  ])
+  (text, md)
+}
+
+///|
+/// chat_history_scroll_cost's chat of `n` messages, its agents' answers crp_agent_text's.
+fn crp_chat(n : Int) -> codec::Json {
+  let msgs = collections::arr_makei(n, fn(k) {
+    let seq = k + 1
+    if seq % 5 == 0 {
+      hs_message(seq)
+    } else {
+      let (text, md) = crp_agent_text(seq)
+      hs_obj([
+        ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+        ("ts", hs_s("t" + seq.to_string())),
+        ("authorKind", hs_s("agent")),
+        ("author", hs_s("Claude")),
+        ("text", hs_s(text)),
+        ("md", md),
+        ("mine", codec::Json::False),
+        ("by", hs_obj([("name", hs_s("Claude"))])),
+      ])
+    }
+  })
+  hs_obj([
+    ("title", hs_s("很长的对话")),
+    ("me", hs_obj([("email", hs_s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+/// chat_history_scroll_cost's chat of `n` messages opened at its end and scrolled up `steps` wheel steps of `dy`, its
+/// prewarmer `warm`'s (else one that takes nothing), its host shaping off its frames' thread too.
+fn crp_run(n : Int, steps : Int, dy : Double, warm : Bool) -> CrpRun {
+  crp_run_of(crp_chat(n), steps, dy, warm)
+}
+
+///|
+/// crp_run's of chat `of` (a chat topic's value).
+fn crp_run_of(of : codec::Json, steps : Int, dy : Double, warm : Bool, scale? : Double, first_frame? : (ui::RichPrewarmer) -> Unit) -> CrpRun {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let chat = signals::signal(of)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let made : signals::Ref[Option[ui::RichPrewarmer]] = signals::ref_new(Option::None)
+  // (shown once its host shapes off its frames' thread: the page's first frames are the Tester's own as it is made)
+  let shown = signals::signal(false)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1") |> ignore
+      f.show(fn() { shown.get() }, fn(g) {
+        g.grow(.Is(1.0), loc="src/sfpages/chat_rich_prewarm_wbtest.pion:2").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_rich_prewarm_wbtest.pion:2") |> ignore
+        chat_page_body_node(g, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true }, prewarmer=fn() {
+          let p = ui::RichPrewarmer::new_inline()
+          if !warm {
+            p.close()
+          }
+          made.v = Some(p)
+          p
+        })
+      }, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:2")
+    }, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
+  }, w=351.0, h=805.0, scale?=scale, platform=2, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
+  t.detached_shaper(true)
+  t.set_frame_period(1000.0 / 120.0)
+  shown.set(true)
+  if first_frame is Some(check) {
+    t.frame()
+    check(collections::opt_unwrap(made.v))
+  }
+  t.run_for(ui::move_most_ms)
+  let wk = collections::opt_unwrap(ui::view_tree()).work()
+  let open = (wk.made, wk.laid, wk.measured, wk.bound)
+  let held = collections::opt_unwrap(ui::view_tree()).bindings_held()
+  let p = match made.v {
+    Some(p) => p
+    Option::None => panic("a prewarmer made as the list first had rows over it in sight")
+  }
+  let opened = (p.stats().submitted, p.stats().laid, p.stats().already_kept)
+  let frames : Array[(Int, Int, Int, Int)] = []
+  let s0 = hostapi::test_shape_detached_calls()
+  let a0 = p.stats().shapes_asked
+  for _ in 0..<steps {
+    t.tree_frames_from_now()
+    t.wheel(175.0, 400.0, dy)
+    t.frame()
+    frames.push(hs_sum(t.tree_frames()))
+  }
+  let scroll_shapes = hostapi::test_shape_detached_calls() - s0 - (p.stats().shapes_asked - a0)
+  CrpRun::{ t, p, shown, open, held, frames, scroll_shapes, opened }
+}
+
+///|
+/// The words nodes of agents' paragraphs drawn now (wrapped, in the words' size of a message's prose): their widths.
+fn crp_prose_widths() -> Array[Double] {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let size = body_size * sfbase::prose_text_scale()
+  let out : Array[Double] = []
+  for d in tree.drawn() {
+    guard !d.runs.is_empty() && d.words_look.wrap && d.words_look.size == size && d.words_look.weight == 400 else { continue }
+    let words = collections::arr_map(d.runs, fn(r) { r.text }).join("")
+    guard words.contains("the renderer keeps") || words.contains("这一段说明") || words.contains("第三段混排") else { continue }
+    out.push(d.w)
+  }
+  out
+}
+
+///|
+fn crp_sum(fs : Array[(Int, Int, Int, Int)]) -> (Int, Int, Int, Int) {
+  collections::arr_iter(fs).fold(init=(0, 0, 0, 0), fn(s, f) { (s.0 + f.0, s.1 + f.1, s.2 + f.2, s.3 + f.3) })
+}
+
+///|
+test "a chat's history laid out ahead: given once as it opens, nothing at rest, found as it is scrolled into, anew at another width, closed as it goes" {
+  let r = crp_run(50, 40, -90.0, true)
+  let p = r.p
+  // (opened at its end: the rows over it given and laid out, none of them twice)
+  if r.opened.0 <= 0 || r.opened.1 <= 0 { panic("the history over the open chat laid out ahead: submitted \{r.opened.0}, laid \{r.opened.1}") }
+  // (each agent's answer five slices of a paragraph each, given once: no more than the rows over it and under it hold,
+  // with the slices of the rows at its ends)
+  if r.opened.0 > 5 * (chat_prewarm_over + chat_prewarm_under + 2) { panic("the slices near it given once: \{r.opened.0}") }
+  // (scrolled into: more of it given as it comes near, still none twice, all of it laid out, nothing dropped)
+  let s = p.stats()
+  if s.submitted <= r.opened.0 { panic("the history scrolled into given ahead: \{s.submitted} vs \{r.opened.0} at the open") }
+  // (40 agents' answers of five paragraphs each in all, each slice given once (those under it that showed already
+  // found laid out), none dropped or refused)
+  if s.submitted > 200 || s.dropped != 0 || s.unable != 0 {
+    panic("none twice, dropped or refused: given \{s.submitted}, kept \{s.already_kept}, dropped \{s.dropped}, unable \{s.unable}")
+  }
+  // (at rest: no batch, nothing pending, no binding run)
+  r.t.run_for(500.0)
+  let rest = p.stats().submitted
+  r.t.tree_frames_from_now()
+  for _ in 0..<12 {
+    r.t.frame()
+  }
+  let idle = hs_sum(r.t.tree_frames())
+  if p.stats().submitted != rest || p.pending() != 0 { panic("nothing given or waiting at rest: \{p.stats().submitted - rest} given, \{p.pending()} pending") }
+  if idle.0 != 0 || idle.3 != 0 { panic("frames at rest make and run nothing: made \{idle.0}, bindings \{idle.3}") }
+  // (each agent's paragraph drawn laid out at the column's width it was given at)
+  let col = chat_agent_words_w(351.0)
+  let widths = crp_prose_widths()
+  if widths.is_empty() { panic("agents' paragraphs drawn") }
+  for w in widths {
+    if w != col { panic("an agent's paragraph drawn \{w} wide, given \{col}") }
+  }
+  // (another width: what waits dropped, the rows given anew at it)
+  r.t.resize(390.0, 805.0)
+  r.t.run_for(ui::move_most_ms)
+  let before = p.stats().submitted
+  r.t.wheel(175.0, 400.0, -90.0)
+  r.t.frame()
+  r.t.run_for(500.0)
+  if p.stats().submitted <= before { panic("given anew at another width: \{p.stats().submitted} vs \{before}") }
+  let col2 = chat_agent_words_w(390.0)
+  for w in crp_prose_widths() {
+    if w != col2 { panic("at 390 an agent's paragraph drawn \{w} wide, given \{col2}") }
+  }
+  // (the page gone: its prewarmer closed, nothing asked of it after)
+  r.shown.set(false)
+  r.t.frame()
+  let unable = p.stats().unable
+  let (text, md) = crp_agent_text(999)
+  let spec = sf::md_piece_prewarm_specs(text, Some(md), max_w=col)
+  if p.submit(spec) != 0 || p.stats().unable != unable + 1 { panic("closed with its page: nothing asked after") }
+}
+
+///|
+test "a chat's history laid out ahead: scrolling into it shapes on the frames' thread far less, its bindings and nodes no more than without" {
+  let cold = crp_run(50, 40, -90.0, false)
+  let warm = crp_run(50, 40, -90.0, true)
+  let cs = crp_sum(cold.frames)
+  let ws = crp_sum(warm.frames)
+  let peak = collections::arr_iter(warm.frames).fold(init=0, fn(m, f) { if f.3 > m { f.3 } else { m } })
+  if cold.p.stats().laid != 0 || cold.p.stats().shapes_asked != 0 { panic("a closed prewarmer takes nothing") }
+  if warm.scroll_shapes * 4 > cold.scroll_shapes { panic("the frames' thread shapes far less scrolling into history laid out ahead: \{warm.scroll_shapes} vs \{cold.scroll_shapes}") }
+  if warm.held > cold.held { panic("no binding held for it: \{warm.held} vs \{cold.held}") }
+  if warm.open.3 > cold.open.3 || ws.3 > cs.3 { panic("no binding run for it: open \{warm.open.3} vs \{cold.open.3}, scroll \{ws.3} vs \{cs.3}") }
+  if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
+  // (peak 89 once the viewer's own words are laid out ahead too (chat_person_prewarm_specs): a row of them found laid
+  // out runs in the frame it comes what it ran in the one after, none more in all (`ws.3 <= cs.3` above); 88 before)
+  if warm.held > 150 || warm.open.3 > 174 || peak > 89 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
+}
+
+///|
+/// A long agent report (`i` its words' own) of `sections` sections, each a heading, a paragraph, a list of three items
+/// (bulleted, numbered from 8 so its last is two digits wide, or tasks, by turns) with a list in its first item, and a
+/// quote of a paragraph and a list: cut by chat_body_pieces in four slices a section.
+fn crp_report(i : Int, sections : Int) -> (String, codec::Json) {
+  let s = hs_s
+  let p = fn(t : String) { codec::Json::Array([s("p"), codec::Json::Array([s(t)])]) }
+  let li = fn(kids : Array[codec::Json]) { codec::Json::Array([s("li"), codec::Json::Array(kids)]) }
+  let task = fn(done : Bool, t : String) { codec::Json::Array([s("li"), codec::Json::Array([s(t)]), hs_obj([("checked", if done { codec::Json::True } else { codec::Json::False })])]) }
+  let list = fn(items : Array[codec::Json], attrs : codec::Json) { codec::Json::Array([s("list"), codec::Json::Array(items), attrs]) }
+  let blocks : Array[codec::Json] = []
+  for k in 0..<sections {
+    let w = fn(tag : String) { "报告 \{i} 第 \{k} 节\{tag}：列表项和引用块里的段落按比栏窄的宽度折行，items in lists wrap narrower than the column \{tag} \{k}。" }
+    blocks.push(codec::Json::Array([s("h"), codec::Json::Array([s("第 \{k} 节 \{i}")]), hs_obj([("depth", codec::Json::Number(3.0, Option::None))])]))
+    blocks.push(p(w("导语")))
+    let nested = list([li([s(w("嵌套"))])], hs_obj([]))
+    let items = match k % 3 {
+      0 => list([li([s(w("一")), nested]), li([s(w("二"))]), li([s(w("三"))])], hs_obj([]))
+      1 => list([li([s(w("八")), nested]), li([s(w("九"))]), li([s(w("十"))])], hs_obj([("ordered", codec::Json::True), ("start", codec::Json::Number(8.0, Option::None))]))
+      _ => list([task(true, w("甲")), task(false, w("乙")), task(false, w("丙"))], hs_obj([]))
+    }
+    blocks.push(items)
+    blocks.push(codec::Json::Array([s("quote"), codec::Json::Array([p(w("引用")), list([li([s(w("引用项"))])], hs_obj([]))])]))
+  }
+  ("report \{i}", codec::Json::Array(blocks))
+}
+
+///|
+/// A chat of a few of chat_history_scroll_cost's messages, then crp_report's of `sections` sections, then one more.
+fn crp_report_chat(sections : Int) -> codec::Json {
+  let msgs : Array[codec::Json] = []
+  for seq in 1..=4 {
+    msgs.push(hs_message(seq))
+  }
+  let (text, md) = crp_report(5, sections)
+  msgs.push(
+    hs_obj([
+      ("seq", codec::Json::Number(5.0, Option::None)),
+      ("ts", hs_s("t5")),
+      ("authorKind", hs_s("agent")),
+      ("author", hs_s("Claude")),
+      ("text", hs_s(text)),
+      ("md", md),
+      ("mine", codec::Json::False),
+      ("by", hs_obj([("name", hs_s("Claude"))])),
+    ]),
+  )
+  msgs.push(hs_message(6))
+  hs_obj([
+    ("title", hs_s("很长的报告")),
+    ("me", hs_obj([("email", hs_s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+test "a long report's own slices over the one in sight laid out ahead: its lists and quotes scrolled into shape (almost) nothing on the frames' thread" {
+  let (text, md) = crp_report(5, 8)
+  let pieces = collections::opt_unwrap(sf::markdown_pieces(text, Some(md)))
+  if pieces.length() < 15 { panic("the report cut in fifteen slices or more: \{pieces.length()}") }
+  let cold = crp_run_of(crp_report_chat(8), 40, -90.0, false)
+  let warm = crp_run_of(crp_report_chat(8), 40, -90.0, true)
+  let s = warm.p.stats()
+  if cold.scroll_shapes <= 0 { panic("scrolled up through a cold report, the frames' thread shapes its lists and quotes: \{cold.scroll_shapes}") }
+  if s.laid <= 0 || s.dropped != 0 || s.unable != 0 { panic("the report's slices laid out ahead: laid \{s.laid}, dropped \{s.dropped}, unable \{s.unable}") }
+  if warm.scroll_shapes * 10 > cold.scroll_shapes { panic("its lists and quotes scrolled into laid out ahead: \{warm.scroll_shapes} shaped vs \{cold.scroll_shapes} cold (given \{s.submitted}, laid \{s.laid}, kept \{s.shapes_kept})") }
+}
+
+///|
+test "a long report's slices laid out ahead hold and run no binding more than without" {
+  let cold = crp_run_of(crp_report_chat(8), 40, -90.0, false)
+  let warm = crp_run_of(crp_report_chat(8), 40, -90.0, true)
+  let cs = crp_sum(cold.frames)
+  let ws = crp_sum(warm.frames)
+  if warm.held > cold.held { panic("no binding held for it: \{warm.held} vs \{cold.held}") }
+  if warm.open.3 > cold.open.3 || ws.3 > cs.3 { panic("no binding run for it: open \{warm.open.3} vs \{cold.open.3}, scroll \{ws.3} vs \{cs.3}") }
+  if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
+}
+
+///|
+/// A chat of `n` messages by turns: an agent's table of 9 rows (`i` its words' own), another person's words, the
+/// viewer's own (each their own words, no two the same).
+fn crp_tables_people_chat(n : Int) -> codec::Json {
+  let s = hs_s
+  let msgs = collections::arr_makei(n, fn(k) {
+    let seq = k + 1
+    let base = [("seq", codec::Json::Number(seq.to_double(), Option::None)), ("ts", s("t" + seq.to_string())), ("mine", if seq % 3 == 0 { codec::Json::True } else { codec::Json::False })]
+    match seq % 3 {
+      1 => {
+        let tr = fn(cells : Array[String], th : Bool) {
+          codec::Json::Array([s("tr"), codec::Json::Array(collections::arr_map(cells, fn(c) { codec::Json::Array([s(if th { "th" } else { "td" }), codec::Json::Array([s(c)])]) }))])
+        }
+        let rows = [tr(["指标 \{seq}", "之前", "之后"], true)]
+        for r in 1..=9 {
+          rows.push(tr(["第 \{seq} 表第 \{r} 行", "\{40 + r}.\{seq}%", "改动 \{seq}-\{r} 后零重建"], false))
+        }
+        let table = codec::Json::Array([s("table"), codec::Json::Array(rows), hs_obj([("md", s("")), ("csv", s(""))])])
+        base.push(("authorKind", s("agent")))
+        base.push(("author", s("Claude")))
+        base.push(("text", s("table \{seq}")))
+        base.push(("md", codec::Json::Array([table])))
+        base.push(("by", hs_obj([("name", s("Claude"))])))
+      }
+      2 => {
+        base.push(("authorKind", s("person")))
+        base.push(("author", s("lin@example.com")))
+        base.push(("text", s("林的第 \{seq} 条：我这边也复现了，表 \{seq - 1} 的数字和真机一致。")))
+        base.push(("by", hs_obj([("name", s("林"))])))
+      }
+      _ => {
+        base.push(("authorKind", s("person")))
+        base.push(("author", s("me@x.com")))
+        base.push(("text", s("我的第 \{seq} 条：按表 \{seq - 2} 的结论继续。")))
+        base.push(("by", hs_obj([("name", s("我"))])))
+      }
+    }
+    hs_obj(base)
+  })
+  hs_obj([
+    ("title", s("表格和人")),
+    ("me", hs_obj([("email", s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(msgs)),
+  ])
+}
+
+///|
+test "a chat's tables' cells and people's words laid out ahead: scrolled into, the frames' thread shapes a fifth or less of what it does without, nothing more made" {
+  let cold = crp_run_of(crp_tables_people_chat(45), 40, -90.0, false)
+  let warm = crp_run_of(crp_tables_people_chat(45), 40, -90.0, true)
+  let cs = crp_sum(cold.frames)
+  let ws = crp_sum(warm.frames)
+  let st = warm.p.stats()
+  if cold.scroll_shapes <= 0 { panic("scrolled up through it cold, the frames' thread shapes its tables' cells and people's words: \{cold.scroll_shapes}") }
+  if st.dropped != 0 || st.unable != 0 { panic("none dropped or refused: dropped \{st.dropped}, unable \{st.unable}") }
+  if warm.scroll_shapes * 5 > cold.scroll_shapes { panic("laid out ahead, shaped on the frames' thread: \{warm.scroll_shapes} vs \{cold.scroll_shapes} cold (given \{st.submitted}, laid \{st.laid})") }
+  if ws.0 > cs.0 || warm.held > cold.held { panic("no node made nor binding held for it: made \{ws.0} vs \{cs.0}, held \{warm.held} vs \{cold.held}") }
+}
+
+///|
+fn crp_phase_run() -> (ui::Tester, ui::RichPrewarmer, (Option[Double]) -> Unit) {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(_) { ui::set_tree_theme(sf::ui_theme_now) }, w=351.0, h=805.0, scale=3.077, platform=2, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.draw()
+  let src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let v = sfbase::chat_view_made(crp_chat(3))
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v }, width: fn() { 351.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, v, sfbase::entries_of(v), [])
+  let list = ChatBodyList::of_made(fn() { made })
+  let row = collections::opt_unwrap((list.row)("m:t1"))
+  let specs = chat_slice_prewarm_specs(src, here, row, 0, 351.0, 1.0, Some(21.0))
+  if specs.is_empty() || !specs[0].origin_known || specs[0].origin_x != 21.0 + row_side(351.0) { panic("missing list origin and row inset") }
+  let p = ui::RichPrewarmer::new_inline()
+  let warm = ChatPrewarm::new(collections::opt_unwrap(ui::view_tree()).root(), Some(fn() { p }))
+  let sight = fn(x : Option[Double]) { warm.sight(src, here, list, "m:t2", 0, "m:t2", 0, true, 351.0, 1.0, list_x?=x) }
+  (t, p, sight)
+}
+
+///|
+test "a cold chat placed while a batch waits keeps it and submits its rows at the known glyph origin" {
+  let (t, p, sight) = crp_phase_run()
+  sight(None)
+  let n = p.stats().submitted
+  if n == 0 || p.pending() == 0 { panic("cold chat has no pending paragraphs") }
+  sight(Some(0.0))
+  if p.stats().submitted != 2 * n || p.stats().dropped != 0 { panic("placement must retain the pending batch and submit the known phase") }
+  for _ in 0..<64 {
+    if p.pending() == 0 { break }
+    p.drain() |> ignore
+  }
+  if p.pending() != 0 || p.stats().laid < n || p.stats().shapes_dropped != 0 || p.stats().unable != 0 { panic("the prewarmer must finish both submissions") }
+  t.dispose()
+}
+
+///|
+test "a chat moved across the window submits the same rows at the new glyph phase" {
+  let (t, p, sight) = crp_phase_run()
+  sight(Some(21.0))
+  let n = p.stats().submitted
+  for _ in 0..<64 {
+    if p.pending() == 0 { break }
+    p.drain() |> ignore
+  }
+  let asked = p.stats().shapes_asked
+  sight(Some(21.0))
+  if n == 0 || p.stats().submitted != n { panic("the same phase must be submitted once") }
+  sight(Some(21.25))
+  if p.stats().submitted != n * 2 || p.stats().shapes_asked != asked { panic("a move must resubmit without reshaping") }
+  t.dispose()
+}
+
+///|
+fn crp_fling(warm : Bool) -> (Int, Int, Int) {
+  let r = crp_run_of(crp_tables_people_chat(120), 0, 0.0, warm, scale=3.077)
+  let t = r.t
+  t.touch_at(0, 175.0, 180.0, t.time())
+  for i in 1..=6 {
+    t.frame()
+    t.touch_at(1, 175.0, 180.0 + 56.0 * i.to_double(), t.time())
+  }
+  t.touch_at(2, 175.0, 516.0, t.time())
+  let mut live_added = 0
+  let mut moving = 0
+  let start = hostapi::test_shape_detached_calls()
+  let asked = r.p.stats().shapes_asked
+  for _ in 0..<600 {
+    if !t.list_moving() { break }
+    let submitted = r.p.stats().submitted
+    t.frame()
+    if t.list_moving() {
+      moving += 1
+      live_added += r.p.stats().submitted - submitted
+    }
+  }
+  let shapes = hostapi::test_shape_detached_calls() - start - (r.p.stats().shapes_asked - asked)
+  if moving < 2 || t.list_moving() { panic("expected a finite touch fling") }
+  t.run_for(ui::move_most_ms)
+  let submitted = r.p.stats().submitted
+  t.tree_frames_from_now()
+  for _ in 0..<12 { t.frame() }
+  let idle = hs_sum(t.tree_frames())
+  if r.p.stats().submitted != submitted || r.p.pending() != 0 || idle.0 != 0 || idle.3 != 0 { panic("work at rest after fling") }
+  t.dispose()
+  (shapes, live_added, r.held)
+}
+
+///|
+test "touch fling keeps shaping ahead of moving rows and submits nothing at rest" {
+  let cold = crp_fling(false)
+  let warm = crp_fling(true)
+  if cold.0 <= 0 || warm.0 >= cold.0 || warm.1 <= 0 || warm.2 > cold.2 {
+    panic("fling shaped \{warm.0} of \{cold.0}, submitted \{warm.1} while moving, held \{warm.2} vs \{cold.2}")
+  }
+}
+
+///|
+test "wrapped personal messages find the visible row's paragraph at its measured width" {
+  for width in [351.0, 1024.0] {
+    for comma in [false, true] {
+      for mine in [false, true] {
+        sfbase::reset()
+        reset()
+        sf::set_comma_look(comma)
+        let m = said_msg(mine=mine, long=true)
+        let short = said_msg(mine=mine)
+        let src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+        let make = fn(long : signals::Signal[Bool]) {
+          said_new(width, platform=2, src=src, fn(row, src, here) {
+            sf::set_comma_look(comma)
+            let side = fn() { row_side(width) }
+            let current = fn() { if long.get() { m } else { short } }
+            if mine {
+              mine_said_node(row, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, current) |> ignore
+            } else {
+              person_said_node(row, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, current) |> ignore
+            }
+          })
+        }
+        let probe = make(signals::signal(true))
+        probe.detached_shaper(true)
+        probe.draw()
+        let tree = collections::opt_unwrap(ui::view_tree())
+        let bodies = collections::arr_filter(tree.drawn(), fn(d) {
+          collections::arr_iter(d.runs).any(fn(r) { r.link == said_link })
+        })
+        if bodies.length() != 1 { panic("missing visible linked paragraph") }
+        let d = bodies[0]
+        let drawn = ui::RichPrewarmSpec::of_words(d.runs, max_w=d.w, look=d.words_look, set=d.runs_look, scale=tree.words_scale_of(d.id), kept=d.words_breaks, tabular=d.words_tabular, rtl=d.words_rtl, face=d.words_face)
+        probe.dispose()
+        let long = signals::signal(false)
+        let t = make(long)
+        t.detached_shaper(true)
+        t.draw()
+        let specs = chat_person_prewarm_specs(src, m, width, 1.0, Some(0.0))
+        if specs.length() != 1 || specs[0].origin_known == mine { panic("personal paragraph origin") }
+        let p = ui::RichPrewarmer::new_inline()
+        let cold = ui::RichPrewarmer::new_inline()
+        if cold.submit([drawn]) != 1 || cold.stats().already_kept != 0 { panic("visible paragraph already cached before prewarming") }
+        cold.close()
+        p.submit(specs) |> ignore
+        for _ in 0..<16 { if p.pending() == 0 { break }; p.drain() |> ignore }
+        // Shrink-to-fit bubbles can draw narrower than their wrapping limit. Check the
+        // actual paragraph against the cache before its row could have populated it.
+        let q = ui::RichPrewarmer::new_inline()
+        if q.submit([drawn]) != 0 || q.stats().already_kept != 1 { panic("visible body misses prewarmed layout: pane \{width}, comma=\{comma}, mine=\{mine}, measured \{d.w} vs limit \{specs[0].max_w}") }
+        q.close()
+        let shaped = hostapi::test_shape_detached_calls()
+        long.set(true)
+        t.draw()
+        let calls = hostapi::test_shape_detached_calls() - shaped
+        if t.run_rects(said_link).is_empty() || (!mine && (d.w != specs[0].max_w || d.x != specs[0].origin_x)) || calls != 0 {
+          panic("pane \{width}, comma=\{comma}, mine=\{mine}: measured \{d.w} vs spec \{specs[0].max_w}, x \{d.x} vs \{specs[0].origin_x}, shaped \{calls}")
+        }
+        p.close()
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "cold opening submits one batch at the placed row origin on its first frame" {
+  let n = signals::ref_new(0)
+  let run = crp_run_of(crp_report_chat(16), 0, 0.0, true, scale=3.077, first_frame=fn(p) {
+    let it = collections::ordered_map_iter_lazy(p.pending)
+    guard (it.next)() is Some((_, batch)) else { panic("missing first frame batch") }
+    if (it.next)() is Some(_) { panic("more than one batch on the first frame") }
+    n.v = p.stats().submitted
+    if n.v == 0 || p.stats().dropped != 0 { panic("first submission dropped or empty") }
+    for spec in batch.specs {
+      if !spec.origin_known { panic("first submission has no placed glyph origin") }
+    }
+  })
+  if run.opened.0 != n.v || run.p.stats().dropped != 0 { panic("duplicate submission at rest after placement") }
+  run.t.dispose()
+}
+
+///|
+test "prewarm layout key follows the Comma appearance" {
+  let saved = sf::comma_look()
+  sf::set_comma_look(false)
+  let plain = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(true)
+  let comma = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(saved)
+  if plain == comma { panic("same prewarm key for both appearances") }
+}
+
+///|
+test "prewarm layout key follows the native sidebar" {
+  let on = sf::native_bars.on.get()
+  let side = sf::native_bars.side.get()
+  sf::native_bars.on.set(true)
+  sf::native_bars.side.set(0.0)
+  let upright = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(48.0)
+  let beside = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(side)
+  sf::native_bars.on.set(on)
+  if upright == beside { panic("same prewarm key with the native bar beside the chat") }
+}

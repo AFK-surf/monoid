@@ -8,7 +8,7 @@ import "station_store"
 // not let be still is; a station from before (no `cutOffLetBe`) is sent none.
 
 // host_sessions `CUT_OFF_KEPT_SQL` (store.ts `CUT_OFF_KEPT`): what a station offers to take up after its restart.
-let LB_KEPT_SQL : String = "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
+let LB_KEPT_SQL : String = "SELECT s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = s.key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
 
 fn lb_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
 

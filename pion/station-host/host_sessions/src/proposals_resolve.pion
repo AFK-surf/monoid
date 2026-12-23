@@ -197,10 +197,10 @@ fn mark_proposal_info_synced(db : sql_db::Db, tid : base_codec::Json, n : base_c
   })
 }
 
-fn emit_proposal_resolved(events : MemberEvents, tid : base_codec::Json) -> Unit {
-  events.tell("thread",base_codec::json_obj([("id",tid),("entries",base_codec::json_arr([]))]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-  events.tell("chat-changed",base_codec::json_obj([("thread",tid)]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-  events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
+// (told once as changed: `MemberEvents::changed` says `chat-changed` for a thread with no entries; off the actor kept
+// in `later` for it)
+fn emit_proposal_resolved(events : Option[MemberEvents], tid : base_codec::Json, later~ : Option[EventsLater] = None) -> Unit {
+  events_changed(events,later,[comma_thread_row(tid)])
 }
 
 fn resolve_proposal_in_db(db : sql_db::Db, raw_thread : String, raw_entry : String, tid : base_codec::Json, n_json : base_codec::Json, action : String, name : Option[String], target : Option[String], note : Option[base_codec::Json], refs : Option[base_codec::Json], mark_cross : Bool, resolved_by : String, now : Int64) -> Result[ResolveOutcome,(Int,String)] {
@@ -305,7 +305,7 @@ fn resolve_proposal_in_db(db : sql_db::Db, raw_thread : String, raw_entry : Stri
         }
         Some(_) => { db_refs = Some("[]"); out_refs = Some(base_codec::json_null()) }
       }
-      let _ = t.run("UPDATE threads SET project = ?1, project_locked = 1 WHERE id = ?2",[base_codec::json_str(tgt),tid])?
+      let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = 1 WHERE id = ?2",[base_codec::json_str(tgt),tid], tid)?
     } else {
       status = "dismissed"
       if mark_cross { resolved_project = Some("") }
@@ -375,7 +375,7 @@ fn resolve_proposal_route(db : sql_db::Db, events : MemberEvents, home : String,
     Some(v) => match normalize_note(v,true) {
       Ok(Some(s)) => Some(base_codec::json_str(s))
       Ok(None) => Some(base_codec::json_null())
-      Err(e) => return said(400,e)
+      Err(e) => return project_said(400,e)
     }
   }
   let norm_refs = match raw_refs {
@@ -384,7 +384,7 @@ fn resolve_proposal_route(db : sql_db::Db, events : MemberEvents, home : String,
     Some(v) => match normalize_refs(v,true) {
       Ok(Some(xs)) => Some(strs(xs))
       Ok(None) => Some(base_codec::json_null())
-      Err(e) => return said(400,e)
+      Err(e) => return project_said(400,e)
     }
   }
   let mark_cross = prop(b,"markCross") is Bool(true)
@@ -406,7 +406,7 @@ fn resolve_proposal_route(db : sql_db::Db, events : MemberEvents, home : String,
       if state == "applied" {
         match mark_proposal_info_synced(db,tid,n_json,"accepted",unsynced.project,Some(unsynced.resolved_at),Some(unsynced.op_id)) {
           Ok((true,emit)) => {
-            if emit { emit_proposal_resolved(events,tid) }
+            if emit { emit_proposal_resolved(Some(events),tid) }
             let keep = match pending_rename_op_ids(db,ws) { Ok(k) => Some(k); Err(_) => None }
             let _ = prune_applied_op_ids(home,[unsynced.op_id],keep)
           }
@@ -423,9 +423,9 @@ fn resolve_proposal_route(db : sql_db::Db, events : MemberEvents, home : String,
   }
   let mut res = match resolve_proposal_in_db(db,raw_thread,raw_entry,tid,n_json,action,name,target,norm_note,norm_refs,mark_cross,resolved_by,now) {
     Ok(r) => r
-    Err((code,msg)) => return said(code,msg)
+    Err((code,msg)) => return project_said(code,msg)
   }
-  if res.emit_now { emit_proposal_resolved(events,tid) }
+  if res.emit_now { emit_proposal_resolved(Some(events),tid) }
   let mut info_error : Option[String] = None
   if res.info_sync.needed {
     let target_project = field(res.proposal,"resolvedProject")
@@ -436,11 +436,11 @@ fn resolve_proposal_route(db : sql_db::Db, events : MemberEvents, home : String,
         let resolved_at = match prop(res.proposal,"resolvedAt") { Num(v,_) => v; _ => now.to_double() }
         match apply_proposal_info(home,target_project,res.info_sync.note,res.info_sync.refs,resolved_at,res.info_sync.op_id) {
           Ok((_,changed,_)) => {
-            if changed { tell_projects(events,ws) }
+            if changed { tell_projects(Some(events),ws) }
             let ra_i64 = match prop(res.proposal,"resolvedAt") { Num(v,_) => Some(v.to_int64()); _ => None }
             match mark_proposal_info_synced(db,tid,n_json,field(res.proposal,"status"),target_project,ra_i64,res.info_sync.op_id) {
               Ok((true,emit)) => {
-                if emit { emit_proposal_resolved(events,tid) }
+                if emit { emit_proposal_resolved(Some(events),tid) }
                 match res.info_sync.op_id {
                   Some(id) => {
                     let keep = match pending_rename_op_ids(db,ws) { Ok(k) => Some(k); Err(_) => None }

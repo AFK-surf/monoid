@@ -1,0 +1,237 @@
+import "base_codec"
+import "protocol"
+
+/// a Slack chat menu follows its connector without adding links to the list
+fn budget_slack_menu(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(2,10)?
+  let slack = patch(d.row(0),[("connect", js("c1")),("origin", jobj([("teamName", js("Example")),("channel", js("C1")),("channelName", js("ops")),("threadTs", js("1.2"))]))])
+  ensure(d.snapshot([slack,d.row(1)])? >= 0,"Slack snapshot")?
+  let detail = fn(session : base_codec::Json) -> base_codec::Json {
+    jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", session)])
+  }
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let overview = fn(state : base_codec::Json) -> base_codec::Json {
+    jobj([("online", jb(true)),("counts", jobj([("running", ji(0))])),("connects", jarr([jobj([("id", js("c1")),("kind", js("slack")),("connection", jobj([("state", state),("workspace", jobj([("teamId", js("T1")),("url", js("https://example.slack.com/"))]))]))])]))])
+  }
+  let _ = d.publish("overview",overview(js("disabled")))?
+  ba_eq(ba_prop(read_page(ji(381),detail(ba_prop(slack,"session")))?,"slackUrl"),ba_absent(),"(read(381, detail(slack.session))).slackUrl")?
+  let initial = read_page(ji(384),ba_chats_topic())?
+  let connecting = d.publish("overview",overview(js("connected")))?
+  ba_eq(ba_some(connecting,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(384)) }),jb(false),"no compact row update on connect")?
+  ensure(ba_truth(ba_some(connecting,fn(frame : base_codec::Json) -> Bool { (protocol::json_equal(ba_prop(frame,"id"),ji(381)) && encoded(frame).contains("/archives/C1/p12")) })),"whole row gains Slack URL")?
+  let linked = read_page(ji(382),detail(ba_prop(slack,"session")))?
+  ba_eq(jarr([ba_prop(linked,"slackUrl"),ba_prop(linked,"slackApp")]),jarr([js("https://example.slack.com/archives/C1/p12"),js("slack://channel?team=T1&id=C1&message=1.2")]),"[linked.slackUrl, linked.slackApp]")?
+  ba_eq(ba_prop(read_page(ji(383),detail(ba_prop(d.row(1),"session")))?,"slackUrl"),ba_absent(),"(read(383, detail(row(1).session))).slackUrl")?
+  ensure(ba_truth(ba_every(jarr(ba_items(initial)),fn(item : base_codec::Json) -> Bool { !has(item,"slackUrl") })),"list omits Slack URLs")?
+  let disconnecting = d.publish("overview",overview(js("disabled")))?
+  ba_eq(ba_some(disconnecting,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(384)) }),jb(false),"no compact row update on disconnect")?
+  let unlinked = ba_find(disconnecting,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(382)) })
+  ba_eq(ba_optional(ba_optional(unlinked,"value"),"session"),ba_prop(slack,"session"),"unlinked?.value?.session")?
+  ba_eq(ba_prop(ba_prop(unlinked,"value"),"slackUrl"),ba_absent(),"unlinked.value.slackUrl")?
+  ba_eq(ba_prop(read_page(ji(385),detail(ba_prop(slack,"session")))?,"slackUrl"),ba_absent(),"(read(385, detail(slack.session))).slackUrl")?
+  Ok(())
+}
+
+/// Slack viewer ids reword only their station's compact chat rows
+fn budget_slack_viewer(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10,places=["maple","cedar"])?
+  d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[js(BA_ST)])?
+  d.link(BA_ST,true)
+  let first_overview = jobj([("online", jb(true)),("counts", jobj([("running", ji(0))])),("slackUsers", jarr([]))])
+  let _ = d.publish("overview",first_overview)?
+  let last = jobj([("authorKind", js("person")),("author", js("U123")),("seq", ji(2)),("text", js("Mine on Maple")),("createdAt", ji64(BA_NOW))])
+  for place in [js("maple"),js("cedar")] {
+    let raw = patch(d.row(0,place=ba_text(place)),[("last", last)])
+    d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(raw)),js("ws/" + ba_text(place)),ba_prop(raw,"id")])?
+  }
+  let read_page = fn(first : base_codec::Json) -> Result[base_codec::Json,String] {
+    Ok(d.list_tick(ba_truth(first))?)
+  }
+  let mines = fn(value : base_codec::Json) -> base_codec::Json {
+    ba_map(jarr(ba_items(value)),fn(item : base_codec::Json) -> base_codec::Json { jarr([ba_prop(item,"id"),ba_prop(ba_prop(ba_prop(item,"last"),"by"),"mine")]) })
+  }
+  ba_eq(mines(ba_prop(read_page(jb(true))?,"value")),jarr([jarr([js("maple-0"),jb(false)]),jarr([js("cedar-0"),jb(false)])]),"mines((read(true)).value)")?
+  let subscribed = d.sub(386,ba_chats_topic(),keyed=true)?
+  ba_eq(ba_prop(ba_prop(ba_prop(subscribed,"value"),"glyph"),"running"),ji(0),"subscribed.value.glyph.running")?
+  d.log.clear()
+  let publish = fn(body : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.publish("overview",body)
+  }
+  let irrelevant = patch(first_overview,[("profiles", jarr([jobj([("id", js("p")),("quota", jobj([("state", js("ok")),("windows", jarr([]))]))])])),("processes", jarr([jobj([("pid", ji(123))])])),("disk", jobj([("free", ji(1))]))])
+  ba_eq(ba_some(publish(irrelevant)?,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(386)) }),jb(false),"irrelevant overview emits no list frame")?
+  ba_eq(d.part_reads(),jarr([]),"a profile, process or disk update does not read a chat list overview part")?
+  let update = ba_find(publish(patch(irrelevant,[("slackUsers", jarr([js("U123")]))]))?,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(386)) })
+  ensure(ba_truth(ba_optional(update,"delta")),"update?.delta")?
+  ensure(encoded(ba_prop(update,"delta")).contains("maple-0"),"delta contains maple")?
+  ba_eq(jb(encoded(ba_prop(update,"delta")).contains("cedar-0")),jb(false),"delta excludes cedar")?
+  let updated = protocol::apply_keyed(ba_prop(subscribed,"value"),ba_arr(update,"delta"))
+  ba_eq(mines(updated),jarr([jarr([js("maple-0"),jb(true)]),jarr([js("cedar-0"),jb(false)])]),"mines(updated)")?
+  ba_eq(ba_prop(ba_prop(updated,"glyph"),"running"),ji(0),"updated.glyph.running")?
+  let count_change = ba_find(publish(patch(irrelevant,[("slackUsers", jarr([js("U123")])),("counts", jobj([("running", ji(3))]))]))?,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(386)) })
+  ensure(ba_truth(ba_optional(count_change,"delta")),"countChange?.delta")?
+  let counted = protocol::apply_keyed(updated,ba_arr(count_change,"delta"))
+  ba_eq(ba_prop(ba_prop(counted,"glyph"),"running"),ji(3),"counted.glyph.running")?
+  ba_eq(jarr(ba_items(counted)),jarr(ba_items(updated)),"listItems(counted)")?
+  Ok(())
+}
+
+/// a hundred untracked chat rows share one station key prefix
+fn budget_station_prefix(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(100,100)?
+  d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[js(BA_ST)])?
+  d.link(BA_ST,true)
+  let _ = d.publish("overview",jobj([("online", jb(true)),("slackUsers", jarr([js("U1"),js("U2")]))]))?
+  let ok = d.list_tick(true)?
+  ba_eq(ji(ba_len(jarr(ba_items(ba_prop(ok,"value"))))),ji(100),"listItems(ok.value).length")?
+  ba_eq(ba_prop(ok,"listedPrefixes"),ji(1),"one station prefix supplies the keys of all 100 rows")?
+  Ok(())
+}
+
+/// an older writer's overview becomes the same compact list after rebuilding its parts
+fn budget_legacy_overview(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = jarr([js("maple"),js("cedar"),js("alder")])
+  let d = g.list(1,10,places=ba_strings(places))?
+  let origin = jobj([("channel", js("C1")),("channelName", js("ops")),("threadTs", js("1.2"))])
+  let up = fn(running : base_codec::Json,state : base_codec::Json) -> base_codec::Json {
+    jobj([("online", jb(true)),("counts", jobj([("running", running)])),("slackUsers", jarr([js("U1")])),("connects", jarr([jobj([("id", js("c1")),("kind", js("slack")),("connection", jobj([("state", state),("workspace", jobj([("url", js("https://example.slack.com/"))]))]))])])),("disk", jobj([("note", js("WHOLE-OVERVIEW-" + repeat_str("x",16000)))]))])
+  }
+  let feishu = jobj([("id", js("fx")),("kind", js("feishu")),("feishu", jobj([("domain", js("lark"))]))])
+  let written = jarr([up(ji(7),js("disabled")),up(ji(2),js("connected")),patch(up(ji(3),js("disabled")),[("connects", jarr([feishu]))])])
+  for index in 0..<ba_len(places) {
+    let i = ji(index)
+    let place = ba_at(places,ba_int(i))
+    let address = js("ws/" + ba_text(place))
+    let raw = if ba_int(i) < 2 { patch(d.row(0,place=ba_text(place)),[("origin", origin),("connect", js("c1"))]) } else { patch(d.row(0,place=ba_text(place)),[("origin", jobj([("channel", js("oc_ops")),("channelName", js("ops")),("threadTs", js("1.2")),("surface", js("feishu:fx"))])),("connect", js("fx"))]) }
+    d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(raw)),address,ba_prop(raw,"id")])?
+    d.put("INSERT INTO station(address,kind,json,confirmed) VALUES (?,'overview',?,?)",[address,js(encoded(ba_at(written,ba_int(i)))),ji(1)])?
+    d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[address])?
+    d.link(ba_text(address),true)
+  }
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let first = read_page(ji(391),ba_chats_topic())?
+  let version = ba_at(ba_at(jarr(d.gs.all("PRAGMA user_version",[])?),0),0)
+  d.exec("DROP TRIGGER station_part_put; DROP TRIGGER station_part_set; DROP TRIGGER station_part_drop; DROP TABLE station_part")?
+  let reopen = fn() -> Result[Unit,String] {
+    d.restart(account=true)?
+    for place in ba_array(places) {
+      d.link("ws/" + ba_text(place),true)
+    }
+    Ok(())
+  }
+  reopen()?
+  ba_eq(ba_at(ba_at(jarr(d.gs.all("PRAGMA user_version",[])?),0),0),version,"sql.raw.prepare(\"PRAGMA user_version\").get().user_version")?
+  ba_eq(read_page(ji(392),ba_chats_topic())?,first,"read(392, listTopic)")?
+  d.exec("DROP TRIGGER station_part_set")?
+  d.put("UPDATE station SET json=?,confirmed=? WHERE address=? AND kind='overview'",[js(encoded(up(ji(9),js("connected")))),ji(2),js(BA_ST)])?
+  reopen()?
+  d.log.clear()
+  let reopened = read_page(ji(393),ba_chats_topic())?
+  ba_eq(d.overview_reads(js("WHOLE-OVERVIEW-"),false),jarr([]),"no whole overview goes from SQLite to the list")?
+  ba_eq(ba_prop(reopened,"days"),ba_prop(first,"days"),"reopened.days")?
+  ba_eq(jarr([ba_prop(ba_prop(first,"glyph"),"running"),ba_prop(ba_prop(reopened,"glyph"),"running")]),jarr([ji(12),ji(14)]),"[first.glyph.running, reopened.glyph.running]")?
+  for index in 0..<ba_len(places) {
+    let i = ji(index)
+    let address = js("ws/" + ba_text(ba_at(places,ba_int(i))))
+    let menu = read_page(ji64(394L + ba_long(i)),jobj([("topic", js("chatRow")),("station", address),("session", ba_prop(d.row(0,place=ba_text(ba_at(places,ba_int(i)))),"session"))]))?
+    if ba_int(i) < 2 {
+      ba_eq(ba_prop(menu,"slackUrl"),js("https://example.slack.com/archives/C1/p12"),"menu.slackUrl")?
+    } else {
+      ba_eq(ba_prop(menu,"feishuUrl"),js("https://applink.larksuite.com/client/chat/open?openChatId=oc_ops"),"menu.feishuUrl")?
+    }
+  }
+  ba_eq(d.overview_reads(js("WHOLE-OVERVIEW-"),false),jarr([]),"the whole row also uses a lightweight overview part")?
+  Ok(())
+}
+
+/// chat messages name a foreign agent's chat and prefer a Slack sender picture
+fn budget_message_senders(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let chat = d.row(0)
+  let th = ba_prop(chat,"thread")
+  d.put("UPDATE workspace SET json=? WHERE id=?",[js(encoded(jobj([("id", js("ws")),("role", js("owner")),("stations", jarr([jobj([("id", js("maple")),("name", js("Maple"))])])),("members", jarr([jobj([("email", js("lin@example.com")),("name", js("Lin")),("picture", js("https://example.com/avatar.png"))])]))]))),js("ws")])?
+  let url = js("https://example.com/o/ws/maple/other")
+  let headings = jarr([jarr([js("来自 [发布](" + ba_text(url) + ")：\n\nFinished?"),js("发布")]),jarr([js("From <" + ba_text(url) + "|Release>:\n\nFinished?"),js("Release")]),jarr([js("由 [发布](" + ba_text(url) + ") 开的 chat：\n\nFinished?"),js("发布")]),jarr([js("Opened by [Release](" + ba_text(url) + "):\n\nFinished?"),js("Release")])]) // non-ui: wire fixture
+  let own = js("From <" + ba_text(url) + "|Release>:\n\nI wrote these words")
+  let messages = ba_flat(jarr([ba_map(headings,fn(pair : base_codec::Json) -> base_codec::Json { let tuple1 = pair
+    let text = ba_at(tuple1,0)
+    jobj([("authorKind", js("agent")),("author", js("remote/agent")),("text", text),("agentIdentity", jobj([("model", js("claude-opus-5-5"))]))]) }),jarr([jobj([("authorKind", js("agent")),("author", ba_prop(chat,"session")),("text", own)]),jobj([("authorKind", js("person")),("author", js("U1")),("authorName", js("Lin L")),("authorPicture", js("https://avatars.slack-edge.com/lin.png")),("text", js("Hello"))]),jobj([("authorKind", js("person")),("author", js("lin@example.com")),("text", js("Hello again"))]),jobj([("authorKind", js("person")),("author", js("U2")),("authorName", js("Kai")),("text", js("Hello Lin"))])])]))
+  d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,?,'chat',?,?)",[js(BA_ST),th,ji(ba_len(messages)),ba_prop(chat,"session"),js(encoded(jobj([("id", th),("title", ba_prop(chat,"title")),("last", ji(ba_len(messages))),("sessions", jarr([jobj([("session", ba_prop(chat,"session"))])]))])))])?
+  for index,item_value in ba_array(messages) {
+    let i = ji(index)
+    let msg = item_value
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),th,ji64(ba_long(i) + 1L),js(encoded(patch(jobj([("kind", js("message")),("thread", th),("n", ji64(ba_long(i) + 1L)),("at", ji64(BA_NOW + ba_long(i)))]),fields(msg))))])?
+  }
+  let ok = d.sub(401,jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", th)]))?
+  let shown = ba_prop(ba_prop(ok,"value"),"messages")
+  ba_eq(ba_map(ba_range(shown,0,stop=2),fn(m : base_codec::Json) -> base_codec::Json { jarr([ba_prop(m,"text"),ba_prop(ba_prop(m,"by"),"name"),ba_prop(ba_prop(m,"by"),"from")]) }),ba_map(ba_range(headings,2),fn(pair : base_codec::Json) -> base_codec::Json { let tuple2 = pair
+    let title = ba_at(tuple2,1)
+    jarr([js("Finished?"),title,url]) }),"foreign opener text and title")?
+  ba_eq(jarr([ba_prop(ba_at(shown,2),"text"),ba_prop(ba_prop(ba_at(shown,2),"by"),"agent"),ba_prop(ba_prop(ba_at(shown,2),"by"),"from")]),jarr([own,ba_prop(chat,"session"),ba_absent()]),"[shown[2].text, shown[2].by.agent, shown[2].by.from]")?
+  ba_eq(ba_map(ba_range(shown,3),fn(m : base_codec::Json) -> base_codec::Json { jarr([ba_prop(ba_prop(m,"by"),"name"),ba_default(ba_prop(ba_prop(m,"by"),"picture"),base_codec::Json::Null)]) }),jarr([jarr([js("Lin L"),js("https://avatars.slack-edge.com/lin.png")]),jarr([js("Lin"),js("https://example.com/avatar.png")]),jarr([js("Kai"),base_codec::Json::Null])]),"Slack and workspace author pictures")?
+  Ok(())
+}
+
+/// chat list filters keep station mine marks, watch names, and hidden search matches
+fn budget_visible_filters(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(2,20,places=["maple","cedar"])?
+  let watch = jobj([("names", jarr([js("CI")])),("since", ji64(BA_NOW - 100L)),("at", ji64(BA_NOW))])
+  let first = patch(d.row(0),[("title", js("Build first")),("mine", jb(true)),("unread", jb(true)),("last", jobj([("seq", ji(7)),("authorKind", js("agent")),("author", ba_prop(d.row(0),"session")),("text", js("Ready")),("createdAt", ji64(BA_NOW))])),("agents", jarr([patch(ba_at(ba_prop(d.row(0),"agents"),0),[("watch", watch)])]))])
+  let hidden = patch(d.row(1),[("title", js("Build quiet")),("hidden", jb(true)),("mine", jb(true))])
+  let other = patch(d.row(0,place="cedar"),[("title", js("Build other"))])
+  let ours = patch(d.row(1,place="cedar"),[("title", js("Build next")),("mine", jb(true))])
+  let _ = d.snapshot([first,hidden])?
+  for chat in [other,ours] {
+    d.put("UPDATE chat SET json=?,title=?,mine=? WHERE station=? AND id=?",[js(encoded(chat)),ba_prop(chat,"title"),ji(if ba_truth(ba_prop(chat,"mine")) { 1 } else { 0 }),js("ws/cedar"),ba_prop(chat,"id")])?
+  }
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let ids = fn(value : base_codec::Json) -> base_codec::Json {
+    ba_list(value)
+  }
+  let visible = read_page(ji(410),ba_chats_topic())?
+  ba_eq(ids(visible),jarr([ba_prop(first,"id"),ba_prop(other,"id"),ba_prop(ours,"id")]),"ids(visible)")?
+  ba_eq(ids(read_page(ji(411),patch(ba_chats_topic(),[("mine", jb(true))]))?),jarr([ba_prop(first,"id"),ba_prop(ours,"id")]),"my chats")?
+  ba_eq(ba_prop(ba_at(jarr(ba_items(visible)),0),"watch"),ba_absent(),"listItems(visible)[0].watch")?
+  ba_eq(ids(read_page(ji(412),patch(ba_chats_topic(),[("watching", jb(true))]))?),jarr([ba_prop(first,"id")]),"watched chats")?
+  let details = read_page(ji(413),jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", ba_prop(first,"session"))]))?
+  ba_eq(ba_optional(ba_prop(details,"watch"),"text"),js("监控中：CI"),"details.watch?.text")? // non-ui: wire fixture
+  ba_eq(ids(read_page(ji(414),patch(ba_chats_topic(),[("hidden", jb(true))]))?),jarr([ba_prop(hidden,"id")]),"hidden chats")?
+  let results = read_page(ji(415),jobj([("topic", js("chatSearch")),("scope", js("ws")),("query", js("Build"))]))?
+  ba_eq(ba_sorted(ba_map(ba_prop(results,"items"),fn(item : base_codec::Json) -> base_codec::Json { jarr([ba_prop(item,"id"),ba_default(ba_prop(item,"hidden"),jb(false))]) })),jarr([jarr([ba_prop(other,"id"),jb(false)]),jarr([ba_prop(ours,"id"),jb(false)]),jarr([ba_prop(first,"id"),jb(false)]),jarr([ba_prop(hidden,"id"),jb(true)])]),"a hidden chat is marked in search")?
+  ba_eq(ba_project(jarr(ba_items(visible)),["title","unread"]),jarr([jarr([js("Build first"),jb(true)]),jarr([js("Build other"),jb(false)]),jarr([js("Build next"),jb(false)])]),"visible titles and unread flags")?
+  let _ = d.snapshot([patch(first,[("unread", jb(false))]),patch(hidden,[("unread", jb(true)),("lastActiveAt", ji64(BA_NOW + 1L))])])?
+  ba_eq(ids(read_page(ji(416),ba_chats_topic())?),jarr([ba_prop(first,"id"),ba_prop(other,"id"),ba_prop(ours,"id")]),"ids(read(416, listTopic))")?
+  ba_eq(ids(read_page(ji(417),patch(ba_chats_topic(),[("hidden", jb(true))]))?),jarr([ba_prop(hidden,"id")]),"hidden after update")?
+  let _ = d.snapshot([patch(first,[("unread", jb(false))]),patch(hidden,[("hidden", jb(false)),("lastActiveAt", ji64(BA_NOW + 1L))])])?
+  let restored = read_page(ji(418),ba_chats_topic())?
+  ba_eq(ids(restored),jarr([ba_prop(hidden,"id"),ba_prop(first,"id"),ba_prop(other,"id"),ba_prop(ours,"id")]),"ids(restored)")?
+  ba_eq(ba_prop(ba_at(jarr(ba_items(restored)),1),"unread"),jb(false),"listItems(restored)[1].unread")?
+  ba_eq(ids(read_page(ji(419),patch(ba_chats_topic(),[("hidden", jb(true))]))?),jarr([]),"hidden after restore")?
+  Ok(())
+}
+
+/// chat days follow the device's midnight and sort newest first
+fn budget_civil_days(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(5,20)?
+  let day = ji(86400000)
+  let offset = ji64(480L * 60000L)
+  let midnight = ji64(((((BA_NOW) + ba_long(offset)) / ba_long(day)) * ba_long(day)) - ba_long(offset))
+  let times = jarr([ji64(ba_long(midnight) - 1000L),ji64((ba_long(midnight) - (2L * ba_long(day))) - 1000L),ji64(ba_long(midnight) + (((BA_NOW) - ba_long(midnight)) / 2L)),ji64((ba_long(midnight) - ba_long(day)) + 1000L),ji64((ba_long(midnight) - (3L * ba_long(day))) - 1000L)])
+  for index,item_value in ba_array(times) {
+    let i = ji(index)
+    let at = item_value
+    let chat = patch(d.row(ba_int(i)),[("lastActiveAt", at)])
+    d.put("UPDATE chat SET json=?,last_active=? WHERE station=? AND id=?",[js(encoded(chat)),at,js(BA_ST),ba_prop(chat,"id")])?
+  }
+  d.restart(account=true,at_now=true,offset=480)?
+  let ok = d.sub(420,ba_chats_topic())?
+  ba_eq(ba_map(ba_prop(ba_prop(ok,"value"),"days"),fn(group : base_codec::Json) -> base_codec::Json { jarr([ba_prop(group,"daysAgo"),ba_column(ba_arr(group,"items"),"id")]) }),jarr([jarr([ji(0),jarr([ba_prop(d.row(2),"id")])]),jarr([ji(1),jarr([ba_prop(d.row(0),"id"),ba_prop(d.row(3),"id")])]),jarr([ji(3),jarr([ba_prop(d.row(1),"id")])]),jarr([ji(4),jarr([ba_prop(d.row(4),"id")])])]),"local days and row order")?
+  ensure(ba_truth(ba_every(ba_prop(ba_prop(ok,"value"),"days"),fn(group : base_codec::Json) -> Bool { !has(group,"at") })),"days omit absolute times")?
+  ba_eq(ba_prop(ba_prop(ok,"value"),"me"),ba_absent(),"ok.value.me")?
+  Ok(())
+}

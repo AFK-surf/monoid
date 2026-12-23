@@ -41,10 +41,27 @@ export type LinuxNativeStart = (binary: string, args: string[], env: NodeJS.Proc
 const defaultStart: LinuxNativeStart = (binary, args, env) =>
   spawn(binary, args, { env, stdio: ["pipe", "pipe", "ignore"] });
 
+const ALL_NATIVE_CODECS: readonly Codec[] = ["h265", "h264", "jpeg"];
+const DEFAULT_NATIVE_CODECS: readonly Codec[] = ["h264", "jpeg"];
+
+/// Parse optional `codecs` array from `stillfail-screen-linux status`, intersecting with
+/// `["h265", "h264", "jpeg"]` in preference order; defaults to `["h264", "jpeg"]` when missing or empty.
+export function parseNativeCodecs(raw: unknown): Codec[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_NATIVE_CODECS];
+  const offered = new Set(raw.filter((v): v is string => typeof v === "string"));
+  const matched = ALL_NATIVE_CODECS.filter((c) => offered.has(c));
+  return matched.length > 0 ? matched : [...DEFAULT_NATIVE_CODECS];
+}
+
+function codecNames(codecs: readonly Codec[]): string {
+  return codecs.map((c) => (c === "h265" ? "H.265" : c === "h264" ? "H.264" : "JPEG")).join(", ");
+}
+
 export type LinuxNativeStatus = {
   available: boolean;
   backend: "x11" | "wayland" | null;
   display: { width: number; height: number };
+  codecs: Codec[];
 };
 
 export type LinuxNativeOptions = {
@@ -63,7 +80,12 @@ export class LinuxNativeDesktop implements ScreenSource {
   readonly kind = "desktop" as const;
   readonly #o: LinuxNativeOptions;
   readonly #views = new Set<LinuxNativeView>();
-  #status: LinuxNativeStatus = { available: false, backend: null, display: { width: 0, height: 0 } };
+  #status: LinuxNativeStatus = {
+    available: false,
+    backend: null,
+    display: { width: 0, height: 0 },
+    codecs: [...DEFAULT_NATIVE_CODECS],
+  };
   #looked = 0;
   #looking: Promise<void> | null = null;
 
@@ -95,7 +117,12 @@ export class LinuxNativeDesktop implements ScreenSource {
 
   refresh(force = false): Promise<void> {
     if (this.#o.binary === null) {
-      this.#status = { available: false, backend: null, display: { width: 0, height: 0 } };
+      this.#status = {
+        available: false,
+        backend: null,
+        display: { width: 0, height: 0 },
+        codecs: [...DEFAULT_NATIVE_CODECS],
+      };
       return Promise.resolve();
     }
     if (!force && wall.now() - this.#looked < FRESH_MS) return Promise.resolve();
@@ -106,21 +133,33 @@ export class LinuxNativeDesktop implements ScreenSource {
           const backend = told?.backend === "wayland" ? "wayland" : told?.backend === "x11" ? "x11" : null;
           const width = ok ? Number(told?.display?.width) || 0 : 0;
           const height = ok ? Number(told?.display?.height) || 0 : 0;
-          const next: LinuxNativeStatus = { available: ok && width >= 2 && height >= 2, backend, display: { width, height } };
+          const codecs = ok ? parseNativeCodecs(told?.codecs) : [...DEFAULT_NATIVE_CODECS];
+          const next: LinuxNativeStatus = {
+            available: ok && width >= 2 && height >= 2,
+            backend,
+            display: { width, height },
+            codecs,
+          };
           const prev = this.#status;
           this.#status = next;
           if (
             prev.available !== next.available ||
             prev.backend !== next.backend ||
             prev.display.width !== next.display.width ||
-            prev.display.height !== next.display.height
+            prev.display.height !== next.display.height ||
+            prev.codecs.join(",") !== next.codecs.join(",")
           ) {
             this.#o.changed();
           }
         },
         (e) => {
           const prev = this.#status;
-          this.#status = { available: false, backend: null, display: { width: 0, height: 0 } };
+          this.#status = {
+            available: false,
+            backend: null,
+            display: { width: 0, height: 0 },
+            codecs: [...DEFAULT_NATIVE_CODECS],
+          };
           if (prev.available) this.#o.changed();
           log.warn("screens", "stillfail-screen-linux status failed", { error: (e as Error).message });
         },
@@ -163,10 +202,12 @@ export class LinuxNativeDesktop implements ScreenSource {
   async open(options: ViewOptions): Promise<ScreenView> {
     const binary = this.#o.binary;
     if (binary === null) throw new ScreenRefused(501, "station.screen.noHelper", {}, this.access());
-    const codec = codecFor(options, ["h264", "jpeg"]);
-    if (codec === undefined) throw new ScreenRefused(415, "station.screen.codec", { codec: "H.264, JPEG" });
     await this.refresh();
     if (!this.#status.available) throw new ScreenRefused(503, "station.screen.linuxUnavailable", {}, this.access());
+    const codec = codecFor(options, this.#status.codecs);
+    if (codec === undefined) {
+      throw new ScreenRefused(415, "station.screen.codec", { codec: codecNames(this.#status.codecs) });
+    }
     const input = new LinuxInput();
     const ask = {
       codec,
@@ -174,6 +215,7 @@ export class LinuxNativeDesktop implements ScreenSource {
       maxHeight: options.maxHeight,
       ...(options.bitrate ? { bitrate: Math.round(options.bitrate) } : {}),
       ...(options.fps ? { fps: options.fps } : {}),
+      ...(options.peek === true || options.agent === true ? { overlayCursor: true } : {}),
     };
     let first: HelperView;
     try {
@@ -191,7 +233,7 @@ export class LinuxNativeDesktop implements ScreenSource {
 
   async #start(
     binary: string,
-    ask: { codec: Codec; maxWidth: number; maxHeight: number; bitrate?: number; fps?: number },
+    ask: { codec: Codec; maxWidth: number; maxHeight: number; bitrate?: number; fps?: number; overlayCursor?: boolean },
     input: LinuxInput,
   ): Promise<HelperView> {
     const env = this.#o.env ?? process.env;

@@ -1,4 +1,4 @@
-import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { modelSpeed, type ModelSpeed } from "../../../shared/model-speed.ts";
 // Sessions and chats as people make, change, archive and delete them (the Rust station's hub.rs: new_session, open_chat,
 // add_to_thread, say, bind_single, configure, archive, archive_chat, auto_archive, delete_session,
 // continue_machine_session). Archiving here is the record (archived, hidden) and what goes with it (the process ends,
@@ -16,20 +16,23 @@ import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
 import { PlaceRefused } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
+import { wall } from "../ops/fibers.ts";
 import { Said, type Lang, stationLang } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, render } from "../ops/notice-code.ts";
 import { clean, inside, samePath, within } from "../ops/paths.ts";
 import { RELIEVE_FULL_EVERY_MS, pruneRepoWorktrees, relieveAgyOrphans, relieveOrphanTranscripts, treeBytes } from "../ops/storage.ts";
 import { IDLE_MEASURED_MAX, emptyUpkeepState, patchUpkeepState } from "../ops/upkeep-state.ts";
-import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, listSharedClones, pruneRepoBranchesIn, runRepoGit } from "../ops/repo-branches.ts";
+import { REPO_GIT_TIMEOUT_MS, type RepoGitRun, isProcessFile, listSharedClones, pruneRepoBranchesIn, runRepoGit, runUploadGit } from "../ops/repo-branches.ts";
 import { checkContext } from "./context-cap.ts";
 import { type MachineSession, type Roots, ROLLOUT_DEPTH, ROLLOUT_ENTRIES, extension, rolloutOf } from "../read/machine.ts";
 import { usageNow } from "../read/usage.ts";
 import { homesFirst, sessionPlaces, sharedTranscripts } from "../read/transcript.ts";
+import { removeMarSession } from "../read/mar-files.ts";
 import { transcriptPathsSoon, transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { forgetMarksSoon, marksDir } from "../read/transcripts.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
 import { ARCHIVED_WORKSPACE_BATCH, AUTO, type ArchivedWorkspace, type Attachment, IDLE_UNARCHIVED_BATCH, MANUAL, RUNTIME_SESSIONS_BATCH, type Quote, STILLFAIL_SURFACE, type ThreadRow, type WorkOf, type ArchiveLook, type SessionRow, recentConversations } from "../store/store.ts";
+import { CMFT_READY, shortLivedChats } from "../store/cmft-retention.ts";
 import { sessionBindingsReady } from "../store/session-bindings-index.ts";
 import { archiveMarksReady } from "../store/archive-mark-index.ts";
 import type { SessionChange } from "./accounts.ts";
@@ -39,15 +42,22 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
+import { needsSharedRestore, withPreparedUploads } from "./shared-uploads.ts";
+import type { UploadTransfer } from "../store/attachment-paths.ts";
+import { isExternalWorkspace, isStationUploadName, sessionUploadSearchDirs, sessionUploadsDir } from "./uploads-dir.ts";
+import { dir as thumbsDir, idOf as thumbIdOf } from "../drive/thumbs.ts";
+import { hash as remoteHash } from "../jobs/remote.ts";
 import { noProfileHereCode, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
-import { serves } from "./pool.ts";
+import { NO_MODEL_ENABLED, serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 import { migratePresetProjectsByRenames, parsePresetProjectsMeta } from "../api/routes/preset-projects.ts";
 import { ensureProjectRegistered } from "../projects/info.ts";
 import { CLIENT_KEY_KEPT_MS, type Hub, connectOf, newChatKey, newSingleSessionKey, newToken } from "./hub.ts";
+import { peersOf } from "./others.ts";
+import { CONFIGURE } from "./chat-configure.ts";
 import { INTERNAL_CHANNEL, INTERNAL_CONNECT, chatKey, chatWorkspace } from "./internal.ts";
 import { STATION_AUTHOR, normalizeProject } from "../store/rows.ts";
-import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
+import { presetProjectsOf } from "../../../shared/preset-records.ts";
 
 /// A session of its own, talked to in the station's chat.
 export type NewChat = {
@@ -65,8 +75,10 @@ export type NewChat = {
   createdBy: string;
   /// The creator's account `sub` (for reading per-person carried preset project preferences).
   createdBySub?: string | null;
+  folder?: string;
   /// Explicit project override (`""` or `null` unclassified, non-empty project name); undefined defers to preset preference / agent.
   project?: string | null;
+  autoProject?: boolean;
   /// The key the asking client knows it by until it is made (`clientKey`): the sidebar's rows say it for a while.
   clientKey?: string | null;
   /// The workspace its chat is in (the asker's, or the opening session's); absent: the station's home one.
@@ -143,7 +155,9 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
 }
 
 /// Opens a chat on the station's pages with a session in it. More sessions can join it later (addToThread).
-export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null): ThreadRow {
+/// `lockProject`: the project was named by whoever opened it (`POST /sessions` `project`), kept from agents as a member's
+/// own choice is (`project_locked`).
+export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false, autoProject = true): ThreadRow {
   if (!hub.internal) throw new Error("still.fail chat is not available");
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
@@ -151,7 +165,7 @@ export function openChat(hub: Hub, session: string, createdBy: string, title: st
   const home = hub.store.homeChat(session) !== null ? null : session;
   // Its own chat keeps the name the session was given before it had one.
   const name = title ?? (home !== null ? row.title : null);
-  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject);
+  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject, autoProject);
 }
 
 function stillfailChat(hub: Hub, thread: number): ThreadRow {
@@ -182,7 +196,7 @@ export function say(hub: Hub, thread: number, user: string, text: string, attach
   };
   checkChat();
   const before = once === undefined ? undefined : () => { once.before(); checkChat(); };
-  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client }, before, once?.inserted);
+  const [n, fresh] = hub.store.insertMessage({ thread, ts: hub.nextTs(), authorKind: "person", author: user, text, attachments, quotes, client, recordMentions: true }, before, once?.inserted);
   // A different process may have used the same timestamp. It is not this keyed write and must not be delivered as it.
   if (once !== undefined && !fresh) throw new Error("message timestamp already used; retry the write");
   const sessions = once?.targets() ?? hub.store.threadSessions(thread).map((m) => m.session);
@@ -225,11 +239,13 @@ function oneByKey<T>(hub: Hub, key: string, f: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null): string | null | undefined {
+function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null, useFolder: (id: string) => void): string | null | undefined {
+  if (options.folder && options.project === undefined) return undefined;
   if (!hub.projectsOn()) return undefined;
   if (options.project !== undefined) {
     return options.project === null ? null : normalizeProject(options.project);
   }
+  if (options.autoProject === false) return undefined;
   const presetId = preset ?? trimmed(options.presetCopy?.id);
   const sub = trimmed(options.createdBySub);
   if (presetId !== null && sub !== null) {
@@ -246,6 +262,13 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
           isActiveProject: (name) => hub.store.hasLocalProject(wsKey, name, hub.homeWorkspace()),
         });
         const pref = map[presetId];
+        if (pref?.folder) {
+          const folder = hub.store.userFolders(wsKey, sub).folders[pref.folder];
+          if (folder && !("gone" in folder)) {
+            useFolder(pref.folder);
+          }
+          return undefined;
+        }
         if (pref !== undefined && pref.project !== null) return pref.project;
       } catch {
         // Corrupt preset_projects JSON: leave thread unclassified.
@@ -253,6 +276,11 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
     }
   }
   return undefined;
+}
+
+/// A project the opener named (not a preset's default) is theirs: agents' `chat_configure` cannot move the chat away.
+function lockedByOpener(options: NewChat, project: string | null | undefined): boolean {
+  return typeof options.project === "string" && typeof project === "string" && project !== "";
 }
 
 function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string | null | undefined): void {
@@ -273,14 +301,15 @@ function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string
 async function sessionMade(hub: Hub, key: string, client: string | null, options: NewChat, lang: Lang): Promise<[string, ThreadRow]> {
   const config = hub.config();
   const preset = trimmed(options.preset);
-  const initialProject = resolveInitialProject(hub, options, preset);
+  let initialFolder = options.folder;
+  const initialProject = resolveInitialProject(hub, options, preset, id => { initialFolder = id; });
   const made = (): [string, ThreadRow] | null => {
     const existing = hub.store.getSession(key);
     if (existing === null) return null;
     if (client !== null) hub.clientKeysMade.set(key, [client, hub.now()]);
     let thread = hub.store.homeChat(key);
     if (thread === null) {
-      thread = openChat(hub, key, options.createdBy, existing.title, initialProject);
+      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
       registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
     } else if (thread.project !== undefined && thread.project !== "") {
       // Strictly idempotent retry: never mutate an already-created thread's classification; only ensure PROJECTS.jsonl registration.
@@ -320,11 +349,19 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (refused !== null) throw new Error(refused);
   // (one that names no preset of its workspace makes no chat, nor its directory)
   if (!options.presetCopy && preset !== null && bound === null) throw new NoPreset(preset);
+  const pick = (pool: Profile[]) => {
+    try {
+      return hub.accounts.pick(pool, model, true, { newChat: runtime });
+    } catch (e) {
+      if ((e as Error)?.message === NO_MODEL_ENABLED) throw withCode(NO_MODEL_ENABLED, code("station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) }));
+      throw e;
+    }
+  };
   const pickAccount = (candidates: Profile[]) => {
-    if (options.speed !== "ultrafast") return hub.accounts.pick(candidates, model, true);
+    if (options.speed !== "ultrafast") return pick(candidates);
     const eligible = candidates.filter((p) => hub.accounts.supportsUltrafast(p, model));
     checkSpeed(runtime, options.speed, eligible.length > 0, lang);
-    return hub.accounts.pick(eligible, model, true);
+    return pick(eligible);
   };
   let profile;
   let candidatePool: Profile[] = profiles;
@@ -346,7 +383,8 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   } else profile = pickAccount(profiles);
   const effort = options.effort ? options.effort : null;
   checkSpeed(runtime, options.speed, options.speed === "ultrafast" && hub.accounts.supportsUltrafast(profile, model), lang);
-  checkContext(runtime, options.context, lang);
+  const context = options.context ?? null;
+  checkContext(runtime, context, lang, model ?? profile.model);
   if (effort !== null) {
     const allowed = hub.accounts.modelEfforts(runtime, model, wantedProfiles, (p) => here.has(p.id));
     if (!allowed.includes(effort)) throw new Error(`effort must be one of ${allowed.join(", ")}`);
@@ -371,6 +409,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     title,
     createdBy: options.createdBy,
     createdBySub: trimmed(options.createdBySub),
+    initialFolder,
     runtime,
     profile: profile.id,
     profilePinned: wantedProfiles?.length === 1,
@@ -380,7 +419,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
     speed: options.speed ?? null,
-    context: options.context ?? null,
+    context,
     workspace,
     cwd: null,
     runtimeSessionId: null,
@@ -394,7 +433,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (wantedProfiles?.length !== 1 && billedPerUse(profile) && candidatePool.some((p) => !billedPerUse(p))) {
     hub.noteBilledFallback({ session: key, workspace: options.ws ?? null, runtime, profile });
   }
-  const thread = openChat(hub, key, options.createdBy, title, initialProject);
+  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
   registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
   return [key, thread];
 }
@@ -409,12 +448,12 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
 /// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
 /// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false, by?: string) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
     hub.store.setSessionAfresh(key, afresh);
-    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's" });
+    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's", ...(by ? { by } : {}) });
     if (Object.keys(rest).length === 0) return;
   }
   const { row, runtime, model, effort, profile, profiles, pinned, repick } = hub.accounts.change(key, change, lang);
@@ -471,13 +510,24 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
-  log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
+  const hadWakeWork = (hub.store.getSession(key)?.running ?? false) || hub.store.hasPending(key);
+  const released = (await hub.onSessionConfigured?.(key)) === true;
+  const current = hub.store.getSession(key);
+  log.info("hub", "session changed", {
+    session: key,
+    profile: current?.profile ?? "",
+    pinned: current?.profilePinned ?? false,
+    model,
+    effort,
+    context: current?.context ?? "",
+    ...(by ? { by } : {}),
+  });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);
   const detail = last?.outcome === "failed" ? (last.detail ?? "") : "";
-  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:")) && last?.declared === "waiting";
-  if (detail.startsWith("rate_limit") || retrying) void hub.actor(hub.store.getSession(key) ?? row).goOn();
+  const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:") || detail.startsWith("borrow_not_lent:")) && last?.declared === "waiting";
+  if (!(released && hadWakeWork) && (detail.startsWith("rate_limit") || retrying)) void hub.actor(hub.store.getSession(key) ?? row).goOn();
 }
 
 /// Where an archived session's transcript copy is.
@@ -691,7 +741,18 @@ export function nextArchiveUpkeepAt(hub: Hub, everyMs = ARCHIVE_UPKEEP_EVERY_MS)
 /// Empties the workspaces of sessions archived past archivedWorkspaceMs, one after another: each keeps the files sent in
 /// its chat, its history and its transcripts (cold.ts `expire`). Returns when the next one archived comes due (null:
 /// none, or off).
+const retentionCursors = new WeakMap<Hub, { due: number; key: string }>();
+
 export async function expireArchived(hub: Hub, now: number): Promise<number | null> {
+  const cursor = retentionCursors.get(hub) ?? { due: 0, key: "" };
+  retentionCursors.set(hub, cursor);
+  for (const key of shortLivedChats(hub.store.db, now, cursor)) {
+    try {
+      await deleteSession(hub, key, () => hub.store.db.prepare(CMFT_READY).get(key, now) !== undefined);
+    } catch (error) {
+      log.warn("hub", "kept a short-lived Comma chat", { session: key, error: (error as Error).message });
+    }
+  }
   const after = hub.config().archivedWorkspaceMs;
   const { cold } = hub;
   if (after <= 0 || !cold.expire || !cold.holdsMore) return null;
@@ -896,6 +957,12 @@ export async function runArchiveUpkeepIfDue(
     await relieveAgyOrphans(hub.config().dataDir, now, hub.store);
   } catch (error) {
     log.warn("hub", "letting go of Antigravity conversations no session names failed", { error: (error as Error).message });
+  }
+  // Members' keyed messages a Pion station kept in the store past their ten minutes (store.ts \`dropKeptSendsPast\`).
+  try {
+    hub.store.dropKeptSendsPast(now);
+  } catch (error) {
+    log.warn("hub", "letting go of kept sends past their time failed", { error: (error as Error).message });
   }
   // Archived conversations sealed into their cloud archive, and those archived long enough let go of the disk
   // (replica/cloud-archive.ts), each round bounded.
@@ -1245,14 +1312,13 @@ export const AUTO_ARCHIVE_CONTINUE_MS = 5_000;
 /// auto-archiving off): what is idle but not done by now is not on a clock, so it is looked at again after a while.
 /// A session heard only in Slack goes after slackArchiveMs even when stopped at a block: nobody answers it from here.
 /// The autoArchiveKeep most lately active conversations of each workspace never go this way
-/// (`recentConversations`). With autoArchiveReviewed, the rest goes only once the archive review recommended each of its
-/// chats. Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, as the review looks at them,
-/// however many it joined.
+/// (`recentConversations`). Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, however
+/// many it joined.
 export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: number) => void, prepareBindings?: () => void,
   prepareJobs?: (session: string) => void, prepareMarks?: () => void, prepareLast?: (thread: number) => void,
   look?: ArchiveLook, limit = Infinity): number | null {
   const { store } = hub;
-  const { autoArchiveMs: after, slackArchiveMs, autoArchiveReviewed, autoArchiveKeep, automaticDecisions } = hub.config();
+  const { autoArchiveMs: after, slackArchiveMs, autoArchiveKeep } = hub.config();
   if (after <= 0 && slackArchiveMs <= 0) return null;
   let next: number | null = null;
   const idle = (at: (number | null | undefined)[], wait = after) => {
@@ -1300,7 +1366,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   const jobsRead = new Map<string, boolean>();
   const hasUpJob = (key: string) => {
     if (jobsRead.has(key)) return jobsRead.get(key)!;
-    const found = store.sessionHasUpJob(key);
+    const found = store.sessionHasPausedSchedule(key) || store.sessionHasUpJob(key);
     let answer = found;
     if (answer === null && prepareJobs !== undefined) { prepareJobs(key); answer = true; }
     if (answer === null) { oldJobs ??= new Set(store.jobsUp().map((j) => j.sessionKey)); answer = oldJobs.has(key); }
@@ -1320,8 +1386,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   let marks: ReturnType<typeof store.archiveMarks> | null = null;
   const pinned = (key: string) => (marks ??= store.archiveMarks()).pinned(key);
   const kept = (thread: number) => (marks ??= store.archiveMarks()).kept(thread);
-  // Where only what the archive review recommended goes (`autoArchiveReviewed`): none while the review is off.
-  const recommended = (thread: number) => !autoArchiveReviewed || (automaticDecisions.completion.enabled && store.archiveSuggested(thread));
   // Those the look found idle long enough, with what the reader read of each (null: its index not built yet).
   const lookPassed = new Map<string, { row: SessionRow; convMembers?: string[] }>();
   for (const { row: s, quiet, quietLong, facts: f } of look?.sessions ?? []) {
@@ -1338,7 +1402,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busyNow;
     const lingering = slack && quietLong && !workingNow;
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => f.kept!.includes(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     lookPassed.set(s.key, { row: s, convMembers: f.convMembers });
   }
@@ -1372,7 +1435,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busy(s.key);
     const lingering = slack && quietLong && !working(s.key);
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => kept(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     livePassed.set(s.key, s);
   }
@@ -1403,7 +1465,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
         said ??= store.lastMessageAtForArchive(t.id);
         return said.known ? [t.createdAt, said.at, t.shownAt] : null;
       };
-      if (unread(t, quietSince) || !recommended(t.id)) continue;
+      if (unread(t, quietSince)) continue;
       if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
       if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle chat", { thread: t.id });
@@ -1525,16 +1587,78 @@ export function startAutoArchiveTimer(hub: Hub, time: { after(ms: number, run: (
   return () => { cancel.abort(); timer?.(); timer = null; };
 }
 
-/// Deletes a session: its process ends, its rows go (with the threads only it was in) and its workspace directory,
-/// transcript copy, exclusive transcripts under `<data>`, and what the readers kept of its transcripts' reading with
-/// them. Runtime transcripts in a person's own profile home outside `<data>`, or referenced by any other session row
-/// (including archived ones), are never deleted.
-export async function deleteSession(hub: Hub, key: string) {
+// An imported Codex session can have a rollout on several days. Walk once for all its ids,
+// including homes left by removed profiles. A home can link to the shared directory.
+async function codexRollouts(realData: string, homes: string[], ids: Set<string>) {
+  const roots = new Set<string>();
+  const add = async (dir: string) => {
+    const root = await realpath(dir).catch(() => null);
+    if (root && inside(root, realData)) roots.add(root);
+  };
+  await add(sharedTranscripts(realData, "codex"));
+  for (const home of homes) await add(join(home, "sessions"));
+  await walkBounded(join(realData, "homes"), async e => {
+    if (e.depth === 1 && e.directory) await add(join(e.path, "sessions"));
+  }, { maxDepth: 1, maxEntries: ROLLOUT_ENTRIES });
+  const files = new Map<string, string>();
+  await walkBounded([...roots], e => {
+    if (!e.file || !e.depth) return;
+    const name = basename(e.name, ".zst");
+    if (!name.endsWith(".jsonl")) return;
+    const id = name.startsWith("rollout-")
+      ? /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=_|\.jsonl$)/i.exec(name)?.[1]
+      : basename(name, ".jsonl");
+    if (id && ids.has(id)) files.set(join(dirname(e.path), name), id);
+  }, { maxDepth: ROLLOUT_DEPTH, maxEntries: ROLLOUT_ENTRIES });
+  return files;
+}
+
+export const INLINE_FS_BUDGET_MS = 15_000;
+
+export type SessionFsCleanup = {
+  key: string;
+  row: SessionRow;
+  dataDir: string;
+  profiles: Profile[];
+  realData: string | null;
+  transcripts: string[];
+  exclusiveFiles: string[];
+  codexIds: Set<string>;
+  mar: Set<string>;
+  acpAliases: Set<string>;
+  exclusiveDirs: string[];
+  fxStores: { home: string; id: string }[];
+  exclusiveAgy: Map<string, string[]>;
+  removedAttachments: string[];
+};
+
+/// Performs the DB-side deletion of a single session (stopping its actor/jobs, flushing usage, running
+/// `store.deleteSession` in its own transaction) and returns the collected filesystem cleanup plan.
+export async function deleteSessionDbAndCollect(
+  hub: Hub,
+  key: string,
+  mayDelete?: () => boolean,
+  replay?: import("../store/cloud-archive.ts").CloudReplay,
+  opts?: { wakeCloud?: boolean; collectAgyHomes?: boolean },
+): Promise<{ cleanup: SessionFsCleanup; agyHomesOf: Map<string, string[]> } | null> {
+  if (mayDelete && !mayDelete()) return null;
   const row = hub.store.getSession(key);
   if (!row) throw new Error(`unknown session ${key}`);
+  const home = hub.homeWorkspace();
+  const ws = row.ws ?? home;
+  let allDeleted: (() => void) | void = undefined;
+  if (needsSharedRestore(hub.store, hub.config().dataDir, key, home)) {
+    const anchor = hub.store.conversationOf(key);
+    if (replay) allDeleted = await hub.cloudArchive?.restoreForDeletion(anchor, key);
+    else await hub.cloudArchive?.bringBack(anchor);
+    if (!allDeleted && needsSharedRestore(hub.store, hub.config().dataDir, key, home)) {
+      throw new Error("Restore the shared chat from its backup before you delete this session.");
+    }
+  }
   hub.cold.cancelPack?.(key);
   const actor = hub.dropActor(key);
   await actor?.dispose();
+  await hub.endJobs?.(key);
   await hub.waitRestore(key);
   // Flush any unread transcript tail into usage statistics before removing the session row and its transcripts.
   await hub.live.flushUsage(key).catch((error) => log.warn("hub", "flushing usage before session delete failed", { session: key, error: (error as Error).message }));
@@ -1547,6 +1671,8 @@ export async function deleteSession(hub: Hub, key: string) {
   // Collect exclusive transcript files and Claude session directories under `<data>` before removing the session row.
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
+  const codexIds = new Set<string>();
+  const mar = new Set<string>();
   const acpAliases = new Set<string>();
   const exclusiveDirs: string[] = [];
   const fxStores: { home: string; id: string }[] = [];
@@ -1562,6 +1688,7 @@ export async function deleteSession(hub: Hub, key: string) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
+      if (runtime === "mar") { mar.add(source.id); continue; }
       if (runtime === "acp") {
         const parsed = parseAcpSessionId(source.id);
         if (parsed === null) continue;
@@ -1577,6 +1704,10 @@ export async function deleteSession(hub: Hub, key: string) {
         }
         continue;
       }
+      if (runtime === "codex") {
+        codexIds.add(source.id);
+        continue;
+      }
       const found = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places)).paths[0];
       if (found !== undefined) {
         const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
@@ -1584,9 +1715,7 @@ export async function deleteSession(hub: Hub, key: string) {
           const logical = join(parent, basename(found));
           if (runtime === "agy") addAgyExclusive(source.id, logical);
           else exclusiveFiles.push(logical);
-          // (fx's note of the instructions its session was given goes with its transcript, by its id whether the
-          // transcript is packed or not: agents/fx.ts)
-          if (runtime === "fx") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
+          if (runtime === "fx" || runtime === "vibe") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);
@@ -1594,90 +1723,412 @@ export async function deleteSession(hub: Hub, key: string) {
           }
         }
       }
-      // (what fx keeps of the session itself, its whole conversation, goes too: agents/fx.ts `fxForget`)
       if (runtime === "fx") {
         for (const home of homesFirst(profiles, source.profile)) {
           const store = await realpath(fxSessionStore(home, source.id)).catch(() => null);
           if (store !== null && within(store, realData)) fxStores.push({ home, id: source.id });
         }
       }
-      // (what its CLI keeps of it goes too, in every home of the station that keeps it: agents/agy-kept.ts `agyHomes`,
-      // a profile's removed since included; let go below as its station transcript is)
       if (runtime === "agy" && AGY_ID.test(source.id)) {
         if (!exclusiveAgy.has(source.id)) exclusiveAgy.set(source.id, []);
-        for (const home of await agyHomes(dataDir, homesFirst(profiles, source.profile))) agyHomesOf.set(source.id, [...(agyHomesOf.get(source.id) ?? []), home]);
+        if (opts?.collectAgyHomes !== false) {
+          for (const home of await agyHomes(dataDir, homesFirst(profiles, source.profile))) agyHomesOf.set(source.id, [...(agyHomesOf.get(source.id) ?? []), home]);
+        }
       }
     }
   }
-  hub.clearProjectsTold(key);
-  hub.store.deleteSession(key);
-  hub.closed(key);
-  await rm(transcriptCopy(hub, key), { force: true });
-  await forgetMarksSoon(marksDir(dataDir), transcripts);
-  if (realData !== null) {
-    const removeExclusive = async (logical: string) => {
-      for (const candidate of [logical, packed(logical)]) {
-        const st = await lstat(candidate).catch(() => null);
-        if (st === null) continue;
-        if (st.isSymbolicLink()) {
-          if (!acpAliases.has(logical)) continue;
-        } else {
-          const realPath = await realpath(candidate).catch(() => null);
-          if (realPath === null || !within(realPath, realData)) continue;
-        }
-        await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
+  // Collect remote surviving led!=0 children (both remote child_station and handed-over local sessions)
+  // and capture the workspace peer caller BEFORE deleting the session row.
+  const remoteUnbind: { station: string; child: string }[] = [];
+  const remoteSeen = new Set<string>();
+  const addRemoteUnbind = (station: string, child: string) => {
+    if (station === "" || child === "") return;
+    const id = `${station}\0${child}`;
+    if (remoteSeen.has(id)) return;
+    remoteSeen.add(id);
+    remoteUnbind.push({ station, child });
+  };
+  for (const o of hub.store.openedBy(key)) {
+    if (o.led === false) continue;
+    if (o.childStation !== "") {
+      addRemoteUnbind(o.childStation, o.child);
+    } else {
+      const h = hub.store.handedTo(o.child);
+      if (h !== null && hub.store.sessionWs(o.child)?.startsWith("handed:") === true) {
+        addRemoteUnbind(h.station, o.child);
       }
-    };
-    for (const logical of new Set(exclusiveFiles)) {
-      await removeExclusive(logical);
     }
-    if (exclusiveAgy.size > 0) {
-      await withAgyLock(dataDir, async () => {
-        for (const [agyId, paths] of exclusiveAgy) {
-          if (hub.store.sessionOfRuntime("agy", agyId) !== null) continue;
-          for (const logical of new Set(paths)) await removeExclusive(logical);
-          for (const home of agyHomesOf.get(agyId) ?? []) {
-            const kept = agyKept(home, agyId);
-            if (kept !== null) await agyLetGo(kept, realData).catch((error) => log.warn("hub", "an Antigravity conversation not let go with its session", { session: key, id: agyId, error: (error as Error).message }));
+  }
+  hub.clearTagsTold(key);
+  const peerCall = remoteUnbind.length > 0 ? peersOf(hub, key) : null;
+  const anchor = hub.store.conversationOf(key);
+  let removedAttachments: string[];
+  await hub.cloudArchive?.cancelConversation(anchor);
+  try {
+    const remove = (transfers: UploadTransfer[], apply: () => void, detached: string[] = []) => {
+      const paths = hub.store.deleteSession(key, true, () => {
+        const current = hub.store.getSession(key);
+        return current?.createdAt === row.createdAt && current.workspace === row.workspace && (current.ws ?? home) === ws
+          && hub.store.conversationOf(key) === anchor && (!mayDelete || mayDelete()) && hub.homeWorkspace() === home;
+      }, replay, transfers, apply);
+      for (const transfer of transfers) paths.push(transfer.from);
+      for (const path of detached) paths.push(path);
+      return paths;
+    };
+    removedAttachments = allDeleted ? remove([], allDeleted) : await withPreparedUploads(hub.store, dataDir, key, home, remove);
+  } finally {
+    hub.cloudArchive?.releaseConversation(anchor);
+  }
+  if (opts?.wakeCloud !== false) hub.cloudArchive?.kick(hub.now());
+  hub.closed(key);
+  // Best-effort async cross-station unbind for surviving remote/handed-over children (never blocks delete).
+  if (peerCall !== null) {
+    for (const { station, child } of remoteUnbind) {
+      void peerCall(station, { method: CONFIGURE, session: key, parentUnbind: { parent: key, child } }).catch((error) =>
+        log.warn("hub", "could not unbind remote child after parent delete", { session: key, station, child, error: (error as Error).message }),
+      );
+    }
+  }
+  return {
+    cleanup: {
+      key,
+      row,
+      dataDir,
+      profiles,
+      realData,
+      transcripts,
+      exclusiveFiles,
+      codexIds,
+      mar,
+      acpAliases,
+      exclusiveDirs,
+      fxStores,
+      exclusiveAgy,
+      removedAttachments,
+    },
+    agyHomesOf,
+  };
+}
+
+/// Runs aggregated filesystem cleanup for a batch of deleted sessions: scans `codexRollouts` and `agyHomes`
+/// at most once for the whole batch, and enforces `budgetMs` (default `INLINE_FS_BUDGET_MS` = 15s) by atomically
+/// renaming remaining directories into `<data>/.retiring` for background removal inside the hub's shutdown lease.
+export async function runBatchFsCleanup(
+  hub: Hub,
+  cleanups: SessionFsCleanup[],
+  opts?: { budgetMs?: number },
+): Promise<{ deferred: string[]; codexScans: number; agyScans: number }> {
+  if (cleanups.length === 0) return { deferred: [], codexScans: 0, agyScans: 0 };
+  const budgetMs = opts?.budgetMs ?? INLINE_FS_BUDGET_MS;
+  const deadline = wall.now() + budgetMs;
+  const first = cleanups[0]!;
+  const dataDir = first.dataDir;
+  const realData = first.realData;
+  const profiles = first.profiles;
+  let codexScans = 0;
+  let agyScans = 0;
+  const deferred: string[] = [];
+  let retiringReady = false;
+  let retireSeq = 0;
+
+  const retireDir = async (dirPath: string): Promise<boolean> => {
+    if (realData === null) return false;
+    const retiringRoot = join(realData, ".retiring");
+    if (!retiringReady) {
+      await mkdir(retiringRoot, { recursive: true }).catch(() => undefined);
+      retiringReady = true;
+    }
+    const target = join(retiringRoot, `${wall.now()}-${++retireSeq}-${basename(dirPath)}`);
+    try {
+      await rename(dirPath, target);
+      deferred.push(target);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const removeDirWithBudget = async (dirPath: string, key: string, label: string): Promise<void> => {
+    if (wall.now() >= deadline && (await retireDir(dirPath))) return;
+    await rm(dirPath, { recursive: true, force: true }).catch((error) =>
+      log.warn("hub", label, { session: key, path: dirPath, error: (error as Error).message }),
+    );
+  };
+
+  const removeExclusive = async (logical: string, acpAliases: Set<string>, key: string, codexId?: string) => {
+    if (realData === null) return;
+    for (const candidate of [logical, packed(logical)]) {
+      const st = await lstat(candidate).catch(() => null);
+      if (st === null) continue;
+      if (st.isSymbolicLink()) {
+        if (!acpAliases.has(logical)) continue;
+      } else {
+        const realPath = await realpath(candidate).catch(() => null);
+        if (realPath === null || !within(realPath, realData)) continue;
+      }
+      if (codexId && (!st.isFile() || hub.store.sessionOfRuntime("codex", codexId))) continue;
+      await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
+    }
+  };
+
+  // 1. Aggregate codex rollouts and agy homes once across the entire batch.
+  const allCodexIds = new Set<string>();
+  const allAgy = new Map<string, Set<string>>();
+  for (const c of cleanups) {
+    for (const id of c.codexIds) allCodexIds.add(id);
+    for (const [id, paths] of c.exclusiveAgy) {
+      let set = allAgy.get(id);
+      if (!set) { set = new Set(); allAgy.set(id, set); }
+      for (const p of paths) set.add(p);
+    }
+  }
+  if (realData !== null && allCodexIds.size > 0) {
+    codexScans = 1;
+    const rollouts = await codexRollouts(realData, homesFirst(profiles, null), allCodexIds);
+    const emptyAliases = new Set<string>();
+    for (const [logical, id] of rollouts) await removeExclusive(logical, emptyAliases, first.key, id);
+  }
+  if (realData !== null && allAgy.size > 0) {
+    agyScans = 1;
+    const homes = await agyHomes(dataDir, homesFirst(profiles, null));
+    const emptyAliases = new Set<string>();
+    await withAgyLock(dataDir, async () => {
+      for (const [agyId, paths] of allAgy) {
+        if (hub.store.sessionOfRuntime("agy", agyId) !== null) continue;
+        for (const logical of paths) await removeExclusive(logical, emptyAliases, first.key);
+        for (const home of homes) {
+          const kept = agyKept(home, agyId);
+          if (kept !== null) await agyLetGo(kept, realData).catch((error) => log.warn("hub", "an Antigravity conversation not let go with its session", { id: agyId, error: (error as Error).message }));
+        }
+      }
+    });
+  }
+
+  // 2. Per-session lightweight files, marks, rooms, and external uploads.
+  const allTranscripts: string[] = [];
+  for (const c of cleanups) {
+    await rm(transcriptCopy(hub, c.key), { force: true });
+    for (const t of c.transcripts) allTranscripts.push(t);
+    if (realData !== null) {
+      for (const id of c.mar) {
+        await removeMarSession(realData, id, () => hub.store.transcriptReferenced("mar", id, c.key));
+      }
+      for (const logical of new Set(c.exclusiveFiles)) {
+        await removeExclusive(logical, c.acpAliases, c.key);
+      }
+      for (const { home, id } of c.fxStores) {
+        await fxForget(home, id).catch((error) => log.warn("hub", "fx's own session not removed", { session: c.key, error: (error as Error).message }));
+      }
+      for (const dir of new Set(c.exclusiveDirs)) {
+        const st = await lstat(dir).catch(() => null);
+        if (st === null || !st.isDirectory() || st.isSymbolicLink()) continue;
+        const realDir = await realpath(dir).catch(() => null);
+        if (realDir === null || !within(realDir, realData) || samePath(realDir, realData)) continue;
+        await removeDirWithBudget(dir, c.key, "exclusive transcript directory not removed");
+      }
+    }
+    const posterAliases = new Map<string, string>();
+    if (realData !== null && c.removedAttachments.length > 0 && c.row.workspace !== "") {
+      const workspaceUploads = clean(join(c.row.workspace, "uploads"));
+      for (const named of sessionUploadSearchDirs(dataDir, c.key, c.row.workspace)) {
+        if (!(await lstat(named).catch(() => null))?.isDirectory()) continue;
+        const actual = await realpath(named).catch(() => null);
+        if (actual === null || actual === named) continue;
+        if (named !== workspaceUploads && !samePath(actual, join(realData, "session-uploads", basename(named)))) continue;
+        posterAliases.set(named, actual);
+        posterAliases.set(actual, named);
+      }
+    }
+    const room = await roomOfSoon(dataDir, c.row.workspace);
+    if (room !== null) {
+      await withLock(room, async () => {
+        const worktrees = await collectWorktreeRegistrations(room);
+        await unlockWorktrees(room);
+        await removeDirWithBudget(room, c.key, "session room not removed");
+        const legacy = c.row.cwd ? null : legacyClaudeTmp(c.row.workspace);
+        if (legacy !== null) await rm(legacy, { recursive: true, force: true }).catch(() => undefined);
+        const rawRoom = clean(dirname(c.row.workspace));
+        await removeWorktreeRegistrations(worktrees, rawRoom === room ? [room] : [room, rawRoom]);
+      });
+    } else {
+      const realSessions = await realpath(join(dataDir, "sessions")).catch(() => null);
+      const realWs = await realpath(c.row.workspace).catch(() => null);
+      if (realSessions !== null && realWs !== null && inside(realWs, realSessions)) {
+        await removeDirWithBudget(realWs, c.key, "session workspace not removed");
+      } else if (realWs !== null) {
+        log.warn("hub", "not removing session workspace outside station sessions directory", { session: c.key, workspace: c.row.workspace });
+      }
+    }
+    if (realData !== null) {
+      if (await isExternalWorkspace(dataDir, c.row.workspace)) {
+        const managedDir = sessionUploadsDir(dataDir, c.key, c.row.workspace);
+        const st = await lstat(managedDir).catch(() => null);
+        if (st !== null && st.isDirectory() && !st.isSymbolicLink()) {
+          const realManaged = await realpath(managedDir).catch(() => null);
+          if (realManaged !== null && within(realManaged, realData) && !samePath(realManaged, realData)) {
+            await removeDirWithBudget(realManaged, c.key, "external session uploads dir not removed");
           }
         }
-      });
+        await cleanLegacyExternalUploads(hub, dataDir, c.key, c.row.workspace, c.removedAttachments);
+      }
+      await cleanAttachmentDerivativeCaches(realData, c.removedAttachments, posterAliases);
     }
-    for (const { home, id } of fxStores) {
-      await fxForget(home, id).catch((error) => log.warn("hub", "fx's own session not removed", { session: key, error: (error as Error).message }));
+    log.info("hub", "session deleted", { session: c.key });
+  }
+  if (allTranscripts.length > 0) {
+    await forgetMarksSoon(marksDir(dataDir), allTranscripts);
+  }
+  if (deferred.length > 0) {
+    const toRemove = [...deferred];
+    hub.trackRetiringCleanup(
+      (async () => {
+        for (const p of toRemove) {
+          await rm(p, { recursive: true, force: true }).catch((error) =>
+            log.warn("hub", "retiring directory not removed", { path: p, error: (error as Error).message }),
+          );
+        }
+      })(),
+    );
+  }
+  return { deferred, codexScans, agyScans };
+}
+
+/// Deletes a session: its process ends, its rows go (with the threads only it was in) and its workspace directory,
+/// transcript copy, exclusive transcripts under `<data>`, and what the readers kept of its transcripts' reading with
+/// them. Runtime transcripts in a person's own profile home outside `<data>`, or referenced by any other session row
+/// (including archived ones), are never deleted.
+export async function deleteSession(hub: Hub, key: string, mayDelete?: () => boolean, replay?: import("../store/cloud-archive.ts").CloudReplay) {
+  const collected = await deleteSessionDbAndCollect(hub, key, mayDelete, replay, { wakeCloud: true, collectAgyHomes: false });
+  if (collected === null) return;
+  await runBatchFsCleanup(hub, [collected.cleanup], { budgetMs: Infinity });
+}
+
+/// Checks every enclosing worktree index. Both an inner and an outer repository may track the same path.
+async function isGitTrackedOrUnsafe(realWs: string, realPath: string): Promise<boolean> {
+  const rel = relative(realWs, realPath);
+  if (!inside(realPath, realWs)) return true;
+  const deadline = wall.mono() + REPO_GIT_TIMEOUT_MS;
+  let found = false;
+  for (let dir = dirname(realPath); ; dir = dirname(dir)) {
+    let marker: Awaited<ReturnType<typeof lstat>> | undefined;
+    try {
+      marker = await lstat(join(dir, ".git"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
     }
-    for (const dir of new Set(exclusiveDirs)) {
-      const st = await lstat(dir).catch(() => null);
-      if (st === null || !st.isDirectory() || st.isSymbolicLink()) continue;
-      const realDir = await realpath(dir).catch(() => null);
-      if (realDir === null || !within(realDir, realData) || samePath(realDir, realData)) continue;
-      await rm(dir, { recursive: true, force: true }).catch((error) => log.warn("hub", "exclusive transcript directory not removed", { session: key, path: dir, error: (error as Error).message }));
+    if (marker) {
+      found = true;
+      const left = deadline - wall.mono();
+      if (left <= 0) return true;
+      const pathspec = ":(icase,literal)" + relative(dir, realPath).split(sep).join("/");
+      // Pin this marker so damaged metadata cannot fall through to a parent.
+      const result = await runUploadGit(dir, ["--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", pathspec], left);
+      if (!result.ok || result.stdoutTruncated || result.stdout !== "" || result.stderr !== "") return true;
+    }
+    if (dir === dirname(dir)) break;
+  }
+  if (found) return false;
+  const left = deadline - wall.mono();
+  if (left <= 0) return true;
+  const result = await runUploadGit(realWs, ["--literal-pathspecs", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", rel.split(sep).join("/")], left);
+  return result.code !== 128 || result.stdout !== "" || result.stderr?.trim() !== "fatal: not a git repository (or any of the parent directories): .git";
+}
+
+async function workspaceAttachmentReferencedAsync(
+  hub: Hub,
+  dataDir: string,
+  realData: string,
+  realWs: string,
+  realFile: string,
+  exceptKey: string,
+): Promise<boolean> {
+  const { sessions, truncated } = hub.store.externalSiblingSessions(dataDir, exceptKey, realData);
+  if (truncated) return true;
+  if (sessions.length === 0) return false;
+  const wsRealCache = new Map<string, string | null>();
+  const matchingKeys: string[] = [];
+  for (const s of sessions) {
+    let candReal = wsRealCache.get(s.workspace);
+    if (candReal === undefined) {
+      candReal = await realpath(s.workspace).catch(() => null);
+      wsRealCache.set(s.workspace, candReal);
+    }
+    if (candReal === null) return true;
+    if (samePath(candReal, realWs)) {
+      if (s.cloudEvictedAt !== null) return true;
+      matchingKeys.push(s.key);
+      if (matchingKeys.length > 64) return true;
     }
   }
-  // Sessions made by the station keep their workspace in a directory of their own under `<data>/sessions`.
-  // Never remove directories outside `<data>/sessions` (e.g. a user's own repository).
-  const room = await roomOfSoon(dataDir, row.workspace);
-  if (room !== null) {
-    await withLock(room, async () => {
-      const worktrees = await collectWorktreeRegistrations(room);
-      await unlockWorktrees(room);
-      await rm(room, { recursive: true, force: true });
-      // (with its tmp/ went what Claude keeps of it now; what it kept in the machine's /tmp before, too)
-      const legacy = row.cwd ? null : legacyClaudeTmp(row.workspace);
-      if (legacy !== null) await rm(legacy, { recursive: true, force: true }).catch(() => undefined);
-      const rawRoom = clean(dirname(row.workspace));
-      await removeWorktreeRegistrations(worktrees, rawRoom === room ? [room] : [room, rawRoom]);
-    });
-  } else {
-    const realSessions = await realpath(join(dataDir, "sessions")).catch(() => null);
-    const realWs = await realpath(row.workspace).catch(() => null);
-    if (realSessions !== null && realWs !== null && inside(realWs, realSessions)) {
-      await rm(realWs, { recursive: true, force: true });
-    } else if (realWs !== null) {
-      log.warn("hub", "not removing session workspace outside station sessions directory", { session: key, workspace: row.workspace });
+  if (matchingKeys.length === 0) return false;
+  const { paths, truncated: threadsTruncated } = hub.store.attachmentPathsForSessions(matchingKeys);
+  if (threadsTruncated) return true;
+  for (const p of paths) {
+    const resolved = await realpath(p).catch(() => null);
+    if (resolved === null || samePath(resolved, realFile)) return true;
+  }
+  return false;
+}
+
+/// Removes legacy station-generated attachment files from an external repository's `<repo>/uploads/`
+/// ONLY when all 4 safety gates pass:
+///   1. `lstat` regular file (not symlink) and `realpath` strictly within `realpath(<repo>/uploads/)` (not symlinked dir)
+///   2. No other surviving session sharing the workspace (including via symlink aliases) references the file
+///   3. Not tracked by `git ls-files`
+///   4. Basename matches station-generated upload naming (`isStationUploadName`)
+async function cleanLegacyExternalUploads(hub: Hub, dataDir: string, key: string, workspace: string, attachmentPaths: readonly string[]): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const rawUploads = clean(join(workspace, "uploads"));
+  const upSt = await lstat(rawUploads).catch(() => null);
+  if (upSt === null || !upSt.isDirectory() || upSt.isSymbolicLink()) return;
+  const realUploads = await realpath(rawUploads).catch(() => null);
+  const realWs = await realpath(workspace).catch(() => null);
+  const realData = await realpath(dataDir).catch(() => null);
+  if (realUploads === null || realWs === null || realData === null) return;
+  if (within(realWs, realData) || samePath(realWs, realData)) return;
+  for (const rawPath of new Set(attachmentPaths)) {
+    const st = await lstat(rawPath).catch(() => null);
+    if (st === null || !st.isFile() || st.isSymbolicLink()) continue;
+    const realFile = await realpath(rawPath).catch(() => null);
+    if (realFile === null || !within(realFile, realUploads) || samePath(realFile, realUploads)) continue;
+    const base = basename(realFile);
+    if (!isStationUploadName(base)) continue;
+    if (await workspaceAttachmentReferencedAsync(hub, dataDir, realData, realWs, realFile, key)) continue;
+    if (await isGitTrackedOrUnsafe(realWs, realFile)) continue;
+    await rm(realFile, { force: true }).catch((error) =>
+      log.warn("hub", "legacy external upload not removed", { session: key, path: realFile, error: (error as Error).message }),
+    );
+  }
+}
+
+/// Removes derived thumbnail (`<data>/thumbs/`) and remote-served (`<data>/remote/served/`) cache entries
+/// for deleted attachment paths.
+async function cleanAttachmentDerivativeCaches(realData: string, attachmentPaths: readonly string[], posterAliases: ReadonlyMap<string, string>): Promise<void> {
+  if (attachmentPaths.length === 0) return;
+  const thumbsRoot = await realpath(thumbsDir(realData)).catch(() => null);
+  const servedRoot = await realpath(join(realData, "remote", "served")).catch(() => null);
+  const thumbExts = [".jpg", ".png", ".webp", ".p.jpg", ".p.png", ".p.webp", ".b.jpg", ".b.png", ".b.webp"];
+  for (const rawPath of new Set(attachmentPaths)) {
+    const variants = rawPath === clean(rawPath) ? [rawPath] : [rawPath, clean(rawPath)];
+    for (const p of variants) {
+      if (thumbsRoot !== null && within(thumbsRoot, realData)) {
+        const id = thumbIdOf(p);
+        // Pion uses 16 hex digits and Node uses 32. Only posters have keys under both paths.
+        const alias = posterAliases.get(dirname(p));
+        for (const hash of alias === undefined ? [id] : [id, thumbIdOf(join(alias, basename(p)))]) {
+          for (const length of [16, 32]) {
+            await rm(join(thumbsRoot, `${hash.slice(0, length)}.poster.jpg`), { force: true }).catch(() => undefined);
+          }
+        }
+        for (const ext of thumbExts) {
+          await rm(join(thumbsRoot, `${id}${ext}`), { force: true }).catch(() => undefined);
+        }
+      }
+      if (servedRoot !== null && within(servedRoot, realData)) {
+        await rm(join(servedRoot, remoteHash([p])), { force: true }).catch(() => undefined);
+      }
     }
   }
-  log.info("hub", "session deleted", { session: key });
 }
 
 /// Copies a machine session's transcript to where the station's runtimes keep theirs (`shared`:

@@ -1,0 +1,109 @@
+import "base_codec"
+import "host_runtime"
+import "station_common"
+
+// The `replica.level` span of one place brought level (copies.ts `#level`, `#levelS3`): its enums, flags and counts
+// alone, told as a payload for the sessions actor's one `Traces` (host_mesh `record_trace_payload`, which allows only
+// these again). Never a peer, workspace, bucket or an error's words.
+
+// Spans the sessions actor has not taken yet: past these, a span is dropped rather than waited for.
+let COPIES_TRACES_MOST : Int = 256
+
+// A span told into `traces` (CopiesHandle `next_trace`), as JSON text: closures and `Json` do not cross threads.
+fn copies_trace_to(traces : host_runtime::BoundedChan[String]) -> (base_codec::Json) -> Unit {
+  fn(payload : base_codec::Json) -> Unit { let _ = traces.try_send(base_codec::json_stringify(payload)) }
+}
+
+// What kind of failure an error's words say (copies.ts `errType`): `station` alone tells "old".
+fn replica_level_err_type(why : String, reason : String, answers : Bool, station : Bool) -> String {
+  let msg = station_common::ascii_lower(why)
+  if msg.contains("enoent") || msg.contains("no such") { return "enoent" }
+  if reason == "offline" || answers || msg.contains("network") || msg.contains("timeout") || msg.contains("unreached") || msg.contains("reset") {
+    return "network"
+  }
+  if station && reason == "old" { "old" } else { "other" }
+}
+
+fn replica_level_tell(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  attrs : Array[(String, base_codec::Json)],
+  failed : Bool,
+  always_keep : Bool,
+) -> Unit {
+  match on_trace {
+    Some(f) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("name", base_codec::json_str("replica.level")),
+        ("startMs", base_codec::json_int64(start_ms)),
+        ("endMs", base_codec::json_int64(end_ms)),
+        ("attributes", base_codec::json_obj(attrs)),
+        ("failed", base_codec::json_bool(failed)),
+        ("alwaysKeep", base_codec::json_bool(always_keep)),
+      ]
+      if !always_keep { fields.push(("slowMs", base_codec::json_int(500))) }
+      f(base_codec::json_obj(fields))
+    }
+    None => ()
+  }
+}
+
+// A station brought level, found off the local network, or not brought level (copies.ts `#level`'s span).
+fn replica_level_station_ok(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, missing : Int) -> Unit {
+  replica_level_tell(on_trace, start_ms, end_ms, [
+    ("stillfail.target_kind", base_codec::json_str("station")),
+    ("stillfail.missing", base_codec::json_int(missing)),
+  ], false, false)
+}
+
+fn replica_level_station_failed(
+  on_trace : Option[(base_codec::Json) -> Unit],
+  start_ms : Int64,
+  end_ms : Int64,
+  why : String,
+  not_lan : Bool,
+  reason : String,
+  answers : Bool,
+  refused_copies : Bool,
+) -> Unit {
+  if not_lan {
+    replica_level_tell(on_trace, start_ms, end_ms, [
+      ("stillfail.target_kind", base_codec::json_str("station")),
+      ("stillfail.not_lan", base_codec::json_bool(true)),
+    ], false, false)
+    return
+  }
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.target_kind", base_codec::json_str("station")),
+    ("stillfail.reason", base_codec::json_str(reason)),
+    ("stillfail.answers", base_codec::json_bool(answers)),
+  ]
+  if refused_copies { attrs.push(("stillfail.refused_copies", base_codec::json_bool(true))) }
+  attrs.push(("error.type", base_codec::json_str(replica_level_err_type(why, reason, answers, true))))
+  replica_level_tell(on_trace, start_ms, end_ms, attrs, true, false)
+}
+
+// An S3 place brought level, its export found stale, or not brought level (copies.ts `#levelS3`'s span).
+fn replica_level_s3_ok(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, missing : Int) -> Unit {
+  replica_level_tell(on_trace, start_ms, end_ms, [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.missing", base_codec::json_int(missing)),
+  ], false, false)
+}
+
+fn replica_level_s3_stale(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64) -> Unit {
+  replica_level_tell(on_trace, start_ms, end_ms, [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str("stale_export")),
+  ], true, true)
+}
+
+fn replica_level_s3_failed(on_trace : Option[(base_codec::Json) -> Unit], start_ms : Int64, end_ms : Int64, why : String, reason : String) -> Unit {
+  let said = if reason == "offline" { "offline" } else { "error" }
+  replica_level_tell(on_trace, start_ms, end_ms, [
+    ("stillfail.target_kind", base_codec::json_str("s3")),
+    ("stillfail.reason", base_codec::json_str(said)),
+    ("error.type", base_codec::json_str(replica_level_err_type(why, said, false, false))),
+  ], true, false)
+}

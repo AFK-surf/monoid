@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 import { platform } from "../src/platform/index.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { CARGO_TAG, MEASURE_ROOM, MEASURE_UP_TO, type MeasureBudget, measured, rebuildableSoon, type Room } from "../src/sessions/footprint.ts";
+import { withoutCpuMs } from "./builder-cpu.ts";
 import { measureRoomReference, measuredReference, measuredUpToReference, rebuildableKind } from "./footprint-reference.ts";
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
 
@@ -100,7 +101,7 @@ class StrictFrameParser {
         }
         continue;
       }
-      this.messages.push(parsed);
+      this.messages.push(withoutCpuMs(parsed, "a footprint answer"));
     }
   }
 

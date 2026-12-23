@@ -1,0 +1,18 @@
+import "base_codec"
+
+// What a rig says of how busy its machine is (`load_said`, `PlaneInbox::host_load_said`): the sampler's load, never one
+// that says it is unavailable (the first sample pending) or is not an object.
+
+fn hls_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+test "load_said: the sampler's load is said, one unavailable or not an object is not" {
+  let load = base_codec::json_obj([("os", base_codec::json_str("linux")), ("cpus", base_codec::json_int(8))])
+  hls_must(match load_said(load) { Some(l) => base_codec::json_stringify(l) == base_codec::json_stringify(load); None => false }, "the sample")
+  hls_must(load_said(load_pending()).is_none(), "the first sample pending")
+  hls_must(load_said(base_codec::json_obj([("unavailable", base_codec::json_str("x")), ("os", base_codec::json_str("linux"))])).is_none(), "unavailable")
+  hls_must(load_said(base_codec::json_null()).is_none(), "null")
+  hls_must(load_said(base_codec::json_arr([load])).is_none(), "an array")
+  hls_must(load_said(base_codec::json_str("busy")).is_none(), "a string")
+}

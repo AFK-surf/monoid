@@ -365,6 +365,80 @@ fn job_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlErro
   }
 }
 
+/// Whether `job_workload_ended` (`job_workload_meta.complete = 1`) is installed and complete.
+pub fn job_workload_ended_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "job_workload_meta")?
+  let has_ended = db.has_schema("table", "job_workload_ended")?
+  let has_by_id = db.has_schema("table", "job_workload_by_id")?
+  if !has_meta || !has_ended || !has_by_id {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM job_workload_meta WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(row_i64(r, "version", -1L) == 1L && row_i64(r, "complete", -1L) == 1L)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn has_any_job_ended_time_object(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let tables = [
+    "job_ended_by_time",
+    "job_ended_time_by_id",
+    "job_ended_time_replaced",
+    "job_ended_time_meta",
+  ]
+  for i in 0..<tables.length() {
+    if db.has_schema("table", tables[i])? {
+      return Ok(true)
+    }
+  }
+  let triggers = [
+    "job_ended_time_before_add",
+    "job_ended_time_add",
+    "job_ended_time_before_change",
+    "job_ended_time_change",
+    "job_ended_time_drop",
+    "job_ended_time_id_add",
+    "job_ended_time_id_drop",
+    "job_ended_time_id_change",
+  ]
+  for i in 0..<triggers.length() {
+    if db.has_schema("trigger", triggers[i])? {
+      return Ok(true)
+    }
+  }
+  Ok(false)
+}
+
+/// Safely retire the transitional `job_ended_by_time` tables and triggers once `job_workload_ended`
+/// (`job_workload_meta.complete = 1`) has taken over `usageWorkload`. Leaves databases still
+/// backfilling (`complete = 0` or missing) untouched (`job-ended-time.ts` `retireJobEndedTime`).
+pub fn retire_job_ended_time(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !job_workload_ended_ready(db)? || !has_any_job_ended_time_object(db)? {
+    return Ok(false)
+  }
+  with_write_tx(db, "st_retire_job_ended_time", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if !job_workload_ended_ready(t)? || !has_any_job_ended_time_object(t)? {
+      return Ok(false)
+    }
+    t.exec(
+      "DROP TRIGGER IF EXISTS job_ended_time_before_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_before_change;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_change;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_drop;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_add;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_drop;" +
+      "DROP TRIGGER IF EXISTS job_ended_time_id_change;" +
+      "DROP TABLE IF EXISTS job_ended_by_time;" +
+      "DROP TABLE IF EXISTS job_ended_time_by_id;" +
+      "DROP TABLE IF EXISTS job_ended_time_replaced;" +
+      "DROP TABLE IF EXISTS job_ended_time_meta;",
+    )?
+    Ok(true)
+  })
+}
+
 /// Install covering `job_workload_ended` / `job_workload_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`job-workload-ended.ts`).
 pub fn install_job_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = job_workload_ended_installed(db)?
@@ -446,6 +520,78 @@ pub fn install_job_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlEr
   })
 }
 
+fn turn_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "turn_workload_meta")?
+  if !has_meta {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM turn_workload_meta WHERE id = 1", []) {
+    Ok(Some(r)) => {
+      let ver = row_i64(r, "version", -1L).to_int()
+      let comp = row_i64(r, "complete", -1L).to_int()
+      if ver != 1 || (comp != 0 && comp != 1) {
+        Err(sql_db::sql_error(1, "the turns' workload lookup has an unsupported version"))
+      } else {
+        Ok(true)
+      }
+    }
+    Ok(None) => Err(sql_db::sql_error(1, "the turns' workload lookup has an unsupported version"))
+    Err(e) => Err(e)
+  }
+}
+
+/// Install covering `turn_workload_ended` / `turn_workload_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`turn-workload-ended.ts`).
+pub fn install_turn_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let made = turn_workload_ended_installed(db)?
+  if made {
+    return Ok(())
+  }
+  let pred = "id IS NOT NULL AND ended_at IS NOT NULL AND started_at IS NOT NULL AND COALESCE(kind, '') != 'title' AND ended_at > started_at"
+  let insert_covering_for_new =
+  "INSERT OR REPLACE INTO turn_workload_ended(ended_at, id, session_key, started_at) " +
+  "SELECT ended_at, id, session_key, started_at FROM turns " +
+  "WHERE id = NEW.id AND ended_at = NEW.ended_at AND started_at IS NOT NULL AND COALESCE(kind, '') != 'title' AND ended_at > started_at;"
+  with_write_tx(db, "st_install_turn_workload_ended", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let already = turn_workload_ended_installed(t)?
+    if already {
+      return Ok(())
+    }
+    match t.exec(
+      "CREATE TABLE turn_workload_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER) WITHOUT ROWID;" +
+      "CREATE TABLE turn_workload_by_id(id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE turn_workload_ended(ended_at INTEGER NOT NULL, id TEXT NOT NULL, session_key TEXT NOT NULL, started_at INTEGER NOT NULL, PRIMARY KEY (ended_at, id)) WITHOUT ROWID;" +
+      "CREATE TRIGGER turn_workload_id_add AFTER INSERT ON turn_workload_by_id BEGIN " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER turn_workload_id_drop AFTER DELETE ON turn_workload_by_id BEGIN DELETE FROM turn_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; END;" +
+      "CREATE TRIGGER turn_workload_id_change AFTER UPDATE ON turn_workload_by_id BEGIN DELETE FROM turn_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER turn_workload_add AFTER INSERT ON turns WHEN NEW.id IS NOT NULL BEGIN DELETE FROM turn_workload_by_id WHERE id = NEW.id; INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE id = NEW.id AND " +
+      pred +
+      "; END;CREATE TRIGGER turn_workload_change AFTER UPDATE OF id, session_key, kind, started_at, ended_at ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.session_key IS NOT NEW.session_key OR OLD.kind IS NOT NEW.kind OR OLD.started_at IS NOT NEW.started_at OR OLD.ended_at IS NOT NEW.ended_at) AND (OLD.ended_at IS NOT NULL OR NEW.ended_at IS NOT NULL OR OLD.id IS NOT NEW.id) BEGIN DELETE FROM turn_workload_by_id WHERE id IN (OLD.id, NEW.id); INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE id IN (OLD.id, NEW.id) AND " +
+      pred +
+      "; END;CREATE TRIGGER turn_workload_drop AFTER DELETE ON turns WHEN OLD.id IS NOT NULL AND OLD.ended_at IS NOT NULL BEGIN DELETE FROM turn_workload_by_id WHERE id = OLD.id; END;",
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let small = match t.first("SELECT 1 FROM turns LIMIT 1 OFFSET 64", []) {
+      Ok(None) => true
+      Ok(Some(_)) => false
+      Err(e) => return Err(e)
+    }
+    if small {
+      t.exec(
+        "INSERT INTO turn_workload_by_id(id, ended_at) SELECT id, ended_at FROM turns WHERE " +
+        pred +
+        " ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at;" +
+        "INSERT INTO turn_workload_meta VALUES (1, 1, 1, NULL, NULL);",
+      )
+    } else {
+      t.exec("INSERT INTO turn_workload_meta VALUES (1, 1, 0, NULL, (SELECT MAX(rowid) FROM turns));")
+    }
+  })
+}
+
 // ── Jobs CRUD & Queries ──
 
 fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
@@ -475,7 +621,7 @@ fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
 
 fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run(
+    let _ = t.run_job_insert(
       "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at)" +
       " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
       [
@@ -500,6 +646,7 @@ fn insert_job_once(db : sql_db::Db, job : JobRecord) -> Result[Unit, sql_db::Sql
         opt_i64_to_json(job.small),
         opt_i64_to_json(job.ran_at),
       ],
+      job.id,
     )?
     if job.state == "running" {
       match job.pgid {
@@ -797,9 +944,11 @@ pub fn add_job_notice(
   at_ms : Int64,
   text : String,
 ) -> Result[Unit, sql_db::SqlError] {
-  with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let added = with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     add_job_notice_in_tx(t,job_id,at_ms,job_notice_text(text))
   })
+  if added is Ok(_) { note_job_notice_changed(job_id) }
+  added
 }
 
 pub fn job_notice_text(text : String) -> String {
@@ -815,6 +964,7 @@ pub fn add_job_notice_in_tx(t : sql_db::Db, job_id : String, at_ms : Int64, text
     "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
     [base_codec::json_str(job_id), base_codec::json_int(JOB_NOTICES_KEEP)],
   )?
+  note_job_notice_changed(job_id)
   Ok(())
 }
 
@@ -928,4 +1078,108 @@ pub fn forget_process(db : sql_db::Db, pgid : Int) -> Result[Bool, sql_db::SqlEr
       Err(e) => Err(e)
     }
   })
+}
+
+// ── Bounded background TTL pruning of ended ordinary jobs (`station/src/store/job-ttl-prune.ts`) ──
+
+pub let JOBS_TTL_DAYS_DEFAULT : Int64 = 30L
+pub let JOBS_TTL_MS : Int64 = 30L * 86400000L
+pub let JOBS_PRUNE_BATCH : Int = 64
+pub let JOBS_TTL_ENV : String = "STILLFAIL_JOBS_TTL_DAYS"
+
+pub let JOBS_PRUNE_SELECT_SQL : String =
+"SELECT id FROM job_workload_ended WHERE ended_at < ?1 ORDER BY ended_at, id LIMIT ?2"
+
+pub let JOBS_PRUNE_DELETE_JOB_SQL : String =
+"DELETE FROM jobs WHERE id = ?1 AND state IN ('exited', 'stopped', 'failed') AND ended_at IS NOT NULL AND ended_at < ?2 AND port IS NULL AND COALESCE(watch, 0) = 0"
+
+pub let JOBS_PRUNE_DELETE_NOTICES_SQL : String =
+"DELETE FROM job_notices WHERE job_id = ?1"
+
+pub let JOBS_PRUNE_DELETE_RUNS_SQL : String =
+"DELETE FROM job_runs WHERE job_id = ?1"
+
+/// Parses `STILLFAIL_JOBS_TTL_DAYS` (matching `station/src/store/job-ttl-prune.ts` `resolveJobsTtlMs`):
+/// - `None` / empty / invalid -> `JOBS_TTL_MS` (30 days)
+/// - `"0"` -> `0L` (disables TTL pruning)
+/// - positive integer -> `days * 86_400_000L` (guards against overflow)
+pub fn resolve_jobs_ttl_ms(raw : Option[String]) -> Int64 {
+  let s = match raw {
+    Some(v) => station_common::trim_ascii(v)
+    None => return JOBS_TTL_MS
+  }
+  let bs = s.to_bytes()
+  if bs.length() == 0 {
+    return JOBS_TTL_MS
+  }
+  let mut days = 0L
+  let max_days = 104249991L // floor(2^53 / 86_400_000), matches JS Number.isSafeInteger
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if !station_common::is_ascii_digit(b) {
+      return JOBS_TTL_MS
+    }
+    let digit = (b - 0x30).to_int64()
+    if days > (max_days - digit) / 10L {
+      return JOBS_TTL_MS
+    }
+    days = days * 10L + digit
+  }
+  if days == 0L {
+    return 0L
+  }
+  days * 86400000L
+}
+
+/// Deletes at most `limit` (default 64) ended non-port, non-watch jobs whose `ended_at < now_ms - ttl_ms`.
+/// Selects candidate ids in O(batch) via `job_workload_ended`'s `(ended_at, id)` primary key (never scans `jobs`).
+/// Skips safely (0 writes, 0 transactions) when `job_workload_ended` is not ready or no expired rows exist.
+pub fn prune_expired_jobs_step(
+  db : sql_db::Db,
+  now_ms : Int64,
+  ttl_ms : Int64 = JOBS_TTL_MS,
+  limit : Int = JOBS_PRUNE_BATCH,
+) -> Result[Int, sql_db::SqlError] {
+  if ttl_ms <= 0L || limit <= 0 {
+    return Ok(0)
+  }
+  if !job_workload_ended_ready(db)? {
+    return Ok(0)
+  }
+  let cutoff = now_ms - ttl_ms
+  let candidates = db.all(
+    JOBS_PRUNE_SELECT_SQL,
+    [sql_db::int64_to_json(cutoff), base_codec::json_int(limit)],
+  )?
+  if candidates.length() == 0 {
+    return Ok(0)
+  }
+  // (said once committed, one entry a job; a cache's read begun before the commit, on another thread, is never kept
+  // while the delete is under way: `begin_jobs_deleted_commit`)
+  let deleted_ids : Array[String] = []
+  begin_jobs_deleted_commit()
+  let pruned = with_write_tx(db, "st_prune_expired_jobs", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    deleted_ids.clear()
+    let mut deleted = 0
+    for i in 0..<candidates.length() {
+      let id = row_str(candidates[i], "id", "")
+      if id.length() == 0 {
+        continue
+      }
+      let n = t.run(
+        JOBS_PRUNE_DELETE_JOB_SQL,
+        [base_codec::json_str(id), sql_db::int64_to_json(cutoff)],
+      )?
+      if n > 0 {
+        let _ = t.run(JOBS_PRUNE_DELETE_NOTICES_SQL, [base_codec::json_str(id)])?
+        let _ = t.run(JOBS_PRUNE_DELETE_RUNS_SQL, [base_codec::json_str(id)])?
+        deleted_ids.push(id)
+        deleted = deleted + 1
+      }
+    }
+    Ok(deleted)
+  })
+  if pruned is Ok(n) && n > 0 { note_jobs_deleted_ids(deleted_ids) }
+  end_jobs_deleted_commit()
+  pruned
 }

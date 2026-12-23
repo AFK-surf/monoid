@@ -11,6 +11,22 @@ import { errorText, failureWorthTelling, type Outcome, type PushFailed } from ".
 
 const SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 
+/** Extracts a safe FCM error code (`error.details[].errorCode` or `error.status`, no token/PII) from a JSON error body. */
+function fcmErrorCode(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as { error?: { status?: unknown; details?: unknown } };
+    const err = parsed?.error;
+    if (Array.isArray(err?.details)) {
+      for (const d of err.details) {
+        const code = (d as { errorCode?: unknown } | null)?.errorCode;
+        if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
+      }
+    }
+    if (typeof err?.status === "string" && /^[A-Z0-9_]{1,64}$/.test(err.status)) return err.status;
+  } catch {}
+  return undefined;
+}
+
 /** FCM_SERVICE_ACCOUNT, then each of FCM_SERVICE_ACCOUNT_MORE (one account's JSON, or a list of them): those that are one. */
 export function serviceAccounts(json: string | undefined, more: string | undefined): ServiceAccount[] {
   const all: (ServiceAccount | null)[] = [serviceAccount(json)];
@@ -31,27 +47,38 @@ export function serviceAccounts(json: string | undefined, more: string | undefin
  * chat's notification itself, by its tag). The token is gone when FCM says so (404, UNREGISTERED); "other" when it is
  * another project's app's (SENDER_ID_MISMATCH).
  */
-export async function fcmPush(account: ServiceAccount, token: string, data: Record<string, string>, told?: PushFailed): Promise<Outcome | "other"> {
-  const access = await accessToken(account, SCOPE);
-  if (!access) {
-    told?.({ error: "no access token" });
+export async function fcmPush(account: ServiceAccount, token: string, data: Record<string, string>, told?: PushFailed, silent = false): Promise<Outcome | "other"> {
+  const url = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`;
+  // (a dismissal takes notifications off and shows nothing: normal priority, never one of the app's high-priority budget)
+  const body = JSON.stringify({ message: { token, data: silent ? { type: "dismiss", tag: data.tag ?? "", urgentTag: data.urgentTag ?? "" } : data, android: { priority: silent ? "NORMAL" : "HIGH" } } });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const tokenPromise = accessToken(account, SCOPE);
+    const access = await tokenPromise;
+    if (!access) {
+      told?.({ error: "no access token" });
+      return "failed";
+    }
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
+      body,
+    });
+    if (response.ok) {
+      await response.body?.cancel();
+      return "sent";
+    }
+    const text = await response.text().catch(() => "");
+    if (response.status === 401) {
+      dropToken(account, SCOPE, tokenPromise);
+      if (attempt === 0) continue;
+    }
+    if (text.includes("SENDER_ID_MISMATCH")) return "other";
+    if (response.status === 404 || text.includes("UNREGISTERED")) return "gone";
+    console.warn(`fcm push: ${response.status} ${text.slice(0, 200)}`);
+    const code = fcmErrorCode(text);
+    if (failureWorthTelling(response.status)) told?.({ status: response.status, ...(code ? { error: code } : {}) });
     return "failed";
   }
-  const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${access}`, "content-type": "application/json" },
-    body: JSON.stringify({ message: { token, data, android: { priority: "HIGH" } } }),
-  });
-  if (response.ok) {
-    await response.body?.cancel();
-    return "sent";
-  }
-  const text = await response.text().catch(() => "");
-  if (response.status === 401) dropToken(account, SCOPE);
-  if (text.includes("SENDER_ID_MISMATCH")) return "other";
-  if (response.status === 404 || text.includes("UNREGISTERED")) return "gone";
-  console.warn(`fcm push: ${response.status} ${text.slice(0, 200)}`);
-  if (failureWorthTelling(response.status)) told?.({ status: response.status });
   return "failed";
 }
 
@@ -60,12 +87,12 @@ export async function fcmPush(account: ServiceAccount, token: string, data: Reco
  * came of it, and the project that took it. Gone only when none took it and one said gone; one project's "gone" for a
  * token of another's moves on to the next.
  */
-export async function fcmPushAny(accounts: ServiceAccount[], token: string, known: string | undefined, data: Record<string, string>, told?: PushFailed): Promise<{ outcome: Outcome; app?: string }> {
+export async function fcmPushAny(accounts: ServiceAccount[], token: string, known: string | undefined, data: Record<string, string>, told?: PushFailed, silent = false): Promise<{ outcome: Outcome; app?: string }> {
   const order = [...accounts.filter((a) => a.project_id === known), ...accounts.filter((a) => a.project_id !== known)];
   let failed = false, gone = false;
   for (const account of order) {
     // A transport failure for one project must still let the token reach its own project.
-    const outcome = await fcmPush(account, token, data, told).catch((error) => {
+    const outcome = await fcmPush(account, token, data, told, silent).catch((error) => {
       console.warn(`fcm push: ${error}`);
       told?.({ error: errorText(error) });
       return "failed" as const;

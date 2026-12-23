@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/comma-peer-scope.test.ts` (lines 95-136):
 // home workspace change or peer removal BEFORE head write or BEFORE body write
 // sends zero answer body bytes and resets/refuses the stream.
@@ -65,7 +66,8 @@ fn ps_run_transition(tag : String, transition : String, timing : String) -> Unit
   }
 }
 
-test "parity(comma-peer-scope): home and peer changes before head or before body write send no answer body" {
+test "parity(comma-peer-scope): home and peer changes before head or before body write send no answer body" (w : World) {
+  station_sys::set_world(w)
   ps_run_transition("home-before-head", "home", "before head")
   ps_run_transition("home-before-body", "home", "before body write")
   ps_run_transition("peer-before-head", "peer", "before head")

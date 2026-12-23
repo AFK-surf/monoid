@@ -9,7 +9,7 @@ import "view"
 // A new connect where the workspace has more than one place it may run (stations online, Monoid Hub): one dialog
 // that goes in steps, the platform first (any a station online or the Hub offers), then where it runs (the Hub, or a
 // station that offers that platform; passed over where there is one place alone), then that place's own steps: the
-// Hub's (hub_new_parts, its platform as chosen) or the station's wizard opened on the platform's own first step
+// Hub's (hub_new_open, its platform as chosen) or the station's wizard opened on the platform's own first step
 // (`connect.flow.open`'s `platform`: the platform is never asked again). Back from a place's first step goes back to
 // where it was chosen; the station's wizard is let go of as it is left or the dialog closes.
 
@@ -56,8 +56,9 @@ fn cw_places(platform : String, targets : Array[codec::Json], offers : (String) 
 
 ///|
 /// The platforms the dialog offers, in the order a station's wizard lists them: Slack's and Feishu's always (Feishu's
-/// to be updated where no place offers it), Comma's, the group's and WeChat's where a place does.
-fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String], hub : Bool) -> Array[(String, String, String)] {
+/// to be updated where no place offers it), Comma's, the group's and WeChat's where a place does, Telegram's too while
+/// 实验性功能's Telegram is on (`telegram`).
+fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String], hub : Bool, telegram : Bool = false) -> Array[(String, String, String)] {
   let has = fn(p : String) { cw_places(p, targets, offers, hub).length() > 0 }
   let out = [
     ("slack", "Slack", sf::t("web-pages.connect.feishu.slackNote")),
@@ -72,6 +73,9 @@ fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String]
   if has("weixin") {
     out.push(("weixin", sf::t("web-pages.connect.weixin.name"), sf::t("web-pages.connect.weixin.note")))
   }
+  if telegram && has("telegram") {
+    out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
+  }
   out
 }
 
@@ -80,16 +84,26 @@ fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String]
 /// stations online (`targets`) and whether the Hub may be added to (`hub`) as they were as it was pressed.
 fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, targets : Array[codec::Json], hub : Bool) -> Unit {
   let offers = cw_platforms_of(core, here)
-  let platforms = cw_platforms(targets, offers, hub)
+  let platforms = cw_platforms(targets, offers, hub, telegram=settings::experimental_on(core, "telegram"))
   let platform : signals::Signal[String] = signals::signal("slack")
   // (the station's wizard open now, let go of as it is left or the dialog closes)
   let flow : signals::Ref[Option[NcFlow]] = signals::ref_new(None)
+  // (the Hub's steps open now: a scan it waits on let go of as the dialog closes)
+  let hub_draft : signals::Ref[Option[HubDraft]] = signals::ref_new(None)
   let drop = fn() {
     match flow.v {
       Some(f) => nc_drop(core, f)
       None => ()
     }
     flow.v = None
+  }
+  let gone = fn() {
+    drop()
+    match hub_draft.v {
+      Some(d) => hub_draft_close(d)
+      None => ()
+    }
+    hub_draft.v = None
   }
   let name_of = fn(station : String) {
     match collections::arr_iter(targets).find_first(fn(s) { settings::text(Some(s), "station") == station }) {
@@ -100,8 +114,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
   let enter = fn(place : String, p : String) {
     if place == "hub" {
-      let (body, foot) = hub_new_parts(core, here, p)
-      sf::panel_go_nodes(sf::t("web-pages.connect.hub.hosted"), body, foot=foot, live=fn() { (sf::t("web-pages.connect.hub.hosted"), "", sf::t("web-pages.connects.wizard.hubNote")) })
+      hub_draft.v = Some(hub_new_open(src, core, here, p))
     } else {
       drop()
       let f = nc_flow_new(place, "")
@@ -155,7 +168,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     }, loc="src/sfpages/connect_wizard.pion@stillfail")
   }, fn(v, shut) {
     cw_foot_node(v, shut, fn() { cw_places(platform.get(), targets, offers, hub).length() == 0 }, on_from_platform)
-  }, on_gone=drop)
+  }, on_gone=gone)
 }
 
 ///|

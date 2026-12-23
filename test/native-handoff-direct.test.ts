@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -300,11 +301,87 @@ test("the native handoff posts metadata and sends the archive directly to the si
   }
 });
 
+test("four native PUTs keep receipt order, isolate a late 401 refresh, and publish only complete archives", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-put-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const natives = join(dir, "natives");
+  mkdirSync(natives);
+  const chunk = 4 * 1024 * 1024;
+  const bytes = Buffer.concat([0, 1, 2, 3].map(i => Buffer.alloc(i === 3 ? 17 : chunk, i)));
+  const name = `station-pion-linux-x64-${"0".repeat(24)}.tar.gz`;
+  writeFileSync(join(natives, name), bytes);
+  const sha = "a".repeat(40);
+  const prefix = `1700000000-${sha}/`;
+  const mock = `
+    import assert from "node:assert/strict";
+    const scenario = process.env.SCENARIO;
+    const key = i => "${prefix}" + String(i).padStart(36, "0");
+    const fourth = Promise.withResolvers();
+    const refreshing = Promise.withResolvers();
+    const onOrigin = Promise.withResolvers();
+    let signed = 0, tokens = 0, attempts = 0;
+    globalThis.fetch = async (at, init) => {
+      const url = new URL(at);
+      if (url.hostname === "oidc.example") {
+        const direct = url.searchParams.get("audience") === "https://app.monoid.build";
+        if (!direct) return Response.json({ value: "origin" });
+        if (++tokens === 1) return Response.json({ value: "direct" });
+        refreshing.resolve();
+        await onOrigin.promise;
+        return Response.json({ value: "late-direct" });
+      }
+      if (url.hostname === "app.monoid.build") {
+        assert.equal(init.headers.authorization, "Bearer direct");
+        const i = signed++;
+        if (scenario === "fallback") {
+          if (i < 2) return new Response(null, { status: 401 });
+          await refreshing.promise;
+          return new Response(null, { status: 404 });
+        }
+        const receipt = key(i);
+        return Response.json({ receipt, upload: "https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/" + receipt + "?X-Amz-Signature=test" });
+      }
+      assert.equal(init.method, "PUT");
+      const i = init.body[0];
+      if (url.hostname === "app.still.fail") {
+        assert.equal(init.headers.authorization, "Bearer origin");
+        onOrigin.resolve();
+        return Response.json({ receipt: key(i) });
+      }
+      assert.ok(url.pathname.endsWith(key(i)));
+      if (i === 0 || scenario === "denied" && i === 1) await fourth.promise;
+      if (i === 3) fourth.resolve();
+      if (i === 1 && scenario === "denied") return new Response(null, { status: 403 });
+      if (i === 1 && scenario === "retry" && ++attempts === 1) return new Response(null, { status: 429 });
+      return new Response(null);
+    };`;
+  for (const scenario of ["ordered", "fallback", "denied", "retry"]) {
+    const manifest = join(dir, scenario + ".json");
+    const run = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(mock), script, "put", natives, manifest], {
+      encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
+        STILLFAIL_NATIVE_PUT_CONCURRENCY: "4", SCENARIO: scenario,
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" },
+    });
+    if (scenario === "denied") {
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /R2 upload returned HTTP 403/);
+      assert.throws(() => readFileSync(manifest), { code: "ENOENT" });
+      continue;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    if (scenario === "retry") assert.match(run.stderr, /attempt 1 failed \(HTTP 429\)/);
+    const route = scenario === "fallback" ? "" : "monoid/";
+    const chunks = [0, 1, 2, 3].map(i => route + prefix + String(i).padStart(36, "0"));
+    assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), [{ name, chunks, sha256: createHash("sha256").update(bytes).digest("hex") }]);
+  }
+});
+
 test("restore filters by --targets, downloads chunks concurrently in order, and recovers fast from stalled GETs", async (t) => {
   const { createHash } = await import("node:crypto");
   const { archiveTarget, resolveTargets, restore } = await import(pathToFileURL(script).href);
 
-  assert.equal(archiveTarget(`pion-harness-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
+  assert.equal(archiveTarget(`station-pion-linux-x64-${"0".repeat(24)}.tar.gz`), "linux-x64");
   assert.equal(archiveTarget(`reader-darwin-arm64-${"1".repeat(24)}.tar.gz`), "darwin-arm64");
   assert.equal(archiveTarget(`shell-ios-sim-arm64-${"2".repeat(24)}.tar.gz`), "ios-sim-arm64");
   assert.equal(archiveTarget(`iroh-wasm-wasm32-${"3".repeat(24)}.tar.gz`), "wasm32");
@@ -317,7 +394,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "c".repeat(40);
   const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000000${n}`;
-  const linuxName = `pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`;
+  const linuxName = `station-pion-linux-x64-${"a".repeat(24)}.tar.gz`;
   const macName = `reader-darwin-arm64-${"b".repeat(24)}.tar.gz`;
   const wasmName = `iroh-wasm-wasm32-${"c".repeat(24)}.tar.gz`;
   const unknownName = `mystery-tool-${"d".repeat(24)}.tar.gz`;
@@ -328,7 +405,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   const unknownSha = createHash("sha256").update("unknown-bytes").digest("hex");
   const macSha = createHash("sha256").update("mac-bytes").digest("hex");
 
-  writeFileSync(join(dir, "natives-harness.r2.json"), JSON.stringify([
+  writeFileSync(join(dir, "natives-linux-x64-other.r2.json"), JSON.stringify([
     { name: linuxName, sha256: linuxSha, chunks: [0, 1, 2, 3].map((i) => mkReceipt(i)) },
   ]));
   writeFileSync(join(dir, "natives-mac-reader.r2.json"), JSON.stringify([
@@ -564,8 +641,8 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const { existsSync } = await import("node:fs");
   const { archiveMeta, restore } = await import(pathToFileURL(script).href);
 
-  assert.deepEqual(archiveMeta(`pion-harness-linux-x64-${"a".repeat(24)}.tar.gz`), {
-    part: "pion-harness",
+  assert.deepEqual(archiveMeta(`station-pion-linux-x64-${"a".repeat(24)}.tar.gz`), {
+    part: "station-pion",
     target: "linux-x64",
     key: "a".repeat(24),
   });
@@ -587,10 +664,10 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000001${n}`;
   const cachedKey = "1".repeat(24);
   const partialKey = "2".repeat(24);
-  const harnessKey = "3".repeat(24);
+  const stationKey = "3".repeat(24);
   const cachedName = `reader-linux-x64-${cachedKey}.tar.gz`;
   const partialName = `pion-reader-linux-x64-${partialKey}.tar.gz`;
-  const harnessName = `pion-harness-linux-x64-${harnessKey}.tar.gz`;
+  const stationName = `station-pion-linux-x64-${stationKey}.tar.gz`;
 
   // Populate a complete cache entry (with manifest.json) and an incomplete directory (without manifest.json).
   mkdirSync(join(cacheDir, "reader", `linux-x64-${cachedKey}`), { recursive: true });
@@ -604,8 +681,8 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
     { name: cachedName, sha256: dummySha, chunks: [mkReceipt(0)] },
     { name: partialName, sha256: partialSha, chunks: [mkReceipt(1)] },
   ]));
-  writeFileSync(join(inbox, "natives-harness.r2.json"), JSON.stringify([
-    { name: harnessName, sha256: dummySha, chunks: [mkReceipt(2)] },
+  writeFileSync(join(inbox, "natives-linux-x64-readers.r2.json"), JSON.stringify([
+    { name: stationName, sha256: dummySha, chunks: [mkReceipt(2)] },
   ]));
 
   const prevDns = process.env.STILLFAIL_DIRECT_DNS;
@@ -623,14 +700,14 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   await restore(inbox, sha, {
     targets: "host",
     host: "linux-x64",
-    excludeParts: "pion-harness",
+    excludeParts: "station-pion",
     cacheDir,
     backoffMs: () => 1,
     fetcher: async (at: string | URL, _init?: RequestInit, opts?: { routeMs?: number }) => {
       const path = new URL(String(at)).pathname;
       fetched.push({ path, routeMs: opts?.routeMs });
       if (path.endsWith("000000000010")) throw new Error("cached archive should not be fetched");
-      if (path.endsWith("000000000012")) throw new Error("excluded pion-harness should not be fetched");
+      if (path.endsWith("000000000012")) throw new Error("excluded station-pion should not be fetched");
       if (fetched.length <= 2) {
         throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       }
@@ -642,7 +719,7 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   assert.deepEqual(fetched.map((f) => f.routeMs), [60_000, 60_000, 90_000]);
   assert.equal(readFileSync(join(inbox, partialName), "utf8"), "pion-reader-bytes");
   assert.throws(() => readFileSync(join(inbox, cachedName)), { code: "ENOENT" });
-  assert.throws(() => readFileSync(join(inbox, harnessName)), { code: "ENOENT" });
+  assert.throws(() => readFileSync(join(inbox, stationName)), { code: "ENOENT" });
   assert.equal(existsSync(join(cacheDir, ".access", "reader", `linux-x64-${cachedKey}`)), true);
 
   // CLI --exclude-parts flag works end-to-end (including comma-separated lists), and a locked cache entry is not skipped.
@@ -686,18 +763,18 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
 
   const cliInbox = join(dir, "cli-inbox");
   mkdirSync(cliInbox);
-  writeFileSync(join(cliInbox, "natives-harness.r2.json"), JSON.stringify([
-    { name: harnessName, sha256: dummySha, chunks: [mkReceipt(2)] },
+  writeFileSync(join(cliInbox, "natives-linux-x64-readers.r2.json"), JSON.stringify([
+    { name: stationName, sha256: dummySha, chunks: [mkReceipt(2)] },
     { name: lockedName, sha256: lockedSha, chunks: [mkReceipt(3)] },
   ]));
   const cliMock = `globalThis.fetch = async (at) => { throw new Error("unexpected fetch " + at); };`;
   const cliRes = spawnSync(
     process.execPath,
-    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "pion-harness, mesh"],
+    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", cliInbox, sha, "--targets", "all", "--exclude-parts", "station-pion, mesh"],
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 10_000 },
   );
   assert.equal(cliRes.status, 0, cliRes.stderr);
-  assert.throws(() => readFileSync(join(cliInbox, harnessName)), { code: "ENOENT" });
+  assert.throws(() => readFileSync(join(cliInbox, stationName)), { code: "ENOENT" });
   assert.throws(() => readFileSync(join(cliInbox, lockedName)), { code: "ENOENT" });
 });
 
@@ -934,7 +1011,7 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
   const dir = mkdtempSync(join(tmpdir(), "native-handoff-ignore-abort-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const sha = "a".repeat(40);
-  const name = `mbui-realsize-${"1".repeat(24)}.tar.gz`;
+  const name = `app-realsize-${"1".repeat(24)}.tar.gz`;
   const chunk0 = Buffer.from("chunk-zero-payload");
   const chunk1 = Buffer.from("chunk-one-payload");
   const full = Buffer.concat([chunk0, chunk1]);
@@ -981,6 +1058,169 @@ test("restore recovers promptly when a stalled fetch or body read ignores its Ab
     { encoding: "utf8", env: { ...process.env, STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "" }, timeout: 5_000 },
   );
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Verified from R2: mbui-realsize-/);
+  assert.match(run.stdout, /Verified from R2: app-realsize-/);
   assert.deepEqual(readFileSync(join(cliDir, name)), full);
+});
+
+test("restore cuts stalled non-direct body reads at idleMs while allowing steady slow streams", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-idle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "b".repeat(40);
+  const name = `app-idle-${"2".repeat(24)}.tar.gz`;
+  const parts = [Buffer.from("part-a-"), Buffer.from("part-b-"), Buffer.from("part-c-"), Buffer.from("part-d")];
+  const full = Buffer.concat(parts);
+  const digest = createHash("sha256").update(full).digest("hex");
+  const r0 = `1700000000-${sha}/00000000-0000-4000-8000-000000000201`;
+  writeFileSync(join(dir, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0] }]));
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  let cancelled = false;
+  let done = false;
+  let slowController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let resolveAttempt1!: () => void;
+  let resolveAttempt2!: () => void;
+  let resolveCancelled!: () => void;
+  const attempt1Started = new Promise<void>((r) => { resolveAttempt1 = r; });
+  const attempt2Started = new Promise<void>((r) => { resolveAttempt2 = r; });
+  const attempt1Cancelled = new Promise<void>((r) => { resolveCancelled = r; });
+  const pending = restore(dir, sha, {
+    cacheDir: "",
+    idleMs: 60,
+    getTimeoutsMs: [5_000, 5_000],
+    backoffMs: () => 5,
+    fetcher: async () => {
+      attempts++;
+      if (attempts === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(parts[0]!);
+            // Never enqueue again and never close: must fail on idleMs, not timeoutMs.
+          },
+          cancel() {
+            cancelled = true;
+            resolveCancelled();
+          },
+        });
+        setImmediate(() => resolveAttempt1());
+        return new Response(stream, { status: 200 });
+      }
+      // Healthy slow stream driven by the fake clock (chunks at 25, 50, 75, 100 ms > 60 ms idleMs).
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          slowController = controller;
+        },
+      });
+      setImmediate(() => resolveAttempt2());
+      return new Response(stream, { status: 200 });
+    },
+  }).finally(() => { done = true; });
+
+  await attempt1Started;
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(attempts, 1);
+  assert.equal(done, false);
+  // Advance to 60 ms: stalled attempt 1 must cancel on idleMs (far below 5,000 ms timeoutMs).
+  t.mock.timers.tick(60);
+  await attempt1Cancelled;
+  assert.equal(cancelled, true);
+  // Advance past 5 ms backoff to trigger attempt 2.
+  await new Promise<void>((r) => setImmediate(r));
+  t.mock.timers.tick(5);
+  await attempt2Started;
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(attempts, 2);
+  assert.ok(slowController);
+  // Emit four chunks spaced 25 ms apart (100 ms total > 60 ms idleMs) without tripping idle timeout.
+  for (const part of parts) {
+    t.mock.timers.tick(25);
+    await new Promise<void>((r) => setImmediate(r));
+    (slowController as ReadableStreamDefaultController<Uint8Array>).enqueue(part);
+    await new Promise<void>((r) => setImmediate(r));
+  }
+  (slowController as ReadableStreamDefaultController<Uint8Array>).close();
+  await pending;
+  assert.equal(attempts, 2);
+  assert.deepEqual(readFileSync(join(dir, name)), full);
+});
+
+test("restore enforces overall deadlineMs across retries and archives and caps direct usualMs", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-deadline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "d".repeat(40);
+  const payload = Buffer.from("deadline-payload");
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const name1 = `app-one-${"3".repeat(24)}.tar.gz`;
+  const name2 = `app-two-${"4".repeat(24)}.tar.gz`;
+  const r1 = `1700000000-${sha}/00000000-0000-4000-8000-000000000301`;
+  const r2 = `1700000000-${sha}/00000000-0000-4000-8000-000000000302`;
+  writeFileSync(join(dir, "natives.r2.json"), JSON.stringify([
+    { name: name1, sha256: digest, chunks: [r1] },
+    { name: name2, sha256: digest, chunks: [r2] },
+  ]));
+
+  // 1. Backoff longer than remaining deadline stops immediately without retrying or starting archive 2.
+  const seen: string[] = [];
+  const t0 = Date.now();
+  await assert.rejects(
+    restore(dir, sha, {
+      cacheDir: "",
+      idleMs: 50,
+      deadlineMs: 120,
+      getTimeoutsMs: [5_000, 5_000],
+      backoffMs: () => 5_000,
+      fetcher: async (at: string) => {
+        seen.push(at);
+        const stream = new ReadableStream<Uint8Array>({ start() {} });
+        return new Response(stream, { status: 200 });
+      },
+    }),
+    /no bytes moved in 50 ms/,
+  );
+  assert.ok(Date.now() - t0 < 1_000);
+  assert.deepEqual(seen, [`https://app.still.fail/releases/ci-natives/${r1}`]);
+
+  // 2. When archive 1 consumes the whole budget, archive 2 fails immediately with the deadline error.
+  let fakeNow = 1_000;
+  const seen2: string[] = [];
+  await assert.rejects(
+    restore(dir, sha, {
+      cacheDir: "",
+      deadlineMs: 100,
+      now: () => fakeNow,
+      getTimeoutsMs: [5_000],
+      fetcher: async (at: string) => {
+        seen2.push(at);
+        fakeNow += 150;
+        return new Response(payload, { status: 200 });
+      },
+    }),
+    /Native restore deadline exceeded/,
+  );
+  assert.deepEqual(seen2, [`https://app.still.fail/releases/ci-natives/${r1}`]);
+
+  // 3. Direct GET caps usualMs to the attempt timeout instead of leaving usualMs at 120 s.
+  const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  process.env.STILLFAIL_DIRECT_DNS = "1.1.1.1";
+  t.after(() => {
+    if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+    else process.env.STILLFAIL_DIRECT_DNS = prevDns;
+  });
+  const dir3 = mkdtempSync(join(tmpdir(), "native-handoff-direct-usual-"));
+  t.after(() => rmSync(dir3, { recursive: true, force: true }));
+  writeFileSync(join(dir3, "natives.r2.json"), JSON.stringify([{ name: name1, sha256: digest, chunks: [r1] }]));
+  const seenOpts: Array<{ routeMs?: number; usualMs?: number; idleMs?: number } | undefined> = [];
+  await restore(dir3, sha, {
+    cacheDir: "",
+    deadlineMs: 10_000,
+    idleMs: 8_000,
+    getTimeoutsMs: [5_000],
+    fetcher: async (_at: string, _init?: RequestInit, opts?: { routeMs?: number; usualMs?: number; idleMs?: number }) => {
+      seenOpts.push(opts);
+      return new Response(payload, { status: 200 });
+    },
+  });
+  assert.deepEqual(seenOpts, [{ routeMs: 5_000, usualMs: 5_000, idleMs: 5_000 }]);
 });

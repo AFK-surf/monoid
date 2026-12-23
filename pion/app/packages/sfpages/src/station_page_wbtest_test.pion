@@ -252,14 +252,658 @@ test "a new station's backup to restore is a row of its 设置, 恢复到这台 
 }
 
 ///|
+test "cloud backup cleanup sends the station only, waits for acceptance, and can retry" {
+  let legacy = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2600.0)
+  legacy.run_for(ui::move_most_ms)
+  if legacy.find("立即清理") is Some(_) { panic("an older station offers cleanup") }
+  let calls : Array[codec::Json] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let saving = signals::signal(true)
+  let t = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-compact", h=2600.0, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let topic = s.topic(name, params).get().snapshot()
+      if name == "doing" && saving.get() {
+        let item = settings::obj([("call", settings::str("copies.setSettings")), ("params", settings::obj([("station", settings::str("ws1/st1"))]))])
+        sfbase::Topic::{ ..topic, value: Some(settings::obj([("doing", codec::Json::Array([item]))])) }
+      } else {
+        topic
+      }
+    }, call: fn(name, params, done) {
+      if name == "copies.compact" {
+        calls.push(params)
+        replies.push(done)
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("立即清理"))
+  let press = fn() { t.tap(x, y) }
+  press()
+  if !calls.is_empty() { panic("backup settings are still saving") }
+  saving.set(false)
+  t.draw()
+  press()
+  t.draw()
+  press()
+  if calls.length() != 1 || calls[0] != settings::obj([("station", settings::str("ws1/st1"))]) { panic("one cleanup call with just its station") }
+  if sfbase::toast_words() == "已安排云端备份清理" { panic("cleanup must wait for the station") }
+  replies[0](Err(settings::obj([("code", settings::str("offline")), ("message", settings::str("工作站离线"))])))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::toast_words().contains("工作站离线") { panic("the failure explains why the request did not go through") }
+  press()
+  t.draw()
+  if calls.length() != 2 { panic("cleanup can be tried again") }
+  replies[1](Ok(settings::obj([("accepted", codec::Json::True)])))
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "已安排云端备份清理" { panic("the toast says the station scheduled cleanup") }
+  for item in [(320.0, 2, "zh"), (320.0, 2, "en"), (390.0, 2, "en"), (1280.0, 0, "en")] {
+    let (width, platform, lang) = item
+    let at_scale = fn(test_ui : ui::Tester) {
+      sf::set_language(Some(lang))
+      test_ui.set_font_scale(1.3)
+    }
+    let before = setting_tester(.StationBackup("ws1/st1"), width, platform=platform, mode="settings-backup-station", h=3000.0, host=at_scale)
+    before.run_for(ui::move_most_ms)
+    let old_audit = before.audit()
+    let old_squeeze = before.squeeze_faults()
+    let old_corners = before.corner_faults()
+    let layout = setting_tester(.StationBackup("ws1/st1"), width, platform=platform, mode="settings-backup-compact", h=3000.0, host=at_scale)
+    layout.run_for(ui::move_most_ms)
+    let audit = layout.audit()
+    let squeeze = layout.squeeze_faults()
+    if audit != old_audit || squeeze != old_squeeze {
+      panic("cleanup changed layout faults at " + lang + " " + width.to_string() + ": " + old_audit.join(" | ") + " / " + old_squeeze.join(" | ") + " became " + audit.join(" | ") + " / " + squeeze.join(" | "))
+    }
+    if layout.corner_faults() != old_corners {
+      panic("cleanup changed corner faults at " + lang + " " + width.to_string() + ": " + layout.corner_faults().join(" | "))
+    }
+    let (_, button_y) = collections::opt_unwrap(layout.find(if lang == "en" { "Clean up now" } else { "立即清理" }))
+    let (_, title_y) = collections::opt_unwrap(layout.find(if lang == "en" { "Cloud backup cleanup" } else { "云端备份清理" }))
+    if platform == 2 && button_y <= title_y { panic("cleanup button must leave the full title width on narrow screens") }
+    sf::set_language(None)
+  }
+}
+
+test "S3 connection test explains the temporary write and recognizes only its exact failure reason" {
+  for item in [(320.0, "en"), (390.0, "zh")] {
+    let (width, lang) = item
+    let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let t = setting_tester(.StationBackup("ws1/st1"), width, platform=2, mode="settings-backup-station", h=2600.0, host=fn(test_ui) {
+      sf::set_language(Some(lang))
+      test_ui.set_font_scale(1.3)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.testS3" {
+          if settings::text(Some(params), "station") != "ws1/st1" { panic("test addresses the station being edited") }
+          replies.push(done)
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("web-pages.stations.copies.s3Edit"))
+    presented_in(t)
+    let note = sf::t("web-pages.stations.copies.s3TestNote")
+    let conditional = sf::t("web-pages.stations.copies.s3TestConditionalFail", args=[("help", sf::t("web-pages.stations.copies.s3ConditionalHelp"))])
+    let raw = "Storage rejected the test write"
+    let generic = sf::t("web-pages.stations.copies.s3TestFail", args=[("error", raw)])
+    let button = sf::t("web-pages.stations.copies.s3Test")
+    let (_, note_y) = collections::opt_unwrap(t.find(note))
+    let (_, button_y) = collections::opt_unwrap(t.find(button))
+    if note_y >= button_y || replies.length() != 0 { panic("the note is visible above the button before running the test") }
+    t.click(.Button, label=button)
+    if replies.length() != 1 { panic("the test button sends one request") }
+    replies[0](Ok(settings::obj([("ok", codec::Json::False), ("reason", settings::str("conditional-write")), ("error", settings::str(raw))])))
+    t.run_for(ui::move_most_ms)
+    if t.find(conditional) is None || t.find(generic) is Some(_) { panic("the exact reason shows localized write guidance") }
+    if t.squeeze_faults() != [] { panic("S3 test guidance must fit at " + lang + " " + width.to_string() + ": " + t.squeeze_faults().join(" | ")) }
+    t.click(.Button, label=button)
+    replies[1](Ok(settings::obj([("ok", codec::Json::False), ("reason", settings::str("conditional-write-other")), ("error", settings::str(raw))])))
+    t.run_for(ui::move_most_ms)
+    if t.find(generic) is None || t.find(conditional) is Some(_) { panic("other reasons show the ordinary failure") }
+    t.click(.Button, label=button)
+    replies[2](Ok(settings::obj([("ok", codec::Json::False), ("error", settings::str(raw))])))
+    t.run_for(ui::move_most_ms)
+    if t.find(generic) is None { panic("a reply from an older station keeps its error") }
+    t.click(.Button, label=button)
+    replies[3](Err(settings::obj([("message", settings::str(raw))])))
+    t.run_for(ui::move_most_ms)
+    if t.find(generic) is None { panic("a request failure keeps its error") }
+    t.click(.Button, label=button)
+    replies[4](Ok(settings::obj([("ok", codec::Json::True)])))
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-pages.stations.copies.s3TestOk")) is None || t.find(generic) is Some(_) { panic("a retry can succeed") }
+    sf::set_language(None)
+  }
+}
+
+fn s3_change_targets(value : codec::Json, change : (Array[codec::Json]) -> Array[codec::Json], version? : String) -> codec::Json {
+  guard value is codec::Json::Object(copies) else { return value }
+  guard copies.get("backup") is Some(codec::Json::Object(backup)) else { return value }
+  guard backup.get("s3") is Some(codec::Json::Array(targets)) else { return value }
+  let backup = backup.copy()
+  backup.set("s3", codec::Json::Array(change(targets)))
+  if version is Some(v) { backup.set("s3Version", settings::str(v)) }
+  let copies = copies.copy()
+  copies.set("backup", codec::Json::Object(backup))
+  codec::Json::Object(copies)
+}
+
+fn s3_targets_topic(s : sfbase::Source, name : String, params : collections::OrderedMap[String, codec::Json], change : (Array[codec::Json]) -> Array[codec::Json], version? : String) -> sfbase::Topic {
+  let topic = (s.topic_read)(name, params)
+  if params.get("station") != Some(settings::str("ws1/st1")) { return topic }
+  if name == "stationPart" && params.get("part") == Some(settings::str("copies")) {
+    return sfbase::Topic::{ ..topic, value: match topic.value { Some(v) => Some(s3_change_targets(v, change, version?=version)), None => None } }
+  }
+  if name != "station" { return topic }
+  guard topic.value is Some(codec::Json::Object(station)) else { return topic }
+  guard station.get("overview") is Some(codec::Json::Object(overview)) else { return topic }
+  guard overview.get("copies") is Some(copies) else { return topic }
+  let overview = overview.copy()
+  overview.set("copies", s3_change_targets(copies, change, version?=version))
+  let station = station.copy()
+  station.set("overview", codec::Json::Object(overview))
+  sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(station)) }
+}
+
+fn s3_target_topic(s : sfbase::Source, name : String, params : collections::OrderedMap[String, codec::Json], change : (collections::OrderedMap[String, codec::Json]) -> Unit) -> sfbase::Topic {
+  s3_targets_topic(s, name, params, fn(targets) {
+    collections::arr_map(targets, fn(target) {
+      match target {
+        codec::Json::Object(fields) => {
+          let edited = fields.copy()
+          change(edited)
+          codec::Json::Object(edited)
+        }
+        _ => target
+      }
+    })
+  })
+}
+
+fn assert_s3_target_options(payload : codec::Json, expected : codec::Json, at : String) -> Unit {
+  for key in ["forcePathStyle", "includeAttachments", "includeTranscripts"] {
+    if settings::field(Some(payload), key) != Some(expected) { panic(at + " changed " + key) }
+  }
+}
+
+test "S3 target options survive rename and connection test; new and missing options default on" {
+  for scenario in ["station", "workspace", "missing", "new"] {
+    let workspace = scenario == "workspace"
+    let adding = scenario == "new"
+    let default_on = adding || scenario == "missing"
+    let tested : Array[codec::Json] = []
+    let saved : Array[codec::Json] = []
+    let t = setting_tester(if workspace { .Backup } else { .StationBackup("ws1/st1") }, 390.0, platform=2, mode=if workspace { "settings-backup" } else { "settings-backup-station" }, h=2600.0, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        s3_target_topic(s, name, params, fn(fields) {
+          for key in ["forcePathStyle", "includeAttachments", "includeTranscripts"] {
+            if scenario == "missing" { fields.remove(key) |> ignore } else { fields.set(key, codec::Json::False) }
+          }
+        })
+      }, call: fn(name, params, done) {
+        match name {
+          "copies.testS3" => {
+            tested.push(params)
+            done(Ok(settings::obj([("ok", codec::Json::True)])))
+          }
+          "copies.setSettings" => {
+            saved.push(params)
+            done(Ok(settings::obj([])))
+          }
+          _ => (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=if adding { "添加" } else { "编辑" })
+    presented_in(t)
+    t.click(.TextField, label="名称")
+    t.type_text(" Synthetic archive")
+    if adding {
+      t.click(.TextField, label="Bucket")
+      t.type_text("example-archive")
+      t.click(.TextField, label="Endpoint URL")
+      t.type_text("https://objects.example.com")
+      t.click(.TextField, label="Access Key ID")
+      t.type_text("example-access")
+      t.click(.TextField, label="Secret Access Key")
+      t.type_text("example-secret")
+    }
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="测试连接")
+    t.run_for(ui::move_most_ms)
+    let expected = if default_on { codec::Json::True } else { codec::Json::False }
+    if tested.length() != 1 { panic("expected one test request: " + scenario) }
+    assert_s3_target_options(tested[0], expected, scenario + " connection test")
+    t.click(.Button, label="保存")
+    presented_in(t)
+    if saved.length() != 1 { panic("expected one save request: " + scenario) }
+    let targets = settings::items(Some(saved[0]), "s3")
+    let edited = collections::arr_iter(targets).find_first(fn(item) { settings::text(Some(item), "name").contains("Synthetic archive") })
+    guard edited is Some(target) else { panic("expected the changed name: " + scenario) }
+    if !adding && settings::text(Some(target), "id") != "r2-1" { panic("rename changed the target identity: " + scenario) }
+    assert_s3_target_options(target, expected, scenario + " save")
+  }
+}
+
+test "S3 runtime failures explain the next step in English and Chinese" {
+  for row in [
+    ("en", 320.0, "S3 requires a strong ETag", "Check read, write, and delete permissions. Confirm the bucket supports conditional writes and strong ETags."),
+    ("zh", 390.0, "S3 405: Method Not Allowed", "请检查读、写和删除权限，并确认存储桶支持条件写入和强 ETag。"),
+  ] {
+    let (lang, width, error, help) = row
+    let t = setting_tester(.StationBackup("ws1/st1"), width, platform=2, mode="settings-backup-station", h=2600.0, host=fn(test_ui) {
+      sf::set_language(Some(lang))
+      test_ui.set_font_scale(1.3)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        s3_target_topic(s, name, params, fn(fields) { fields.set("error", settings::str(error)) })
+      }, call: fn(name, params, done) {
+        if name == "copies.history" {
+          let row = settings::obj([("kind", settings::str("sync")), ("targetKind", settings::str("s3")), ("targetName", settings::str("Example archive")), ("status", settings::str("error")), ("reason", settings::str("offline")), ("error", settings::str(error))])
+          done(Ok(settings::obj([("records", codec::Json::Array([row]))])))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if t.find(help) is None { panic("saved S3 target needs localized steps: " + lang) }
+    let history = sf::t("web-pages.backup.station.historySyncFail") + " · " + sf::t("web-pages.backup.station.historyKindS3") + " · " + help
+    if t.find(history) is None || t.find(error) is Some(_) { panic("S3 history needs the same localized steps: " + lang) }
+    if t.squeeze_faults() != [] { panic(t.squeeze_faults().join(" | ")) }
+    sf::set_language(None)
+  }
+}
+
+fn force_backup_pending_error(token : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", legacy : Double = 1.0, compaction : Double = 3.0) -> codec::Json {
+  let counts = settings::obj([("deletes", codec::Json::Number(2.0, None)), ("legacy", codec::Json::Number(legacy, None)), ("compaction", codec::Json::Number(compaction, None))])
+  let detail = settings::obj([("key", settings::str("station.refused.copies.cleanupPending")), ("args", counts)])
+  let fields = [("status", codec::Json::Number(409.0, None)), ("code", settings::str("http_409")), ("message", settings::str("Raw synthetic refusal")), ("errorCode", detail)]
+  if token != "" { fields.push(("forceToken", settings::str(token))) }
+  settings::obj(fields)
+}
+
+fn force_backup_change(t : ui::Tester, edit : Bool, target? : String, before_submit? : () -> Unit) -> Unit {
+  if edit {
+    t.click(.Button, label=sf::t("web-pages.stations.copies.s3Edit"))
+    presented_in(t)
+    t.click(.TextField, label=sf::t("web-pages.stations.copies.s3FieldPrefix"))
+    t.type_text("synthetic-new-prefix")
+    if before_submit is Some(advance) { advance() }
+    t.click(.Button, label=sf::t("common.save"))
+  } else {
+    let remove = sf::t("web-pages.stations.copies.s3Delete")
+    match target {
+      Some(name) => {
+        let (_, target_y) = collections::opt_unwrap(t.find(name))
+        let buttons = collections::arr_filter(t.words(), fn(w) { w.0 == remove })
+        if buttons.is_empty() { panic("target needs a remove button") }
+        let mut closest = buttons[0]
+        for button in buttons {
+          if (button.2 + button.4 / 2.0 - target_y).abs() < (closest.2 + closest.4 / 2.0 - target_y).abs() {
+            closest = button
+          }
+        }
+        t.tap(closest.1 + closest.3 / 2.0, closest.2 + closest.4 / 2.0)
+      }
+      None => t.click(.Button, label=remove)
+    }
+    presented_in(t)
+    if before_submit is Some(advance) { advance() }
+    let buttons = collections::arr_filter(t.words(), fn(w) { w.0 == remove })
+    if buttons.is_empty() { panic("remove needs confirmation") }
+    let b = buttons[buttons.length() - 1]
+    t.tap(b.1 + b.3 / 2.0, b.2 + b.4 / 2.0)
+  }
+  presented_in(t)
+}
+
+fn assert_force_backup_retry(first : codec::Json, retry : codec::Json, token : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") -> Unit {
+  if settings::field(Some(first), "forceRemovePending") is Some(_) || settings::field(Some(first), "forceRemoveToken") is Some(_) {
+    panic("first submission must omit force parameters")
+  }
+  guard retry is codec::Json::Object(params) else { panic("retry needs the original request") }
+  let original = params.copy()
+  let forced = original.get("forceRemovePending")
+  let proof = original.get("forceRemoveToken")
+  original.remove("forceRemovePending")
+  original.remove("forceRemoveToken")
+  if forced != Some(codec::Json::True) || proof != Some(settings::str(token)) || codec::Json::Object(original) != first {
+    panic("explicit retry must add only the two force parameters and use the latest token")
+  }
+}
+
+fn assert_force_backup_pending(t : ui::Tester, lang : String) -> Unit {
+  let expected = if lang == "zh" {
+    "这个 S3/R2 目标仍有未完成的云端清理（2 条待删、1 项旧档、3 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）"
+  } else {
+    "This S3/R2 target still has pending cleanup (2 deletes, 1 legacy items, 3 bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)"
+  }
+  if t.find(expected) is None || t.find(sf::t("web-pages.stations.copies.s3ForceRemove")) is None {
+    panic("explicit force confirmation should show the localized counts: " + lang)
+  }
+  if t.squeeze_faults() != [] { panic(t.squeeze_faults().join(" | ")) }
+}
+
+test "forceRemovePending on one station requires explicit confirmation for removal or relocation" {
+  for row in [(false, "en", 320.0), (true, "zh", 390.0)] {
+    let (edit, lang, width) = row
+    let calls : Array[codec::Json] = []
+    let t = setting_tester(.StationBackup("ws1/st1"), width, platform=2, mode="settings-backup-station", h=2600.0, host=fn(t) {
+      sf::set_language(Some(lang))
+      t.set_font_scale(1.3)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.setSettings" {
+          calls.push(params)
+          if calls.length() == 1 { done(Err(force_backup_pending_error())) } else { done(Ok(settings::obj([]))) }
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    force_backup_change(t, edit)
+    if calls.length() != 1 { panic("initial refusal cannot issue another request") }
+    let targets = settings::items(Some(calls[0]), "s3")
+    if edit {
+      if targets.length() != 1 || !settings::text(Some(targets[0]), "prefix").contains("synthetic-new-prefix") {
+        panic("editing must change the target prefix")
+      }
+    } else {
+      if settings::field(Some(calls[0]), "s3") != Some(codec::Json::Array([])) || settings::field(Some(calls[0]), "expectedS3Version") is Some(_) {
+        panic("an old station needs the full array without a version")
+      }
+    }
+    assert_force_backup_pending(t, lang)
+    t.click(.Button, label=sf::t("web-pages.stations.copies.s3ForceRemove"))
+    presented_in(t)
+    if calls.length() != 2 { panic("explicit force button sends one retry") }
+    assert_force_backup_retry(calls[0], calls[1])
+    if sfbase::toast_words() != sf::t("web-pages.stations.copies.saved") { panic("successful removal or relocation is reported") }
+    sf::set_language(None)
+  }
+}
+
+test "forceRemovePending is offered per refused station in workspace backup settings" {
+  for scenario in [(false, false), (false, true), (true, false)] {
+    let (edit, duplicate) = scenario
+    let calls : Array[codec::Json] = []
+    let updated = signals::signal(false)
+    let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=2600.0, host=fn(t) {
+      t.set_font_scale(1.3)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        if name == "stationPart" && params.get("part") == Some(settings::str("copies")) {
+          let address = settings::text(Some(codec::Json::Object(params)), "station")
+          let first = params.copy()
+          first.set("station", settings::str("ws1/st1"))
+          let changed = updated.get()
+          let version = address + (if changed { "-new" } else { "-old" })
+          return s3_targets_topic(s, name, first, fn(items) {
+            if changed {
+              [items[0], snapshot_backup_target("target-c", "Target C")]
+            } else if duplicate && address == "ws1/st2" {
+              [items[0], items[0]]
+            } else {
+              items
+            }
+          }, version=version)
+        }
+        (s.topic_read)(name, params)
+      }, call: fn(name, params, done) {
+        if name == "copies.setSettings" {
+          calls.push(params)
+          if settings::text(Some(params), "station") == "ws1/st2" && settings::field(Some(params), "forceRemovePending") is None {
+            done(Err(force_backup_pending_error()))
+          } else {
+            done(Ok(settings::obj([])))
+          }
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    force_backup_change(t, edit, before_submit=fn() {
+      updated.set(true)
+      t.draw()
+    })
+    if calls.length() != 2 || settings::field(Some(calls[0]), "forceRemovePending") is Some(_) {
+      panic("each station gets one ordinary request before force confirmation")
+    }
+    if settings::text(Some(calls[0]), "station") != "ws1/st1" || settings::text(Some(calls[1]), "station") != "ws1/st2" {
+      panic("the first station succeeds and only the second refuses")
+    }
+    for idx in 0..<2 {
+      let write = Some(calls[idx])
+      let address = settings::text(write, "station")
+      if settings::text(write, "expectedS3Version") != address + "-old" {
+        panic("workspace write must keep each station's version from when the dialog opened")
+      }
+      let items = settings::items(write, "s3")
+      if edit {
+        if items.length() != 1 || settings::text(Some(items[0]), "id") != "r2-1" {
+          panic("workspace edit must keep the S3 array from when the form opened")
+        }
+      } else if settings::field(write, "s3") != Some(codec::Json::Array([])) {
+        panic("workspace deletion must keep the array from when the confirmation opened")
+      }
+    }
+    assert_force_backup_pending(t, "zh")
+    t.click(.Button, label=sf::t("web-pages.stations.copies.s3ForceRemove"))
+    presented_in(t)
+    if calls.length() != 3 { panic("only one refused station gets a retry") }
+    assert_force_backup_retry(calls[1], calls[2])
+  }
+}
+
+fn snapshot_backup_target(id : String, name : String) -> codec::Json {
+  settings::obj([("id", settings::str(id)), ("name", settings::str(name)), ("endpoint", settings::str("https://objects.example.test")), ("region", settings::str("auto")), ("bucket", settings::str(id)), ("prefix", settings::str("")), ("forcePathStyle", codec::Json::True), ("includeTranscripts", codec::Json::True)])
+}
+
+fn snapshot_backup_conflict(message : String) -> Result[codec::Json, codec::Json] {
+  Err(settings::obj([("status", codec::Json::Number(409.0, None)), ("code", settings::str("http_409")), ("message", settings::str(message))]))
+}
+
+test "S3 snapshot legacy deletion applies the complete array on a station and in the workspace" {
+  let target_a = snapshot_backup_target("target-a", "Target A")
+  for workspace in [false, true] {
+    let visible = signals::signal([target_a])
+    let calls : Array[codec::Json] = []
+    let route = if workspace { settings::Route::Backup } else { settings::Route::StationBackup("ws1/st1") }
+    let t = setting_tester(route, 390.0, platform=2, mode=if workspace { "settings-backup" } else { "settings-backup-station" }, h=2600.0, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        s3_targets_topic(s, name, params, fn(_) { visible.get() })
+      }, call: fn(name, params, done) {
+        if name != "copies.setSettings" {
+          (s.call)(name, params, done)
+          return
+        }
+        calls.push(params)
+        if settings::field(Some(params), "s3") is Some(codec::Json::Array(items)) {
+          visible.set(items)
+        }
+        done(Ok(settings::obj([])))
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if t.find("Target A") is None { panic("legacy target starts on the page") }
+    force_backup_change(t, false)
+    let expected = settings::obj([("station", settings::str("ws1/st1")), ("s3", codec::Json::Array([]))])
+    if calls != [expected] || t.find("Target A") is Some(_) || !visible.untracked().is_empty() {
+      panic("legacy deletion must write the full array and remove the target")
+    }
+  }
+}
+
+test "S3 snapshot edit refuses a stale version whether the new target has pending deletes or not" {
+  let target_a = snapshot_backup_target("target-a", "Target A")
+  let target_c = snapshot_backup_target("target-c", "Target C")
+  let stale = "Backup settings changed. Review the targets and try again."
+  for pending in [false, true] {
+    let visible = signals::signal(([target_a], "snapshot-1"))
+    let calls : Array[codec::Json] = []
+    let t = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2600.0, host=fn(t) { t.set_font_scale(1.3) }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let (items, version) = visible.get()
+        s3_targets_topic(s, name, params, fn(_) { items }, version=version)
+      }, call: fn(name, params, done) {
+        if name != "copies.setSettings" {
+          (s.call)(name, params, done)
+          return
+        }
+        calls.push(params)
+        if settings::text(Some(params), "expectedS3Version") != visible.untracked().1 {
+          done(snapshot_backup_conflict(stale))
+        } else if pending {
+          done(Err(force_backup_pending_error()))
+        } else {
+          visible.set((settings::items(Some(params), "s3"), "snapshot-3"))
+          done(Ok(settings::obj([])))
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    force_backup_change(t, true, before_submit=fn() {
+      visible.set(([target_a, target_c], "snapshot-2"))
+      t.draw()
+    })
+    if calls.length() != 1 { panic("stale edit sends one write") }
+    let write = Some(calls[0])
+    let items = settings::items(write, "s3")
+    if settings::text(write, "expectedS3Version") != "snapshot-1" || items.length() != 1 ||
+    settings::text(Some(items[0]), "id") != "target-a" || !settings::text(Some(items[0]), "prefix").contains("synthetic-new-prefix") {
+      panic("edit must submit the array and version from when the form opened")
+    }
+    let force = sf::t("web-pages.stations.copies.s3ForceRemove")
+    if t.query(.TextField, label=sf::t("web-pages.stations.copies.s3FieldPrefix")) is Some(_) || t.find(force) is Some(_) {
+      panic("a stale write closes the form without offering force removal")
+    }
+    if t.find("Target A") is None || t.find("Target C") is None || !sfbase::toast_words().contains(stale) {
+      panic("the refreshed list and refusal must be visible")
+    }
+  }
+}
+
+test "S3 snapshot forceRemovePending closes a refused confirmation and a fresh removal keeps the new target" {
+  let target_a = snapshot_backup_target("target-a", "Target A")
+  let target_c = snapshot_backup_target("target-c", "Target C")
+  let remove_a = settings::obj([("station", settings::str("ws1/st1")), ("s3", codec::Json::Array([])), ("expectedS3Version", settings::str("snapshot-1"))])
+  let unaccepted_token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let stale = "Backup settings changed. Review the targets and try again."
+  for offered_token in [false, true] {
+    let calls : Array[codec::Json] = []
+    let current = signals::ref_new(([target_a], "snapshot-1"))
+    let visible = signals::signal(current.v)
+    let t = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2600.0, host=fn(t) {
+      sf::set_language(Some("zh"))
+      t.set_font_scale(1.3)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let (items, version) = visible.get()
+        s3_targets_topic(s, name, params, fn(_) { items }, version=version)
+      }, call: fn(name, params, done) {
+        if name != "copies.setSettings" {
+          (s.call)(name, params, done)
+          return
+        }
+        calls.push(params)
+        match calls.length() {
+          1 => done(Err(force_backup_pending_error()))
+          2 => {
+            if settings::text(Some(params), "expectedS3Version") == current.v.1 { panic("fixture must refuse an old version") }
+            if offered_token {
+              done(Err(force_backup_pending_error(unaccepted_token, 0.0, 0.0)))
+            } else {
+              done(snapshot_backup_conflict(stale))
+            }
+            visible.set(current.v)
+          }
+          3 => {
+            if settings::text(Some(params), "expectedS3Version") != current.v.1 { panic("fixture needs the current version") }
+            current.v = (settings::items(Some(params), "s3"), "snapshot-3")
+            visible.set(current.v)
+            done(Ok(settings::obj([])))
+          }
+          _ => panic("force sends one request per confirmation")
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    let button = sf::t("web-pages.stations.copies.s3ForceRemove")
+    force_backup_change(t, false)
+    if calls != [remove_a] { panic("first deletion must send the empty array and its version") }
+    assert_force_backup_pending(t, "zh")
+    current.v = ([target_a, target_c], "snapshot-2")
+    t.click(.Button, label=button)
+    presented_in(t)
+    if calls.length() != 2 || t.find(button) is Some(_) { panic("a failed retry must close its confirmation") }
+    assert_force_backup_retry(calls[0], calls[1])
+    let expected = if offered_token { "Raw synthetic refusal" } else { stale }
+    if !sfbase::toast_words().contains(expected) { panic("show the retry refusal as a toast") }
+    if t.find("Target A") is None || t.find("Target C") is None { panic("show both current targets after the conflict") }
+
+    force_backup_change(t, false, target="Target A")
+    if calls.length() != 3 { panic("the new selection makes one fresh write") }
+    let write = Some(calls[2])
+    let kept = settings::items(write, "s3")
+    if settings::text(write, "expectedS3Version") != "snapshot-2" || settings::field(write, "forceRemoveToken") is Some(_) ||
+    settings::field(write, "forceRemovePending") is Some(_) || kept.length() != 1 || settings::text(Some(kept[0]), "id") != "target-c" {
+      panic("the fresh removal sends the new version and preserves only C")
+    }
+    if t.find("Target A") is Some(_) || t.find("Target C") is None {
+      panic("A is gone and C remains")
+    }
+    if sfbase::toast_words() != sf::t("web-pages.stations.copies.saved") { panic("show the successful write") }
+    sf::set_language(None)
+  }
+}
+
+test "forceRemovePending stays unavailable for archiveHeld, uncoded conflicts and older stations" {
+  for refusal in ["archive", "uncoded", "legacy"] {
+    let calls : Array[codec::Json] = []
+    let raw = "Synthetic archive refusal"
+    let t = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2600.0, host=fn(t) { t.set_font_scale(1.3) }, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.setSettings" {
+          calls.push(params)
+          if refusal == "legacy" {
+            done(Err(force_backup_pending_error("")))
+            return
+          }
+          let fields = [("status", codec::Json::Number(409.0, None)), ("code", settings::str("http_409")), ("message", settings::str(raw)), ("forceToken", settings::str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))]
+          if refusal == "archive" {
+            fields.push(("errorCode", settings::obj([("key", settings::str("station.refused.copies.archiveHeld")), ("args", settings::obj([("n", codec::Json::Number(1.0, None))]))])))
+          }
+          done(Err(settings::obj(fields)))
+        } else {
+          (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    force_backup_change(t, false)
+    if calls.length() != 1 || settings::field(Some(calls[0]), "forceRemovePending") is Some(_) { panic("ordinary refusal must not retry") }
+    if t.find(sf::t("web-pages.stations.copies.s3ForceRemove")) is Some(_) { panic("this refusal must never offer force removal") }
+    let expected = if refusal == "legacy" { "Raw synthetic refusal" } else { raw }
+    if !sfbase::toast_words().contains(expected) { panic("show the ordinary refusal") }
+  }
+}
+
 test "backup tab and per-station backup page: sidebar row, unified apply with shared generated key, per-station flat config, S3 form, restore from S3, offline/non-admin read-only, audit clean" {
-  // 1. Settings list has 备份 right between 归档 and 用量
+  // 1. Settings list has 备份 right under 归档, both after 用量
   let nav = setting_tester(.Home, 390.0, platform=2, h=1800.0)
   nav.run_for(ui::move_most_ms)
   let arch_y = collections::opt_unwrap(nav.find("归档")).1
   let back_y = collections::opt_unwrap(nav.find("备份")).1
   let usage_y = collections::opt_unwrap(nav.find("用量")).1
-  if !(arch_y < back_y && back_y < usage_y) { panic("assertion failed at station_page_wbtest.mbt:289: 备份 between 归档 and 用量: \{dmath::format_double_shortest(arch_y)} < \{dmath::format_double_shortest(back_y)} < \{dmath::format_double_shortest(usage_y)}") }
+  if !(usage_y < arch_y && arch_y < back_y) { panic("assertion failed at station_page_wbtest.mbt:289: 用量, 归档, 备份 in that order: \{dmath::format_double_shortest(usage_y)} < \{dmath::format_double_shortest(arch_y)} < \{dmath::format_double_shortest(back_y)}") }
   if !(nav.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:290: audit settings home") }
   // 2. Top-level Backup tab: unified settings + sequential multi-station apply sharing generatedKeys + station row navigation
   for pair in [(390.0, 2), (1280.0, 0)] { let (w, platform) = pair;
@@ -293,7 +937,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     if !(t.find("仅 Willow 已配置（1/2 台在线）") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:335: named partial S3 coverage shown: \{at}") }
     if !(t.find("Willow") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:336: station Willow: \{at}") }
     if !(t.find("Maple") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:337: station Maple: \{at}") }
-    if !(t.find("手动互备：Cedar · Cloudflare R2 · 接收互备") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:338: Willow settingsSummary: \{at}") }
+    if !(t.find("手动互备：Cedar 和 Elm · Cloudflare R2 · 接收互备") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:338: Willow settingsSummary: \{at}") }
     if !(t.find("自动互备（2 台） · 接收互备") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:339: Maple settingsSummary: \{at}") }
     if !(t.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:340: audit backup tab \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}") }
     if !(t.squeeze_faults() == []) { panic("assert_eq failed at station_page_wbtest.mbt:341: squeeze backup tab \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
@@ -330,6 +974,23 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     if !(settings::number(Some(calls[1].1), "uploadMbps") == 20.0) { panic("assert_eq failed at station_page_wbtest.mbt:372: uploadMbps 20 (st2): \{at}") }
     if !(settings::field(Some(calls[0].1), "acceptOthers") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:373: unchanged acceptOthers omitted: \{at}") }
     if !(settings::field(Some(calls[0].1), "s3") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:374: batch edit never touches s3: \{at}") }
+    if settings::field(Some(calls[0].1), "includeAttachments") is Some(_) || settings::field(Some(calls[0].1), "includeTranscripts") is Some(_) { panic("batch changed untouched content") }
+    calls.clear()
+    t.click(.Button, label="批量设置")
+    presented_in(t)
+    for pick in [("备份原始图片与大附件", "关闭"), ("备份执行历史", "开启")] {
+      t.click(.Button, label=pick.0 + pick_sep + "保持各台原样")
+      t.run_for(ui::move_most_ms)
+      guard drawn(t, pick.1) is Ok((x, y, width, height)) else { panic("missing choice " + pick.1) }
+      t.tap(x + width / 2.0, y + height / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Button, label="应用修改")
+    presented_in(t)
+    if calls.length() != 2 { panic("batch content targets") }
+    for call in calls {
+      if settings::field(Some(call.1), "includeAttachments") != Some(codec::Json::False) || !settings::flag(Some(call.1), "includeTranscripts") { panic("batch choices lost " + call.1.stringify()) }
+    }
     // Batch edit manual mode + acceptOthers: excludes self on each station
     calls.clear()
     t.click(.Button, label="批量设置")
@@ -358,7 +1019,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
       !collections::arr_iter(settings::items(Some(calls[0].1), "stations")).any(fn(x) { x == codec::Json::String("st1") })) { panic("assertion failed at station_page_wbtest.mbt:402: st1 gets st2 and excludes self: \{at}") }
     if !(collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == codec::Json::String("st1") }) &&
       !collections::arr_iter(settings::items(Some(calls[1].1), "stations")).any(fn(x) { x == codec::Json::String("st2") })) { panic("assertion failed at station_page_wbtest.mbt:407: st2 gets st1 and excludes self: \{at}") }
-    // Deleting a partial R2 target sends ONLY `s3` to the station that actually has it (not to st2)
+    // Deleting a partial R2 target sends its binding only to the station that has it.
     calls.clear()
     t.click(.Button, label="删除")
     presented_in(t)
@@ -369,7 +1030,10 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     presented_in(t)
     if !(calls.length() == 1) { panic("assert_eq failed at station_page_wbtest.mbt:421: only station holding r2-1 updated on delete: \{at}") }
     if !(settings::text(Some(calls[0].1), "station") == "ws1/st1") { panic("assert_eq failed at station_page_wbtest.mbt:422: deleted on st1: \{at}") }
-    if !(settings::items(Some(calls[0].1), "s3").length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:423: st1 s3 cleared: \{at}") }
+    let removal = Some(calls[0].1)
+    if settings::field(removal, "s3") != Some(codec::Json::Array([])) || settings::field(removal, "expectedS3Version") is Some(_) {
+      panic("legacy st1 receives the complete array without a version: " + at)
+    }
     if !(settings::field(Some(calls[0].1), "mode") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:424: no mode sent on s3 delete: \{at}") }
     if !(settings::field(Some(calls[0].1), "uploadMbps") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:425: no uploadMbps sent on s3 delete: \{at}") }
     // Editing a partial R2 target without re-entering credentials updates ONLY stations that already have it
@@ -480,12 +1144,12 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
       } }
     })
     t.run_for(ui::move_most_ms)
-    if !(t.find("已备份到 Cedar 和 Cloudflare R2 · 2 分钟前") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:553: summary: \{at}") }
+    if !(t.find("已备份到 Cedar、Elm 和 Cloudflare R2（1 分钟前）") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:553: summary: \{at}") }
     if !(t.find("备份记录") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:554: history heading: \{at}") }
     if !(t.find("同步成功 · 42 个聊天 · 18.4 MB") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:555: history ok: \{at}") }
     // (each station that keeps its backups, a row under the line: how far what it holds goes)
-    if !(t.find("2 分钟前已备份到最新") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:557: keeper Cedar: \{at}") }
-    if !(t.find("聊天已备份到最新（1 分钟前），会话记录还差 33012 个文件") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:558: keeper Elm: \{at}") }
+    if !(t.find("局域网备份（含原图，不含执行历史），2 分钟前已备份到最新") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:557: keeper Cedar: \{at}") }
+    if !(t.find("中继保底轻量聊天备份，1 分钟前已备份到最新") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:558: keeper Elm: \{at}") }
     if !(t.find("Elm") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:559: keeper Elm name: \{at}") }
     if !(t.find("AWS S3") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:560: history AWS S3 target: \{at}") }
     if !(t.find("同步失败 · R2 / S3 · 无法连接") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:561: history AWS S3 fail: \{at}") }
@@ -512,6 +1176,11 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(ui::move_most_ms)
     let hist_after = collections::arr_filter(calls, fn(c) { c.0 == "copies.history" }).length()
     if !(hist_after == (hist_before + 1)) { panic("assert_eq failed at station_page_wbtest.mbt:584: refresh triggers copies.history: \{at}") }
+    for pair in [("备份原始图片与大附件", "includeAttachments", codec::Json::False), ("备份执行历史", "includeTranscripts", codec::Json::True)] {
+      t.click(.Switch, label=pair.0)
+      t.run_for(ui::move_most_ms)
+      if !collections::arr_iter(calls).any(fn(c) { c.0 == "copies.setSettings" && settings::field(Some(c.1), pair.1) == Some(pair.2) }) { panic(pair.1) }
+    }
     // Toggle acceptOthers switch -> copies.setSettings for ws1/st1 only
     t.click(.Switch, label="允许替其他 Station 存备份")
     t.run_for(ui::move_most_ms)
@@ -565,6 +1234,14 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   if !(n320.find("备份记录") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:645: 320px history heading") }
   if !(n320.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:646: 320px audit: \{repr_array(collections::arr_map(n320.audit(), fn(e) { utf16::debug_quote(e) }))}") }
   if !(n320.squeeze_faults() == []) { panic("assert_eq failed at station_page_wbtest.mbt:647: 320px squeeze: \{repr_array(collections::arr_map(n320.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
+  for item in [(320.0, 2), (390.0, 2), (1280.0, 0)] {
+    let light = setting_tester(.StationBackup("ws1/st1"), item.0, platform=item.1, mode="settings-backup-station-light", h=2400.0)
+    light.run_for(ui::move_most_ms)
+    if light.find("原图与执行历史仅保存在本机") is None || light.audit() != [] || light.squeeze_faults() != [] { panic("light-only status") }
+    light.click(.Button, label="添加 R2 / S3")
+    light.run_for(ui::move_most_ms)
+    if light.find("添加 R2 / S3 对象存储") is None || light.find("测试连接") is None { panic("light-only S3 entry \{item.0}") }
+  }
   // 4b. Empty history and error history states
   let empty_h = setting_tester(.StationBackup("ws1/st1"), 390.0, platform=2, mode="settings-backup-station", h=2400.0, over=fn(s) {
     sfbase::Source::{ ..s, call: fn(name, params, done) {
@@ -1377,6 +2054,50 @@ test "gone back, updating by itself held till a newer release says so under the 
 }
 
 ///|
+test "retrying a failed restore asks first and stays with the same station page" {
+  for scenario in ["cancel", "restore", "leave", "ordinary"] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let calls : Array[codec::Json] = []
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(sfbase::Source::{ ..src, call: fn(name, params, done) {
+      if name == "software.update" { calls.push(params) }
+      (src.call)(name, params, done)
+    } }, rig_workspace)
+    let row = settings::obj([
+      ("id", settings::str("station")), ("name", settings::str("Station")), ("state", settings::str("failed")),
+      ("installed", codec::Json::True), ("updatable", codec::Json::True), ("latest", settings::str("0.1.1300")),
+      ("overridden", if scenario == "ordinary" { codec::Json::False } else { codec::Json::True }),
+    ])
+    let token = [1]
+    let t = station_part_tester(fn(p) {
+      software_row_node(p, core, "ws1/st1", fn() { Some(row) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), active_token=fn() { token[0] })
+    }, w=390.0, h=720.0, platform=2)
+    t.click(.Button, label=sf::t("common.retry"))
+    t.draw()
+    if scenario != "ordinary" {
+      presented_in(t)
+      if calls.length() != 0 || t.find(sf::t("web-main.versions.restoreAsk")).is_none() {
+        panic("retry must show the restore confirmation before sending an update")
+      }
+      if scenario == "leave" { token[0] = 2 }
+      t.click(.Button, label=if scenario == "cancel" { sf::t("common.cancel") } else { sf::t("web-main.versions.restoreDo") })
+      t.draw()
+      presented_in(t)
+    }
+    if scenario == "cancel" || scenario == "leave" {
+      if calls.length() != 0 { panic("a cancelled or stale confirmation must not restore") }
+    } else if calls.length() != 1 || settings::text(Some(calls[0]), "id") != "station" || settings::text(Some(calls[0]), "station") != "ws1/st1" {
+      panic("retry should submit exactly one station update")
+    }
+  }
+}
+
+///|
 test "an overridden station with autoWhen shows override status, hides auto switch, and restores official after confirm" {
   for pair in page_cases { let (w, platform) = pair;
     let calls : Array[codec::Json] = []
@@ -1554,6 +2275,8 @@ test "the GPU dials follow the CPU dial between idle and busy, and pressing a pe
 
 ///|
 test "single GPU uses GPU label without index while VRAM-only and unmeasured GPUs do not turn" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
   let pct_gpu = settings::obj([("big", codec::Json::String("79")), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(79.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("16 核")), ("model", codec::Json::String("Apple M1 Pro"))])
   let vram_gpu = settings::obj([("big", codec::Json::String("20.0")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(83.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 可用显存")), ("titleShort", codec::Json::String("可用显存")), ("total", codec::Json::String("总显存 24 GB")), ("model", codec::Json::String("RTX 4090"))])
   let dash_gpu = settings::obj([("big", codec::Json::String("—")), ("unit", codec::Json::String("")), ("left", codec::Json::Number(100.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("显存 16G")), ("model", codec::Json::String("AMD Radeon"))])
@@ -1600,119 +2323,13 @@ test "the backup history says each run of syncs that went well to one place once
 }
 
 ///|
-test "Settings MCP tab: lists stations, toggles shared/enabled, reconnects, deletes, and hides writes for non-managers" {
-  for pair in page_cases { let (w, platform) = pair;
-    sfbase::reset()
-    reset()
-    settings::reset()
-    sffixture::fixture_reset()
-    sf::presenters_reset()
-    sf::set_words(sfbase::fill)
-    let calls : Array[(String, codec::Json)] = []
-    let base = sffixture::fixture("settings")
-    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
-      if name.starts_with("mcpServers.") {
-        calls.push((name, params))
-      }
-      done(Ok(codec::Json::Null))
-    } }
-    let servers : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("github")), ("transport", codec::Json::String("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", codec::Json::String("npx")), ("args", codec::Json::Array([codec::Json::String("-y"), codec::Json::String("@modelcontextprotocol/server-github")])), ("env", codec::Json::Object(collections::ordered_map_from_array([("GITHUB_TOKEN", codec::Json::String("ghp_1…9xyz"))]))), ("status", codec::Json::String("ready")), ("toolCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([codec::Json::String("create_issue")])), ("error", codec::Json::Null)])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("docs")), ("transport", codec::Json::String("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", codec::Json::String("https://docs.example.com/mcp")), ("headers", codec::Json::Object(collections::ordered_map_from_array([("Authorization", codec::Json::String("Beare…9xyz"))]))), ("status", codec::Json::String("failed")), ("toolCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::String("HTTP 502"))]))]
-    let core = sfbase::settings_core(src, rig_workspace)
-    let t = station_part_tester(fn(p) {
-      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { true }, fn() { true }, fn() { true })
-    }, w=w, h=900.0, platform=platform)
-    if !(t.find("Willow") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1847: station title: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("github") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1848: github server shown: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("docs") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1849: docs server shown: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("HTTP 502") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1850: error shown: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("跨站共享") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1851: shared badge shown: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("添加 MCP 服务") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1852: add button shown: \{dmath::format_double_shortest(w)}") }
-    if !(t.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:1853: manager audit: \{dmath::format_double_shortest(w)}") }
-
-    // Click github row to open edit dialog, check layout/contrast, switch transport via segmented control, toggle shared off, and save
-    t.click(view::Role::Link, label="github")
-    presented_in(t)
-    if !(t.find("允许其他 Station 使用") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1858: shared toggle in dialog: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("开启后同工作区其他 Station 也可调用") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1859: shared hint in dialog: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("HTTP 服务") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1860: segmented transport options in dialog: \{dmath::format_double_shortest(w)}") }
-    if !(t.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:1861: edit dialog audit: \{dmath::format_double_shortest(w)} " + t.audit().join("; ")) }
-    if !(t.corner_faults() == []) { panic("assert_eq failed at station_page_wbtest.mbt:1862: edit dialog corners: \{dmath::format_double_shortest(w)} " + t.corner_faults().join("; ")) }
-    if !(t.contrast_faults() == []) { panic("assert_eq failed at station_page_wbtest.mbt:1863: edit dialog light contrast: \{dmath::format_double_shortest(w)} " + t.contrast_faults().join("; ")) }
-    if !(t.find("服务地址") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:1864: stdio mode hides url field before switch: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("每行一个参数") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1865: stdio mode shows args hint before switch: \{dmath::format_double_shortest(w)}") }
-    t.click(.Radio, label="HTTP 服务")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("服务地址") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1868: switching to HTTP shows url field: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("每行一个参数") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:1869: switching to HTTP hides stdio args hint: \{dmath::format_double_shortest(w)}") }
-    t.click(.Radio, label="本机命令")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("每行一个参数") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1872: switching back to stdio restores args hint: \{dmath::format_double_shortest(w)}") }
-    if !(t.find("服务地址") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:1873: switching back to stdio hides url field: \{dmath::format_double_shortest(w)}") }
-    t.click(.Switch, label="允许其他 Station 使用")
-    t.draw()
-    t.click(.Button, label="保存")
-    presented_in(t)
-    if !(calls.length() == 1) { panic("assert_eq failed at station_page_wbtest.mbt:1878") }
-    if !(calls[0].0 == "mcpServers.save") { panic("assert_eq failed at station_page_wbtest.mbt:1879") }
-    let saved_gh = settings::field(settings::field(Some(calls[0].1), "servers"), "github")
-    if !(settings::field(saved_gh, "shared") == Option::None) { panic("assert_eq failed at station_page_wbtest.mbt:1881") }
-    if !(settings::field(saved_gh, "type") == Option::None) { panic("assert_eq failed at station_page_wbtest.mbt:1882") }
-    if !(settings::field(saved_gh, "url") == Option::None) { panic("assert_eq failed at station_page_wbtest.mbt:1883") }
-    if !(settings::text(saved_gh, "command") == "npx") { panic("assert_eq failed at station_page_wbtest.mbt:1884") }
-    if !(settings::field(saved_gh, "args") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1885: stdio args preserved after switching transport roundtrip: \{dmath::format_double_shortest(w)}") }
-
-    // Open add dialog in dark mode and verify zero contrast / audit faults (reset dark before asserting)
-    sf::set_dark(Some(true))
-    t.draw()
-    t.click(.Button, label="添加 MCP 服务")
-    presented_in(t)
-    let dark_audit = t.audit()
-    let dark_corners = t.corner_faults()
-    let dark_contrast = t.contrast_faults()
-    t.key_named("esc") |> ignore
-    presented_in(t)
-    sf::set_dark(Option::None)
-    t.draw()
-    if !(dark_audit == []) { panic("assert_eq failed at station_page_wbtest.mbt:1899: add dialog dark audit: \{dmath::format_double_shortest(w)} " + dark_audit.join("; ")) }
-    if !(dark_corners == []) { panic("assert_eq failed at station_page_wbtest.mbt:1900: add dialog dark corners: \{dmath::format_double_shortest(w)} " + dark_corners.join("; ")) }
-    if !(dark_contrast == []) { panic("assert_eq failed at station_page_wbtest.mbt:1901: add dialog dark contrast: \{dmath::format_double_shortest(w)} " + dark_contrast.join("; ")) }
-
-    // Re-open github dialog and reconnect
-    t.click(view::Role::Link, label="github")
-    presented_in(t)
-    t.click(.Button, label="重新连接")
-    presented_in(t)
-    if !(calls.length() == 2) { panic("assert_eq failed at station_page_wbtest.mbt:1908") }
-    if !(calls[1].0 == "mcpServers.reload") { panic("assert_eq failed at station_page_wbtest.mbt:1909") }
-    if !(settings::text(Some(calls[1].1), "name") == "github") { panic("assert_eq failed at station_page_wbtest.mbt:1910") }
-
-    // Re-open github dialog and delete via confirm dialog
-    t.click(view::Role::Link, label="github")
-    presented_in(t)
-    t.click(.Button, label="删除")
-    presented_in(t)
-    if !(t.find("删除 MCP 服务") is Some(_) && t.find("github") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1917: confirm shown: \{dmath::format_double_shortest(w)}") }
-    let confirm_dels = t.all(.Button, label="删除")
-    let (cx, cy, cw, ch) = confirm_dels[confirm_dels.length() - 1].rect
-    t.tap(cx + cw / 2.0, cy + ch / 2.0)
-    presented_in(t)
-    if !(calls.length() == 3) { panic("assert_eq failed at station_page_wbtest.mbt:1922") }
-    if !(calls[2].0 == "mcpServers.save") { panic("assert_eq failed at station_page_wbtest.mbt:1923") }
-    if !(settings::field(settings::field(Some(calls[2].1), "servers"), "github") == Some(codec::Json::Null)) { panic("assert_eq failed at station_page_wbtest.mbt:1924") }
-
-    // Non-manager view hides add button and makes rows non-editable
-    let t_ro = station_part_tester(fn(p) {
-      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { servers }, fn() { false }, fn() { true }, fn() { true })
-    }, w=w, h=900.0, platform=platform)
-    if !(t_ro.find("github") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:1930: ro shows servers: \{dmath::format_double_shortest(w)}") }
-    if !(t_ro.find("添加 MCP 服务") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:1931: ro hides add: \{dmath::format_double_shortest(w)}") }
-    if !(t_ro.all(view::Role::Link, label="github").length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:1932") }
-    if !(t_ro.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:1933: ro audit: \{dmath::format_double_shortest(w)}") }
-  }
-}
-
-///|
 test "screens and terminals kept state (version < 0) show read-only list but disable actions until fresh (version >= 0)" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
   let prev_terminals_here = terminals_here_kept.v
   let cleanup = fn() -> Unit {
     { terminals_here_kept.v = prev_terminals_here }
@@ -1813,11 +2430,16 @@ test "remote_node guards close and browser open while screens/terminals are reta
     icon: "terminal",
     title: "proj",
     under: "/work/proj",
+    machine: "",
+    status: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
     last: true,
+
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -1827,11 +2449,16 @@ test "remote_node guards close and browser open while screens/terminals are reta
     icon: "web",
     title: "Docs",
     under: "",
+    machine: "",
+    status: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,
     last: true,
+
   }
   // Retained (-3): closing rows or opening browser tab from retained screens triggers 0 calls.
   remote_row_close(src, "ws1", term_row)
@@ -1872,7 +2499,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2155: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2156: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2160") }
 
@@ -1884,7 +2511,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2167: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2168: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2172") }
 
@@ -1963,11 +2590,16 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     icon: "terminal",
     title: "proj",
     under: "/work/proj",
+    machine: "",
+    status: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
     last: true,
+
   }
   let tab_row : RemoteRow = RemoteRow::{
     key: "s/ws1/st1/browser:u_1",
@@ -1977,11 +2609,16 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     icon: "web",
     title: "Docs",
     under: "",
+    machine: "",
+    status: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,
     last: true,
+
   }
   // 1. Fresh but capability revoked (open: false / control: false): 0 write calls.
   remote_row_close(src, "ws1", term_row)
@@ -2006,7 +2643,7 @@ test "preset_others_content reactively updates as otherPresets topic changes" {
   }))
   let base = sffixture::fixture("settings")
   let t = station_part_tester(fn(p) {
-    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false)
+    preset_others_content(p, base, rig_workspace, "ws1/st1", [], "", state.untracked(), fn() { state.get() }, fn() { }, fn() { }, false, false, fn() { })
   }, w=420.0, h=600.0, platform=0)
   if !(t.find("Alpha Preset") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:2347: expected true") }
   if !(t.find("Beta Preset") is Option::None) { panic("assertion failed at station_page_wbtest.mbt:2348: expected true") }
@@ -2481,7 +3118,460 @@ test "online unprotected station and its profiles page show concise safeModeBloc
 }
 
 ///|
-test "MCP: a malformed variable or header line is said, never dropped; an offline or unread station never says it has none" {
+/// MCP 服务 made once, `w` wide on `platform` (900 high, or `h`), of the settings fixture's mode `mode` (fx_mcp_stations'):
+/// what it asks of the stations' servers kept in `calls`; the viewer an owner, or `role`. `bar`: in a frame whose bar
+/// names it (the tape's), what it does put in that bar (`bar_actions`). `stations_failed`: the stations not to be read.
+/// `lang`, `scale`: the words' language and the system's size of words, set before it is made.
+fn mcp_page_tester(mode : String, w : Double, platform : Int, calls : Array[(String, codec::Json)], role? : String, h? : Double, bar? : Bool, stations_failed? : Bool, lang? : String, scale? : Double) -> ui::Tester {
+  let role = match role { Some(r) => r, None => "" }
+  let h = match h { Some(x) => x, None => 900.0 }
+  let bar = match bar { Some(x) => x, None => false }
+  let stations_failed = match stations_failed { Some(x) => x, None => false }
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  settings::fixture_page(mode) |> ignore
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name.starts_with("mcpServers.") {
+      calls.push((name, params))
+    }
+    done(Ok(codec::Json::Null))
+  }, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "stations" && stations_failed {
+      return sfbase::Topic::{ ..got, value: Option::None, error: Some(settings::obj([("code", settings::str("offline")), ("message", settings::str("cloud unreachable"))])) }
+    }
+    match got.value {
+      Some(codec::Json::Object(m)) if name == "workspace" && role != "" => {
+        let o = m.copy()
+        o.set("role", codec::Json::String(role))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = station_part_tester(fn(p) {
+    if bar {
+      let held : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      p.box(fn(top) { held.v = Some(top) }, loc="src/sfpages/station_page_wbtest_test.pion:1") |> ignore
+      mcp_servers_page_node(p, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: true } }, width=fn() { w }, bar_actions=fn(acts, _) {
+        match held.v {
+          Some(top) => acts(top)
+          Option::None => ()
+        }
+      })
+    } else {
+      mcp_servers_page_node(p, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, width=fn() { w })
+    }
+  }, w=w, h=h, platform=platform)
+  match lang {
+    Some(l) => {
+      sf::set_language(Some(l))
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => ()
+  }
+  match scale {
+    Some(x) => {
+      t.set_font_scale(x)
+      t.run_for(ui::move_most_ms)
+    }
+    Option::None => ()
+  }
+  t
+}
+
+///|
+/// How many of the words `t` draws now are `label`, seen (not faded out).
+fn mcp_said_count(t : ui::Tester, label : String) -> Int {
+  collections::arr_filter(t.words(), fn(w) { w.0 == label && w.5 > 0.0 }).length()
+}
+
+///|
+/// What `t` audits of its look, its corners and its inks: none, at `at`.
+fn mcp_clean(t : ui::Tester, at : String) -> Unit {
+  if !(t.audit() == []) { panic("audit at " + at + ": " + t.audit().join("; ")) }
+  if !(t.corner_faults() == []) { panic("corners at " + at + ": " + t.corner_faults().join("; ")) }
+  if !(t.contrast_faults() == []) { panic("contrast at " + at + ": " + t.contrast_faults().join("; ")) }
+}
+
+///|
+let mcp_sizes : Array[(Double, Double, Int)] = [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 0), (1280.0, 800.0, 0)]
+
+///|
+test "MCP: every station's servers in one list split by sharing, no station that hosts none, one add, stations away said once, light and dark at each size" {
+  for size in mcp_sizes {
+    let (w, h, platform) = size
+    for dark in [false, true] {
+      let at = dmath::format_double_shortest(w) + (if dark { " dark" } else { " light" })
+      let calls : Array[(String, codec::Json)] = []
+      sf::set_dark(if dark { Some(true) } else { Option::None })
+      let t = mcp_page_tester("settings-mcp", w, platform, calls, h=h)
+      t.run_for(ui::move_most_ms)
+      if t.find("github") is Option::None { panic("first row not shown at " + at) }
+      if t.all(.Button, label="添加 MCP 服务").length() != 1 { panic("not one add at " + at) }
+      mcp_clean(t, at)
+      // (all of it in sight: every row, the quiet line under the list; the page makes only what shows)
+      let t = mcp_page_tester("settings-mcp", w, platform, calls, h=2400.0)
+      for name in ["github", "docs", "legacy-search", "browser", "notes", "sqlite"] {
+        if t.find(name) is Option::None { panic(name + " not shown at " + at) }
+      }
+      if t.find("未配置") is Some(_) { panic("a station said to host none at " + at) }
+      for empty in ["Pine", "Birch", "Cedar", "Maple", "Elm", "Ash"] {
+        if t.find(empty) is Some(_) { panic("station hosting none shown: " + empty + " at " + at) }
+      }
+      if t.find("Willow") is Option::None || t.find("Oak") is Option::None { panic("hosts not said on rows at " + at) }
+      if t.find("仅宿主机可用") is Option::None { panic("host-only section missing at " + at) }
+      // (split by sharing: the shared section's heading alone says it, its rows no badge)
+      if mcp_said_count(t, "跨站共享") != 1 { panic("shared said \{mcp_said_count(t, "跨站共享")} times at " + at) }
+      if t.find("12 个工具") is Option::None { panic("tools count missing at " + at) }
+      if t.find("HTTP 502") is Option::None { panic("error missing at " + at) }
+      if t.find("另有 1 台 Station 离线") is Option::None { panic("away station not said at " + at) }
+      mcp_clean(t, "tall " + at)
+      sf::set_dark(Option::None)
+    }
+  }
+}
+
+///|
+test "MCP: all shared in one card with its badge; none hosted the first to add; every station away or unread never said to have none" {
+  for size in mcp_sizes {
+    let (w, h, platform) = size
+    let at = dmath::format_double_shortest(w)
+    let calls : Array[(String, codec::Json)] = []
+    let t = mcp_page_tester("settings-mcp-shared", w, platform, calls, h=2400.0)
+    if t.find("仅宿主机可用") is Some(_) { panic("split while all are shared at " + at) }
+    if mcp_said_count(t, "跨站共享") != 6 { panic("each shared row's badge: \{mcp_said_count(t, "跨站共享")} at " + at) }
+    mcp_clean(t, "shared " + at)
+    let e = mcp_page_tester("settings-mcp-empty", w, platform, calls, h=h)
+    if e.find("还没有 MCP 服务") is Option::None { panic("first one not offered at " + at) }
+    if e.all(.Button, label="添加 MCP 服务").length() != 1 { panic("first one's add not alone at " + at) }
+    if e.find("另有 1 台 Station 离线") is Option::None { panic("away station not said beside the first at " + at) }
+    if e.find("未配置") is Some(_) { panic("未配置 said at " + at) }
+    mcp_clean(e, "empty " + at)
+    let m = mcp_page_tester("settings-mcp-empty", w, platform, calls, h=h, role="member")
+    if m.find("只有 owner 或 admin 可以添加 MCP 服务") is Option::None { panic("member not told who adds at " + at) }
+    if m.all(.Button, label="添加 MCP 服务").length() != 0 { panic("member offered add at " + at) }
+    mcp_clean(m, "member empty " + at)
+    let a = mcp_page_tester("settings-mcp-away", w, platform, calls, h=h)
+    if a.find("所有 Station 都已离线") is Option::None { panic("all away not said at " + at) }
+    if a.find("还没有 MCP 服务") is Some(_) || a.find("未配置") is Some(_) { panic("said to have none while all away at " + at) }
+    if a.all(.Button, label="添加 MCP 服务").length() != 0 { panic("add offered while all away at " + at) }
+    mcp_clean(a, "away " + at)
+    let r = mcp_page_tester("settings-mcp-reading", w, platform, calls, h=2400.0)
+    if r.find("github") is Option::None { panic("read ones not shown while another reads at " + at) }
+    if r.find("正在读取另外 1 台 Station 的 MCP 服务") is Option::None { panic("unread station not said at " + at) }
+    if r.find("另有 1 台 Station 离线") is Option::None { panic("away station not said at " + at) }
+    mcp_clean(r, "reading " + at)
+  }
+  // (nothing read anywhere yet: waited for, never said to have none)
+  let calls : Array[(String, codec::Json)] = []
+  let t = mcp_page_tester("settings-mcp-empty-reading", 390.0, 2, calls)
+  if t.find("还没有 MCP 服务") is Some(_) { panic("said to have none while one is read") }
+  if t.find("正在读取各 Station 的 MCP 服务") is Option::None { panic("wait not said: " + t.semantics_dump()) }
+}
+
+///|
+test "MCP: the one add chooses its station and saves there; a row edits where it runs, keeps its transport round trip, reconnects, deletes; a member reads alone" {
+  for size in mcp_sizes {
+    let (w, h, platform) = size
+    let at = dmath::format_double_shortest(w)
+    let calls : Array[(String, codec::Json)] = []
+    let t = mcp_page_tester("settings-mcp", w, platform, calls, h=h)
+    // add: the station chosen first where servers are (no this machine here), then Oak chosen
+    t.click(.Button, label="添加 MCP 服务")
+    presented_in(t)
+    if t.query(.Button, label="Station: Willow") is Option::None { panic("default host not Willow at " + at + ": " + t.semantics_dump()) }
+    mcp_clean(t, "add dialog " + at)
+    t.click(.Button, label="Station: Willow")
+    t.run_for(ui::move_most_ms)
+    t.click(.MenuItemRadio, label="Oak")
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="Station: Oak") is Option::None { panic("Oak not chosen at " + at) }
+    t.click(.Radio, label="HTTP 服务")
+    t.run_for(ui::move_most_ms)
+    t.click(.TextField, label="名称")
+    t.type_text("search")
+    t.click(.TextField, label="服务地址")
+    t.type_text("https://api.example.com/mcp/search")
+    t.click(.Button, label="保存")
+    presented_in(t)
+    if calls.length() != 1 || calls[0].0 != "mcpServers.save" { panic("add not saved at " + at) }
+    if settings::text(Some(calls[0].1), "station") != "ws1/mc2" { panic("saved on " + settings::text(Some(calls[0].1), "station") + " at " + at) }
+    if settings::text(settings::field(settings::field(Some(calls[0].1), "servers"), "search"), "url") != "https://api.example.com/mcp/search" { panic("url not saved at " + at) }
+    // edit: where it runs said, not to be changed; transport round trip keeps its args
+    t.click(.Button, label="github, Willow")
+    presented_in(t)
+    if t.find("Willow") is Option::None { panic("host not said in edit at " + at) }
+    if t.query(.Button, label="Station: Willow") is Some(_) { panic("host changeable in edit at " + at) }
+    mcp_clean(t, "edit dialog " + at)
+    t.click(.Radio, label="HTTP 服务")
+    t.run_for(ui::move_most_ms)
+    t.click(.Radio, label="本机命令")
+    t.run_for(ui::move_most_ms)
+    // (its switches under the fields: brought into sight, as a person scrolls a short phone's dialog)
+    t.wheel(w / 2.0, h / 2.0, 600.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.Switch, label="允许其他 Station 使用")
+    t.draw()
+    t.click(.Button, label="保存")
+    presented_in(t)
+    if calls.length() != 2 || settings::text(Some(calls[1].1), "station") != "ws1/mc1" { panic("edit not saved on Willow at " + at) }
+    let gh = settings::field(settings::field(Some(calls[1].1), "servers"), "github")
+    if settings::field(gh, "shared") is Some(_) || settings::text(gh, "command") != "npx" || !(settings::field(gh, "args") is Some(_)) { panic("edit's entry wrong at " + at + ": " + gh.unwrap_or(codec::Json::Null).stringify()) }
+    // reconnect and delete on Oak's row
+    t.click(.Button, label="browser, Oak")
+    presented_in(t)
+    t.click(.Button, label="重新连接")
+    presented_in(t)
+    if calls.length() != 3 || calls[2].0 != "mcpServers.reload" || settings::text(Some(calls[2].1), "station") != "ws1/mc2" { panic("reload wrong at " + at) }
+    t.click(.Button, label="browser, Oak")
+    presented_in(t)
+    t.click(.Button, label="删除")
+    presented_in(t)
+    let dels = t.all(.Button, label="删除")
+    let (cx, cy, cw, ch) = dels[dels.length() - 1].rect
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    presented_in(t)
+    if calls.length() != 4 || settings::field(settings::field(Some(calls[3].1), "servers"), "browser") != Some(codec::Json::Null) || settings::text(Some(calls[3].1), "station") != "ws1/mc2" { panic("delete wrong at " + at) }
+    // a member: no add, rows still and not pressed
+    let ro = mcp_page_tester("settings-mcp", w, platform, calls, h=h, role="member")
+    if ro.find("github") is Option::None { panic("member sees no servers at " + at) }
+    if ro.all(.Button, label="添加 MCP 服务").length() != 0 { panic("member offered add at " + at) }
+    if ro.all(.Button, label="github, Willow").length() != 0 { panic("member's row pressable at " + at) }
+    mcp_clean(ro, "member " + at)
+  }
+}
+
+///|
+test "MCP: the page and its add dialog draw the same, clean, at 60, 120, 24 and 7 frames a second" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = mcp_page_tester("settings-mcp", 390.0, 2, calls, h=844.0)
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    mcp_clean(t, "page \{fps}")
+    t.click(.Button, label="添加 MCP 服务")
+    presented_in(t)
+    if t.query(.Button, label="Station: Willow") is Option::None { panic("dialog not up at \{fps}") }
+    mcp_clean(t, "dialog \{fps}")
+    t.key_named("esc") |> ignore
+    presented_in(t)
+    if t.query(.Button, label="Station: Willow") is Some(_) { panic("dialog not gone at \{fps}") }
+  }
+}
+
+///|
+test "MCP: what the page knows of the stations, told apart: hosted, away with none known, up and unread" {
+  let st = fn(addr : String, up : Bool) { settings::obj([("station", settings::str(addr)), ("name", settings::str(addr)), ("online", if up { codec::Json::True } else { codec::Json::False })]) }
+  let srv = fn(name : String, shared : Bool) { settings::obj([("name", settings::str(name)), ("shared", if shared { codec::Json::True } else { codec::Json::False })]) }
+  let wholes : Map[String, codec::Json] = Map::new()
+  wholes.set("a", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("x", true), srv("y", false)]))]))]))
+  wholes.set("b", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([]))]))]))
+  wholes.set("d", settings::obj([("overview", settings::obj([("mcpServers", codec::Json::Array([srv("z", false)]))]))]))
+  let rows = [st("a", true), st("b", true), st("c", true), st("d", false), st("e", false)]
+  let t = mcp_tally(rows, fn(a) { settings::Read::{ value: wholes.get(a), error: Option::None, version: 0 } })
+  if collections::arr_map(t.served, fn(x) { settings::text(Some(x), "key") }) != ["a/x", "a/y", "d/z"] { panic("served wrong") }
+  if t.offline != 1 || t.reading != 1 || t.online != 3 || t.shared != 1 { panic("counts wrong: \{t.offline} \{t.reading} \{t.online} \{t.shared}") }
+  if mcp_default_host(rows, t.served) != "a" { panic("default host not the first hosting one") }
+  // (one up that could not be read: with those away, never read without end)
+  let u = mcp_tally([st("c", true)], fn(_) { settings::Read::{ value: Option::None, error: Some(settings::obj([("message", settings::str("timeout"))])), version: 0 } })
+  if u.reading != 0 || u.offline != 1 { panic("an unreadable station waited for: \{u.reading} \{u.offline}") }
+  if mcp_default_host([st("b", true), st("d", false)], t.served) != "b" { panic("default host not the first up") }
+  if mcp_default_host([st("d", false)], t.served) != "" { panic("a host offered while none is up") }
+}
+
+///|
+test "MCP: a station gone away keeps its servers seen, said away in grey and not to be pressed; the list moves between one card and two as sharing changes" {
+  for size in mcp_sizes {
+    let (w, _, platform) = size
+    let at = dmath::format_double_shortest(w)
+    let calls : Array[(String, codec::Json)] = []
+    let t = mcp_page_tester("settings-mcp", w, platform, calls, h=2400.0)
+    if t.all(.Button, label="github, Willow").length() != 1 { panic("github's row not pressable with its host said at " + at) }
+    settings::fixture_mcp("willowaway")
+    t.run_for(ui::move_most_ms)
+    if t.find("github") is Option::None { panic("an away station's servers gone at " + at) }
+    if t.find("12 个工具") is Some(_) { panic("an away station's server said running at " + at) }
+    if mcp_said_count(t, "Station 离线") != 3 { panic("Willow's servers not said away: \{mcp_said_count(t, "Station 离线")} at " + at) }
+    if t.all(.Button, label="github, Willow").length() != 0 { panic("an away station's row still pressable at " + at) }
+    if t.find("21 个工具") is Option::None { panic("Oak's server not running at " + at) }
+    mcp_clean(t, "willow away " + at)
+    if t.find("HTTP 502") is Some(_) { panic("an away station's last error shown at " + at) }
+    settings::fixture_mcp_reset()
+    t.run_for(ui::move_most_ms)
+    if t.find("HTTP 502") is Option::None { panic("its error not back once its station is up at " + at) }
+    // (all shared now: one card, each row its badge; and back)
+    settings::fixture_mcp("shared")
+    t.run_for(ui::move_most_ms)
+    if t.find("仅宿主机可用") is Some(_) { panic("still split once all are shared at " + at) }
+    if mcp_said_count(t, "跨站共享") != 6 { panic("badges once all shared: \{mcp_said_count(t, "跨站共享")} at " + at) }
+    mcp_clean(t, "to one card " + at)
+    settings::fixture_mcp_reset()
+    t.run_for(ui::move_most_ms)
+    if t.find("仅宿主机可用") is Option::None { panic("not split once some are not shared at " + at) }
+    if mcp_said_count(t, "跨站共享") != 1 { panic("badges once split: \{mcp_said_count(t, "跨站共享")} at " + at) }
+    mcp_clean(t, "to two cards " + at)
+  }
+}
+
+///|
+test "MCP: a menu's switch sets that switch alone, the other as the server is now; a delete's check names the server and its station" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = mcp_page_tester("settings-mcp", 1280.0, 0, calls, h=1200.0)
+  let row = t.get(.Button, label="github, Willow").rect
+  t.right_click(row.0 + 40.0, row.1 + row.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  // (stopped elsewhere while the menu is open)
+  settings::fixture_mcp("githuboff")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItem, label="取消共享")
+  presented_in(t)
+  if calls.length() != 1 { panic("not saved once: \{calls.length()}") }
+  let gh = settings::field(settings::field(Some(calls[0].1), "servers"), "github")
+  if !(settings::field(gh, "enabled") == Some(codec::Json::False)) { panic("stopped elsewhere written back on: " + gh.unwrap_or(codec::Json::Null).stringify()) }
+  if settings::field(gh, "shared") is Some(_) { panic("sharing not turned off: " + gh.unwrap_or(codec::Json::Null).stringify()) }
+  // delete from the menu: its check names the server and where it runs
+  let row = t.get(.Button, label="docs, Willow").rect
+  t.right_click(row.0 + 40.0, row.1 + row.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let willows = mcp_said_count(t, "Willow")
+  t.click(.MenuItem, label="删除")
+  presented_in(t)
+  if t.find("删除 MCP 服务") is Option::None || mcp_said_count(t, "Willow") <= willows { panic("delete's check without its station: " + t.semantics_dump()) }
+  sf::close_all_presented()
+  t.draw()
+  // and from the edit dialog
+  t.click(.Button, label="browser, Oak")
+  presented_in(t)
+  let oaks = mcp_said_count(t, "Oak")
+  t.click(.Button, label="删除")
+  presented_in(t)
+  if mcp_said_count(t, "Oak") <= oaks { panic("the dialog's delete check without its station") }
+}
+
+///|
+test "MCP: an add never writes over a server of its name on that station, may take it on another, and keeps what was typed while its station goes away" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = mcp_page_tester("settings-mcp", 390.0, 2, calls, h=844.0)
+  t.click(.Button, label="添加 MCP 服务")
+  presented_in(t)
+  t.click(.TextField, label="名称")
+  t.type_text("github")
+  t.click(.TextField, label="命令")
+  t.type_text("npx")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 0 { panic("written over Willow's github") }
+  if t.find("这台 Station 上已存在名为「github」的 MCP 服务") is Option::None { panic("same name not said: " + t.semantics_dump()) }
+  // on Oak, a github of its own is taken
+  t.click(.Button, label="Station: Willow")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="Oak")
+  t.run_for(ui::move_most_ms)
+  // (Oak gone away before it is saved: said, what was typed kept, Oak still the one chosen)
+  settings::fixture_mcp("oakaway")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 0 { panic("saved on an away station") }
+  if t.find("Oak 已离线") is Option::None { panic("away station not said") }
+  if t.query(.Button, label="Station: Oak") is Option::None { panic("the station chosen changed") }
+  if t.find("github") is Option::None { panic("what was typed lost") }
+  settings::fixture_mcp_reset()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  presented_in(t)
+  if calls.length() != 1 || settings::text(Some(calls[0].1), "station") != "ws1/mc2" { panic("github not added on Oak") }
+  if settings::text(settings::field(settings::field(Some(calls[0].1), "servers"), "github"), "command") != "npx" { panic("its command lost") }
+}
+
+///|
+test "MCP: the stations not read said as what went wrong; in a frame whose bar names it, one add in all; its add dialog dark; English and larger words clean" {
+  let calls : Array[(String, codec::Json)] = []
+  let f = mcp_page_tester("settings-mcp", 390.0, 2, calls, stations_failed=true)
+  if f.find("cloud unreachable") is Option::None { panic("failure not said: " + f.semantics_dump()) }
+  if f.find("正在读取各 Station") is Some(_) { panic("a wait that never ends") }
+  mcp_clean(f, "failed")
+  for size in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = size
+    let b = mcp_page_tester("settings-mcp", w, platform, calls, bar=true)
+    if b.all(.Button, label="添加 MCP 服务").length() != 1 { panic("adds in a named frame's bar: \{b.all(.Button, label="添加 MCP 服务").length()} at \{w}") }
+  }
+  // its add dialog dark
+  for size in mcp_sizes {
+    let (w, h, platform) = size
+    sf::set_dark(Some(true))
+    let t = mcp_page_tester("settings-mcp", w, platform, calls, h=h)
+    t.click(.Button, label="添加 MCP 服务")
+    presented_in(t)
+    let audit = t.audit()
+    let corners = t.corner_faults()
+    let contrast = t.contrast_faults()
+    sf::set_dark(Option::None)
+    if !(audit == []) { panic("dark add dialog audit at \{w}: " + audit.join("; ")) }
+    if !(corners == []) { panic("dark add dialog corners at \{w}: " + corners.join("; ")) }
+    if !(contrast == []) { panic("dark add dialog contrast at \{w}: " + contrast.join("; ")) }
+  }
+  // English, and the system's words 1.3 times as large
+  for size in [(320.0, 568.0, 2), (390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = size
+    let en = mcp_page_tester("settings-mcp", w, platform, calls, h=h, lang="en")
+    if en.find("Host only") is Option::None && en.find("Shared") is Option::None { panic("not in English at \{w}") }
+    mcp_clean(en, "en \{w}")
+    let en_tall = mcp_page_tester("settings-mcp", w, platform, calls, h=2400.0, lang="en")
+    mcp_clean(en_tall, "en tall \{w}")
+    sf::set_language(Option::None)
+    let big = mcp_page_tester("settings-mcp", w, platform, calls, h=2400.0, scale=1.3)
+    mcp_clean(big, "1.3x \{w}")
+  }
+  sf::set_language(Option::None)
+}
+
+///|
+test "MCP: an add waits for its station's servers read whole; one name on two stations, each row edits and saves where it runs" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = mcp_page_tester("settings-mcp-reading", 390.0, 2, calls, h=844.0)
+  t.click(.Button, label="添加 MCP 服务")
+  presented_in(t)
+  t.click(.Button, label="Station: Willow")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="Pine")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="名称")
+  t.type_text("search")
+  t.click(.TextField, label="命令")
+  t.type_text("npx")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 0 { panic("saved on a station not read yet") }
+  if t.find("正在读取这台 Station 的 MCP 服务") is Option::None { panic("not said it is read yet: " + t.semantics_dump()) }
+  if t.query(.Button, label="Station: Pine") is Option::None || t.find("search") is Option::None { panic("what was typed or chosen lost") }
+  // github on Willow and on Oak: two rows, each its own
+  let calls : Array[(String, codec::Json)] = []
+  let t = mcp_page_tester("settings-mcp", 1280.0, 0, calls, h=1400.0)
+  settings::fixture_mcp("oakgithub")
+  t.run_for(ui::move_most_ms)
+  if t.all(.Button, label="github, Willow").length() != 1 || t.all(.Button, label="github, Oak").length() != 1 { panic("one name on two stations not two rows") }
+  mcp_clean(t, "two githubs")
+  for host in [("Oak", "ws1/mc2"), ("Willow", "ws1/mc1")] {
+    let before = calls.length()
+    t.click(.Button, label="github, " + host.0)
+    presented_in(t)
+    t.click(.Button, label="保存")
+    presented_in(t)
+    if calls.length() != before + 1 || settings::text(Some(calls[before].1), "station") != host.1 { panic("github on " + host.0 + " saved elsewhere") }
+  }
+}
+
+///|
+test "MCP: a malformed variable or header line is said, never dropped" {
   if !(mcp_kv_bad_line("A=1\n# note\n\nB=2", '=') is None) { panic("well-formed lines refused") }
   match mcp_kv_bad_line("A=1\nGITHUB_TOKEN ghp_x\nC=3", '=') {
     Some((n, line)) => if n != 2 || line != "GITHUB_TOKEN ghp_x" { panic("wrong line said: " + n.to_string() + " " + line) }
@@ -2489,27 +3579,13 @@ test "MCP: a malformed variable or header line is said, never dropped; an offlin
   }
   if !(mcp_kv_bad_line("=value", '=') is Some((1, _))) { panic("a line with no name taken") }
   if !(mcp_kv_bad_line("Authorization: Bearer x\nX-Bad", ':') is Some((2, _))) { panic("a header with no : taken") }
-  sf::set_language(Some("zh"))
-  sf::set_words(sfbase::fill)
-  let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
-  for which in [0, 1] {
-    let t = station_part_tester(fn(p) {
-      // (0: away; 1: up, its overview not read yet)
-      mcp_station_card_node(p, core, "ws1/st1", fn() { "Willow" }, fn() { [] }, fn() { true }, fn() { which == 1 }, fn() { false })
-    }, w=390.0, h=600.0, platform=2)
-    if t.find("未配置") is Some(_) { panic("said to have none while " + (if which == 0 { "offline" } else { "unread" })) }
-    let want = if which == 0 { sf::t("web-pages.stations.mcpOffline") } else { sf::t("web-pages.stations.mcpReading") }
-    if !(t.find(want) is Some(_)) { panic("not said: " + want + " / " + t.drawn_text()) }
-    if which == 0 && t.find("添加 MCP 服务") is Some(_) { panic("add offered to an offline station") }
-  }
-  sf::set_language(None)
 }
 
 ///|
 test "归档后本地保留: shown only where the station says it, the steps with a station's own value kept, a choice sent alone, the batch dialog's too, a refusal said" {
-  // (the steps, a value of the station's own among them in order, 15 the default and 0 last)
+  // (the steps, a value of the station's own among them in order, 7 the default and 0 last)
   let keys = fn(cur : Double) { collections::arr_map(copies_evict_choices(cur), fn(c) { c.0 }) }
-  if !(keys(15.0) == ["7", "15", "30", "90", "0"]) { panic("evict steps: \{repr_array(keys(15.0))}") }
+  if !(keys(7.0) == ["7", "15", "30", "90", "0"]) { panic("evict steps: \{repr_array(keys(7.0))}") }
   if !(keys(45.0) == ["7", "15", "30", "45", "90", "0"]) { panic("evict custom 45 kept in order: \{repr_array(keys(45.0))}") }
   if !(keys(365.0) == ["7", "15", "30", "90", "365", "0"]) { panic("evict custom 365 before never: \{repr_array(keys(365.0))}") }
   if !(copies_evict_chosen("45", 45.0) == Some(45.0) && copies_evict_chosen("45", 15.0) is Option::None) { panic("evict chosen of those offered") }
@@ -2519,8 +3595,8 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   let en_one = copies_evict_choices(1.0)
   let en_seven = copies_evict_choices(7.0)
   sf::set_language(Option::None)
-  if !(en_one.contains(("1", "1 day")) && en_one.contains(("7", "7 days")) && en_one.contains(("15", "15 days (default)"))) { panic("en days: \{repr_array(collections::arr_map(en_one, fn(c) { c.1 }))}") }
-  if !(en_seven.contains(("7", "7 days"))) { panic("en 7 days") }
+  if !(en_one.contains(("1", "1 day")) && en_one.contains(("7", "7 days (default)")) && en_one.contains(("15", "15 days"))) { panic("en days: \{repr_array(collections::arr_map(en_one, fn(c) { c.1 }))}") }
+  if !(en_seven.contains(("7", "7 days (default)"))) { panic("en 7 days") }
   // (a station before the cloud archive says none: nothing to set; a whole number from 0 up is the station's)
   let bk = fn(v : codec::Json) { Some(settings::obj([("evictArchivedAfterDays", v)])) }
   if !(copies_evict_of(Some(settings::obj([]))) is Option::None) { panic("absent: none") }
@@ -2556,7 +3632,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(up_y < ev_y) { panic("evict under the upload limit: \{at}") }
     if !(t.audit() == []) { panic("audit evict \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}") }
     if !(t.squeeze_faults() == []) { panic("squeeze evict \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
-    t.click(.Button, label="归档后本地保留" + pick_sep + "15 天（默认）")
+    t.click(.Button, label="归档后本地保留" + pick_sep + "7 天（默认）")
     t.run_for(ui::move_most_ms)
     if !(t.find("永久保留（不自动删除）") is Some(_)) { panic("never offered: \{at}") }
     t.tap_text("30 天")
@@ -2569,7 +3645,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(sfbase::toast_words() == "备份设置已保存") { panic("saved said: \{at}: \{sfbase::toast_words()}") }
     // (refused by the station, its words said whole: nothing swallowed)
     refuse.v = true
-    t.click(.Button, label="归档后本地保留" + pick_sep + "15 天（默认）")
+    t.click(.Button, label="归档后本地保留" + pick_sep + "7 天（默认）")
     t.run_for(ui::move_most_ms)
     t.tap_text("永久保留（不自动删除）")
     t.run_for(ui::move_most_ms)
@@ -2672,4 +3748,756 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(old_calls.length() == 1) { panic("the station that keeps days alone asked: \{old_calls.length()}") }
   if !(settings::text(Some(old_calls[0]), "station").ends_with("st1") && settings::number(Some(old_calls[0]), "evictArchivedAfterDays") == 30.0) { panic("30 days to Willow") }
   if !(sfbase::toast_words() == "已应用到 1 台，1 台离线或版本过旧未更新") { panic("Maple said not updated: \{sfbase::toast_words()}") }
+}
+
+///|
+test "FB-153: runtime install 403 renders inline in that row and pops toast across wide/narrow, 1.3x font, and dark theme" {
+  let err_msg = "只有 workspace 的 owner 或管理员能更新 station 和它的运行时"
+  let updates_json = codec::Json::Array([
+    settings::obj([
+      ("id", settings::str("station")),
+      ("name", settings::str("Station")),
+      ("installed", codec::Json::True),
+      ("version", settings::str("0.1.1288")),
+      ("latest", settings::str("0.1.1300")),
+      ("newer", codec::Json::True),
+      ("channel", settings::str("stable")),
+      ("auto", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("0.1.1288")),
+      ("tipText", settings::str("")),
+    ]),
+    settings::obj([
+      ("id", settings::str("codex")),
+      ("name", settings::str("Codex")),
+      ("installed", codec::Json::False),
+      ("newer", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("未安装")),
+      ("tipText", settings::str("")),
+    ]),
+    settings::obj([
+      ("id", settings::str("claude")),
+      ("name", settings::str("Claude Code")),
+      ("installed", codec::Json::True),
+      ("version", settings::str("2.1.4")),
+      ("latest", settings::str("2.1.4")),
+      ("newer", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("uninstallable", codec::Json::True),
+      ("state", settings::str("idle")),
+      ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+      ("shownText", settings::str("2.1.4")),
+      ("tipText", settings::str("已是最新")),
+    ]),
+  ])
+  for win in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = win
+    for dark in [false, true] {
+      for scale in [1.0, 1.3] {
+        let at = "w=\{dmath::format_double_shortest(w)} platform=\{platform} dark=\{dark} scale=\{dmath::format_double_shortest(scale)}"
+        let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=2400.0, ready=fn() {
+          settings::station_parts.put("ws1/st1", "settings")
+        }, over=fn(s) {
+          sfbase::Source::{ ..s, topic_read: fn(name, params) {
+            let got = s.topic(name, params).get().snapshot()
+            match got.value {
+              Some(codec::Json::Object(m)) if name == "station" => {
+                let o = m.copy()
+                match collections::ordered_map_get_mapkey(m, "overview") {
+                  Some(codec::Json::Object(ov)) => {
+                    let ovo = ov.copy()
+                    ovo.set("updates", updates_json)
+                    o.set("overview", codec::Json::Object(ovo))
+                  }
+                  _ => ()
+                }
+                sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+              }
+              _ => got
+            }
+          }, call: fn(name, params, done) {
+            if name == "software.update" {
+              done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str(err_msg))])))
+              return
+            }
+            (s.call)(name, params, done)
+          } }
+        })
+        sf::set_dark(Some(dark))
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        t.draw()
+        let audit_before = t.audit()
+        t.click(.Button, label="安装")
+        t.draw()
+        if sfbase::toast_words() != err_msg {
+          sf::set_dark(Option::None)
+          panic("FB-153 toast mismatch (\{at}): got \{utf16::debug_quote(sfbase::toast_words())}")
+        }
+        let words = t.words()
+        let codex_y = match collections::arr_search_by(words, fn(x) { x.0 == "Codex" }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 Codex row missing (\{at})") }
+        }
+        let claude_y = match collections::arr_search_by(words, fn(x) { x.0 == "Claude Code" }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 Claude Code row missing (\{at})") }
+        }
+        let foot_y = match collections::arr_search_by(words, fn(x) { x.0.contains("上次检查") }) {
+          Some(i) => words[i].2
+          Option::None => { sf::set_dark(Option::None); panic("FB-153 footer missing (\{at})") }
+        }
+        let err_hits = collections::arr_filter(words, fn(x) { x.0.contains("只有 workspace") })
+        if err_hits.length() == 0 {
+          sf::set_dark(Option::None)
+          panic("FB-153 inline error missing (\{at})")
+        }
+        let err_y = err_hits[0].2
+        if !(codex_y < err_y && err_y < claude_y && err_y < foot_y) {
+          sf::set_dark(Option::None)
+          panic("FB-153 error not rendered inline under Codex (\{at}): codex_y=\{dmath::format_double_shortest(codex_y)} err_y=\{dmath::format_double_shortest(err_y)} claude_y=\{dmath::format_double_shortest(claude_y)} foot_y=\{dmath::format_double_shortest(foot_y)}")
+        }
+        for hit in err_hits {
+          if hit.0.ends_with("…") {
+            sf::set_dark(Option::None)
+            panic("FB-153 unexpected ellipsis truncation (\{at}): \{utf16::debug_quote(hit.0)}")
+          }
+        }
+        let audit = t.audit()
+        let new_audit = collections::arr_filter(audit, fn(e) { !audit_before.contains(e) })
+        if new_audit != [] {
+          sf::set_dark(Option::None)
+          panic("FB-153 new audit violations (\{at}): \{repr_array(collections::arr_map(new_audit, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        let squeeze = t.squeeze_faults()
+        if squeeze != [] {
+          sf::set_dark(Option::None)
+          panic("FB-153 squeeze faults (\{at}): \{repr_array(collections::arr_map(squeeze, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        sf::set_dark(Option::None)
+      }
+    }
+  }
+}
+
+///|
+test "FB-153: retrying clears old inline error, updating state hides RPC error, and sibling rows keep independent errors" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let mk_row = fn(id : String, name : String, state : String) -> codec::Json {
+    settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str(name)),
+      ("installed", codec::Json::False),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(state)),
+      ("shownText", settings::str("未安装")),
+      ("tipText", settings::str("")),
+    ])
+  }
+  let codex_row : signals::Signal[codec::Json] = signals::signal(mk_row("codex", "Codex", "idle"))
+  let gemini_row : signals::Signal[codec::Json] = signals::signal(mk_row("gemini", "Gemini CLI", "idle"))
+  let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let defer_codex : signals::Ref[Bool] = signals::ref_new(false)
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      let id = settings::text(Some(params), "id")
+      if id == "codex" {
+        if defer_codex.v {
+          pending.v = Some(done)
+        } else {
+          done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("Codex 安装被拒绝"))])))
+        }
+      } else {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("Gemini 网络超时"))])))
+      }
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t = station_part_tester(fn(p) {
+    software_row_node(p, core, "ws1/st1", fn() { Some(codex_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+    software_row_node(p, core, "ws1/st1", fn() { Some(gemini_row.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips)
+  }, w=390.0, h=600.0, platform=2)
+  let install_buttons = fn() { collections::arr_filter(t.words(), fn(x) { x.0 == "安装" }) }
+  let buttons = install_buttons()
+  if buttons.length() != 2 { panic("FB-153 expected 2 安装 buttons, got \{buttons.length()}") }
+  // 1. Codex fails -> inline error + toast
+  t.tap(buttons[0].1 + buttons[0].3 / 2.0, buttons[0].2 + buttons[0].4 / 2.0)
+  t.draw()
+  if !(t.find("Codex 安装被拒绝") is Some(_)) { panic("FB-153 Codex inline error missing") }
+  if sfbase::toast_words() != "Codex 安装被拒绝" { panic("FB-153 Codex toast mismatch: " + sfbase::toast_words()) }
+  // 2. Gemini fails -> both sibling errors remain visible independently
+  let buttons2 = install_buttons()
+  t.tap(buttons2[1].1 + buttons2[1].3 / 2.0, buttons2[1].2 + buttons2[1].4 / 2.0)
+  t.draw()
+  if !(t.find("Codex 安装被拒绝") is Some(_)) { panic("FB-153 Codex error was overwritten by sibling Gemini") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 Gemini inline error missing") }
+  if sfbase::toast_words() != "Gemini 网络超时" { panic("FB-153 Gemini toast mismatch: " + sfbase::toast_words()) }
+  // 3. Retrying Codex immediately clears old Codex error while keeping Gemini error
+  defer_codex.v = true
+  let buttons3 = install_buttons()
+  t.tap(buttons3[0].1 + buttons3[0].3 / 2.0, buttons3[0].2 + buttons3[0].4 / 2.0)
+  t.draw()
+  if t.find("Codex 安装被拒绝") is Some(_) { panic("FB-153 retrying Codex must immediately clear old inline error") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 retrying Codex must not clear sibling Gemini error") }
+  // 4. Resolve Codex with failure, then transition to state == "updating" -> hides old RPC error
+  match pending.v {
+    Some(done) => done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("Codex 再次失败"))])))
+    Option::None => panic("FB-153 expected pending Codex call")
+  }
+  t.draw()
+  if !(t.find("Codex 再次失败") is Some(_)) { panic("FB-153 second Codex error missing") }
+  codex_row.set(mk_row("codex", "Codex", "updating"))
+  t.draw()
+  if t.find("Codex 再次失败") is Some(_) { panic("FB-153 updating state must hide stale RPC error") }
+  if !(t.find("Gemini 网络超时") is Some(_)) { panic("FB-153 sibling Gemini error must stay when Codex updates") }
+}
+
+///|
+test "FB-153: software.check failure stays in footer with toast, user_cancelled stays silent, and about_station_node renders once without duplicate" {
+  // 1. software.check failure stays in footer and pops toast
+  let t1 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.check" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t1.run_for(ui::move_most_ms)
+  t1.draw()
+  t1.click(.Button, label="检查更新")
+  t1.draw()
+  let check_msg = sf::t("web-main.versions.checkFailedWhy", args=[("error", "连接超时")])
+  if sfbase::toast_words() != check_msg { panic("FB-153 software.check toast mismatch: " + sfbase::toast_words()) }
+  let w1 = t1.words()
+  let last_row_y = match collections::arr_search_by(w1, fn(x) { x.0 == "Codex" }) {
+    Some(i) => w1[i].2
+    Option::None => panic("FB-153 Codex missing in check test")
+  }
+  let check_err_y = match collections::arr_search_by(w1, fn(x) { x.0.contains("连接超时") }) {
+    Some(i) => w1[i].2
+    Option::None => panic("FB-153 software.check error missing from footer")
+  }
+  if !(check_err_y > last_row_y) { panic("FB-153 software.check error must stay in footer below rows") }
+
+  // 2. user_cancelled renders no inline error and pops no toast
+  let t2 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("user_cancelled")), ("message", settings::str("已取消"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.draw()
+  t2.click(.Button, label="安装")
+  t2.draw()
+  if t2.find("已取消") is Some(_) { panic("FB-153 user_cancelled must not render inline error") }
+  if sfbase::toast_words() != "" { panic("FB-153 user_cancelled must not pop toast, got: " + sfbase::toast_words()) }
+
+  // 3. about.pion single-row failure renders once (no duplicate with about footer) and pops toast
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  set_this_machine("ws1/st1")
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      done(Err(settings::obj([("code", settings::str("forbidden")), ("message", settings::str("本机更新权限不足"))])))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t3 = station_part_tester(fn(p) {
+    about_station_node(p, core, false, fn() { Option::None }, tips, fn() { 1 })
+  }, w=390.0, h=400.0, platform=2)
+  t3.click(.Button, label="更新")
+  t3.draw()
+  let hits = collections::arr_filter(t3.words(), fn(x) { x.0.contains("本机更新权限不足") })
+  if hits.length() != 1 { panic("FB-153 about_station_node must render error exactly once, got \{hits.length()}") }
+  if sfbase::toast_words() != "本机更新权限不足" { panic("FB-153 about_station_node toast mismatch: " + sfbase::toast_words()) }
+}
+
+///|
+test "software_call without row_id clears stale per-row errors for the target station only" {
+  // (a) Station and sibling Codex row errors on ws1/st1 are cleared when bottom "检查更新" (software.check) succeeds; ws1/st2 stays.
+  let t1 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      if name == "software.check" {
+        done(Ok(codec::Json::Null))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t1.run_for(ui::move_most_ms)
+  t1.draw()
+  software_row_failed.put(software_row_key("ws1/st1", "codex"), "Codex 残留错误")
+  software_row_failed.put(software_row_key("ws1/st2", "station"), "其他站超时")
+  t1.click(.Button, label="更新")
+  t1.draw()
+  if !(t1.find("连接超时") is Some(_)) { panic("expected stale Station row error before check") }
+  if software_row_failed_get("ws1/st1", "station") != "连接超时" { panic("expected software_row_failed populated for ws1/st1 station") }
+  t1.click(.Button, label="检查更新")
+  t1.draw()
+  if t1.find("连接超时") is Some(_) { panic("software.check Ok must clear stale inline Station row error") }
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("software.check Ok must clear software_row_failed for ws1/st1 station") }
+  if software_row_failed_get("ws1/st1", "codex") != "" { panic("software.check Ok must clear software_row_failed for ws1/st1 codex") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("software.check on ws1/st1 must not clear ws1/st2 row error") }
+
+  // (b) When software.check also fails, stale inline row error is cleared and error shows only once in footer (checkFailedWhy).
+  let t2 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
+    settings::station_parts.put("ws1/st1", "settings")
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      if name == "software.update" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      if name == "software.check" {
+        done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("连接超时"))])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  t2.run_for(ui::move_most_ms)
+  t2.draw()
+  t2.click(.Button, label="更新")
+  t2.draw()
+  if !(t2.find("连接超时") is Some(_)) { panic("expected stale inline error before failing check") }
+  t2.click(.Button, label="检查更新")
+  t2.draw()
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("failing software.check must still clear stale software_row_failed") }
+  let check_msg = sf::t("web-main.versions.checkFailedWhy", args=[("error", "连接超时")])
+  let w2 = t2.words()
+  let timeout_hits = collections::arr_filter(w2, fn(x) { x.0.contains("连接超时") })
+  if timeout_hits.length() != 1 { panic("failing software.check must show error once in footer, got \{timeout_hits.length()} hits") }
+  if timeout_hits[0].0 != check_msg { panic("expected footer checkFailedWhy message, got: " + timeout_hits[0].0) }
+  let last_row_y = match collections::arr_search_by(w2, fn(x) { x.0 == "Codex" }) {
+    Some(i) => w2[i].2
+    Option::None => panic("Codex missing in failing check test")
+  }
+  if !(timeout_hits[0].2 > last_row_y) { panic("checkFailedWhy must render in footer below rows") }
+
+  // (c) station_update_call and station_auto_call (row_id=None) clear only ("ws1/st1", "station"),
+  // preserving sibling ("ws1/st1", "codex") and ("ws1/st2", "station"), and recording failures in software_failed.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings")
+  let fail_msg : signals::Ref[String] = signals::ref_new("")
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" || name == "software.auto" {
+      if fail_msg.v != "" {
+        done(Err(settings::obj([("code", settings::str("failed")), ("message", settings::str(fail_msg.v))])))
+      } else {
+        done(Ok(codec::Json::Null))
+      }
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时")
+  software_row_failed.put(software_row_key("ws1/st1", "codex"), "Codex 独立报错")
+  software_row_failed.put(software_row_key("ws1/st2", "station"), "其他站超时")
+  station_update_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_update_call Ok must clear ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_update_call Ok must preserve ws1/st1 codex error") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("station_update_call Ok must not clear ws1/st2 row error") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时2")
+  station_auto_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_auto_call Ok must clear ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_auto_call Ok must preserve ws1/st1 codex error") }
+  if software_row_failed_get("ws1/st2", "station") != "其他站超时" { panic("station_auto_call Ok must not clear ws1/st2 row error") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时3")
+  fail_msg.v = "弹窗更新失败"
+  station_update_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_update_call Err must clear stale ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_update_call Err must preserve ws1/st1 codex error") }
+  if software_failed.get("ws1/st1").unwrap_or("") != "弹窗更新失败" { panic("station_update_call Err must record failure in software_failed") }
+
+  software_row_failed.put(software_row_key("ws1/st1", "station"), "旧更新超时4")
+  fail_msg.v = "弹窗自动更新失败"
+  station_auto_call(core, "ws1/st1")
+  if software_row_failed_get("ws1/st1", "station") != "" { panic("station_auto_call Err must clear stale ws1/st1 station error") }
+  if software_row_failed_get("ws1/st1", "codex") != "Codex 独立报错" { panic("station_auto_call Err must preserve ws1/st1 codex error") }
+  if software_failed.get("ws1/st1").unwrap_or("") != "弹窗自动更新失败" { panic("station_auto_call Err must record failure in software_failed") }
+
+  // (d) In-flight row call failing after a concurrent software.check Ok still records its real new error.
+  let pending_codex : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(None)
+  let src_conc = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      pending_codex.v = Some(done)
+      return
+    }
+    if name == "software.check" {
+      done(Ok(codec::Json::Null))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core_conc = sfbase::settings_core(src_conc, rig_workspace)
+  software_call(core_conc, "ws1/st1", "software.update", [("id", settings::str("codex"))], row_id="codex")
+  software_call(core_conc, "ws1/st1", "software.check", [])
+  match pending_codex.v {
+    Some(done) => done(Err(settings::obj([("code", settings::str("timeout")), ("message", settings::str("并发安装失败"))])))
+    Option::None => panic("expected pending codex callback")
+  }
+  if software_row_failed_get("ws1/st1", "codex") != "并发安装失败" { panic("deferred codex failure after software.check must be recorded") }
+}
+
+///|
+test "expanded station variables fit inside the settings card in both looks" {
+  let prior = sf::comma_look_now()
+  for comma in [false, true] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(comma)
+    let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let station = settings::obj([("overview", settings::obj([("agentEnv", codec::Json::Array([]))]))])
+    let t = station_part_tester(fn(p) {
+      station_system_node(p, core, "ws1/st1", fn() { Some(station) }, true, fn() { true })
+    }, w=390.0, h=900.0, platform=1)
+    t.tap_text("Agent 环境变量")
+    t.run_for(ui::move_most_ms)
+    t.draw()
+    let note = match t.rect_of("未设置") { Some(r) => r, None => panic("missing empty summary") }
+    let input = t.all(.TextField, label=env_placeholder)[0].rect
+    let save = t.all(.Button, label="保存")[0].rect
+    // Find the painted field frame and its card, including their borders and padding.
+    let mut field : Option[(Double, Double, Double, Double)] = None
+    let mut card : Option[(Double, Double, Double, Double)] = None
+    for node in collections::opt_unwrap(ui::view_tree()).drawn() {
+      let (x, y, w, h) = (node.x, node.y, node.w, node.h)
+      if node.radius <= 0.0 || x > input.0 || x + w < input.0 + input.2 || y > input.1 || y + h < input.1 + input.3 { continue }
+      if y <= note.1 && y + h >= save.1 + save.3 {
+        if card is None || h < collections::opt_unwrap(card).3 { card = Some((x, y, w, h)) }
+      } else if field is None || h < collections::opt_unwrap(field).3 {
+        field = Some((x, y, w, h))
+      }
+    }
+    let f = match field { Some(r) => r, None => panic("missing painted textarea frame") }
+    let c = match card { Some(r) => r, None => panic("missing painted settings card") }
+    if note.1 + note.3 > f.1 { panic("the field overlaps the empty summary") }
+    if f.0 - c.0 < 12.0 || c.0 + c.2 - f.0 - f.2 < 12.0 { panic("the field needs 12pt on both sides") }
+    if c.0 + c.2 - save.0 - save.2 < 12.0 { panic("the save button needs 12pt on the right") }
+  }
+  sf::set_comma_look(prior)
+}
+
+test "S3 on a legacy station offers history only and warns when it is disabled" {
+  let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=1600.0)
+  t.run_for(ui::move_most_ms)
+  let core = sfbase::settings_core(sffixture::fixture("settings-backup"), rig_workspace)
+  copies_s3_form_dialog(core, "ws1/st1", Some(settings::obj([])), None)
+  t.run_for(ui::move_most_ms)
+  let warning = sf::t("web-pages.backup.archivePaused")
+  if t.query(.Switch, label="备份原始图片与大附件") is Some(_) || t.find(warning) is Some(_) { panic("unsupported content switch") }
+  t.click(.Switch, label="备份执行历史")
+  t.run_for(ui::move_most_ms)
+  if t.find(warning) is None { panic("missing history warning") }
+}
+
+///|
+test "uninstalled runtime rows hide 未安装 and place 安装 inline at the trailing edge across widths, themes, scales, and states" {
+  let mk_updates = fn(copilot_state : String, copilot_installed : Bool) -> codec::Json {
+    let copilot_fields : Array[(String, codec::Json)] = [
+      ("id", settings::str("copilot")),
+      ("name", settings::str("GitHub Copilot")),
+      ("installed", if copilot_installed { codec::Json::True } else { codec::Json::False }),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(copilot_state)),
+      ("shownText", settings::str(if copilot_installed { "1.0.2" } else { "未安装" })),
+      ("updatingText", settings::str("正在安装")),
+      ("failedText", settings::str("安装失败")),
+      ("tipText", settings::str("")),
+    ]
+    codec::Json::Array([
+      settings::obj([
+        ("id", settings::str("claude")),
+        ("name", settings::str("Claude Code")),
+        ("installed", codec::Json::True),
+        ("version", settings::str("2.1.4")),
+        ("latest", settings::str("2.1.4")),
+        ("newer", codec::Json::False),
+        ("updatable", codec::Json::True),
+        ("uninstallable", codec::Json::True),
+        ("state", settings::str("idle")),
+        ("checkedAt", codec::Json::Number(1795189320000.0, Option::None)),
+        ("shownText", settings::str("2.1.4")),
+        ("tipText", settings::str("已是最新")),
+      ]),
+      settings::obj([
+        ("id", settings::str("acp")),
+        ("name", settings::str("ACP")),
+        ("installed", codec::Json::True),
+        ("updatable", codec::Json::False),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("版本未知")),
+        ("tipText", settings::str("")),
+      ]),
+      settings::obj(copilot_fields),
+      settings::obj([
+        ("id", settings::str("kiro")),
+        ("name", settings::str("Kiro")),
+        ("installed", codec::Json::False),
+        ("updatable", codec::Json::False),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("未安装")),
+        ("note", settings::str("Kiro CLI 没有适用于此系统的官方安装脚本，请在这台机器上自行安装 kiro-cli")),
+        ("tipText", settings::str("")),
+      ]),
+      settings::obj([
+        ("id", settings::str("mistral")),
+        ("name", settings::str("Mistral Vibe")),
+        ("installed", codec::Json::False),
+        ("updatable", codec::Json::True),
+        ("state", settings::str("idle")),
+        ("shownText", settings::str("未安装")),
+        ("tipText", settings::str("")),
+      ]),
+    ])
+  }
+  let find_word = fn(words : Array[(String, Double, Double, Double, Double, Double)], label : String) -> Option[(String, Double, Double, Double, Double, Double)] {
+    match collections::arr_search_by(words, fn(x) { x.0 == label }) {
+      Some(i) => Some(words[i])
+      Option::None => Option::None
+    }
+  }
+
+  // 1. Matrix: widths, light/dark themes, 1.0x/1.3x font scales — no 未安装, inline 安装, installed versions kept, clean audit.
+  for win in [(320.0, 2), (390.0, 2), (1280.0, 0)] {
+    let (w, platform) = win
+    for dark in [false, true] {
+      for scale in [1.0, 1.3] {
+        let at = "w=\{dmath::format_double_shortest(w)} platform=\{platform} dark=\{dark} scale=\{dmath::format_double_shortest(scale)}"
+        sfbase::reset()
+        reset()
+        settings::reset()
+        sffixture::fixture_reset()
+        sf::presenters_reset()
+        sf::set_words(sfbase::fill)
+        sf::set_dark(Some(dark))
+        let calls : Array[(String, codec::Json)] = []
+        let base = sffixture::fixture("settings")
+        let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+          calls.push((name, params))
+          done(Ok(codec::Json::Null))
+        } }
+        let core = sfbase::settings_core(src, rig_workspace)
+        let tips = sf::TipLayer::new(fn() { Option::None })
+        let rows = mk_updates("idle", false)
+        let t = station_part_tester(fn(p) {
+          sf::group_node(p, fn(g) {
+            software_list_node(g, core, "ws1/st1", fn() {
+              match rows {
+                codec::Json::Array(xs) => xs
+                _ => []
+              }
+            }, true, fn() { false }, fn() { true }, fn() { true }, fn(id) { id == "mistral" }, tips)
+          }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+        }, w=w, h=900.0, platform=platform)
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        t.draw()
+        if t.find("未安装") is Some(_) {
+          sf::set_dark(Option::None)
+          panic("uninstalled row must not render 未安装 (\{at})")
+        }
+        if t.find("2.1.4") is Option::None || t.find("版本未知") is Option::None {
+          sf::set_dark(Option::None)
+          panic("installed version labels must stay visible (\{at})")
+        }
+        if t.find("Kiro CLI 没有适用于此系统的官方安装脚本") is Option::None {
+          sf::set_dark(Option::None)
+          panic("non-updatable runtime note must stay visible (\{at})")
+        }
+        let words = t.words()
+        let installs = collections::arr_filter(words, fn(x) { x.0 == "安装" })
+        if installs.length() != 2 {
+          sf::set_dark(Option::None)
+          panic("expected exactly 2 安装 buttons (copilot and mistral, not kiro), got \{installs.length()} (\{at})")
+        }
+        let copilot = match find_word(words, "GitHub Copilot") {
+          Some(x) => x
+          Option::None => { sf::set_dark(Option::None); panic("missing GitHub Copilot (\{at})") }
+        }
+        let copilot_install = installs[0]
+        if (copilot_install.2 - copilot.2).abs() >= 12.0 || !(copilot_install.1 > copilot.1) {
+          sf::set_dark(Option::None)
+          panic("安装 must sit inline right of GitHub Copilot (\{at}): name=(\{dmath::format_double_shortest(copilot.1)},\{dmath::format_double_shortest(copilot.2)}) install=(\{dmath::format_double_shortest(copilot_install.1)},\{dmath::format_double_shortest(copilot_install.2)})")
+        }
+        // Uninstalled + disabled runtime (Mistral Vibe): both 安装 and ⋯ sit right of the name on the same line, 安装 before ⋯.
+        let mistral = match find_word(words, "Mistral Vibe") {
+          Some(x) => x
+          Option::None => { sf::set_dark(Option::None); panic("missing Mistral Vibe (\{at})") }
+        }
+        let mistral_install = installs[1]
+        let mistral_inline = (mistral_install.2 - mistral.2).abs() < 12.0 && mistral_install.1 > mistral.1
+        let mistral_wrapped = w < 390.0 && scale > 1.0 && mistral_install.2 > mistral.2
+        if !mistral_inline && !mistral_wrapped {
+          sf::set_dark(Option::None)
+          panic("安装 must sit inline right of Mistral Vibe, or wrap below at narrow large text (\{at})")
+        }
+        let mores = collections::arr_filter(t.all(.Button), fn(b) { !b.hidden && b.label == "更多" })
+        if mores.length() != 3 {
+          sf::set_dark(Option::None)
+          panic("expected 3 更多 buttons (claude, acp, and disabled mistral), got \{mores.length()} (\{at})")
+        }
+        let install_btns = collections::arr_filter(t.all(.Button), fn(b) { !b.hidden && b.label == "安装" })
+        if install_btns.length() != 2 {
+          sf::set_dark(Option::None)
+          panic("expected 2 安装 buttons, got \{install_btns.length()} (\{at})")
+        }
+        let claude_more = mores[0].rect
+        let copilot_install_btn = install_btns[0].rect
+        let more_visible_end = claude_more.0 + claude_more.2 - sw_more_end_outset()
+        let install_end = copilot_install_btn.0 + copilot_install_btn.2
+        if (more_visible_end - install_end).abs() > 1.0 {
+          sf::set_dark(Option::None)
+          panic("⋯ visible right edge must align with 安装 right edge (\{at}): more_end=\{dmath::format_double_shortest(more_visible_end)} install_end=\{dmath::format_double_shortest(install_end)}")
+        }
+        let mistral_more = mores[2].rect
+        if !(mistral_install.1 < mistral_more.0) || (mistral_more.1 + mistral_more.3 / 2.0 - (mistral_install.2 + mistral_install.4 / 2.0)).abs() >= 12.0 {
+          sf::set_dark(Option::None)
+          panic("disabled uninstalled runtime must place 安装 before ⋯ on the same line (\{at})")
+        }
+        let audit = t.audit()
+        if audit != [] {
+          sf::set_dark(Option::None)
+          panic("audit faults on uninstalled rows (\{at}): \{repr_array(collections::arr_map(audit, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        let squeeze = t.squeeze_faults()
+        if squeeze != [] {
+          sf::set_dark(Option::None)
+          panic("squeeze faults on uninstalled rows (\{at}): \{repr_array(collections::arr_map(squeeze, fn(e) { utf16::debug_quote(e) }))}")
+        }
+        if w == 390.0 && !dark && scale == 1.0 {
+          t.tap(copilot_install.1 + copilot_install.3 / 2.0, copilot_install.2 + copilot_install.4 / 2.0)
+          t.draw()
+          if !collections::arr_iter(calls).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "id") == "copilot" }) {
+            sf::set_dark(Option::None)
+            panic("tapping inline 安装 must call software.update for copilot")
+          }
+        }
+        sf::set_dark(Option::None)
+      }
+    }
+  }
+
+  // 2. State transitions on an uninstalled row: idle -> updating -> failed -> installed.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let mk_copilot = fn(state : String, installed : Bool) -> codec::Json {
+    settings::obj([
+      ("id", settings::str("copilot")),
+      ("name", settings::str("GitHub Copilot")),
+      ("installed", if installed { codec::Json::True } else { codec::Json::False }),
+      ("updatable", codec::Json::True),
+      ("state", settings::str(state)),
+      ("shownText", settings::str(if installed { "1.0.2" } else { "未安装" })),
+      ("updatingText", settings::str("正在安装")),
+      ("failedText", settings::str("安装失败")),
+      ("tipText", settings::str("")),
+    ])
+  }
+  let row_sig : signals::Signal[codec::Json] = signals::signal(mk_copilot("idle", false))
+  let core_tr = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let tips_tr = sf::TipLayer::new(fn() { Option::None })
+  let t_tr = station_part_tester(fn(p) {
+    sf::group_node(p, fn(g) {
+      software_row_node(g, core_tr, "ws1/st1", fn() { Some(row_sig.get()) }, true, fn() { false }, fn() { false }, fn() { true }, tips_tr)
+    }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+  }, w=390.0, h=400.0, platform=2)
+  t_tr.run_for(ui::move_most_ms)
+  if t_tr.find("未安装") is Some(_) || t_tr.query(.Button, label="安装") is Option::None {
+    panic("idle uninstalled row must hide 未安装 and show inline 安装")
+  }
+  row_sig.set(mk_copilot("updating", false))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("正在安装") is Option::None {
+    panic("updating uninstalled row must hide 安装 and show 正在安装 underneath")
+  }
+  row_sig.set(mk_copilot("failed", false))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("安装失败") is Option::None || t_tr.query(.Button, label="重试") is Option::None {
+    panic("failed uninstalled row must hide inline 安装 and show 安装失败 + 重试 underneath")
+  }
+  row_sig.set(mk_copilot("idle", true))
+  t_tr.run_for(ui::move_most_ms)
+  t_tr.draw()
+  if t_tr.query(.Button, label="安装") is Some(_) || t_tr.find("1.0.2") is Option::None {
+    panic("installed row must hide 安装 and show version text")
+  }
+
+  // 3. Offline / non-manager: hides 未安装 and shows no 安装 button.
+  for case in [(false, true, "offline"), (true, false, "non-manager")] {
+    let (is_online, is_mgr, label) = case
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let core_ro = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+    let tips_ro = sf::TipLayer::new(fn() { Option::None })
+    let t_ro = station_part_tester(fn(p) {
+      sf::group_node(p, fn(g) {
+        software_row_node(g, core_ro, "ws1/st1", fn() { Some(mk_copilot("idle", false)) }, is_mgr, fn() { false }, fn() { false }, fn() { is_online }, tips_ro)
+      }, loc="src/sfpages/station_page_wbtest.mbt@stillfail")
+    }, w=390.0, h=400.0, platform=2)
+    t_ro.run_for(ui::move_most_ms)
+    if t_ro.find("未安装") is Some(_) || t_ro.query(.Button, label="安装") is Some(_) {
+      panic("\{label} uninstalled row must hide 未安装 and show no 安装 button")
+    }
+  }
 }

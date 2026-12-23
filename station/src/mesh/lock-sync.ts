@@ -351,6 +351,8 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
     // stations are told the `disable` all the same.
     const offJoined = (st.joined ?? []).filter((j) => j.workspace !== st.workspace && !listed.some((m) => m.workspace === j.workspace) && cloud.lockOff(j.workspace) !== null);
     for (const m of [...listed, ...offJoined.map((j) => ({ ...j, home: false }))]) {
+      // (a workspace this station is a rig of: it asks none of its stations, rig/AGENTS.md; they bring it the lock)
+      if (m.rig !== undefined) continue;
       const ws = m.home ? null : m.workspace;
       // (a chain that did not move, on or off: the control plane's to keep level, no station or rig of it asked)
       if (cloud.cloudLevel?.(ws) === true) continue;
@@ -375,7 +377,8 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
     }
     // A joined workspace this station pins no lock of, whose chain the plane brought moved: pinned once a station of it
     // gives what makes a state naming this one (mesh/moved-pin.ts), tried again as a failure is, till it does.
-    for (const j of st.joined ?? []) if (cloud.movedOffered?.has(j.workspace)) pin(j.workspace, (j.peers ?? []).map((p: any) => p?.id).filter((id: unknown): id is string => typeof id === "string"));
+    // (a rig is given what pins it by the workspace's stations, mesh/peer.ts `answerLockBootstrap`: it asks none)
+    for (const j of st.joined ?? []) if (j.rig === undefined && cloud.movedOffered?.has(j.workspace)) pin(j.workspace, (j.peers ?? []).map((p: any) => p?.id).filter((id: unknown): id is string => typeof id === "string"));
   };
   const pin = (workspace: string, peers: string[]) => {
     const key = `${workspace}|moved`;

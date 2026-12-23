@@ -1,0 +1,93 @@
+import "base_codec"
+import "sql"
+
+/// Apply the limit in creation order. With tags, the chat's own `created_at` orders the folder, so its record is read
+/// (`r`) and the outer join loses the order of the selected rowids: it is restored before taking loose rows after
+/// manual ones. Without, the folder's index holds every column the window says (`thread` as `coalesce(thread, -1)`
+/// alone, which a thread of no number reads as: a station's thread numbers start at 1), so no record is read and
+/// each group's rows come back in creation order as one JSON array (`groups_json`).
+fn folder_groups_sql(tag : Bool, unread : Bool) -> String {
+  if !tag {
+    return groups_json_folder(
+      "FROM chat AS k INDEXED BY chat_project_folder WHERE k.archived = 0" + (if unread { " AND k.unread = 1" } else { "" }) +
+      " AND k.project = g.value AND k.project IS NOT NULL AND k.project <> '' AND coalesce(k.led, 0) = 0 AND (?3 = 0 OR k.mine = 1) AND (?4 = 2 OR coalesce(k.hidden, 0) = ?4) AND (?5 = 0 OR k.watched = 1)" +
+      " AND instr(?2, char(1) || k.station || char(1)) > 0" +
+      " AND (?6 = '' OR coalesce(k.thread, -1) = -1 OR instr(?6, char(1) || k.station || char(2) || coalesce(k.thread, -1) || char(1)) = 0)" +
+      " AND (?7 = '' OR k.session IS NULL OR instr(?7, char(1) || k.station || char(2) || k.session || char(1)) = 0)" +
+      " ORDER BY coalesce(k.created_at, 0) DESC, coalesce(k.thread, -1) DESC, k.id DESC, k.station ASC LIMIT ?8",
+    )
+  }
+  "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g.key FROM json_each(?2) AS g JOIN chat AS c ON c.rowid IN (SELECT r.rowid " +
+  "FROM chat_tag AS k INDEXED BY " + (if unread { "chat_tag_unread" } else { "chat_tag_window" }) +
+  " CROSS JOIN chat AS r ON r.station = k.station AND r.archived = 0 AND r.id = k.id WHERE k.archived = 0" +
+  (if unread { " AND k.unread = 1" } else { "" }) +
+  " AND k.tag = ?1 AND k.led = 0 AND k.project IS g.value AND (?4 = 0 OR k.mine = 1) AND (?5 = 2 OR k.hidden = ?5) AND (?6 = 0 OR k.watched = 1)" +
+  " AND instr(?3, char(1) || k.station || char(1)) > 0" +
+  " AND (?7 = '' OR k.thread IS NULL OR instr(?7, char(1) || k.station || char(2) || k.thread || char(1)) = 0)" +
+  " AND (?8 = '' OR k.session IS NULL OR instr(?8, char(1) || k.station || char(2) || k.session || char(1)) = 0)" +
+  " ORDER BY coalesce(r.created_at, 0) DESC, coalesce(r.thread, -1) DESC, r.id DESC, r.station ASC LIMIT ?9) ORDER BY g.key, coalesce(c.created_at, 0) DESC, coalesce(c.thread, -1) DESC, c.id DESC, c.station ASC"
+}
+
+pub fn sql_chat_window_groups_folder() -> String { folder_groups_sql(false, false) }
+pub fn sql_chat_window_groups_folder_unread() -> String { folder_groups_sql(false, true) }
+pub fn sql_chat_window_groups_folder_tag() -> String { folder_groups_sql(true, false) }
+pub fn sql_chat_window_groups_folder_tag_unread() -> String { folder_groups_sql(true, true) }
+
+pub fn query_chat_window_groups_folder(
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  groups : Array[Option[String]],
+) -> sql::SqlResult[Array[(ChatWindowRow, Int)]] {
+  query_groups(db, q, f, groups, true)
+}
+
+/// Freeze the same creation-ordered prefix that the Arc folder shows before a drag.
+pub fn sql_chat_folder_fill() -> String {
+  "SELECT c.station, c.archived, c.id, c.created_at, c.thread FROM chat AS c INDEXED BY chat_project_folder WHERE c.project IS NOT NULL AND c.project <> '' AND c.archived = 0 AND c.project = ?1 AND coalesce(c.led, 0) = 0" +
+  " AND instr(?2, char(1) || c.station || char(1)) > 0 ORDER BY coalesce(c.created_at, 0) DESC, coalesce(c.thread, -1) DESC, c.id DESC, c.station ASC LIMIT ?3"
+}
+
+/// `sql_chat_folder_fill`'s rows: each one's station, id, creation time and thread (none: None).
+pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int, personal~ : Bool = false) -> sql::SqlResult[Array[(String, String, Int64, Option[Int])]] {
+  let query = if personal {
+    let (folder, created) = personal_folder_columns(db)
+    "SELECT station, archived, id, " + created + ", thread FROM chat WHERE " + folder + " = ?1 AND archived = 0 AND coalesce(led, 0) = 0" +
+    " AND instr(?2, char(1) || station || char(1)) > 0 ORDER BY coalesce(" + created + ", 0) DESC, coalesce(thread, -1) DESC, id DESC, station ASC LIMIT ?3"
+  } else { sql_chat_folder_fill() }
+  match db.all(query, params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(String, String, Int64, Option[Int])] = []
+      for r in rows {
+        let thread = match sql::col_opt_int64(r, 4) { Some(t) => Some(t.to_int()); None => None }
+        out.push((sql::col_text(r, 0), sql::col_text(r, 2), sql::col_opt_int64(r, 3).unwrap_or(0L), thread))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// One chat of `station` by its id as `query_chat_folder_fill` reads it (`personal`): its creation time, thread (none:
+/// None) and session (none: ""); None where it is not listed or a leader opened it (`led`).
+pub fn query_chat_folder_one(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Int64, Option[Int], String)]] {
+  let (_, created) = personal_folder_columns(db)
+  let query = "SELECT " + created + ", thread, session FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0"
+  match db.all(query, params=[base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.length() == 0 { return sql::SqlResult::Ok(None) }
+      let thread = match sql::col_opt_int64(rows[0], 1) { Some(t) => Some(t.to_int()); None => None }
+      sql::SqlResult::Ok(Some((sql::col_opt_int64(rows[0], 0).unwrap_or(0L), thread, sql::col_opt_text(rows[0], 2).unwrap_or(""))))
+    }
+  }
+}
+
+// Before the deferred upgrade has filled the two columns, read their source.
+pub fn personal_folder_columns(db : sql::Sql) -> (String, String) {
+  if db.indexes_later.contains("chat_pin_folder") {
+    (chat_column_of("pin_folder", "json"), chat_column_of("created_at", "json"))
+  } else {
+    ("pin_folder", "created_at")
+  }
+}

@@ -44,7 +44,7 @@ export class BrowserAgentHold {
     if (persons.length > 0 && (this.#active.has(key) || this.#p.hub.hasTakenView(screenId))) {
       this.#releaseKey(key);
       const who = [...new Set(persons.map((v) => v.name))];
-      return `${who.join(", ")} ${who.length > 1 ? "are" : "is"} controlling ${screenId} right now, so ${method} was not sent: do not fight them. Wait until they leave it or ask them in the chat.`;
+      return `${who.join(", ")} ${who.length > 1 ? "are" : "is"} controlling ${screenId} right now, so ${method} was not sent. Wait until they finish or ask them in the chat for approval to take over.`;
     }
     if (method === "Target.closeTarget" || this.#closed) {
       this.#releaseKey(key);

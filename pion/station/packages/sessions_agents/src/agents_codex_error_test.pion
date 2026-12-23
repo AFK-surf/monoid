@@ -1,0 +1,29 @@
+// Verifies `codex_line` routes both retryable (`willRetry: true`) and terminal
+// (`willRetry: false` / omitted) Codex `error` notifications to `CodexLine::Node`
+// so Node `Host` can log and track upstream retries (FB-173).
+
+test "codex_line routes error notifications to Node regardless of willRetry" {
+  let retrying = "{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"willRetry\":true,\"error\":{\"message\":\"429 rate limited\"}}}"
+  match codex_line(retrying.to_bytes()) {
+    CodexLine::Node => ()
+    _ => panic("expected CodexLine::Node for willRetry=true error")
+  }
+
+  let terminal = "{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"willRetry\":false,\"error\":{\"message\":\"unauthorized\"}}}"
+  match codex_line(terminal.to_bytes()) {
+    CodexLine::Node => ()
+    _ => panic("expected CodexLine::Node for willRetry=false error")
+  }
+
+  let omitted = "{\"method\":\"error\",\"params\":{\"threadId\":\"thr-1\",\"error\":{\"message\":\"server error\"}}}"
+  match codex_line(omitted.to_bytes()) {
+    CodexLine::Node => ()
+    _ => panic("expected CodexLine::Node for error without willRetry")
+  }
+
+  let normal = "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-1\",\"turnId\":\"t-1\",\"itemId\":\"m-1\",\"delta\":\"hi\"}}"
+  match codex_line(normal.to_bytes()) {
+    CodexLine::Notice(method, _, _, _) => debug_assert(method == "item/agentMessage/delta", "normal notification stays Notice")
+    _ => panic("expected CodexLine::Notice for normal notification")
+  }
+}

@@ -115,6 +115,61 @@ test "textarea_node: Enter a new line in its words, nothing given up" {
 }
 
 ///|
+test "textarea_node: command_sends submits on Cmd+Enter while Enter stays a newline; field_sends_by switches submit keys reactively" {
+  let f1 = ui::Field::new()
+  let got1 : Array[String] = []
+  let t1 = field_node_case(platform=0, fn(b) {
+    textarea_node(b, f1, placeholder="说明", command_sends=true, submitted=fn(w) { got1.push(w) }) |> ignore
+  })
+  let (x1, y1) = field_middle(t1, "说明")
+  t1.tap(x1, y1)
+  t1.type_text("一")
+  t1.key(ui::key_code_enter)
+  t1.type_text("二")
+  if f1.text() != "一\n二" || got1.length() != 0 {
+    panic("command_sends=true: Enter must insert newline without submitting")
+  }
+  t1.key(ui::key_code_enter, mods=ui::mod_cmd)
+  if got1 != ["一\n二"] {
+    panic("command_sends=true: Cmd+Enter must submit current text")
+  }
+
+  let by_command = signals::signal(false)
+  let f2 = ui::Field::new()
+  let got2 : Array[String] = []
+  let t2 = field_node_case(platform=0, fn(b) {
+    let typed = textarea_node(b, f2, placeholder="回复", submitted=fn(w) { got2.push(w) })
+    ui::field_sends_by(typed, fn() {
+      let cmd = by_command.get()
+      (enter_sends(command=cmd), command_sends(cmd))
+    })
+  })
+  let (x2, y2) = field_middle(t2, "回复")
+  t2.tap(x2, y2)
+  t2.type_text("甲")
+  t2.key(ui::key_code_enter, mods=ui::mod_shift_key)
+  t2.type_text("乙")
+  if f2.text() != "甲\n乙" || got2.length() != 0 {
+    panic("field_sends_by enter mode: Shift+Enter must insert newline without submitting")
+  }
+  t2.key(ui::key_code_enter)
+  if got2 != ["甲\n乙"] {
+    panic("field_sends_by enter mode: Enter must submit")
+  }
+  by_command.set(true)
+  t2.draw()
+  t2.key(ui::key_code_enter)
+  t2.type_text("丙")
+  if f2.text() != "甲\n乙\n丙" || got2.length() != 1 {
+    panic("field_sends_by command mode: Enter must insert newline without submitting")
+  }
+  t2.key(ui::key_code_enter, mods=ui::mod_cmd)
+  if got2 != ["甲\n乙", "甲\n乙\n丙"] {
+    panic("field_sends_by command mode: Cmd+Enter must submit")
+  }
+}
+
+///|
 test "input_node in a layer that gives it the focus as it opens: opened, its; closed, back on what had it; opened again with the same Field, its again" {
   let open = signals::signal(false)
   let f = ui::Field::new()

@@ -51,6 +51,7 @@ pub fn partial_head(head : Head, held_files : Map[String, Bool], resolved_tf : O
     None => ()
   }
   Head::{
+    light_files: head.light_files,
     v: head.v,
     origin: head.origin,
     workspace: head.workspace,

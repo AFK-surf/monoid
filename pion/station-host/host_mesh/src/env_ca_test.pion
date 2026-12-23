@@ -1,0 +1,94 @@
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "station_http"
+import "station_mesh"
+import "station_sys"
+
+// Run each CA setting in a separate test process. Never change the environment of other tests.
+// SSL_CERT_FILE or NODE_EXTRA_CA_CERTS can name CT_TEST_CA, or a missing path for the refusal case.
+test "mesh environment CA reaches presence, Hub WebSocket and Hub token fetch" (w : World) {
+  station_sys::set_world(w)
+  let named = station_sys::env_get("SSL_CERT_FILE").unwrap_or("") != "" || station_sys::env_get("NODE_EXTRA_CA_CERTS").unwrap_or("") != ""
+  let ca = host_native::env_ca_pem()
+  let fields : Array[(String, base_codec::Json)] = []
+  let failure = "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read"
+  let mode = station_sys::env_get("STILLFAIL_TEST_MESH_CA").unwrap_or("")
+  if mode == "unset" || !named { debug_assert(ca is Ok(None), "no CA setting") }
+  if mode == "trusted" { debug_assert(ca == Ok(Some(CT_TEST_CA)), "read the complete test CA") }
+  if mode == "missing" { debug_assert(ca == Err(failure), "a named file must be readable") }
+  match ca {
+    Ok(None) => debug_assert(!named && add_env_ca(fields).is_ok() && fields.is_empty(), "use default roots")
+    Ok(Some(pem)) => {
+      debug_assert(named && add_env_ca(fields).is_ok() && hub_text(base_codec::json_obj(fields), "caPem") == pem, "forward caPem")
+    }
+    Err(why) => debug_assert(named && why == failure && add_env_ca(fields).is_err(), "CA read error")
+  }
+  ct_ensure_shell()
+  let seq = CtSeq::{ n: 981000L }
+  for kind in ["presence", "hub", "token"] {
+    let (listener, port) = match host_native::sock_listen_local() { Ok(pair) => pair; Err(e) => panic(e) }
+    let addr = "localhost:" + port.to_string()
+    let (p, _) = ctp_make_plane(FaultFs::new(), "https://" + addr, "", -seq.next())
+    p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://" + addr + "/v1/hub/ws", mode: "resident", token: None, fallback: true })
+    p.hub.workspaces = ["w1"]
+    p.hub.key = Some(HubIdentity::{ seed: "00", public_key: "pk", fingerprint: "fp" })
+    p.hub.cloud_managed = true
+    let id = match kind {
+      "presence" => { p.tick(1000L, 1700000000L); p.opening }
+      "hub" => { p.hub_tick(1000L, 1700000000L); p.hub.opening }
+      _ => { p.hub_challenge("nonce", 1000L, 1700000000L); p.hub.obtaining }
+    }
+    if ca.is_err() {
+      host_native::sock_listen_close(listener)
+      debug_assert(id == 0L, kind + " must not dial")
+      if kind == "presence" { debug_assert(p.next == 6000L && p.client.last_presence_json.contains(failure), "presence retry") }
+      else { debug_assert(p.hub.retry > 1000L, "Hub retry") }
+      continue
+    }
+    debug_assert(id != 0L, kind + " must dial")
+    let conn = match host_native::sock_accept(listener, -1, 5000) { Ok(c) => c; Err(e) => panic(kind + e) }
+    host_native::sock_listen_close(listener)
+    let tls = host_native::sock_tls_accept(conn, CT_TEST_LEAF, CT_TEST_KEY, Bytes::new(0), -1, 5000)
+    let trusted = ca == Ok(Some(CT_TEST_CA))
+    if let Ok(socket) = tls {
+      debug_assert(trusted, kind + " accepted an untrusted certificate")
+      let mut request = ""
+      while !request.contains("\r\n\r\n") {
+        match host_native::sock_read(socket, -1, 5000) {
+          Ok(chunk) if chunk.length() > 0 => request += chunk.to_string()
+          _ => panic(kind + " missing request")
+        }
+      }
+      let response = if kind == "token" {
+        debug_assert(request.starts_with("POST " + station_mesh::HUB_STATION_TOKEN_PATH + " "), "token path")
+        ct_http_ok("{}")
+      } else {
+        let key = ctp_header_value(request, "sec-websocket-key").unwrap_or("")
+        debug_assert(key != "", "WebSocket Upgrade")
+        ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + ctp_ws_accept_key(key) + "\r\n\r\n").to_bytes()
+      }
+      debug_assert(host_native::sock_write(socket, response, -1, 5000).is_ok(), "send reply")
+    }
+    let deadline = host_shim::now_ms() + 5000L
+    let mut done = false
+    while !done && host_shim::now_ms() < deadline {
+      match host_shim::wait(100L) {
+        Some(ShellDone(d)) if d.id == id => {
+          done = true
+          if !trusted { debug_assert(tls.is_err() && d.error != "", kind + " rejected untrusted TLS") }
+          else if kind == "token" { debug_assert(d.error == "" && ctp_parse_status(d.json) == 200, "token fetch " + d.error) }
+          else {
+            match station_http::decode_ws_open_done(d) {
+              Ok(h) => ct_close_handle(seq, "ws.close", h.to_int64())
+              Err(e) => panic(kind + e.message)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if let Ok(socket) = tls { host_native::sock_close(socket) }
+    debug_assert(done, kind + " completion")
+  }
+}

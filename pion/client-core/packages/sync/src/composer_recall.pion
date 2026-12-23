@@ -295,6 +295,7 @@ pub fn ComposerManager::move_draft(self : ComposerManager, origin : String, raw_
   }
   let origin_key = draft_key_for(origin, session)
   let dest_key = draft_key_for(dest, session)
+  self.draft_soon_settle()
   self.flush_draft_save(origin_key)
   self.flush_draft_save(dest_key)
   let origin_row = match store::get_draft(self.db, origin, session) {
@@ -322,6 +323,8 @@ pub fn ComposerManager::move_draft(self : ComposerManager, origin : String, raw_
       if !(result is sql::SqlResult::Ok(())) {
         return false
       }
+      // (moved away: a batch lost after puts nothing back under the key it left)
+      let _ = self.draft_soon.remove(origin_key)
       moved_sql = true
     }
     _ => ()

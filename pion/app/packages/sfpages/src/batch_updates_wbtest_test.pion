@@ -1,0 +1,341 @@
+import "codec"
+import "collections"
+import "motion"
+import "sf"
+import "sfbase"
+import "ui"
+import "signals"
+import "view"
+
+///|
+test "batch updates skip a leaving or incomplete new chat and clear only a stale unsent choice" {
+  let fresh = sfbase::fresh_chat_new()
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let read = fn() { Some(codec::Json::Object(m)) }
+  if new_chat_pick(true, fn() { panic("read while leaving") }) != None { panic("leaving") }
+  m.set("station", codec::Json::Object(collections::ordered_map_new()))
+  if new_chat_pick(false, read) != None { panic("no stations") }
+  m.set("stations", codec::Json::Array([]))
+  let sig = collections::opt_unwrap(new_chat_pick(false, read))
+  fresh.made.set("draft")
+  fresh.made_sig.set(sig)
+  m.set("label", codec::Json::String("renamed"))
+  sfbase::fresh_picked_sig(collections::opt_unwrap(new_chat_pick(false, read)), of=fresh)
+  if fresh.made.get() != "draft" { panic("unrelated field") }
+  fresh.starting.set(true)
+  sfbase::fresh_picked_sig("different", of=fresh)
+  fresh.starting.set(false)
+  fresh.sent.set(true)
+  sfbase::fresh_picked_sig("different", of=fresh)
+  if fresh.made.get() != "draft" { panic("already sent") }
+  fresh.sent.set(false)
+  sfbase::fresh_picked_sig("different", of=fresh)
+  if fresh.made.get() != "" { panic("stale draft") }
+}
+
+///|
+test "batch updates keep unchanged options and the latest departing combo" {
+  let option = fn(model : String, label : String) {
+    codec::Json::Object(collections::ordered_map_from_array([("model", codec::Json::String(model)), ("label", codec::Json::String(label))]))
+  }
+  let a = option("a", "first")
+  let b = option("b", "second")
+  let old = [a, b]
+  let same = triple_keep_items(Some(old), [option("a", "first"), option("b", "second")])
+  if !physical_equal(same, old) { panic("lost full snapshot") }
+  let newer = option("a", "edited")
+  let next = triple_keep_items(Some(old), [newer, option("b", "second")])
+  if !physical_equal(next[0], newer) || !physical_equal(next[1], b) || !physical_equal(old[0], a) { panic("partial snapshot") }
+  let rows = signals::signal_ref(old)
+  let (read, previous, latest) = triple_combo_changes(fn() { rows.get() })
+  let key = triple_combo_key(Some(a))
+  let exits : Array[codec::Json] = []
+  let tree = view::Tree::new(fn(v) {
+    v.reacts(at_start=false, read, fn(_) {
+      if latest.v.get(key) is Some(_) { panic("combo still present") }
+      exits.push(collections::opt_unwrap(previous.v.get(key)))
+    })
+  })
+  if !exits.is_empty() || !physical_equal(collections::opt_unwrap(latest.v.get(key)), a) { panic("initial combo") }
+  rows.set(next)
+  if !exits.is_empty() || !physical_equal(collections::opt_unwrap(latest.v.get(key)), newer) { panic("payload change") }
+  rows.set([b])
+  tree.dispose()
+  if exits.length() != 1 || !physical_equal(exits[0], newer) { panic("stale exit") }
+}
+
+///|
+test "batch updates preserve sidebar order and headings through a row change" {
+  let day = hover_group("folder", 1)
+  let copy = sfbase::ChatDay::{ ..day, items: day.items.copy() }
+  if !sidebar_same_days([day], [copy]) || sidebar_same_days([day], [sfbase::ChatDay::{ ..day, collapsed: !day.collapsed }]) ||
+  sidebar_same_days([day], [sfbase::ChatDay::{ ..day, day_breaks: [(0, "today")] }]) ||
+  sidebar_same_days([day], [sfbase::ChatDay::{ ..day, unread_count: day.unread_count + 1 }]) { panic("day comparison") }
+  let item = day.items[0]
+  let changed = sfbase::ChatItem::{ ..item, title: "changed" }
+  if sidebar_same_days([day], [sfbase::ChatDay::{ ..day, items: [changed] }]) { panic("row identity") }
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) })
+  let lines = signals::signal(["header"], same=fn(a, b) { physical_equal(a, b) })
+  let before = lines.get()
+  let put = fn(row : sfbase::ChatItem) {
+    sidebar_publish(rows, ["item"], collections::ordered_map_from_array([("item", row)]), lines, ["header"])
+  }
+  put(item)
+  let order = rows.peek_keys()
+  put(item)
+  put(changed)
+  if !physical_equal(order, rows.peek_keys()) || !physical_equal(before, lines.get()) ||
+  !physical_equal(changed, collections::opt_unwrap(rows.peek("item"))) { panic("sidebar publish") }
+}
+
+///|
+test "batch updates publish two sidebar row changes in one effect" {
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) })
+  let lines : signals::Signal[Array[String]] = signals::signal([])
+  let a = hover_group("a", 1).items[0]
+  let b = hover_group("b", 1).items[0]
+  let publish = fn(x : sfbase::ChatItem, y : sfbase::ChatItem) {
+    sidebar_publish(rows, ["a", "b"], collections::ordered_map_from_array([("a", x), ("b", y)]), lines, [])
+  }
+  publish(a, b)
+  let seen : Array[(String, String)] = []
+  let stop = signals::effect(fn() {
+    let first = collections::opt_unwrap(rows.get("a"))
+    let second = collections::opt_unwrap(rows.get("b"))
+    seen.push((first.title, second.title))
+  }, loc="src/sfpages/batch_updates_wbtest_test.pion@stillfail")
+  publish(a, b)
+  if seen.length() != 1 { panic("unchanged rows ran the effect") }
+  publish(sfbase::ChatItem::{ ..a, title: "first" }, sfbase::ChatItem::{ ..b, title: "second" })
+  stop()
+  if seen != [(a.title, b.title), ("first", "second")] { panic("partial sidebar snapshot") }
+}
+
+///|
+test "batch updates bridge across holds even with identical visible keys and release in two steps" {
+  check_stage_bridges(true)
+}
+
+///|
+test "a non-Comma bridge joins rows without changing ownership spacing or followed" {
+  check_stage_bridges(false)
+}
+
+///|
+fn check_stage_bridges(comma : Bool) -> Unit {
+  let apart : ChatBodyGap = if comma { .ApartAfterMine } else { .Apart }
+  let mine = said_msg(mine=true, followed=false)
+  let other = said_msg(mine=false)
+  let a = ChatBodyRow::{ entry: .Said(mine), gap: .NoGap, plan: None, group_loader: None }
+  let b = ChatBodyRow::{ ..a, entry: .Out(chat_body_no_out), gap: .Apart }
+  if !chat_row_meta_of_entry(a.entry).is_mine_or_out || !chat_row_meta_of_entry(b.entry).is_mine_or_out ||
+  !chat_row_meta_of_said(sfbase::chat_said_of_message(mine)).is_mine_or_out ||
+  chat_row_meta_of_entry(.Said(other)).is_mine_or_out || chat_row_meta_of_sent().is_mine_or_out { panic("metadata") }
+  for mode in 0..<3 {
+    let stage = motion::ListStage::new()
+    let raw = signals::signal(if mode == 2 { ["a", "b"] } else { ["a"] })
+    let time = signals::signal(0.0)
+    let stream = signals::signal(0)
+    let staged = chat_stage_rows(stage, fn() {
+      let now = time.get()
+      stage.ingest(raw.get(), now, true, batch_stage_item) |> ignore
+      stage.tick(now) |> ignore
+      stage.recompute_bridged(fn(x, y) { x == "a" && y == "b" })
+      stage.visible_keys()
+    }, fn(k) {
+      stream.get() |> ignore
+      Some(chat_row_meta_of_entry(if k == "a" { a.entry } else { .Said(other) }))
+    }, comma)
+    let runs = signals::ref_new(0)
+    let followed = signals::ref_new(false)
+    let gap = signals::ref_new(ChatBodyGap::NoGap)
+    let stop = signals::effect(fn() {
+      runs.v += 1
+      followed.v = match (staged.present)(a, "a").entry { .Said(m) => m.followed; _ => false }
+      gap.v = (staged.present)(b, "b").gap
+    }, loc="src/sfpages/batch_updates_wbtest_test.pion@stillfail")
+    if mode == 1 { raw.set(["a", "h"]) }
+    if mode == 2 && gap.v != apart { panic("initial gap") }
+    raw.set(["a", "h", "b"])
+    if followed.v != comma || gap.v != .Joined { panic("missed first hold") }
+    raw.set(["a", "h", "b", "j"])
+    time.set(10.0)
+    if !stage.has_held() || followed.v || gap.v != .Apart { panic("partial release") }
+    time.set(20.0)
+    if stage.has_held() || followed.v || gap.v != .Apart { panic("full release") }
+    raw.set(["a", "b"])
+    if gap.v != apart || followed.v { panic("lost previous row") }
+    let count = runs.v
+    raw.set(["a", "b", "c"])
+    stream.set(1)
+    if runs.v != count { panic("unchanged rows ran again") }
+    stop()
+    (staged.rest)()
+    if raw.watched() || time.watched() || stream.watched() { panic("stage retained") }
+  }
+}
+
+///|
+test "sidebar resets and row edits publish once at the outer batch boundary" {
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) })
+  let lines : signals::Signal[Array[String]] = signals::signal([])
+  let a = hover_group("a", 1).items[0]
+  let b = hover_group("b", 1).items[0]
+  let c = hover_group("c", 1).items[0]
+  let publish = fn(names : Array[String], item : sfbase::ChatItem) {
+    let items : collections::OrderedMap[String, sfbase::ChatItem] = collections::ordered_map_new()
+    for k in names { items.set(k, if k == "a" { a } else if k == "b" { item } else { c }) }
+    sidebar_publish(rows, names, items, lines, names)
+  }
+  publish(["a", "b"], b)
+  let seen : Array[Array[String]] = []
+  let stop = signals::effect(fn() {
+    let keys = rows.keys()
+    if keys != lines.get() { panic("partial order") }
+    let titles : Array[String] = []
+    for k in keys { titles.push(collections::opt_unwrap(rows.get(k)).title) }
+    seen.push(titles)
+  }, loc="src/sfpages/batch_updates_wbtest_test.pion@stillfail")
+  signals::start_batch()
+  publish(["b", "a"], b)
+  if rows.peek_keys() != ["b", "a"] { panic("reorder") }
+  publish(["b", "c", "a"], b)
+  if rows.peek_keys() != ["b", "c", "a"] || rows.peek("c") is None { panic("insert") }
+  publish(["b", "c"], b)
+  if rows.peek_keys() != ["b", "c"] || rows.peek("a") is Some(_) { panic("remove") }
+  publish(["b", "c"], sfbase::ChatItem::{ ..b, title: "edited" })
+  if seen.length() != 1 { panic("early publish") }
+  signals::end_batch()
+  stop()
+  if seen != [[a.title, b.title], ["edited", c.title]] { panic("nested publish") }
+}
+
+///|
+test "stage gaps survive a probe across the sweep threshold and release idle readers" {
+  let mine = signals::signal(true)
+  let row = ChatBodyRow::{ entry: .Said(said_msg(mine=false)), gap: .Apart, plan: None, group_loader: None }
+  let keys = ["prev", "k1"]
+  for i in 0..<130 { keys.push(i.to_string()) }
+  let staged = chat_stage_rows(motion::ListStage::new(), fn() { keys }, fn(k) {
+    Some(if k == "prev" && mine.get() { chat_row_meta_of_entry(.Out(chat_body_no_out)) } else { chat_row_meta_of_entry(row.entry) })
+  }, true)
+  let gap = fn(k : String) { (staged.present)(row, k).gap }
+  for i in 0..<63 { gap(i.to_string()) |> ignore }
+  let pf = signals::probe_enter()
+  if gap("k1") != .ApartAfterMine { panic("initial owner") }
+  for i in 63..<66 { gap(i.to_string()) |> ignore }
+  (staged.rest)()
+  let events = signals::ref_new(0)
+  let watch = signals::probe_commit_watch(pf, fn(_) { events.v += 1 })
+  if events.v != 0 { panic("probe changed during read") }
+  mine.set(false)
+  if events.v == 0 { panic("lost owner subscription") }
+  watch.stop()
+  let before = signals::live_node_count()
+  gap("66") |> ignore
+  if signals::live_node_count() >= before { panic("deferred sweep skipped") }
+  if gap("k1") != .Apart { panic("stale owner") }
+  for i in 67..<130 { gap(i.to_string()) |> ignore }
+  (staged.rest)()
+  if mine.watched() || gap("k1") != .Apart { panic("rest retained owner") }
+  (staged.rest)()
+  mine.set(true)
+  if gap("k1") != .ApartAfterMine { panic("owner after rest") }
+  (staged.rest)()
+}
+
+///|
+fn batch_stage_item(k : String) -> motion::StageIngestItem {
+  let hold = if k == "h" || k == "j" {
+    Some(motion::StageHoldPlan::{ release_at: if k == "h" { 10.0 } else { 20.0 }, has_custom_plan: true, linger_key: None })
+  } else { None }
+  motion::StageIngestItem::{
+    policy: motion::StagePolicy::{ lane: .Content, during_barrier: .Keep, rekey_on_prev_change: false, hold_as_anchor: true, live_removable: true },
+    starts_barrier_until: None,
+    custom_hold: hold,
+  }
+}
+
+///|
+test "the last occurrence of a rekeyed row determines its gap and bridged successor" {
+  let stage = motion::ListStage::new(is_rekey=fn(k) { k == "a" })
+  stage.ingest(["other", "a"], 0.0, true, batch_stage_item) |> ignore
+  stage.ingest(["mine", "a", "h", "b"], 0.0, true, batch_stage_item) |> ignore
+  stage.recompute_bridged(fn(x, y) { x == "a" && y == "b" })
+  let alias = stage.visible_keys()[1]
+  if alias == "a" || stage.unalias(alias) != "a" { panic("missing alias") }
+  let keys = [alias, "mine", alias, "b"]
+  let row = ChatBodyRow::{ entry: .Said(said_msg(mine=true, followed=false)), gap: .Apart, plan: None, group_loader: None }
+  let staged = chat_stage_rows(stage, fn() { keys }, fn(k) {
+    if k == "mine" { Some(chat_row_meta_of_entry(row.entry)) } else { None }
+  }, true)
+  for i in 0..<2 {
+    let shown = (staged.present)(row, alias)
+    if shown.gap != .ApartAfterMine { panic("wrong predecessor") }
+    if !(match shown.entry { .Said(m) => m.followed; _ => false }) { panic("wrong successor") }
+    if (staged.present)(row, "b").gap != .Joined { panic("missing bridge") }
+    (staged.rest)()
+  }
+}
+
+///|
+test "batch staging reads no Said rows at the foot or away" {
+  for follows in [true, false] {
+    sfbase::reset()
+    reset()
+    let agent = sfbase::Agent::{ ..sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())), key: "a", last_turn: "turn", started: true }
+    let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
+    let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { head }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { None }), stint: fn() { 0 }, jump: None, picture: None }
+    let sent = sfbase::sent_local("stage", None, "send", [], from=Some(sfbase::SentFrom::{ words: Some((1.0, 2.0)), words_room: None, quote_ids: [], parts: [], delay: 0.0 }), now=0.0)
+    let mine = ChatBodyRow::new(.Said(said_msg(mine=true)), .Apart)
+    let msg = sfbase::Message::{ ..said_msg(), author_kind: "agent", ending: "done", said: true }
+    let reply = sfbase::Message::{ ..msg, by: sfbase::By::{ ..msg.by, agent: agent.key } }
+    let keys = ["first", sent, "anonymous", "next", "answer"]
+    let rows = ChatBodyRows::{ keys, rows: collections::ordered_map_from_array([
+      ("first", mine), (sent, mine), ("anonymous", ChatBodyRow::new(.Said(msg), .Apart)), ("next", mine),
+      ("answer", ChatBodyRow::new(.Said(reply), .Apart)), ("act:a", ChatBodyRow::new(.Working(agent), .Apart)),
+    ]) }
+    let base = ChatBodyList::of_made(fn() { rows })
+    let reads : Array[String] = []
+    let listed = ChatBodyList::{ ..base, row: fn(k) { reads.push(k); (base.row)(k) } }
+    let stage = motion::ListStage::new()
+    let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_from_array([("next", true)]) }
+    let acts : collections::OrderedMap[String, ChatBodyRow] = collections::ordered_map_new()
+    let row = chat_stage_row(listed, fn() { false }, signals::ref_new(keys), acts)
+    let meta = chat_stage_metadata(listed, fn() { false }, row)
+    let input = ChatStageInput::{
+      stage, row_meta_of_listed: meta, here, listed, faces: collections::ordered_map_new(), queue: motion::SerialQueue::new(),
+      out_taken: collections::ordered_map_new(), out_plans: collections::ordered_map_new(), held_by: collections::ordered_map_new(),
+      act_rows: acts, linger_rows: collections::ordered_map_new(),
+    }
+    let calls = signals::ref_new(0)
+    let flags = fn() { calls.v += 1; (follows, false) }
+    let t = ui::Tester::new(fn(c) { ui::old_views_here(c) }, tree=fn(root) {
+      input.faces.set("a", AgentFace::{ face: root, fold: motion::Way::new(1.0), ring_alpha: motion::Way::new(1.0), bind_ring: fn() { }, away: signals::signal(false), last: signals::ref_new(None), pic: signals::ref_new(None) })
+      input.ingest(["first"], 0.0, true, flags, []) |> ignore
+      if calls.v != 0 { panic("preferences read on first load") }
+      input.ingest(["first", "act:a"], 1.0, true, flags, []) |> ignore
+      if reads != ["act:a"] || acts.get("act:a") is None { panic("activity not cached") }
+      rows.rows.remove("act:a")
+      reads.clear()
+      calls.v = 0
+      let step = input.ingest(keys, 2.0, true, flags, [])
+      chat_stage_bridges(stage, kept, meta)
+      if calls.v != 1 || stage.barrier_until() != 2.0 + (if sf::comma_look_now() { comma_send_duration_ms } else { sfbase::flight_desk_ms }) { panic("flight barrier") }
+      if stage.is_bridged("next") != follows || stage.is_lingering("act:a") != follows { panic("bridge or linger") }
+      if follows {
+        if reads != ["act:a"] || input.linger_rows.get("act:a") is None || step.newly_held != ["anonymous", "answer"] { panic("held rows") }
+        guard stage.held_plan("answer") is Some(plan) && plan.has_custom_plan && plan.linger_key == Some("act:a") else { panic("agent hold") }
+        guard stage.held_plan("anonymous") is Some(other) && !other.has_custom_plan && other.release_at == stage.barrier_until() else { panic("faceless hold") }
+      } else if !reads.is_empty() || stage.has_held() || step.visible != keys {
+        panic("away staging")
+      }
+      input.ingest(keys.copy(), 3.0, true, flags, []) |> ignore
+      if calls.v != 1 { panic("preferences read without new keys") }
+    })
+    t.run_for(ui::frame_period_default)
+    t.dispose()
+    (listed.rest_unwatched)()
+    sfbase::reset()
+  }
+}

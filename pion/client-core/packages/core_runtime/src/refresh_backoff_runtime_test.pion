@@ -1,0 +1,91 @@
+// accounts.test.ts and core.test.ts: a refresh gone unanswered is not asked again till its wait is out, but by a
+// person's `auth.refresh` or a wake of the whole device on a changed network or asked to try again.
+
+import "effect"
+import "sync"
+
+/// A background refresh of `u-a` (`runtime_refresh_account_outcome`), what it was answered with.
+fn rbr_refresh(h : Harness, sess : RuntimeSession) -> Array[String] {
+  let got : Array[String] = []
+  let _ = h.rt.fork_quiet_named("refresh caller", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    runtime_refresh_account_outcome(sess, "u-a", fn(o : sync::AccountRefreshOutcome) -> Unit {
+      got.push(match o {
+        sync::AccountRefreshOutcome::Ok(_, _) => "ok"
+        sync::AccountRefreshOutcome::InvalidSession(_, _, _) => "invalid"
+        sync::AccountRefreshOutcome::Stale(_) => "stale"
+        sync::AccountRefreshOutcome::Transient(_) => "transient"
+      })
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  got
+}
+
+/// The refresh asked, if one was, answered 503.
+fn rbr_answer_503(h : Harness) -> Bool {
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(c) => {
+      h.reply(c, 503, "{}")
+      true
+    }
+    None => false
+  }
+}
+
+test "refresh backoff: a background refresh answered 503 is not asked again for 1s, then 2s" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let first = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h) && first == ["transient"], "the first refresh is asked")
+  let again = rbr_refresh(h, sess)
+  rcw_must(again == ["transient"] && h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 0, "answered at once, nothing asked, within the wait")
+  let _ = h.rt.advance(999)
+  let _ = h.rt.run_ready()
+  let _ = rbr_refresh(h, sess)
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 0, "still waiting at 999 ms")
+  let _ = h.rt.advance(1)
+  let _ = h.rt.run_ready()
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "asked again once 1s is out")
+  let _ = h.rt.advance(1999)
+  let _ = h.rt.run_ready()
+  let _ = rbr_refresh(h, sess)
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 0, "the second wait is 2s")
+  let _ = h.rt.advance(1)
+  let _ = h.rt.run_ready()
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "asked again once 2s is out")
+  rcw_must(ac_disk().contains("\"ref-a\""), "the account is kept")
+}
+
+test "refresh backoff: a person's auth.refresh asks at once whatever the wait" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "the first refresh is asked")
+  send(h, sess, "{\"id\":40,\"call\":\"auth.refresh\",\"params\":{}}")
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(c) => h.reply(c, 200, "{\"subject\":\"u-a\",\"email\":\"alice@example.com\",\"access_token\":\"new-access\",\"refresh_token\":\"new-refresh\",\"expires_at\":2900000000}")
+    None => panic("auth.refresh held by the wait")
+  }
+  rcw_must(emitted("\"id\":40,\"ok\"") == 1 && ac_disk().contains("\"new-refresh\""), "auth.refresh rotates the tokens")
+}
+
+test "refresh backoff: a wake on a changed network or asked again ends the wait; a station's or a plain return does not" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "the first refresh is asked")
+  send(h, sess, "{\"id\":50,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  send(h, sess, "{\"id\":51,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"station\":\"st\"}}")
+  send(h, sess, "{\"id\":52,\"call\":\"client.wake\",\"params\":{\"away\":0,\"retry\":true,\"station\":\"st\"}}")
+  let _ = rbr_refresh(h, sess)
+  rcw_must(h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 0, "a return or a station's wake leaves the wait")
+  send(h, sess, "{\"id\":53,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true}}")
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "a changed network asks again at once")
+  send(h, sess, "{\"id\":54,\"call\":\"client.wake\",\"params\":{\"away\":0,\"retry\":true}}")
+  let _ = rbr_refresh(h, sess)
+  rcw_must(rbr_answer_503(h), "trying again asks again at once")
+}

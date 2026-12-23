@@ -1,0 +1,421 @@
+// The chats of `outflowChats` kept one by one (readops_usage outflow_chats_cache.pion): what an answer gives is what a
+// whole read gives byte for byte, whole, paged and keyed; a write names the chat or session it changes alone
+// (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`) and only that chat is written again, any other
+// write that may change an answer lets go of every chat, as does what the answer is written of besides the store
+// (`aux`, its pages, its words). A latest turn about another chat's card is never kept, another connection's commit is
+// told by data_version past the window, and nothing is kept or given from what is kept inside a write or a snapshot
+// another commit overtook.
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "host_native"
+import "host_shim"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+let OT_NOW : Int64 = 1793491200000L
+
+/// How many chats the store has: past a page of 64 and the fast walks' limits.
+let OT_CHATS : Int = 240
+
+/// The chat whose latest turn is about another chat's (`OT_ABOUT_OTHER + 1`) card.
+let OT_ABOUT_OTHER : Int = 11
+
+fn ot_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("outflow-threads-cache: " + what) }
+}
+
+fn ot_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/host-sessions-ot-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+  ot_check(station_sys::mkdir_p(d) && host_native::acquire_shell(d), "dir " + d)
+  d
+}
+
+fn ot_rm(d : String) -> Unit {
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+fn ot_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) }
+}
+
+fn ot_run(db : sql_db::Db, sql : String) -> Unit { ot_ok(db.run(sql, []), sql) }
+
+/// The store: `OT_CHATS` chats of the workspace w1 (and a few of w2), each with a person's message and most an agent's
+/// answer; turns ended (all done, failed, waiting on a person about the chat's own card), some still working, a chat
+/// whose turn is about another chat's card, some read; the chat order made.
+fn ot_store(dir : String) -> sql_db::Db {
+  readops_usage::clear_outflow_threads_cache()
+  readops_usage::set_outflow_threads_cache_off(false)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ot_ok(station_store::init_schema(db, 1), "init")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  match read_indexes(db) { Ok(_) => (); Err(e) => panic("read indexes: " + e) }
+  match builders_index::outflow_install(db) { Ok(_) => (); Err(_) => panic("outflow install") }
+  let tx = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let nmax = OT_CHATS.to_string()
+    let ao = OT_ABOUT_OTHER.to_string()
+    let ao4 = (OT_ABOUT_OTHER + 4).to_string()
+    let cte = "WITH RECURSIVE cnt(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM cnt WHERE i < " + nmax + ") "
+    let _ = t.exec(
+      cte + "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,created_by,model) " +
+      "SELECT 's' || i, 'ember', 's' || i, 'claude', 'cc', '/w', 's' || i, 1, 1, " +
+      "CASE WHEN i % 40 = 0 THEN 'w2' ELSE 'w1' END, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END, " +
+      "'m' || (i % 3) FROM cnt;" +
+      cte + "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at,created_by) " +
+      "SELECT i, CASE WHEN i % 13 = 0 THEN 'slack' ELSE 'chat' END, 'CHAT', i || '.1', " +
+      "CASE WHEN i % 9 = 0 THEN NULL ELSE 'Chat ' || i END, 's' || i, i, " +
+      "CASE WHEN i % 4 = 0 THEN NULL ELSE 'p' || (i % 6) || '@x.com' END FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || i, 'ember', 1 FROM cnt;" +
+      cte + "INSERT INTO thread_sessions(thread,session,connect,joined_at) " +
+      "SELECT i, 's' || ((i % " + nmax + ") + 1), 'ember', 2 FROM cnt WHERE i % 17 = 0;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) " +
+      "SELECT i, 1, 'message', i || '.1', 'person', 'p' || (i % 6) || '@x.com', 'hi ' || i, i * 50 FROM cnt;" +
+      cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) " +
+      "SELECT i, 2, 'message', i || '.2', 'agent', 's' || i, 'answer ' || i, i * 50 + 10, " +
+      "CASE WHEN i % 5 = 0 THEN '{\"type\":\"options\",\"assignee\":\"P2@x.com\"}' ELSE NULL END FROM cnt WHERE i % 2 = 1;" +
+      cte + "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,detail,need,about_thread,about_n,about_ts) " +
+      "SELECT 't' || i, 's' || i, 'input', i * 50 + 5, " +
+      "CASE WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE i * 50 + 20 END, " +
+      "CASE WHEN i % 7 = 0 THEN 'failed' WHEN i % 11 = 0 AND i != " + ao + " THEN NULL ELSE 'completed' END, " +
+      "CASE WHEN i = " + ao + " THEN 'need_human' WHEN i % 5 = 0 AND i % 2 = 1 THEN 'need_human' WHEN i % 3 = 0 THEN 'final' WHEN i % 7 = 0 THEN NULL ELSE 'waiting' END, " +
+      "'rate_limit: slow' || char(10) || 'more', 'note ' || i, " +
+      "CASE WHEN i = " + ao + " THEN " + ao4 + " WHEN i % 5 = 0 AND i % 2 = 1 THEN i ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " OR (i % 5 = 0 AND i % 2 = 1) THEN 2 ELSE NULL END, " +
+      "CASE WHEN i = " + ao + " THEN '" + ao4 + ".2' WHEN i % 5 = 0 AND i % 2 = 1 THEN i || '.2' ELSE NULL END FROM cnt;" +
+      cte + "INSERT INTO reads(viewer,thread,n,at) " +
+      "SELECT 'p' || (i % 6) || '@x.com', i, 1, 1 FROM cnt WHERE i % 6 = 3;",
+    )?
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  match tx { Ok(_) => (); Err(e) => panic("fill: " + e.message) }
+  ot_order(db)
+  db
+}
+
+/// The chat order made where a write left it to be made (as comma_indexes.pion `comma_read_chats_made` makes it).
+fn ot_order(db : sql_db::Db) -> Unit {
+  for sc in ["Ww1", "Ww2"] {
+    while true {
+      match builders_index::outflow_step(db, sc, limit=64) { Ok(true) => break; Ok(false) => (); Err(_) => panic("outflow step") }
+    }
+  }
+}
+
+fn ot_ask(args : Array[(String, base_codec::Json)], untitled : String, origin : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("home", base_codec::json_bool(false))])),
+    ("words", base_codec::json_obj([("untitled", base_codec::json_str(untitled)), ("directMessage", base_codec::json_str("DM"))])),
+    ("pages", base_codec::json_obj([("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str("w1")), ("station", base_codec::json_str("st"))])),
+  ]
+  for a in args { fields.push(a) }
+  base_codec::json_obj([("args", base_codec::json_obj(fields))])
+}
+
+fn ot_whole() -> base_codec::Json { ot_ask([("since", base_codec::json_int(0))], "Untitled", "https://still.fail") }
+
+/// What a whole read gives now.
+fn ot_direct(db : sql_db::Db, dir : String, ask : base_codec::Json) -> String {
+  readops_usage::set_outflow_threads_cache_off(true)
+  let got = ot_cached(db, dir, ask, "aux", OT_NOW)
+  readops_usage::set_outflow_threads_cache_off(false)
+  got
+}
+
+fn ot_cached(db : sql_db::Db, dir : String, ask : base_codec::Json, aux : String, now_ms : Int64) -> String {
+  let client = builders_core::ShellClient::new()
+  match db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    readops_usage::outflow_chats_json_cached(db, client, dir, "/", ask, aux, now_ms)
+  }) {
+    Ok(s) => s
+    Err(e) => panic("read: " + readops_core::read_error_message(e))
+  }
+}
+
+/// (chats given as kept, chats written again) by `body`, and what the chats' read of `threads` was asked of: the
+/// thread lists' lengths.
+fn ot_counted(db : sql_db::Db, body : () -> Unit) -> (Int, Int, Array[Int]) {
+  let (h0, m0, _) = readops_usage::outflow_threads_cache_counts()
+  let lists : Array[Int] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("FROM json_each(?) j CROSS JOIN threads t ON t.id") {
+      match base_codec::json_parse(readops_core::js_text(p[0])) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => lists.push(xs.length())
+        _ => panic("threads asked")
+      }
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  let (h1, m1, _) = readops_usage::outflow_threads_cache_counts()
+  (h1 - h0, m1 - m0, lists)
+}
+
+/// A read through the cache, checked against a whole read, and what it wrote again.
+fn ot_agrees(db : sql_db::Db, dir : String, ask : base_codec::Json, what : String) -> (Int, Int, Array[Int], String) {
+  let mut got = ""
+  let (h, m, lists) = ot_counted(db, fn() { got = ot_cached(db, dir, ask, "aux", OT_NOW) })
+  let want = ot_direct(db, dir, ask)
+  ot_check(got == want, what + ": as a whole read\n" + got + "\n!=\n" + want)
+  (h, m, lists, got)
+}
+
+/// Chat `id`'s object in answer `s` (up to the next chat), "" where it is not there.
+fn ot_chat(s : String, id : Int) -> String {
+  let at = s.index_of("{\"thread\":" + id.to_string() + ",")
+  if at < 0 { return "" }
+  let rest = s.slice(at, s.length())
+  let next = rest.slice(1, rest.length()).index_of("{\"thread\":")
+  if next < 0 { rest } else { rest.slice(0, next + 1) }
+}
+
+/// The chats a whole read gives.
+fn ot_listed() -> Int {
+  let mut n = 0
+  for i in 1..<(OT_CHATS + 1) { if i % 40 != 0 { n += 1 } }
+  n
+}
+
+test "outflow-threads-cache: whole, paged and keyed answers are a whole read's byte for byte, then given as kept" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("bytes")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let (h0, m0, _, whole) = ot_agrees(reads, dir, ot_whole(), "cold")
+  ot_check(h0 == 0 && m0 == OT_CHATS - OT_CHATS / 40, "cold: every chat written: " + h0.to_string() + " " + m0.to_string())
+  ot_check(whole.contains("\"kind\":\"need\"") && whole.contains("\"kind\":\"failed\"") && whole.contains("\"participants\""), "the store's kinds: " + whole)
+  let (h1, m1, lists, _) = ot_agrees(reads, dir, ot_whole(), "warm")
+  // (those whose latest turn is about another chat's card written every time: chat 11's, and chats 34's and 204's, whose
+  // second agent's latest turn is about chats 35's and 205's)
+  ot_check(m1 == 3 && h1 == listed - 3 && lists == [3], "warm: kept but the chats about another's card: " + h1.to_string() + " " + m1.to_string())
+  // Paged to its end, each page as a whole read's.
+  let mut before : Option[String] = None
+  let mut pages = 0
+  while true {
+    let args : Array[(String, base_codec::Json)] = [("since", base_codec::json_int(0)), ("limit", base_codec::json_int(64))]
+    match before { Some(b) => args.push(("before", base_codec::json_str(b))); None => () }
+    let (_, _, _, page) = ot_agrees(reads, dir, ot_ask(args, "Untitled", "https://still.fail"), "page " + pages.to_string())
+    pages += 1
+    let at = page.index_of("\"next\":\"")
+    if at < 0 { break }
+    let rest = page.slice(at + 8, page.length())
+    before = Some(rest.slice(0, rest.index_of("\"")))
+  }
+  ot_check(pages == (listed + 63) / 64, "pages: " + pages.to_string())
+  // Keyed: by threads (one gone: another workspace's) and by sessions.
+  let keyed = ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(3), base_codec::json_int(40), base_codec::json_int(OT_ABOUT_OTHER), base_codec::json_int(9999)]))], "Untitled", "https://still.fail")
+  let (_, _, _, k) = ot_agrees(reads, dir, keyed, "keyed")
+  ot_check(k.contains("\"gone\":[40,9999]"), "gone: " + k)
+  let _ = ot_agrees(reads, dir, ot_ask([("since", base_codec::json_int(0)), ("sessions", base_codec::json_arr([base_codec::json_str("s5"), base_codec::json_str("s34")]))], "Untitled", "https://still.fail"), "by sessions")
+  // (a window that leaves chats out)
+  let _ = ot_agrees(reads, dir, ot_ask([("since", base_codec::json_int(6000))], "Untitled", "https://still.fail"), "since")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: an entry, a turn or a read written names its chat alone, seen at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("own")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  // An agent's message in chat 7 and its order made again: chat 7 alone written again (and the one about another's).
+  ot_ok(writer.run_thread_entry("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(7,3,'message','7.3','agent','s7','more',90000)", [], 7L), "entry")
+  ot_order(writer)
+  let (h, m, lists, got) = ot_agrees(reads, dir, ot_whole(), "entry")
+  ot_check(m == 4 && h == listed - 4 && lists == [4], "entry: chat 7 alone: " + h.to_string() + " " + m.to_string())
+  ot_check(got.index_of("{\"thread\":7,") < got.index_of("{\"thread\":239,"), "chat 7 first now")
+  // A turn of session s8 ended as all done: chat 8 alone, its state at once.
+  ot_ok(writer.run_outflow_session("UPDATE turns SET declared='final', outcome='completed', ended_at=99 WHERE id='t8'", [], "s8"), "turn")
+  let (h2, m2, lists2, got2) = ot_agrees(reads, dir, ot_whole(), "turn")
+  ot_check(m2 == 4 && h2 == listed - 4 && lists2 == [4], "turn: chat 8 alone: " + m2.to_string())
+  ot_check(got2.contains("{\"thread\":8,\"surface\":\"stillfail\",\"title\":\"Chat 8\",\"state\":\"all_done\""), "all done: " + got2)
+  // A new turn of s10 (working): chat 10 alone.
+  ot_ok(writer.run_outflow_session("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t10b','s10','input',99999)", [], "s10"), "new turn")
+  let (_, m3, _, got3) = ot_agrees(reads, dir, ot_whole(), "new turn")
+  ot_check(m3 == 4 && got3.contains("{\"thread\":10,\"surface\":\"stillfail\",\"title\":\"Chat 10\",\"state\":\"working\""), "working: " + m3.to_string())
+  // A chat all done that its creator has not read (said by the agent after what they read): read now, chat 3 alone.
+  ot_check(ot_chat(got3, 3).contains("\"kind\":\"done\""), "chat 3 waits to be read: " + got3)
+  ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('p3@x.com',3,9,99) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", [], 3L), "read")
+  let (_, m4, lists4, got4) = ot_agrees(reads, dir, ot_whole(), "read")
+  ot_check(m4 == 4 && lists4 == [4], "read: chat 3 alone: " + m4.to_string())
+  let three = ot_chat(got4, 3)
+  ot_check(three != "" && !three.contains("\"kind\":\"done\""), "read at once: " + three)
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: a turn about another chat's card is never kept, its card closed seen at once" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("about")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  let (_, _, _, before) = ot_agrees(reads, dir, ot_whole(), "warm")
+  let other = OT_ABOUT_OTHER + 4
+  // (the card of chat 15 its turn is about, closed: a write of chat 15 alone)
+  ot_ok(writer.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,2,'p@x.com',5)", [base_codec::json_int(other)], other.to_int64()), "close")
+  let (_, m, lists, after) = ot_agrees(reads, dir, ot_whole(), "closed")
+  ot_check(m == 4 && lists == [4], "the chat closed and the one about it: " + m.to_string())
+  ot_check(ot_chat(before, OT_ABOUT_OTHER) != ot_chat(after, OT_ABOUT_OTHER), "chat " + OT_ABOUT_OTHER.to_string() + " changed at once: " + ot_chat(after, OT_ABOUT_OTHER))
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: what else an answer is written of lets go of every chat" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("all")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_agrees(reads, dir, ot_whole(), "cold")
+  let every = fn(what : String, ask : base_codec::Json, aux : String) -> Unit {
+    let mut got = ""
+    let (h, m, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ask, aux, OT_NOW) })
+    ot_check(h == 0 && m == listed, what + ": every chat written: " + h.to_string() + " " + m.to_string())
+    ot_check(got == ot_direct(reads, dir, ask), what + ": as a whole read")
+    let (h2, _, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ask, aux, OT_NOW) })
+    ot_check(h2 == listed - 3, what + ": then kept")
+  }
+  every("aux", ot_whole(), "aux2")
+  every("words", ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://still.fail"), "aux2")
+  every("pages", ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://monoid.build"), "aux2")
+  let ask = ot_ask([("since", base_codec::json_int(0))], "Sans titre", "https://monoid.build")
+  // (a chat's title, a session's workspace, a member: written as every chat's)
+  ot_run(writer, "UPDATE threads SET title = 'Renamed 5' WHERE id = 5")
+  every("title", ask, "aux2")
+  ot_check(ot_cached(reads, dir, ask, "aux2", OT_NOW).contains("Renamed 5"), "renamed")
+  ot_run(writer, "UPDATE sessions SET ws = 'w2' WHERE key = 's6'")
+  ot_order(writer)
+  let (_, m, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(m == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "workspace moved: " + m.to_string())
+  // Repeated writes keep chats outside these 200 threads.
+  for i in 0..<260 {
+    let t = (i % 200) + 1
+    ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "read")
+  }
+  let (h3, m3, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(h3 > 0 && h3 + m3 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "repeated threads")
+  for i in 0..<2050 {
+    let t = i + 1
+    ot_ok(writer.run_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES('z@x.com',?1,1,?2) ON CONFLICT(viewer,thread) DO UPDATE SET at=excluded.at", [base_codec::json_int(t), base_codec::json_int(i)], t.to_int64()), "unique read")
+  }
+  let (h4, m4, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ask, "aux2", OT_NOW) })
+  ot_check(h4 == 0 && m4 == listed - 1 && ot_cached(reads, dir, ask, "aux2", OT_NOW) == ot_direct(reads, dir, ask), "ring overflow")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: another connection's commit is told by data_version past the window" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("dv")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let listed = ot_listed()
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  let raw = match sqlite_ffi::Db::open(reads.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  ot_check(raw.exec("UPDATE sessions SET model = 'raw-model' WHERE key = 's2'").is_ok(), "raw write")
+  let _ = raw.close()
+  let mut got = ""
+  let (h, _, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 14999L) })
+  ot_check(h == listed - 3 && !got.contains("raw-model"), "in the window what is kept stands (15 s, as the rule allows)")
+  let (h2, m2, _) = ot_counted(reads, fn() { got = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 15000L) })
+  ot_check(h2 == 0 && m2 == listed && got.contains("raw-model") && got == ot_direct(reads, dir, ot_whole()), "past the window: read again")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: nothing is kept or given inside a write, nor in a snapshot a commit overtook" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("tx")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  let client = builders_core::ShellClient::new()
+  // (inside the writer's own transaction, a turn it wrote is read as it wrote it)
+  let (_, _, by0) = readops_usage::outflow_threads_cache_counts()
+  let inside = writer.tx_err(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let _ = t.run_outflow_session("UPDATE turns SET outcome='failed', declared=NULL, detail='inside' WHERE id='t2'", [], "s2")?
+    match readops_usage::outflow_chats_json_cached(t, client, dir, "/", ot_whole(), "aux", OT_NOW) {
+      Ok(s) => Ok(s)
+      Err(e) => Err(sql_db::sql_error(1, readops_core::read_error_message(e)))
+    }
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  match inside {
+    Ok(s) => ot_check(s.contains("\"note\":\"inside\""), "its own write: " + s)
+    Err(e) => panic(e.message)
+  }
+  ot_check(readops_usage::outflow_threads_cache_counts().2 == by0 + 1, "read whole")
+  // (a snapshot begun before a commit of this process: read whole, nothing kept)
+  let snap = reads.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    let _ = reads.first("SELECT 1 FROM threads LIMIT 1", [])
+    ot_ok(writer.run_outflow_session("UPDATE turns SET need='overtaken' WHERE id='t4'", [], "s4"), "overtaking")
+    readops_usage::outflow_chats_json_cached(reads, client, dir, "/", ot_whole(), "aux", OT_NOW)
+  })
+  match snap {
+    Ok(s) => ot_check(!s.contains("overtaken"), "the snapshot's own")
+    Err(_) => panic("snapshot")
+  }
+  ot_check(readops_usage::outflow_threads_cache_counts().2 == by0 + 2, "read whole: " + readops_usage::outflow_threads_cache_counts().2.to_string())
+  let _ = ot_agrees(reads, dir, ot_whole(), "after")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: what is kept stays within its bounds" (w : World) {
+  station_sys::set_world(w)
+  let dir = ot_dir("bounds")
+  let writer = ot_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  for i in 0..<20 {
+    let _ = ot_cached(reads, dir, ot_whole(), "aux" + i.to_string(), OT_NOW)
+    let (n, bytes) = readops_usage::outflow_threads_cache_size()
+    ot_check(n <= 2048 && bytes <= 16777216, "bounded: " + n.to_string())
+  }
+  // (the latest kept: given as kept)
+  let (h, _, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ot_whole(), "aux19", OT_NOW) })
+  ot_check(h == ot_listed() - 3, "the latest kept")
+  reads.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: no trigger on a table its scoped writes name writes what an answer reads" (w : World) {
+  station_sys::set_world(w)
+  let dir = oga_dir("scoped")
+  let db = oga_full_store(dir)
+  let schema = oga_schema(db)
+  let tainted = oga_tainted(schema)
+  // (`reads` and `outflow_chat_order` by `run_outflow_thread`, `turns` by `run_outflow_session`: none of their triggers
+  // reaches another chat's rows an answer reads)
+  let mut seen = 0
+  for e in schema.edges {
+    let (on, writes) = e
+    if on != "reads" && on != "outflow_chat_order" && on != "turns" { continue }
+    seen += 1
+    for t in writes {
+      ot_check(!sql_db::OUTFLOW_READ_TABLES.contains(t) && !tainted.contains(t), "a trigger on " + on + " writes " + t)
+    }
+  }
+  ot_check(seen > 0, "the triggers on turns looked at")
+  db.close()
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

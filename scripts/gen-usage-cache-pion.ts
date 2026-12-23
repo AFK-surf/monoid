@@ -10,11 +10,14 @@ const text = (s: string) => JSON.stringify(s.trim()).replace(/\\u0000/g, "\\u{0}
 
 const STATEMENTS: [string, string][] = [
   ["SCHEMA", uc.USAGE_CACHE_SCHEMA], ["DROP_OLD", uc.USAGE_CACHE_DROP_OLD], ["HAS", uc.USAGE_CACHE_HAS],
+  ["DIRTY_UPGRADE", uc.USAGE_CACHE_DIRTY_UPGRADE], ["DIRTY_HAS_COLUMN", uc.DIRTY_HAS_COLUMN], ["DIRTY_ADD_SINCE", uc.DIRTY_ADD_SINCE],
+  ["DIRTY_ADD_REV", uc.DIRTY_ADD_REV],
   ["MOVE_SCOPE", uc.MOVE_SCOPE], ["SCOPE_READ", uc.SCOPE_READ], ["PREV_AT_READ", uc.PREV_AT_READ], ["PREV_READ", uc.PREV_READ],
   ["CALLS_READ", uc.CALLS_READ], ["SESSION_DROP", uc.SESSION_DROP], ["SESSION_PUT", uc.SESSION_PUT],
-  ["SESSION_DONE", uc.SESSION_DONE], ["DIRTY_READ", uc.DIRTY_READ], ["DIRTY_ALL_READ", uc.DIRTY_ALL_READ], ["SESSION_MADE", uc.SESSION_MADE], ["FILL_READ_SAME", uc.FILL_READ_SAME],
+  ["SESSION_DONE", uc.SESSION_DONE], ["DIRTY_READ", uc.DIRTY_READ], ["DIRTY_ALL_READ", uc.DIRTY_ALL_READ], ["DIRTY_PLAN_READ", uc.DIRTY_PLAN_READ],
+  ["KEPT_RANGE_READ", uc.KEPT_RANGE_READ], ["CALL_IN_RANGE", uc.CALL_IN_RANGE], ["SESSION_MADE", uc.SESSION_MADE], ["FILL_READ_SAME", uc.FILL_READ_SAME],
   ["FILL_READ_ON", uc.FILL_READ_ON], ["STEP_OWED", uc.STEP_OWED], ["OLD_QUARTERS", uc.OLD_QUARTERS], ["HOURS_READ", uc.CACHE_HOURS_READ],
-  ["QUARTERS_READ", uc.CACHE_QUARTERS_READ],
+  ["QUARTERS_READ", uc.CACHE_QUARTERS_READ], ["RAW_READ", uc.CACHE_RAW_READ],
 ];
 const NUMBERS: [string, number][] = [
   ["BACK_MS", uc.CACHE_BACK_MS], ["KEEP_MS", uc.CACHE_KEEP_MS], ["FROM", uc.CACHE_FROM], ["KEPT_PCT", uc.CACHE_KEPT_PCT],
@@ -31,7 +34,7 @@ export function pionSource(): string {
     + `\n/// Its numbers (\`CACHE_*\`).\n`
     + NUMBERS.map(([n, v]) => n.endsWith("_SESSIONS")
       ? `pub let USAGE_CACHE_${n} : Int = ${v}\n` : `pub let USAGE_CACHE_${n} : Int64 = ${v}L\n`).join("")
-    + `pub let USAGE_CACHE_TURN_RUNTIMES : Array[String] = [${uc.CACHE_TURN_RUNTIMES.map((r) => JSON.stringify(r)).join(", ")}]\n`;
+    + `pub let USAGE_CACHE_TURN_RUNTIMES : ImmArray[String] = [${uc.CACHE_TURN_RUNTIMES.map((r) => JSON.stringify(r)).join(", ")}]\n`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

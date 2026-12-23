@@ -323,7 +323,8 @@ test "parity(screens): ScreenInputQueue coalesces same-button moves and preserve
   debug_assert(q2.len() == 0 && q2.queued_bytes == 0 && !q2.at_limit(), "drain clears limit and bytes")
 }
 
-test "parity(screens): screen_drop_folder and screen_reveal_allowed enforce strict drop-root containment and reject symlinks, UNC, and ctrl chars" {
+test "parity(screens): screen_drop_folder and screen_reveal_allowed enforce strict drop-root containment and reject symlinks, UNC, and ctrl chars" (w : World) {
+  station_sys::set_world(w)
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let tag = station_sys::random_hex(6).unwrap_or("rev")
   let home = station_sys::tmpdir() + sep + "sf-reveal-" + tag
@@ -541,20 +542,17 @@ test "parity(screens): R9 input_epoch prevents gate recreation ABA across view e
   views.leave(vp.id)
   views.leave(va1.id)
   // Gate is evicted when last view leaves; verify no gate remains in input_gates.
-  let has_after_evict = views.input_gates.lock().contains("desktop")
-  views.input_gates.unlock()
+  let has_after_evict = views.input_gates.with_lock(fn(items) { items.contains("desktop") })
   debug_assert(!has_after_evict, "input_gate must be removed when last view leaves")
   // Reopening on the same screen MUST get a strictly greater generation (no ABA back to g1).
   let va2 = views.join("desktop", agent_r, true, false, 3L, agent=true)
   let g3 = match views.admit_agent_input("desktop", view_id=va2.id) { Ok(g) => g; Err(e) => panic(e) }
   debug_assert(g3 > g2 && g3 > g1, "recreated gate generation must strictly exceed old and takeover gens")
   views.leave(va2.id)
-  let has_after_end = views.input_gates.lock().contains("desktop")
-  views.input_gates.unlock()
+  let has_after_end = views.input_gates.with_lock(fn(items) { items.contains("desktop") })
   debug_assert(!has_after_end, "input_gate must be removed after va2 leaves")
   // R11 P2: read-only input_gen after eviction MUST return 0 and MUST NOT recreate an empty gate entry.
   debug_assert(views.input_gen("desktop") == 0, "input_gen on evicted screen returns 0")
-  let has_after_input_gen = views.input_gates.lock().contains("desktop")
-  views.input_gates.unlock()
+  let has_after_input_gen = views.input_gates.with_lock(fn(items) { items.contains("desktop") })
   debug_assert(!has_after_input_gen && !views.has_input_gate("desktop"), "input_gen must stay strictly read-only and never recreate input_gates entry")
 }

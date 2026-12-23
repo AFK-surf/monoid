@@ -1,9 +1,10 @@
-import "host_mesh"
-import "json"
-import "proc"
+import "base_codec"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "json"
+import "proc"
 import "station_sys"
 
 enum ExporterCmd {
@@ -22,6 +23,7 @@ struct ExporterHandle {
   pid : AtomicInt
   // Set as the station stops: an ask under way (a long pass) is given up, its program ended (runner.ts `closeGraceMs`).
   stopping : AtomicInt
+  close_grace_ms : AtomicInt
   cmds : Channel[ExporterCmd]
 }
 
@@ -30,8 +32,31 @@ fn ExporterHandle::new(enabled : Bool) -> ExporterHandle {
     enabled: AtomicInt::new(if enabled { 1 } else { 0 }),
     pid: AtomicInt::new(0),
     stopping: AtomicInt::new(0),
+    close_grace_ms: AtomicInt::new(2000),
     cmds: Channel::new(4),
   }
+}
+
+// The export's answer line as its output comes: each read looked at alone for its end (a pass's heads are megabytes, a
+// read 64 KiB), the whole made into text once, at its newline.
+struct ExporterReply {
+  buf : StringBuilder
+  mut total : Int
+}
+
+fn ExporterReply::new() -> ExporterReply {
+  ExporterReply::{ buf: StringBuilder(), total: 0 }
+}
+
+// What came so far once `bytes` ended the line (None: not yet); over 256 MiB in all refused.
+fn ExporterReply::take(self : ExporterReply, bytes : Bytes) -> Result[Option[String], String] {
+  self.buf.write_string(bytes.to_string())
+  self.total = self.total + bytes.length()
+  if self.total > 268435456 { return Err("oversized replica exporter reply") }
+  for i in 0..<bytes.length() {
+    if bytes[i] == (0x0A).to_byte() { return Ok(Some(self.buf.to_string())) }
+  }
+  Ok(None)
 }
 
 // An ask of the export and its answer's JSON (runner.ts `ProgramRunner`): each says the time, the program's clock
@@ -42,7 +67,7 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
   let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
   match stopping { Some(s) if s.load() != 0 => return Err("replica exporter stopping"); _ => () }
   if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
-  let buf = StringBuilder()
+  let reply = ExporterReply::new()
   let end = if until_us > 0L { until_us } else { clock_monotonic_us() + (if kind == "pass" || kind == "newGenerations" { 3600000000L } else { 30000000L }) }
   while true {
     match stopping { Some(s) if s.load() != 0 => return Err("replica exporter stopping"); _ => () }
@@ -51,15 +76,15 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
     let step = if left > 250000L { 250000L } else { left }
     match proc::child_read_stdout_timeout(w,worker,65536,((step+999L)/1000L).to_int())? {
       Data(bytes) => {
-        buf.write_string(bytes.to_string())
-        let text = buf.to_string()
-        if text.length() > 268435456 { return Err("oversized replica exporter reply") }
-        if text.contains("\n") {
-          let m = json::parse(text.trim())?
-          if json::as_int(field_value(m,"id")) != Some(id) { return Err("replica exporter answered another ask") }
-          match json::obj_get(m,"answer") {
-            Some(answer) => return Ok(json::stringify(answer))
-            None => return Err("replica exporter refused " + kind + ": " + string_field(m,"failed") + string_field(m,"error"))
+        match reply.take(bytes)? {
+          None => ()
+          Some(text) => {
+            let m = json::parse(text.trim())?
+            if json::as_int(field_value(m,"id")) != Some(id) { return Err("replica exporter answered another ask") }
+            match json::obj_get(m,"answer") {
+              Some(answer) => return Ok(json::stringify(answer))
+              None => return Err("replica exporter refused " + kind + ": " + string_field(m,"failed") + string_field(m,"error"))
+            }
           }
         }
       }
@@ -70,27 +95,57 @@ fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id :
   Err("replica exporter disconnected")
 }
 
-fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Result[Unit,String] {
-  io_eprintln(w,"stopping replica exporter")
-  // (one deadline for its answer and its going: two seconds in all, then it is ended with all it started)
-  let end = clock_monotonic_us() + 2000000L
-  let closed = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("close"))]),2L,until_us=end)
-  let closed : Result[Unit,String] = match closed { Ok(_) => Ok(()); Err(e) => Err(e) }
-  proc::child_close_stdin(w,worker)
+fn exporter_close_deadline(start_us : Int64, grace_ms : Int64) -> Int64 {
+  if grace_ms > 0L { start_us + grace_ms * 1000L } else { start_us }
+}
+
+fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt, grace_ms : Int64 = 2000L) -> Result[Unit, String] {
+  let start_us = clock_monotonic_us()
+  io_eprintln(w, "stopping replica exporter")
+  let end = exporter_close_deadline(start_us, grace_ms)
+  let closed : Result[Unit, String] = if end > start_us {
+    match exporter_ask(w, worker, obj([json::field("type", json::JsonValue::JStr("close"))]), 2L, until_us=end) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  } else { Ok(()) }
+  proc::child_close_stdin(w, worker)
   let mut gone = false
   while closed.is_ok() && !gone && clock_monotonic_us() < end {
-    match proc::child_try_wait(w,worker) {
+    match proc::child_try_wait(w, worker) {
       Ok(Some(_)) => gone = true
-      Ok(None) => match proc::child_read_stdout_timeout(w,worker,4096,50) { Ok(_) => (); Err(_) => () }
+      Ok(None) => {
+        let left = end - clock_monotonic_us()
+        if left <= 0L { break }
+        let step = if left > 50000L { 50 } else { ((left + 999L) / 1000L).to_int() }
+        let _ = proc::child_read_stdout_timeout(w, worker, 4096, step)
+      }
       Err(_) => break
     }
   }
-  if !gone { let _ = proc::child_kill_tree(w,worker) }
+  let ask_end_us = clock_monotonic_us()
+  let forced = !gone
+  if forced { let _ = proc::child_kill_tree(w, worker) }
+  // Clear the kill target before wait can release the PID for reuse.
   pid.store(0)
-  let exit = proc::child_wait(w,worker)
-  proc::child_close(w,worker)
+  let wait_start_us = clock_monotonic_us()
+  let exit = proc::child_wait(w, worker)
+  proc::child_close(w, worker)
+  let done_us = clock_monotonic_us()
+  let total_ms = (done_us - start_us) / 1000L
+  let close_ask_ms = (ask_end_us - start_us) / 1000L
+  let wait_ms = (done_us - wait_start_us) / 1000L
+  if total_ms >= 500L || forced {
+    host_upkeep::station_log_warn(w, "replica", "replica exporter slow close", [
+      ("graceMs", base_codec::json_int64(grace_ms)),
+      ("closeAskMs", base_codec::json_int64(close_ask_ms)),
+      ("waitMs", base_codec::json_int64(wait_ms)),
+      ("totalMs", base_codec::json_int64(total_ms)),
+      ("forced", base_codec::json_bool(forced)),
+    ])
+  }
   match exit {
-    Err(e) => Err("replica exporter wait failed: " + e)
+    Err(e) => Err("replica exporter wait failed: " + e.to_string())
     Ok(Exited(0)) => closed
     Ok(_) => {
       closed?
@@ -195,14 +250,11 @@ fn step_exporter_cmd[T](
 
 // The export's actor: one ask at a time, until the station stops (`stopping`, looked at every tenth of a second, no
 // message needed), then its program closed and its end told on `ended`.
-fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, cmds : Channel[ExporterCmd], ended : Channel[Result[Unit, String]]) -> Unit {
+fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping : AtomicInt, close_grace_ms : AtomicInt, cmds : Channel[ExporterCmd], ended : Channel[Result[Unit, String]]) -> Unit {
   let mut places = ""
-  // (one that does not start is started again at the next ask, as one that ended is; the station serves meanwhile,
-  // the copies told why at each ask)
-  let mut alive : Option[proc::Child] = match spawn_exporter_child(w, argv, pid, places, stopping) {
-    Ok(ch) => Some(ch)
-    Err(e) => { io_eprintln(w, "replica exporter not started: " + e); None }
-  }
+  // Spawn the exporter child lazily on first Ask or Ensure so stations without
+  // active backup/copies work avoid cold-starting a second station binary.
+  let mut alive : Option[proc::Child] = None
   let mut next = 2L
   let mut closed : Result[Unit, String] = Ok(())
   while true {
@@ -225,7 +277,15 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
       // (one that ended, or was let go idle, started again first, told where the station is)
       Some(Ask(line, reply)) => {
         let message = match json::parse(line) { Ok(m) => m; Err(e) => { let _ = reply.send(Err(e)); continue } }
-        if string_field(message, "type") == "places" { places = line }
+        if string_field(message, "type") == "places" {
+          places = line
+          // If no exporter child is running yet, record `places` without spawning it;
+          // `spawn_exporter_child` sends the latest `places` as message #1 on first real ask.
+          if alive.is_none() {
+            let _ = reply.send(Ok("{}"))
+            continue
+          }
+        }
         match alive { Some(ch) => match proc::child_try_wait(w, ch) { Ok(None) => (); _ => { let _ = close_exporter_child(w, ch, pid); alive = None } }; None => () }
         let worker = match alive {
           Some(ch) => ch
@@ -238,7 +298,8 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
         let answer = exporter_ask(w, worker, message, next, stopping=Some(stopping))
         // (one that failed is started again at the next ask, as runner.ts `ProgramRunner` does)
         if answer.is_err() {
-          let close_res = close_exporter_child(w, worker, pid)
+          let close_grace = if stopping.load() != 0 { close_grace_ms.load().to_int64() } else { 2000L }
+          let close_res = close_exporter_child(w, worker, pid, grace_ms=close_grace)
           alive = None
           if stopping.load() != 0 {
             closed = close_res
@@ -263,7 +324,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
       None => break
     }
   }
-  match alive { Some(ch) => closed = close_exporter_child(w, ch, pid); None => () }
+  match alive { Some(ch) => closed = close_exporter_child(w, ch, pid, grace_ms=close_grace_ms.load().to_int64()); None => () }
   let _ = ended.send(closed)
   // (asks after it stopped are told so: nothing waits on an export that is gone)
   cmds.close()
@@ -282,7 +343,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, stopping
 // program, which links the same builders (`--builder replica-export`, commands.pion `run_replica_builder`).
 fn export_program(w : World, reader : String, self_path : String) -> String {
   if fs_exists(w, reader) { return reader }
-  if self_path.starts_with("/") { return self_path }
+  if station_sys::is_abs_path(self_path) { return self_path }
   station_sys::readlink("/proc/self/exe").unwrap_or(self_path)
 }
 
@@ -336,36 +397,85 @@ fn stop_exporter_shutdown(
   }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = []) -> Result[Unit,String] {
+// After the scope joins, only the actor can confirm that it reaped the child.
+fn reconcile_exporter_shutdown(
+  stop_res : Result[Unit, String],
+  late : Option[Result[Unit, String]],
+  stopped : Bool,
+  warn_fn : (String) -> Unit,
+) -> Result[Unit, String] {
+  if stop_res.is_ok() { return Ok(()) }
+  if !stopped || stop_res != Err("replica exporter did not end in time") { return stop_res }
+  match late {
+    Some(Ok(())) => {
+      warn_fn("replica exporter ended late after shutdown timeout; reaped cleanly")
+      Ok(())
+    }
+    Some(Err(e)) => {
+      if e.starts_with("replica exporter wait failed:") { return Err(e) }
+      warn_fn("replica exporter killed and reaped late during shutdown: " + e)
+      Ok(())
+    }
+    None => stop_res
+  }
+}
+
+// How the copies stop (copies.ts `#close`): whether the deletions are exported first, and the grace that and the
+// exporter's exit share. A cold stop drains within two seconds; a handover's next process already runs on this data
+// directory and takes them up, so nothing is drained and an idle exporter gets 200 ms to close by itself.
+fn copies_stop_plan(handover : Bool) -> (Bool, Int64) {
+  if handover { (false, 200L) } else { (true, 2000L) }
+}
+
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began_us : Option[Mutex[Int64]] = None) -> Result[Unit,String] {
   let state = state_file(w,data + "/mesh/cloud.json")?
   exporter.enabled.store(1)
   let pid = exporter.pid
   let cmds = exporter.cmds
-  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
+  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"]
   let mut result : Result[Unit,String] = Ok(())
   let mut stop_res : Result[Unit,String] = Ok(())
+  let ended : Channel[Result[Unit, String]] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     let stopping = exporter.stopping
+    let close_grace_ms = exporter.close_grace_ms
     // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
-    let ended : Channel[Result[Unit,String]] = Channel::new(1)
-    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, cmds, ended) })
-    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane)
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
+    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
     // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
     let began = clock_monotonic_us()
     if stop_began.length() > 0 { stop_began[0] = began }
+    if let Some(cell) = shutdown_began_us {
+      let _ = cell.lock()
+      cell.set(began)
+      cell.unlock()
+    }
     // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
-    // covers exporter teardown, plane.stop(3000L), sessions stop, and all worker joins end-to-end.
+    // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
     match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
-    copies.stop()
+    let handover = control.handover.load() == 1
+    let (drain, grace_ms) = copies_stop_plan(handover)
+    let drain_began = clock_monotonic_us()
+    if drain { if let Some(reply) = copies.begin_deletion_drain(until_us=drain_began + grace_ms * 1000L) {
+      match reply.recv_timeout(grace_ms) {
+        Ok(Some(Ok(()))) => ()
+        Ok(Some(Err(e))) => io_eprintln(w, "replica deletion drain incomplete: " + e)
+        Ok(None) => io_eprintln(w, "replica deletion drain interrupted")
+        Err(_) => io_eprintln(w, "replica deletion drain timed out")
+      }
+    } }
+    let exporter_grace = grace_ms - (clock_monotonic_us() - drain_began + 999L) / 1000L
+    copies.stop(handover=handover)
     host_runtime::cancel(token)
-    // (two seconds at most from here, nothing sent that could wait: an ask under way given up, its program closed;
-    // one still held past them, even in a write to a program that reads nothing, has that program ended under it)
+    let grace = if exporter_grace > 0L { exporter_grace } else { 0L }
+    exporter.close_grace_ms.store(grace.to_int())
     exporter.stopping.store(1)
+    exporter.cmds.close()
     stop_res = stop_exporter_shutdown(
       ended,
       exporter.pid,
       host_runtime::cancelled(token),
-      2000L,
+      grace,
       200L,
       25,
       fn(p : Int) -> Unit {
@@ -376,6 +486,10 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     )
     let _ = host_upkeep::stop_step(w, "copies and exporter", began)
   })
+  if stop_res.is_err() {
+    let late = match ended.try_recv() { Ok(v) => v; Err(_) => None }
+    stop_res = reconcile_exporter_shutdown(stop_res, late, host_runtime::cancelled(token), fn(msg : String) -> Unit { io_eprintln(w, msg) })
+  }
   result?
   stop_res
 }

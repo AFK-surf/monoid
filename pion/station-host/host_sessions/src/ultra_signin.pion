@@ -160,7 +160,7 @@ fn ultra_check_with(
       }
     }
     "login" => check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None)
-    "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None)
+    "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None, "config")
     "refresh_failed" => failed(words.tr("station.profile.ultraRefreshFailed", [("runtime", station_drivers::ultra_label(h))]))
     _ => {
       let command = "Command failed: " + h.program + " " + h.check_args.join(" ")
@@ -170,17 +170,31 @@ fn ultra_check_with(
 }
 
 // Runs the harness's check for a profile at `home`: its variables set, the ones its entry scrubs taken away.
-fn ultra_check(w : World, stop : host_runtime::CancelToken, data : String, h : station_drivers::UltraHarness, home : String, words : host_upkeep::Words) -> base_codec::Json {
+fn ultra_check(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  h : station_drivers::UltraHarness,
+  home : String,
+  words : host_upkeep::Words,
+  profile_id~ : String = "",
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+) -> base_codec::Json {
   let env_set : Map[String, String] = Map::new()
   for kv in fx_env_abs(station_drivers::ultra_env(h, home)) { env_set.set(kv.0, kv.1) }
   let unset : Array[String] = []
   for name in h.scrub { if !env_set.contains(name) { unset.push(name) } }
+  match apply_pool_egress_to_env_map(w, data, profile_id, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
+    Ok(_) => ()
+    Err(why) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
+  }
   let out = run_status_cmd(w, stop, { let argv = [h.program]; for a in h.check_args { argv.push(a) }; argv }, env_set, unset, home)
   let ok = match out { Some((_, o, e)) => (h.check_state)(o, e) == "ok"; None => false }
   let acct = if ok {
     let url = ultra_userinfo_url(w)
     Some(ultra_resolve_account_with(h, home, fn(tok : String) -> Option[String] {
-      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + tok), ("accept", "application/json")], "", 10000) {
+      match profile_http_request(w, stop, data, "GET", url, [("authorization", "Bearer " + tok), ("accept", "application/json")], "", 10000, profile_id=profile_id) {
         Ok((200, body, _)) => match base_codec::json_parse(body) {
           Ok(j) => { let e = field(j, "email").trim(); if e != "" { Some(e) } else { None } }
           Err(_) => None

@@ -30,13 +30,14 @@ fn lcr_entry(cfg : base_codec::Json, id : String) -> base_codec::Json {
   panic("no profile " + id)
 }
 
-test "a Comma dispatch serves and infers a runtime by what each login's check runs" {
+test "a Comma dispatch serves and infers a runtime by what each login's check runs" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, cfg) = lcr_station("lcr-cmft")
   let s = CmftAccount::{ id: "s", runtimes: ["claude"] }
   let n = CmftAccount::{ id: "n", runtimes: ["claude"] }
-  lc_must(!cmft_serves(db, cfg, dir, s, "claude", Some("claude-opus-5-5")), "s's tier runs no Opus, whatever config.json names")
-  lc_must(cmft_serves(db, cfg, dir, s, "claude", Some("claude-sonnet-4-6")), "s runs the Sonnet its check found")
-  lc_must(cmft_serves(db, cfg, dir, n, "claude", Some("claude-opus-5-5")), "n runs the Opus its check found")
+  lc_must(!cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, s, "claude", Some("claude-opus-5-5")), "s's tier runs no Opus, whatever config.json names")
+  lc_must(cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, s, "claude", Some("claude-sonnet-4-6")), "s runs the Sonnet its check found")
+  lc_must(cmft_serves(ProfileStatusSnapshot::load(db), cfg, dir, n, "claude", Some("claude-opus-5-5")), "n runs the Opus its check found")
   lc_must(cmft_infer_runtime(db, cfg, dir, [s], "claude-sonnet-4-6", "codex") == "claude", "Sonnet is run on Claude")
   lc_must(cmft_infer_runtime(db, cfg, dir, [s], "claude-opus-5-5", "codex") == "codex", "Opus on none of them: as preferred")
   match cmft_pick_with(db, cfg, dir, [s, n], "claude", Some("claude-opus-5-5"), None, fn(_rt, _m, listed : Array[String]) -> String { listed[0] }) {
@@ -46,7 +47,8 @@ test "a Comma dispatch serves and infers a runtime by what each login's check ru
   db.close()
 }
 
-test "a connect's bind is checked against what each login's check runs" {
+test "a connect's bind is checked against what each login's check runs" (w : World) {
+  station_sys::set_world(w)
   let (_dir, db, cfg) = lcr_station("lcr-bind")
   let checks = profile_checks_from_db(db)
   lc_must(!profile_serves(lcr_entry(cfg, "s"), "claude", Some("claude-opus-5-5"), checks), "s runs no Opus now")
@@ -65,7 +67,8 @@ test "a connect's bind is checked against what each login's check runs" {
   db.close()
 }
 
-test "a chat taken up from this machine keeps its model only where a login's check runs it" {
+test "a chat taken up from this machine keeps its model only where a login's check runs it" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, cfg) = lcr_station("lcr-machine")
   let both = workspace_runtime_candidates(None, db, cfg, dir, "claude", None, None)
   lc_must(machine_kept_model(both, Some("claude-opus-5-5")) == Some("claude-opus-5-5"), "n runs Opus")
@@ -76,7 +79,8 @@ test "a chat taken up from this machine keeps its model only where a login's che
   db.close()
 }
 
-test "a handoff opens its chat on the models each login's check runs" {
+test "a handoff opens its chat on the models each login's check runs" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, cfg) = lcr_station("lcr-handoff")
   let cands = handoff_candidates(None, db, cfg, dir, None, None)
   let said : Array[String] = []
@@ -85,7 +89,8 @@ test "a handoff opens its chat on the models each login's check runs" {
   db.close()
 }
 
-test "chat_configure moves a chat to the runtime whose logins' checks run the model asked" {
+test "chat_configure moves a chat to the runtime whose logins' checks run the model asked" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, _cfg) = lcr_station("lcr-configure")
   lc_must(model_runtimes_at(None, db, dir, "ws1", "ws1", "claude-sonnet-4-6") == ["claude"], "Sonnet: s runs it by its check")
   lc_must(model_runtimes_at(None, db, dir, "ws1", "ws1", "claude-opus-5-5") == ["claude"], "Opus: n runs it by its check")
@@ -93,7 +98,8 @@ test "chat_configure moves a chat to the runtime whose logins' checks run the mo
   db.close()
 }
 
-test "an API provider's bind is checked against the models its provider's check found" {
+test "an API provider's bind is checked against the models its provider's check found" (w : World) {
+  station_sys::set_world(w)
   let (_dir, db, _cfg) = lcr_station("lcr-provider")
   let entry = lc_json("{\"id\":\"ds\",\"name\":\"ds\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-ds\"}}")
   let cfg = lc_json("{\"profiles\":[" + base_codec::json_stringify(entry) + "]}")
@@ -111,7 +117,8 @@ test "an API provider's bind is checked against the models its provider's check 
   db.close()
 }
 
-test "a peer's chat runs on a login whose check runs its model, as the pool reads it" {
+test "a peer's chat runs on a login whose check runs its model, as the pool reads it" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, _cfg) = lcr_station("lcr-peer")
   match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-5"), "") {
     Ok(p) => lc_must(p.id == "n" && p.models == ["claude-opus-5-5"], "n, as its check runs it: " + p.id + " " + p.models.join(","))
@@ -125,10 +132,11 @@ test "a peer's chat runs on a login whose check runs its model, as the pool read
   db.close()
 }
 
-test "the title and intent helper reads a login as the pool does" {
+test "the title and intent helper reads a login as the pool does" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, cfg) = lcr_station("lcr-infer")
   let ok = fn(_id : String, _ws : Option[String], _h : Option[String]) -> Bool { true }
-  match infer_profile_in(db, dir, cfg, "s", Map::new(), None, ok) {
+  match infer_profile_in(ProfileStatusSnapshot::load(db), dir, cfg, "s", Map::new(), None, ok) {
     Some(ip) => {
       lc_must(ip.p.models == ["claude-sonnet-4-6"], "s runs Sonnet now: " + ip.p.models.join(","))
       lc_must(ip.spelling("claude-opus-5-5").is_none() && ip.spelling("claude-sonnet-4-6") == Some("claude-sonnet-4-6"), "spelled as it runs now")

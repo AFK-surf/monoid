@@ -1,5 +1,5 @@
 // What the files kept on this device take and their letting go from the device's page of what it keeps, 1:1 with
-// `client/core-ts/src/drive-kept.ts` `usage`, `clear`, `chatFiles` and `forgetChat`.
+// `client/core-ts/src/drive-kept.ts` `usage`, `clear`, `clearChats`, `chatFiles` and `forgetChat`.
 
 import "base_codec"
 import "sql"
@@ -18,6 +18,10 @@ pub struct ChatKept {
 /// The files kept that `clear` lets go of: the drives' and those sent from here.
 pub let KEPT_NOT_CHATS : String = "SELECT id FROM kept WHERE kind != 'chat' AND kind != 'outbox'"
 
+/// Every chat's files kept, and those of chats asked to load (`clearChats`).
+pub let KEPT_CHATS : String = "SELECT id FROM kept WHERE kind = 'chat'"
+pub let KEPT_CHATS_UNWANTED : String = "DELETE FROM wanted WHERE kind = 'chat'"
+
 /// A chat's files kept of one session, by their names' common start (`forgetChat`).
 pub let KEPT_CHAT_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ? AND kind = 'chat'"
 
@@ -25,7 +29,11 @@ pub let KEPT_CHAT_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < 
 pub fn DriveKept::usage(self : DriveKept) -> Int64 {
   match self.sql {
     None => 0L
-    Some(db) => self.sum_parts(db, "k.kind != 'chat'", [])
+    Some(db) =>
+    match self.sum_non_chat_parts_checked(db) {
+      sql::SqlResult::Ok(n) => n
+      sql::SqlResult::Err(_) => 0L
+    }
   }
 }
 
@@ -49,6 +57,175 @@ pub fn DriveKept::clear_k(self : DriveKept, k : () -> Unit) -> Unit {
   self.drop_all_k(db, ids, 0, k)
 }
 
+/// Every chat's files kept let go of (`clearChats`, `cache.clearAll`), and those asked to load no longer: what is
+/// being written stays.
+pub fn DriveKept::clear_chats_k(self : DriveKept, k : () -> Unit) -> Unit {
+  let db = match self.sql {
+    Some(d) => d
+    None => {
+      k()
+      return
+    }
+  }
+  let ids : Array[String] = []
+  for r in kept_rows(db, KEPT_CHATS, []) {
+    let id = sql::col_text(r, 0)
+    if !self.is_writing(id) {
+      ids.push(id)
+    }
+  }
+  self.drop_all_k(db, ids, 0, fn() -> Unit {
+    kept_run(db, KEPT_CHATS_UNWANTED, [])
+    k()
+  })
+}
+
+/// How many of the chats' files kept `cache.usage` reads a turn (`chat_files_page`).
+pub let DRIVE_CHAT_FILES_STEP : Int = 256
+
+/// The chats' files kept with their counts (`part_bytes`), a page walked down `kept_read (kind, used)` by `(used, rowid)`:
+/// no sort of its own, ties put in `id` order after (`sort_chat_kept_ties`).
+let KEPT_CHAT_FILES_FIRST : String = "SELECT k.rowid, k.id, k.size, k.used, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = 'chat' ORDER BY k.used DESC, k.rowid DESC LIMIT ?"
+let KEPT_CHAT_FILES_AFTER : String = "SELECT k.rowid, k.id, k.size, k.used, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = 'chat' AND (k.used, k.rowid) < (?, ?) ORDER BY k.used DESC, k.rowid DESC LIMIT ?"
+let KEPT_CHAT_FILES_ALL : String = "SELECT k.rowid, k.id, k.size, k.used, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = 'chat' ORDER BY k.used DESC, k.rowid DESC"
+
+/// A chat's file kept of its row (`chat\n<station>\n<key>\n<name>`, a name may hold line breaks of its own), or none
+/// where its id is not one.
+fn parse_chat_kept_row(id : String, size : Int64, used : Int64, bytes : Int64) -> Option[ChatKept] {
+  let a = id.index_of("\n")
+  if a < 0 {
+    return None
+  }
+  let rest = id.slice(a + 1, id.length())
+  let b = rest.index_of("\n")
+  if b < 0 {
+    return None
+  }
+  let rest2 = rest.slice(b + 1, rest.length())
+  let c = rest2.index_of("\n")
+  if c < 0 {
+    return None
+  }
+  Some(ChatKept::{
+    station: rest.slice(0, b),
+    key: rest2.slice(0, c),
+    name: rest2.slice(c + 1, rest2.length()),
+    size,
+    bytes,
+    used,
+  })
+}
+
+/// Whether bytes `x` come before bytes `y` as SQLite's `BINARY` collation orders text: their UTF-8 bytes.
+fn kept_id_before(x : Bytes, y : Bytes) -> Bool {
+  let n = if x.length() < y.length() { x.length() } else { y.length() }
+  for i in 0..<n {
+    if x[i] != y[i] {
+      return x[i].to_int() < y[i].to_int()
+    }
+  }
+  x.length() < y.length()
+}
+
+/// The places `0..<keys.length()` in their keys' order, those the same in the order they came: by insertion where few,
+/// else a bottom-up merge sort (a run of many, as an older database's files all at `used` 0, stays O(k log k)).
+fn kept_ids_order(keys : Array[Bytes]) -> Array[Int] {
+  let n = keys.length()
+  let mut from : Array[Int] = []
+  for i in 0..<n {
+    from.push(i)
+  }
+  if n <= 32 {
+    for i in 1..<n {
+      let x = from[i]
+      let mut j = i
+      while j > 0 && kept_id_before(keys[x], keys[from[j - 1]]) {
+        from[j] = from[j - 1]
+        j -= 1
+      }
+      from[j] = x
+    }
+    return from
+  }
+  let mut width = 1
+  while width < n {
+    let to : Array[Int] = []
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      let mut a = lo
+      let mut b = mid
+      while a < mid || b < hi {
+        // (the left one first unless the right comes strictly before it: what came first stays first)
+        if b >= hi || (a < mid && !kept_id_before(keys[from[b]], keys[from[a]])) {
+          to.push(from[a])
+          a += 1
+        } else {
+          to.push(from[b])
+          b += 1
+        }
+      }
+      lo = hi
+    }
+    from = to
+    width = width * 2
+  }
+  from
+}
+
+/// `files`, sorted by `used` down, with each run of the same `used` put in their ids' order: as `ORDER BY k.used DESC,
+/// k.id` reads them. Each run's ids are made into bytes once.
+pub fn sort_chat_kept_ties(files : Array[ChatKept]) -> Unit {
+  let n = files.length()
+  let mut lo = 0
+  while lo < n {
+    let mut hi = lo + 1
+    while hi < n && files[hi].used == files[lo].used {
+      hi += 1
+    }
+    if hi - lo > 1 {
+      let run : Array[ChatKept] = []
+      let keys : Array[Bytes] = []
+      for i in lo..<hi {
+        let f = files[i]
+        run.push(f)
+        keys.push(chat_kept_id(f.station, f.key, f.name).to_bytes())
+      }
+      let order = kept_ids_order(keys)
+      for i in 0..<order.length() {
+        files[lo + i] = run[order[i]]
+      }
+    }
+    lo = hi
+  }
+}
+
+/// The rows of `query` read where they stand, each a chat's file kept pushed to `out`: how many rows it read and the
+/// last one's `(used, rowid)`.
+fn kept_chat_rows_each(
+  db : sql::Sql,
+  query : String,
+  params : Array[sql::SqlParam],
+  out : Array[ChatKept],
+) -> sql::SqlResult[(Int, Option[(Int64, Int64)])] {
+  let count = [0]
+  let last : Array[Option[(Int64, Int64)]] = [None]
+  match db.query_each(query, params, fn(r : sql::SqlRow) -> Bool {
+    count[0] = count[0] + 1
+    let used = r.col_int64(3)
+    last[0] = Some((used, r.col_int64(0)))
+    match parse_chat_kept_row(r.col_text(1), r.col_int64(2), used, r.col_int64(4)) {
+      Some(f) => out.push(f)
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((count[0], last[0]))
+  }
+}
+
 /// The chats' files kept, the most lately read first (`chatFiles`).
 pub fn DriveKept::chat_files(self : DriveKept) -> Array[ChatKept] {
   let out : Array[ChatKept] = []
@@ -56,39 +233,57 @@ pub fn DriveKept::chat_files(self : DriveKept) -> Array[ChatKept] {
     Some(d) => d
     None => return out
   }
-  let query = if self.part_bytes {
-    "SELECT k.id, k.size, k.used, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = 'chat' ORDER BY k.used DESC, k.id"
-  } else {
-    "SELECT k.id, k.size, k.used, coalesce(sum(p.length), 0) FROM kept k LEFT JOIN part p ON p.id = k.id WHERE k.kind = 'chat' GROUP BY k.id ORDER BY k.used DESC, k.id"
+  if self.part_bytes {
+    match kept_chat_rows_each(db, KEPT_CHAT_FILES_ALL, [], out) {
+      sql::SqlResult::Err(_) => return []
+      sql::SqlResult::Ok(_) => ()
+    }
+    sort_chat_kept_ties(out)
+    return out
   }
-  let rows = kept_rows(db, query, [])
-  for r in rows {
-    // `chat\n<station>\n<key>\n<name>` (a name may hold line breaks of its own)
-    let id = sql::col_text(r, 0)
-    let a = id.index_of("\n")
-    if a < 0 {
-      continue
+  let query = "SELECT k.id, k.size, k.used, coalesce(sum(p.length), 0) FROM kept k LEFT JOIN part p ON p.id = k.id WHERE k.kind = 'chat' GROUP BY k.id ORDER BY k.used DESC, k.id"
+  for r in kept_rows(db, query, []) {
+    match parse_chat_kept_row(sql::col_text(r, 0), sql::col_int64(r, 1), sql::col_int64(r, 2), sql::col_int64(r, 3)) {
+      Some(f) => out.push(f)
+      None => ()
     }
-    let rest = id.slice(a + 1, id.length())
-    let b = rest.index_of("\n")
-    if b < 0 {
-      continue
-    }
-    let rest2 = rest.slice(b + 1, rest.length())
-    let c = rest2.index_of("\n")
-    if c < 0 {
-      continue
-    }
-    out.push(ChatKept::{
-      station: rest.slice(0, b),
-      key: rest2.slice(0, c),
-      name: rest2.slice(c + 1, rest2.length()),
-      size: sql::col_int64(r, 1),
-      bytes: sql::col_int64(r, 3),
-      used: sql::col_int64(r, 2),
-    })
   }
   out
+}
+
+/// A page of at most `limit` of the chats' files kept, the most lately read first, after `(used, rowid)` `after` (the
+/// first page where none): the page, where the next begins, and whether this was the last. Its ties stand in `rowid`
+/// order: `sort_chat_kept_ties` puts them as `chat_files` reads them once all pages are read. A row changed meanwhile is
+/// read at most as the walk finds it, which moves only down. Without `part_bytes` (an older database), all at once.
+pub fn DriveKept::chat_files_page(
+  self : DriveKept,
+  after : Option[(Int64, Int64)],
+  limit : Int,
+) -> (Array[ChatKept], Option[(Int64, Int64)], Bool) {
+  let db = match self.sql {
+    Some(d) => d
+    None => return ([], None, true)
+  }
+  if limit <= 0 {
+    return ([], None, true)
+  }
+  if !self.part_bytes {
+    return (self.chat_files(), None, true)
+  }
+  let out : Array[ChatKept] = []
+  let read = match after {
+    None => kept_chat_rows_each(db, KEPT_CHAT_FILES_FIRST, [sql::SqlParam::Int64(limit.to_int64())], out)
+    Some((used, rowid)) =>
+    kept_chat_rows_each(db, KEPT_CHAT_FILES_AFTER, [
+      sql::SqlParam::Int64(used),
+      sql::SqlParam::Int64(rowid),
+      sql::SqlParam::Int64(limit.to_int64()),
+    ], out)
+  }
+  match read {
+    sql::SqlResult::Err(_) => (out, None, true)
+    sql::SqlResult::Ok((count, last)) => if count < limit { (out, None, true) } else { (out, last, false) }
+  }
 }
 
 /// The files kept of station `st`'s sessions `keys` let go (a chat's, as its messages are), but what is being written:

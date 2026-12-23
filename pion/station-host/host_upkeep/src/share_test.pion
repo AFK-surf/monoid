@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 fn share_json(text : String) -> base_codec::Json {
@@ -44,7 +45,7 @@ fn rosters_of(station : String, home : String, peers : Array[(String,Array[Strin
   let of : Map[String,Array[String]] = Map::new()
   let wss : Array[String] = [home]
   for kv in peers { let (id,ws) = kv; of.set(id,ws); for x in ws { if !wss.contains(x) { wss.push(x) } } }
-  Rosters::{known:true,station:station,home:home,removed:false,rig:false,of:of,workspaces:wss,origin:"",grant_keys:base_codec::json_null()}
+  Rosters::{known:true,station:station,station_name:"",home:home,home_name:"",removed:false,rig:false,of:of,workspaces:wss,origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L}
 }
 
 test "a share is lent only in the workspace its request was admitted in, to a station it may reach there" {
@@ -189,6 +190,9 @@ test "a borrower falls back on the login lent before only when the transport say
   debug_assert(!use(lend_failed("x",true,"claude",false,false,hour)),"a Claude token is never kept")
   debug_assert(use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS)),"an Antigravity CLI sign-in lent before, not reached")
   debug_assert(!use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS - 1L)),"an Antigravity CLI sign-in running out")
+  // (the Hub waited out the host's answer: told unreached as a direct ask timed out, so the one lent before goes on)
+  debug_assert(use(lend_failed("ask timed out",true,"agy",false,false,KEEP_AGY_MS)),"an Antigravity CLI sign-in, the Hub timed out")
+  debug_assert(use(lend_failed("ask timed out",true,"codex",false,false,hour)),"a Codex login, the Hub timed out")
 }
 
 test "an account's sign-in goes whole with it, by how it signs in; a file not of its login is refused, not left out" {
@@ -238,7 +242,7 @@ test "an account moved away stays here a copy borrowed from its new host, of the
   let state = empty_state()
   base_codec::json_obj_set(moved_of(state),"sh-0123456789",share_json("{\"to\":\"b\",\"tell\":[\"c\",\"d\"]}"))
   // (a station told is not told again; once all were, nothing is kept of it)
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:Mutex::new(Map::new()),statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()},borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0),skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:Mutex::new(Map::new()),statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()},borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0),skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
   fake.moved_told("sh-0123456789","c")
   debug_assert(base_codec::json_stringify(base_codec::json_obj(moved_of(state))) == "{\"sh-0123456789\":{\"to\":\"b\",\"tell\":[\"d\"]}}",base_codec::json_stringify(base_codec::json_obj(moved_of(state))))
   fake.moved_told("sh-0123456789","d")
@@ -265,8 +269,8 @@ test "the workspaces' stations the share actor heard are what a member is shown 
   let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
   let slot_freed = AtomicInt::new(0)
   let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L}
-  let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(1),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:seen,agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},copilot_exchanger:c_ex,local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+  let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(1),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),seen:seen,agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},copilot_exchanger:c_ex,local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None}
   debug_assert(h.seen().station == "" && !h.seen().shown("b",Some("w1")) && h.seen().shown("b",None), "none heard yet: none shown to a member, all to the station")
   fake.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"a\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"a\",\"b\"]},{\"workspace\":\"w2\",\"stations\":[\"a\",\"c\"]}]}"))
   fake.keep_seen()
@@ -275,9 +279,10 @@ test "the workspaces' stations the share actor heard are what a member is shown 
   debug_assert(now.shown("b",Some("w1")) && !now.shown("b",Some("w2")) && now.shown("c",Some("w2")) && !now.shown("c",Some("w1")), "another: to its workspaces' viewers alone")
 }
 
-test "R4 P1-2: ShareMsg::Peer cancelled after entering input is skipped without Answered and unlinks spool" {
+test "R4 P1-2: ShareMsg::Peer cancelled after entering input is skipped without Answered and unlinks spool" (w : World) {
+  station_sys::set_world(w)
   let plane = host_mesh::PlaneInbox::new()
-  let tmp = "/tmp/stillfail-share-cancel-r4.spool"
+  let tmp = station_sys::tmpdir() + "/stillfail-share-cancel-r4-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".spool"
   debug_assert(station_sys::write_file_mode(tmp, "payload".to_bytes(), 384, false), "create spool file")
   let req = host_mesh::PeerRequest::local("w1", "st-b", "{\"method\":\"share.status\"}", plane, spool=Some(host_mesh::Spooled::{ path: tmp, sha256: "abc", error: "" }))
   let input : Channel[ShareMsg] = Channel::new(4)
@@ -341,7 +346,7 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats with 'th
   let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
   let slot_freed = AtomicInt::new(0)
   let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),rosters_unreadable:false,asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
   fake.auto_untold.set("st-legacy", true)
   fake.auto_told_answered("st-legacy", Err("this station does not share that"))
   debug_assert(fake.auto_told.contains("st-legacy") && !fake.auto_untold.contains("st-legacy") && !fake.pending, "legacy refusal marks peer told without pending retry")
@@ -350,14 +355,81 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats with 'th
   debug_assert(!fake.auto_told.contains("st-flaky") && fake.pending, "transient failure schedules retry")
 }
 
-test "a skill's share refusals carry a code and a profile's stay words alone" {
+test "share refusals carry their code, and words no key names stay words alone" {
   let borrowed = refused_coded(409,"this skill is another station's","station.refused.share.skillBorrowed")
   debug_assert(borrowed.status == 409 && borrowed.body == "{\"error\":\"this skill is another station's\",\"errorCode\":{\"key\":\"station.refused.share.skillBorrowed\"}}",borrowed.body)
   let none = refused_coded(409,"no SKILL.md in that skill","station.refused.share.noSkillMd")
   debug_assert(none.body == "{\"error\":\"no SKILL.md in that skill\",\"errorCode\":{\"key\":\"station.refused.share.noSkillMd\"}}",none.body)
-  // (a profile's share, which shares `refused`, is not this domain's: no code)
-  let profile = refused(409,"this profile is another station's")
-  debug_assert(profile.body == "{\"error\":\"this profile is another station's\"}",profile.body)
-  let service = refused(409,"a service profile cannot be shared with other stations yet")
-  debug_assert(!service.body.contains("errorCode") && service.status == 409,service.body)
+  // a profile's share: the words no key names stay words alone, the others carry their key
+  let profile = share_refused_reply(share_json("{\"runtime\":\"codex\",\"share\":{\"borrowed\":true}}"))
+  debug_assert(match profile { Some(r) => r.status == 409 && r.body == "{\"error\":\"this profile is another station's\"}"; None => false },"a copy has no code")
+  let service = share_refused_reply(share_json("{\"access\":{\"kind\":\"service\"}}"))
+  debug_assert(match service { Some(r) => r.status == 409 && r.body == "{\"error\":\"a service profile cannot be shared with other stations yet\",\"errorCode\":{\"key\":\"station.refused.share.serviceStays\"}}"; None => false },"a service profile")
+  let colab = share_refused_reply(share_json("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}"))
+  debug_assert(match colab { Some(r) => r.status == 409 && r.body == "{\"error\":\"a service profile cannot be shared with other stations yet\",\"errorCode\":{\"key\":\"station.refused.share.serviceNamedStays\",\"args\":{\"service\":\"Google Colab\"}}}"; None => false },"a colab service")
+  let other_service = share_refused_reply(share_json("{\"access\":{\"kind\":\"service\",\"service\":\"acme\"}}"))
+  debug_assert(match other_service { Some(r) => r.body.contains("\"service\":\"acme\""); None => false },"an unknown service names its id")
+  let not_service = share_refused_reply(share_json("{\"access\":{\"kind\":\"subscription\",\"service\":\"colab\"},\"runtime\":\"codex\"}"))
+  debug_assert(not_service.is_none(),"a service id on a non-service profile")
+  let cursor = share_refused_reply(share_json("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}"))
+  debug_assert(match cursor { Some(r) => r.body == "{\"error\":\"a Cursor account cannot be shared with other stations yet\",\"errorCode\":{\"key\":\"station.refused.share.notYet\",\"args\":{\"name\":\"Cursor\"}}}"; None => false },"Cursor")
+  let kimi = share_refused_reply(share_json("{\"access\":{\"provider\":\"kimi-code\",\"login\":true}}"))
+  debug_assert(match kimi { Some(r) => r.body.contains("\"name\":\"Kimi Code\""); None => false },"Kimi Code")
+  debug_assert(share_refused_reply(share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")).is_none(),"a Codex subscription")
+  let served = share_why(share_json("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"portato\"}}"))
+  debug_assert(match served { Some((_, ServedStays)) => true; _ => false },"a served source says ServedStays")
+}
+
+test "the machine's Claude login is read from the user's own ~/.claude, any other profile's from its home" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-machine-claude-" + clock_monotonic_us().to_string()
+  let data = root + "/data"
+  let user = root + "/user"
+  debug_assert(station_sys::mkdir_p(data + "/homes/own") && station_sys::mkdir_p(user + "/.claude"), "mkdir the homes")
+  let creds = fn(token : String) -> String { "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"refreshToken\":\"r\",\"expiresAt\":1900000000000}}" }
+  debug_assert(station_sys::write_file_atomic(user + "/.claude/.credentials.json", creds("the-users-own").to_bytes()), "write the user's own login")
+  debug_assert(station_sys::write_file_atomic(data + "/homes/own/.credentials.json", creds("a-profiles").to_bytes()), "write a profile's login")
+  // (a machine profile's home holds Claude Code's settings and transcripts, never its login)
+  let machine = share_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"home\":\"homes/machine-claude\",\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(claude_login_dir(data, machine, user) == user + "/.claude", "the machine's login is the user's own")
+  debug_assert(claude_login_dir(data, machine, "") == "", "empty user home never probes /.claude")
+  debug_assert(claude_auth(None, "") == ("", 0L), "empty login dir returns no login")
+  debug_assert(claude_login(None, data, machine) == ("", 0L), "machine profile without World returns no login")
+  debug_assert(claude_auth(None, claude_login_dir(data, machine, user)) == ("the-users-own", 1900000000000L), "read where it is kept")
+  debug_assert(claude_auth(None, home_of(data, machine)) == ("", 0L), "its profile's home holds none")
+  let own = share_json("{\"id\":\"own\",\"runtime\":\"claude\",\"home\":\"homes/own\",\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(claude_login_dir(data, own, user) == data + "/homes/own", "another profile's login is in its home")
+  debug_assert(claude_login(None, data, own) == ("a-profiles", 1900000000000L), "read from its home")
+}
+
+test "lend_claude_creds answers from already-read credentials and refuses expired, rejected, or overlong pool tokens" {
+  let ask = fn(token : String, expires : Int64, rejected : String, since : Int64, now : Int64, outside : Bool) -> Result[host_mesh::PeerAnswer, String] {
+    let plane = host_mesh::PlaneInbox::new()
+    let req = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local("w1", "st-b", "{}", plane), outside: outside }
+    lend_claude_creds(req, token, expires, rejected, since, now)
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, res, _))) => res
+      _ => panic("expected Answered")
+    }
+  }
+  let now = 1000000000L
+  match ask("tok-ok", now + CLAUDE_MIN_MS, "", now, now, false) {
+    Ok(ans) => {
+      let j = ans.json()
+      debug_assert(jstr(j, "runtime") == "claude" && jstr(j, "token") == "tok-ok", "answers with lent token")
+      debug_assert(match jget(j, "expiresAt") { Num(n, _) => n.to_int64() == now + CLAUDE_MIN_MS; _ => false }, "answers with expiresAt")
+    }
+    Err(e) => panic("expected Ok: " + e)
+  }
+  let ask_err = fn(token : String, expires : Int64, rejected : String, since : Int64, now : Int64, outside : Bool) -> String {
+    match ask(token, expires, rejected, since, now, outside) {
+      Err(e) => e
+      Ok(_) => panic("expected Err")
+    }
+  }
+  debug_assert(ask_err("", now + CLAUDE_LEND_MS, "", now, now, false) == "the Claude login here has run out and cannot be renewed now", "empty token refused")
+  debug_assert(ask_err("tok-old", now + CLAUDE_LEND_MS, "tok-old", now, now, false) == "the Claude login here has run out and cannot be renewed now", "rejected token refused")
+  debug_assert(ask_err("tok-short", now + CLAUDE_MIN_MS - 1L, "", now, now, false) == "the Claude login here has run out and cannot be renewed now", "below CLAUDE_MIN_MS refused")
+  debug_assert(ask("tok-setup", 0L, "", now, now, false).is_ok(), "setup token allowed within workspace")
+  debug_assert(ask_err("tok-setup", 0L, "", now, now, true) == POOL_TOO_LONG, "setup token refused for outside pool")
 }

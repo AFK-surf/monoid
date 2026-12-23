@@ -1,4 +1,4 @@
-// Standalone C ABI integration test against the real `apps/mbui/src/host/core_api.h`.
+// Standalone C ABI integration test against the real `host/core_api.h`.
 // Verifies:
 // 1. 100% compile-time signature match for all 6 `core_api.h` functions.
 // 2. Multi-threaded `start -> concurrent send (json + bytes) -> on_message -> stop` with zero races.
@@ -11,6 +11,9 @@
 //    that must not starve a due timer, and unregistering `on_wake` while it runs (no use after free).
 // 8. What the driver reads of the queue (`mb_core_queued`, `mb_core_taken_wait_ms`): counted up as messages come and
 //    down as they are taken, each message's wait said while it runs and none after it, both none after a stop.
+// 9. Memory trims (`mb_core_register_trim`): the thread's trim as the worker goes to sleep after work and never
+//    between queued messages, a message sent while one runs taken at once, the whole trim at most once an interval
+//    and not again without new work, and none once they are let go of.
 
 #include <assert.h>
 #include <pthread.h>
@@ -61,6 +64,8 @@ extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx
 extern void mb_core_wake(void);
 extern int64_t mb_core_queued(void);
 extern int64_t mb_core_taken_wait_ms(void);
+extern void mb_core_register_trim(void (*on_trim_thread)(void), void (*on_trim_all)(void));
+extern void mb_core_set_trim_interval_ms(int64_t interval_ms);
 
 // Compile-time exact ABI signature assertions against `core_api.h`
 static void (*const k_chk_start)(const char *, const char *, int, mb_core_message_fn, void *) = mb_core_start;
@@ -1015,7 +1020,9 @@ static void run_wake_tests(void) {
     assert(child >= 0);
     if (child == 0) {
         // Keep the expected abort message out of the test output.
-        (void)freopen("/dev/null", "w", stderr);
+        if (freopen("/dev/null", "w", stderr) == NULL) {
+            _exit(1);
+        }
         ws_begin(WAKE_STOP_SELF);
         send_ui_messages(1);
         sleep_ms(5000);
@@ -1172,6 +1179,230 @@ static void run_queue_tests(void) {
            (long long)g_qs.waited[1], (long long)g_qs.waited[2], (long long)g_qs.waited[3]);
 }
 
+// ── 9. Memory trims ──
+
+typedef struct trim_state {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int held;           // the first message is in `on_send`, waiting to be let go
+    int release;        // let it go
+    int sent;           // messages `on_send` ran
+    int wakes;          // `on_wake` calls
+    int thread_trims;   // `on_trim_thread` calls
+    int all_trims;      // `on_trim_all` calls
+    int trims_seen[8];  // trims of either kind made before each message `on_send` ran
+    int send_in_trim;   // the next `on_trim_thread` sends a message
+    int64_t last_all_ns;
+    int64_t min_all_gap_ns;
+    int64_t last_wake_ns;  // when the last `on_wake` ended
+} trim_state_t;
+
+static trim_state_t g_ts;
+
+static void ts_on_start(const char *data_dir, const char *cloud_origin, int beta, void *u) {
+    (void)data_dir;
+    (void)cloud_origin;
+    (void)beta;
+    (void)u;
+}
+
+static void ts_on_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *u) {
+    (void)json;
+    (void)len;
+    (void)bytes;
+    (void)blen;
+    trim_state_t *t = (trim_state_t *)u;
+    pthread_mutex_lock(&t->mu);
+    int i = t->sent;
+    if (i < 8) {
+        t->trims_seen[i] = t->thread_trims + t->all_trims;
+    }
+    if (i == 0) {
+        t->held = 1;
+        pthread_cond_broadcast(&t->cv);
+        while (!t->release) {
+            pthread_cond_wait(&t->cv, &t->mu);
+        }
+    }
+    t->sent += 1;
+    pthread_cond_broadcast(&t->cv);
+    pthread_mutex_unlock(&t->mu);
+}
+
+static void ts_on_stop(void *u) {
+    (void)u;
+}
+
+static int64_t ts_on_wake(void *u) {
+    trim_state_t *t = (trim_state_t *)u;
+    pthread_mutex_lock(&t->mu);
+    t->wakes += 1;
+    t->last_wake_ns = now_ns();
+    pthread_cond_broadcast(&t->cv);
+    pthread_mutex_unlock(&t->mu);
+    return -1;
+}
+
+static void ts_trim_thread(void) {
+    pthread_mutex_lock(&g_ts.mu);
+    g_ts.thread_trims += 1;
+    int send = g_ts.send_in_trim;
+    g_ts.send_in_trim = 0;
+    pthread_cond_broadcast(&g_ts.cv);
+    pthread_mutex_unlock(&g_ts.mu);
+    if (send) {
+        // comes while the worker trims, with its lock let go: it must be taken before the worker sleeps
+        static const char msg[] = "{\"id\":2,\"call\":\"in-trim\"}";
+        mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    }
+}
+
+static void ts_trim_all(void) {
+    int64_t at = now_ns();
+    pthread_mutex_lock(&g_ts.mu);
+    if (g_ts.last_all_ns != 0 && (g_ts.min_all_gap_ns == 0 || at - g_ts.last_all_ns < g_ts.min_all_gap_ns)) {
+        g_ts.min_all_gap_ns = at - g_ts.last_all_ns;
+    }
+    g_ts.last_all_ns = at;
+    g_ts.all_trims += 1;
+    pthread_cond_broadcast(&g_ts.cv);
+    pthread_mutex_unlock(&g_ts.mu);
+}
+
+// Waits (up to `timeout_ms`) until `*field` reaches `want`; answers whether it did.
+static int ts_wait_at_least(const int *field, int want, long timeout_ms) {
+    int64_t give_up = now_ns() + (int64_t)timeout_ms * 1000000LL;
+    pthread_mutex_lock(&g_ts.mu);
+    while (*field < want) {
+        if (now_ns() >= give_up) {
+            break;
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 20000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        (void)pthread_cond_timedwait(&g_ts.cv, &g_ts.mu, &ts);
+    }
+    int ok = *field >= want;
+    pthread_mutex_unlock(&g_ts.mu);
+    return ok;
+}
+
+static int ts_get(const int *field) {
+    pthread_mutex_lock(&g_ts.mu);
+    int v = *field;
+    pthread_mutex_unlock(&g_ts.mu);
+    return v;
+}
+
+static void run_trim_tests(void) {
+    memset(&g_ts, 0, sizeof(g_ts));
+    pthread_mutex_init(&g_ts.mu, NULL);
+    pthread_cond_init(&g_ts.cv, NULL);
+    mb_core_driver_t drv = {ts_on_start, ts_on_send, ts_on_stop, NULL, NULL, &g_ts};
+    mb_core_register_driver(&drv);
+    mb_core_register_wake(ts_on_wake, &g_ts);
+    mb_core_register_trim(ts_trim_thread, ts_trim_all);
+    // an hour: no whole trim but the first while (a) and (b) run
+    mb_core_set_trim_interval_ms(3600000);
+    static const char msg[] = "{\"id\":1,\"call\":\"t\"}";
+    mb_core_start("/tmp/pion-core-trim-test", "https://app.still.fail", 0, on_host_message, &g_st);
+
+    // The start and its first `on_wake` are work: the first sleep trims wholly, never having done so.
+    assert(ts_wait_at_least(&g_ts.all_trims, 1, 5000));
+    assert(ts_get(&g_ts.thread_trims) == 0);
+
+    // (a) A burst: the first message held while three more queue behind it. No trim runs between them; the thread's
+    //     trim runs once the worker goes to sleep after them.
+    mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    assert(ts_wait_at_least(&g_ts.held, 1, 5000));
+    for (int i = 0; i < 3; i++) {
+        mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    }
+    pthread_mutex_lock(&g_ts.mu);
+    g_ts.release = 1;
+    pthread_cond_broadcast(&g_ts.cv);
+    pthread_mutex_unlock(&g_ts.mu);
+    assert(ts_wait_at_least(&g_ts.sent, 4, 5000));
+    assert(ts_wait_at_least(&g_ts.thread_trims, 1, 5000));
+    for (int i = 0; i < 4; i++) {
+        assert(g_ts.trims_seen[i] == 1);
+    }
+    sleep_ms(50);
+    assert(ts_get(&g_ts.thread_trims) == 1 && ts_get(&g_ts.all_trims) == 1);
+
+    // (b) A message sent while the thread's trim runs is taken at once (the worker looks again before sleeping), and
+    //     the worker trims again after it.
+    pthread_mutex_lock(&g_ts.mu);
+    g_ts.send_in_trim = 1;
+    pthread_mutex_unlock(&g_ts.mu);
+    mb_core_wake();
+    assert(ts_wait_at_least(&g_ts.sent, 5, 5000));
+    assert(ts_wait_at_least(&g_ts.thread_trims, 3, 5000));
+    assert(g_ts.trims_seen[4] == 3);
+    sleep_ms(50);
+    assert(ts_get(&g_ts.thread_trims) == 3 && ts_get(&g_ts.all_trims) == 1);
+
+    // (c) A 20 ms interval: under steady work the whole trim runs at most once each interval (the thread's trim in
+    //     between), the work left after the last one is trimmed wholly once the interval is up, and with no new work
+    //     no whole trim runs again.
+    int64_t t0 = now_ns();
+    mb_core_set_trim_interval_ms(20);
+    // (100 ms of it: about five intervals)
+    while (now_ns() - t0 < 100000000LL) {
+        int w = ts_get(&g_ts.wakes);
+        int trims = ts_get(&g_ts.thread_trims) + ts_get(&g_ts.all_trims);
+        mb_core_wake();
+        assert(ts_wait_at_least(&g_ts.wakes, w + 1, 5000));
+        // (the worker trims as it goes to sleep after this wake: wait for that before waking it again)
+        int64_t until = now_ns() + 1000000000LL;
+        while (ts_get(&g_ts.thread_trims) + ts_get(&g_ts.all_trims) <= trims && now_ns() < until) {
+            sched_yield();
+        }
+    }
+    // (counted before the clock is read: every whole trim counted came before `t1`)
+    int all_in_loop = ts_get(&g_ts.all_trims) - 1;
+    int64_t t1 = now_ns();
+    assert(all_in_loop >= 1);
+    assert((int64_t)all_in_loop <= (t1 - t0) / 20000000LL + 1);
+    // the work since the last whole trim gets one once the interval is up (whether before or after the loop ended)
+    pthread_mutex_lock(&g_ts.mu);
+    int64_t give_up = now_ns() + 5000000000LL;
+    while (g_ts.last_all_ns < g_ts.last_wake_ns && now_ns() < give_up) {
+        pthread_mutex_unlock(&g_ts.mu);
+        sleep_ms(5);
+        pthread_mutex_lock(&g_ts.mu);
+    }
+    assert(g_ts.last_all_ns >= g_ts.last_wake_ns);
+    assert(g_ts.min_all_gap_ns >= 20000000LL);
+    pthread_mutex_unlock(&g_ts.mu);
+    int settled = ts_get(&g_ts.all_trims);
+    int settled_thread = ts_get(&g_ts.thread_trims);
+    sleep_ms(120);
+    assert(ts_get(&g_ts.all_trims) == settled && ts_get(&g_ts.thread_trims) == settled_thread);
+
+    // (d) Let go of: work goes on, and no trim runs.
+    mb_core_register_trim(NULL, NULL);
+    int w = ts_get(&g_ts.wakes);
+    mb_core_wake();
+    assert(ts_wait_at_least(&g_ts.wakes, w + 1, 5000));
+    mb_core_send(msg, sizeof(msg) - 1, NULL, 0);
+    assert(ts_wait_at_least(&g_ts.sent, 6, 5000));
+    sleep_ms(60);
+    assert(ts_get(&g_ts.all_trims) == settled && ts_get(&g_ts.thread_trims) == settled_thread);
+
+    mb_core_stop();
+    mb_core_register_wake(NULL, NULL);
+    mb_core_set_trim_interval_ms(30000);
+    printf("core_abi_test: trim OK (whole trims in loop %d over %lld ms, least gap %lld ms)\n",
+           all_in_loop,
+           (long long)((t1 - t0) / 1000000LL),
+           (long long)(g_ts.min_all_gap_ns / 1000000LL));
+}
+
 int main(void) {
     (void)k_chk_start;
     (void)k_chk_send;
@@ -1296,5 +1527,6 @@ int main(void) {
 
     run_wake_tests();
     run_queue_tests();
+    run_trim_tests();
     return 0;
 }

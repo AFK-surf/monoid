@@ -1,0 +1,221 @@
+import "base_codec"
+import "protocol"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+fn read_refresh_fixture_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match open_checked_account_db(s.sh, name) {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+}
+
+fn refresh_seed(s : sqlite_shell::SqliteShell, name : String, image : sqlite_ffi::Db) -> Unit {
+  rlh_must(!s.has(name), "seed only a new account")
+  let dst = match s.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+  match dst.backup_from(image) { Ok(_) => (); Err(e) => panic(e.message) }
+  let _ = dst.close()
+}
+
+// Keep the source open only for this test. Each mode gets its own keeper and opens its own connection.
+fn refresh_check_image(s : sqlite_shell::SqliteShell, fresh : sql::Sql, image : sqlite_ffi::Db) -> Unit {
+  let rows = fn(db : sql::Sql, q : String) -> String {
+    let all : Array[base_codec::Json] = []
+    match db.all(q) {
+      sql::SqlResult::Ok(rs) => { for r in rs { all.push(base_codec::json_arr(r)) } }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    base_codec::json_stringify(base_codec::json_arr(all))
+  }
+  refresh_seed(s, "copy", image)
+  let copy = read_refresh_fixture_open(s, "copy")
+  for q in ["SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version", "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA recursive_triggers"] {
+    rlh_must(rows(fresh, q) == rows(copy, q), "empty account differs for " + q)
+  }
+  let probe = "SELECT value FROM meta WHERE key='only-here'"
+  rlh_must(copy.exec("INSERT INTO meta (key,value) VALUES ('only-here','1')") is sql::SqlResult::Ok(_), "write to copy")
+  refresh_seed(s, "next", image)
+  let next = read_refresh_fixture_open(s, "next")
+  rlh_must(rows(copy, probe) != "[]" && rows(next, probe) == "[]" && rows(fresh, probe) == "[]", "independent accounts")
+  copy.close()
+  next.close()
+}
+
+// Keep the calls adjacent. A forced refresh here would hide the row update the next call must send.
+test "read refresh: repeated reads preserve replies, kept chats and rows after rollback or attend" {
+  let builder = sqlite_shell::SqliteShell::new(Harness::new().rt, install_waiting=false)
+  let fresh = read_refresh_fixture_open(builder, ":memory:")
+  let image = match builder.db_of(fresh.id) { Some(d) => d; None => panic("missing account") }
+  refresh_check_image(builder, fresh, image)
+  for mode in ["keep", "drop", "zero", "default", "move", "offline", "attend", "refused", "sql", "advance", "pending", "revoked", "bad", "invalid"] {
+    let base = Harness::new()
+    let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+    let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+    if mode != "sql" { refresh_seed(sqlite, "account-u-a", image) }
+    let db = read_refresh_fixture_open(sqlite, "account-u-a")
+    let sess = signed_in_db(h, db, false)
+    set_current_session(Some(sess))
+    sess.live_sync_enabled = true
+    let core = sess.core
+    let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1, IT_WS2]))) { Ok(v) => v; Err(e) => panic(e) }
+    rlh_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+    let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1, IT_ST2])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+    rlh_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+    let st = IT_WS1 + "/" + IT_ST1
+    let src = IT_WS1 + "/" + IT_ST2
+    let mock = rlh_station()
+    core.rebind_default_station(st, IT_WS1)
+    core.attach_station_transport(st, mock.transport(), workspace=IT_WS1)
+    sess.station_online.set(st, true)
+    let events = match core.station_events(st) { Some(e) => e; None => panic("station") }
+    rlh_must(events.station == st, "attached station owns the rows")
+    let unread = if mode == "zero" { "false" } else { "true" }
+    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"Chat 42\",\"unread\":" + unread + ",\"lastActiveAt\":1791000000000,\"agents\":[{\"key\":\"chat:c-42\",\"runtime\":\"claude\",\"process\":\"cold\"}]}")
+    rlh_must(events.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+    rlh_must(events.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"home\":\"chat:c-42\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-42\"}]}")), "thread")
+    if mode == "move" {
+      let _ = store::put_moved(db, src, "chat:c-42", Some(store::MovedTo::{ station: st, thread: Some(88), there: Some(42), at: Some(1L), came: false }))
+    }
+    if mode == "sql" {
+      if db.exec("CREATE TRIGGER fail_read BEFORE UPDATE OF read ON thread BEGIN SELECT RAISE(ABORT, 'forced'); END") is sql::SqlResult::Err(e) { panic(e.message) }
+    }
+    core.local_outbox.set_online(mode != "offline")
+    if mode == "keep" || mode == "drop" {
+      pf_send("{\"id\":9,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+    }
+    pf_send("{\"id\":20,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-42\"}}")
+    pf_send("{\"id\":21,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+    pf_send("{\"id\":22,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"all\"}}")
+    pf_send("{\"id\":23,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+    fsl_wakes(sess)
+    rlh_must(sess.runtime_subs.named("chats").length() == 2, "workspace and all lists")
+    let path = "/threads/42/read"
+    let call = fn(id : Int, seq : Int) {
+      let target = match mode {
+        "move" => "\"station\":\"" + src + "\",\"thread\":88"
+        "default" => "\"thread\":42"
+        "revoked" => "\"station\":\"" + IT_WS2 + "/" + IT_ST3 + "\",\"thread\":42"
+        _ => "\"station\":\"" + st + "\",\"thread\":42"
+      }
+      let n = if mode == "bad" { "" } else { ",\"seq\":" + seq.to_string() }
+      let keep = if mode == "drop" { ",\"keep\":false" } else { "" }
+      pion_rt_test_emitted_clear()
+      pf_send("{\"id\":" + id.to_string() + ",\"call\":\"chat.read\",\"params\":{" + target + n + keep + "}}")
+      fsl_wakes(sess)
+    }
+    if mode == "pending" { let _ = core.membership.install_pending_auth_confirm(IT_WS1, core.auth.workspace_auth_gen(IT_WS1).to_int64(), 2L) }
+    if mode == "revoked" { let _ = core.membership.latch_purge(IT_WS2, []) }
+    if mode == "attend" {
+      let _ = core.read_thread_reconciled(st, 42, 1, from_attend=true)
+      let _ = drain_and_emit(sess)
+      fsl_wakes(sess)
+      call(31, 1)
+      h.rt.advance(1)
+      let _ = h.rt.run_ready()
+    } else {
+      call(30, if mode == "invalid" { -1 } else { 1 })
+    }
+    let error = match mode {
+      "bad" => "bad_params"
+      "invalid" => "invalid_params"
+      "offline" => "offline"
+      "pending" => "auth_confirm_pending"
+      "revoked" => "access_revoked"
+      _ => ""
+    }
+    if error != "" {
+      rlh_must(mock.count(path) == 0 && emitted_text().contains(error), mode + emitted_text())
+      if mode == "offline" { rlh_must(fus_lines(20L).length() > 0, "parked read") }
+    } else {
+      if mode != "zero" { rlh_must(fus_lines(20L).length() > 0, mode + " row") }
+      if mode == "keep" || mode == "drop" {
+        rlh_must(core.inbox_state_shown(IT_WS1).kept.contains("chat:" + st + "/c-42") == (mode == "keep"), mode)
+      }
+      if mode != "attend" { call(31, 1) }
+      if mode == "advance" { call(32, 2) }
+      rlh_must(mock.count(path) == 1, mode + " single flight")
+      pion_rt_test_emitted_clear()
+      mock.answer(path, if mode == "refused" { 403 } else { 200 }, "{}")
+      let _ = h.rt.run_ready()
+      fsl_wakes(sess)
+      rlh_must(fus_lines(31L).length() == 1 && (mode == "attend" || fus_lines(30L).length() == 1), mode + " waiters " + emitted_text())
+      if mode == "refused" || mode == "sql" {
+        rlh_must(emitted_text().contains(if mode == "sql" { "sql_error" } else { "http_403" }), mode)
+        call(33, 0)
+        rlh_must(fus_lines(20L).length() > 0 && emitted_text().contains("\"set\":true"), "rollback row")
+      } else if mode == "advance" {
+        rlh_must(mock.count(path) == 2 && fus_lines(32L).length() == 0, "higher target waits")
+        mock.answer(path, 200, "{}")
+        let _ = h.rt.run_ready()
+        fsl_wakes(sess)
+        rlh_must(fus_lines(32L).length() == 1, "higher target settles")
+      } else {
+        // A confirmed read still has to deliver a mark that lost its previous value.
+        if mode == "keep" { core.router.invalidate_sub_cache_by_id(23L) }
+        call(33, 1)
+        if mode == "keep" { rlh_must(fus_lines(23L).length() == 1, "invalidated marks") }
+        rlh_must(mock.count(path) == 1 && emitted_text().contains("\"read\":1"), mode + " confirmed")
+      }
+    }
+    set_current_session(None)
+    sqlite.dispose()
+  }
+  fresh.close()
+  builder.dispose()
+}
+
+// A keyed read pass never covers another key, a continuation, or a different set of readers.
+test "read refresh: list coverage is local to one completed pass" {
+  let sess = rtc_session(Harness::new(), 20)
+  sess.live_sync_enabled = true
+  for id in [40L, 41L] {
+    let _ = runtime_subscribe(sess, id, overlay_reader(IT_WS1), false, None, None)
+  }
+  let st = IT_WS1 + "/" + IT_ST1
+  let key = (st, "c-42")
+  let keys = Some([key])
+  let req = protocol::CoreRequest::Call(1L, "chat.read", base_codec::json_obj([]), None)
+  let ev = sync::CoreEvent::ThreadReadChanged(st, 42, 0, 0)
+  let plan = fn(prior : Bool, count : Int) -> CallRefresh {
+    sess.core.outbox.clear()
+    sess.refreshes.let_go()
+    if prior { sess.core.outbox.tell(ev) }
+    let c = match chat_call_refresh(sess, req) { Some(v) => v; None => panic("no read") }
+    for _ in 0..<count { sess.core.outbox.tell(ev) }
+    c.events = sess.core.outbox.waiting()
+    let _ = sess.core.outbox.take()
+    c
+  }
+  let mixed = plan(true, 0)
+  rlh_must(mixed.read_lists(sess, key).is_none(), "prior event")
+  let many = plan(false, 2)
+  rlh_must(many.read_lists(sess, key).is_none(), "mixed events")
+  let plain = plan(false, 0)
+  rlh_must(!plain.unchanged_read(sess), "empty outbox alone proves nothing")
+  if plain.read is Some(r) { r.unchanged = true }
+  rlh_must(plain.unchanged_read(sess), "unchanged read")
+  refresh_later(sess, "chats")
+  rlh_must(!plain.unchanged_read(sess), "pending work")
+  for partial in [true, false] {
+    let c = plan(false, 1)
+    let pass = match c.read_lists(sess, key) { Some(l) => l; None => panic("missing read pass") }
+    refresh_later(sess, "chats", changed_keys=keys, lists=Some(pass))
+    let task = sess.refreshes.waiting[0]
+    sess.refreshes.let_go()
+    let whole : Array[String] = []
+    let rest = run_frame_refresh(sess, task, Some(whole), may_yield=Some(fn() { partial }))
+    rlh_must(rest.is_some() == partial && whole.length() == 0, "not a whole refresh")
+    if rest is Some(left) { let _ = run_frame_refresh(sess, left, Some(whole)) }
+    rlh_must(!c.finish_overlay_lists(sess), "never finish as an overlay")
+    rlh_must(c.read_lists_done(sess, keys) == !partial, "only an uninterrupted pass")
+    rlh_must(!c.read_lists_done(sess, None) && !c.read_lists_done(sess, Some([(st, "other")])), "different keys")
+    if !partial {
+      let _ = sess.core.auth.bump_aggregate()
+      rlh_must(!c.read_lists_done(sess, keys), "authorization changed")
+    }
+  }
+  sess.core.stop()
+}

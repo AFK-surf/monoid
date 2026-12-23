@@ -398,13 +398,9 @@ fn lock_merge_seen(lists : Array[Array[base_codec::Json]]) -> Array[base_codec::
 
 /// The workspace's view as the cloud last gave it, None where it is not kept or not readable.
 fn ClientCore::lock_workspace_view(self : ClientCore, ws : String) -> Option[base_codec::Json] {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(_) => None
   }
 }
 

@@ -46,7 +46,7 @@ test "主题色 蓝色 chosen, laid out narrow and wide, with touch and with a m
     if !(sf::ui_theme().bg == blue_day.bg) { panic("assert_eq failed at accent_wbtest.mbt:36") }
     if !(sf::ui_theme().faint == blue_day.faint) { panic("assert_eq failed at accent_wbtest.mbt:37") }
     if !(sf::ui_theme().selected == blue_day.selected) { panic("assert_eq failed at accent_wbtest.mbt:38") }
-    // what a style's Accent and AccentText say, mbui's theme's
+    // what a style's Accent and AccentText say, Invar's theme's
     if !(sf::ui_theme().accent == blue.light) { panic("assert_eq failed at accent_wbtest.mbt:40") }
     if !(sf::ui_theme().accent_text == blue.light_text) { panic("assert_eq failed at accent_wbtest.mbt:41") }
     if !(t.get(.Radio, label="蓝色").selected == Some(true)) { panic("assert_eq failed at accent_wbtest.mbt:42") }

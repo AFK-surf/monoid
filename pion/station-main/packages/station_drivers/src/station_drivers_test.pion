@@ -68,6 +68,8 @@ fn make_profile(
     access_login: false,
     access_plan: None,
     env: env,
+    key_command: "",
+    terminal_overrides: [],
     borrowed: false,
     share_id: None,
     share_host: None,
@@ -75,7 +77,6 @@ fn make_profile(
     withheld: [],
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
-    agy_fast_reset: false,
     claude_artifacts: true,
     priority: None,
     managed: false,
@@ -145,8 +146,6 @@ fn make_opts(
     model_output: None,
     model_sees_images: None,
     git_identity: None,
-    agy_upstream_proxy: false,
-    agy_upstream_proxy_bin: None,
     host_skills_off: [],
   }
 }
@@ -281,10 +280,7 @@ test "migrations: watermark and projects gate bitmask" {
   expect((latest_off & GATED_PROJECTS_BIT) != 0, "projects gate bit recorded when off")
   expect((latest_on & GATED_PROJECTS_BIT) == 0, "projects gate bit cleared when on")
   expect(!has_untold(latest_off, false), "nothing untold while projects stays off")
-  expect(has_untold(latest_off, true), "turning projects on unlocks gated notes")
-  let unlocked = untold_entries(latest_off, true)
-  expect(unlocked.length() == 2, "exactly 2 gated projects notes (186, 188)")
-  expect(unlocked[0].0 == 186 && unlocked[1].0 == 188, "notes 186 and 188 delivered")
+  expect(!has_untold(latest_off, true), "retired classification rules never reach older sessions")
   let after_on = next_told(latest_off, true)
   expect(!has_untold(after_on, true), "no longer untold after advancing with projects on")
 }
@@ -367,15 +363,15 @@ test "security: zero third-party managed MCP secrets & MallocSpaceEfficient stri
     Ok(s) => s
     Err(e) => panic("claude launch failed: " + e)
   }
-  expect(!opt_str_is_some(env_get(spec.env, "MallocSpaceEfficient")), "MallocSpaceEfficient stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MESH_FRONT")), "STILLFAIL_MESH_FRONT stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MANAGED_MCP_SECRET")), "managed MCP secret stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "MANAGED_MCP_GITHUB_TOKEN")), "MANAGED_MCP_* stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MCP_SERVERS")), "STILLFAIL_MCP_SERVERS stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MANAGED_MCP_KEY")), "station managed MCP key stripped")
-  expect(opt_str_eq(env_get(spec.env, "SAFE_USER_VAR"), Some("ok")), "safe var preserved")
-  expect(opt_str_eq(env_get(spec.env, "STILLFAIL_MCP_TOKEN"), Some("tok-session-1")), "per-session bearer token injected")
-  let no_proxy = match env_get(spec.env, "NO_PROXY") {
+  expect(!opt_str_is_some(spec.env_var("MallocSpaceEfficient")), "MallocSpaceEfficient stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MESH_FRONT")), "STILLFAIL_MESH_FRONT stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MANAGED_MCP_SECRET")), "managed MCP secret stripped")
+  expect(!opt_str_is_some(spec.env_var("MANAGED_MCP_GITHUB_TOKEN")), "MANAGED_MCP_* stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MCP_SERVERS")), "STILLFAIL_MCP_SERVERS stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MANAGED_MCP_KEY")), "station managed MCP key stripped")
+  expect(opt_str_eq(spec.env_var("SAFE_USER_VAR"), Some("ok")), "safe var preserved")
+  expect(opt_str_eq(spec.env_var("STILLFAIL_MCP_TOKEN"), Some("tok-session-1")), "per-session bearer token injected")
+  let no_proxy = match spec.env_var("NO_PROXY") {
     Some(v) => v
     None => ""
   }
@@ -419,13 +415,13 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(s_cl.program == "claude", "claude program")
   expect(s_cl.silent_subagents_enabled, "claude silent subagents enabled")
-  expect(opt_str_eq(env_get(s_cl.env, "IS_SANDBOX"), Some("1")), "claude root IS_SANDBOX=1")
+  expect(opt_str_eq(s_cl.env_var("IS_SANDBOX"), Some("1")), "claude root IS_SANDBOX=1")
   let cl_settings = match s_cl.settings_json {
     Some(s) => s
     None => ""
   }
   expect(station_common::str_contains(cl_settings, "subagent-hook.mjs"), "claude subagent-hook.mjs configured")
-  expect(station_common::str_contains(cl_settings, "\"disableAllHooks\":false"), "claude disableAllHooks: false")
+  expect(!station_common::str_contains(cl_settings, "disableAllHooks"), "claude omits disableAllHooks")
   expect(station_common::str_contains(cl_settings, "\"autoCompactWindow\":128000"), "claude context cap")
   expect(station_common::str_contains(cl_settings, "\"fastMode\":true"), "claude fastMode")
 
@@ -435,7 +431,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_cl_tui.pty_mode && is_claude_tui_runner_args(s_cl_tui.args), "claude TUI bridge args")
+  expect(s_cl_tui.pty_mode && is_claude_tui_runner_args(s_cl_tui.args.to_array()), "claude TUI bridge args")
 
   // 2) Codex
   let p_codex = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
@@ -445,7 +441,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_cx.program == "codex" && s_cx.args[0] == "app-server", "codex app-server")
-  expect(opt_str_eq(env_get(s_cx.env, "CODEX_HOME"), Some("/homes/cx")), "CODEX_HOME")
+  expect(opt_str_eq(s_cx.env_var("CODEX_HOME"), Some("/homes/cx")), "CODEX_HOME")
   let cx_cfg = match s_cx.mcp_config_json {
     Some(s) => s
     None => ""
@@ -468,7 +464,10 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_agy.program == "agy" && s_agy.args[0] == "acp", "agy acp")
-  expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
+  expect(opt_str_eq(s_agy.env_var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
+  // (agy takes only the word "true": "1" left its updater on, FB-152; every other start of agy says the same constants)
+  expect(opt_str_eq(s_agy.env_var("AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true")), "agy updates off")
+  expect(AGY_NO_UPDATES_VAR == "AGY_CLI_DISABLE_AUTO_UPDATE" && AGY_NO_UPDATES_VALUE == "true", "agy updates off everywhere")
   expect(opt_str_eq(agy_variant("gemini-4-neon", Some("medium"), ["gemini-4-neon-low", "gemini-4-neon-medium"]), Some("gemini-4-neon-medium")), "agy variant")
 
   // 4) Cursor
@@ -479,7 +478,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(station_common::str_has_suffix(s_cur.args[0], "cursor-bridge.mjs"), "cursor bridge")
-  expect(opt_str_eq(env_get(s_cur.env, "CURSOR_API_KEY"), Some("cur_k")), "cursor key")
+  expect(opt_str_eq(s_cur.env_var("CURSOR_API_KEY"), Some("cur_k")), "cursor key")
 
   // 5) Copilot (with subagent refusal SILENT)
   let p_cop = Profile::default("p-cop", Some(RuntimeKind::Copilot), "/homes/cop")
@@ -490,7 +489,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(station_common::str_has_suffix(s_cop.args[0], "copilot-bridge.mjs"), "copilot bridge")
   expect(s_cop.silent_subagents_enabled, "copilot silent subagent refusal enabled")
-  expect(!opt_str_is_some(env_get(s_cop.env, "GH_TOKEN")), "GH_TOKEN scrubbed")
+  expect(!opt_str_is_some(s_cop.env_var("GH_TOKEN")), "GH_TOKEN scrubbed")
   let cop_setup = match s_cop.setup_json {
     Some(s) => s
     None => ""
@@ -503,9 +502,9 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(spec) => spec
     Err(e) => panic(e)
   }
-  expect(env_get(borrowed_spec.env, "GITHUB_TOKEN").is_none(), "borrowed launch strips profile credentials")
-  expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_TOKEN").is_none(), "borrower uses the local door")
-  expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_SDK").is_some(), "SDK remains available")
+  expect(borrowed_spec.env_var("GITHUB_TOKEN").is_none(), "borrowed launch strips profile credentials")
+  expect(borrowed_spec.env_var("STILLFAIL_COPILOT_TOKEN").is_none(), "borrower uses the local door")
+  expect(borrowed_spec.env_var("STILLFAIL_COPILOT_SDK").is_some(), "SDK remains available")
   match borrowed_spec.setup_json {
     Some(setup) => expect(station_common::str_contains(setup, "\"borrowed\"") && station_common::str_contains(setup, "chat:c-5"), "session-bound SDK configuration")
     None => panic("missing SDK launch message")
@@ -518,8 +517,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_pi.program == "pi" && station_common::str_array_contains(s_pi.args, "--thinking"), "pi rpc + thinking")
-  expect(opt_str_eq(env_get(s_pi.env, "PI_TELEMETRY"), Some("0")), "pi telemetry off")
+  expect(s_pi.program == "pi" && s_pi.args.to_array().contains("--thinking"), "pi rpc + thinking")
+  expect(opt_str_eq(s_pi.env_var("PI_TELEMETRY"), Some("0")), "pi telemetry off")
 
   // 7) ACP shared frame
   let rpc = acp_rpc_frame("init", "initialize", base_codec::json_obj([]))
@@ -532,7 +531,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dsh.program == "dsh" && station_common::str_array_contains(s_dsh.args, "--patch"), "dsh --patch")
+  expect(s_dsh.program == "dsh" && s_dsh.args.to_array().contains("--patch"), "dsh --patch")
   let patch = match s_dsh.patch_yaml {
     Some(p) => p
     None => ""
@@ -546,7 +545,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dev.program == "devin" && station_common::str_array_contains(s_dev.args, "swe-2-max"), "devin variant arg")
+  expect(s_dev.program == "devin" && s_dev.args.to_array().contains("swe-2-max"), "devin variant arg")
 
   // 10) Grok
   let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
@@ -555,8 +554,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_grok.program == "grok" && station_common::str_array_contains(s_grok.args, "--reasoning-effort"), "grok args")
-  expect(opt_str_eq(env_get(s_grok.env, "GROK_CLAUDE_MCPS_ENABLED"), Some("false")), "grok disables claude mcps")
+  expect(s_grok.program == "grok" && s_grok.args.to_array().contains("--reasoning-effort"), "grok args")
+  expect(opt_str_eq(s_grok.env_var("GROK_CLAUDE_MCPS_ENABLED"), Some("false")), "grok disables claude mcps")
 
   // 11) Hermes (strict allowlist)
   let p_herm = Profile::default("p-herm", Some(RuntimeKind::Hermes), "/homes/herm")
@@ -566,8 +565,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_herm.program == "hermes" && s_herm.args[0] == "acp", "hermes acp")
-  expect(!opt_str_is_some(env_get(s_herm.env, "SECRET_LEAK")), "hermes allowlist drops arbitrary station vars")
-  expect(opt_str_eq(env_get(s_herm.env, "HERMES_HOME"), Some("/homes/herm/hermes")), "hermes home")
+  expect(!opt_str_is_some(s_herm.env_var("SECRET_LEAK")), "hermes allowlist drops arbitrary station vars")
+  expect(opt_str_eq(s_herm.env_var("HERMES_HOME"), Some("/homes/herm/hermes")), "hermes home")
 }
 
 // ---------------------------------------------------------------------------
@@ -695,18 +694,18 @@ test "review P0 & P1: Claude and Pi generate distinct valid RFC 4122 UUID v4 ses
     Ok(s) => s
     Err(e) => panic(e)
   }
-  let id1 = match env_get(s1.env, "STILLFAIL_RUNTIME_SESSION_ID") {
+  let id1 = match s1.env_var("STILLFAIL_RUNTIME_SESSION_ID") {
     Some(v) => v
     None => ""
   }
-  let id2 = match env_get(s2.env, "STILLFAIL_RUNTIME_SESSION_ID") {
+  let id2 = match s2.env_var("STILLFAIL_RUNTIME_SESSION_ID") {
     Some(v) => v
     None => ""
   }
   expect(is_valid_uuid_v4(id1), "claude session id 1 must be valid UUID v4, got: " + id1)
   expect(is_valid_uuid_v4(id2), "claude session id 2 must be valid UUID v4, got: " + id2)
   expect(id1 != id2, "two launches for same key must not collide on session id")
-  expect(station_common::str_array_contains(s1.args, "--session-id") && station_common::str_array_contains(s1.args, id1), "claude --session-id passes UUID v4")
+  expect(s1.args.to_array().contains("--session-id") && s1.args.to_array().contains(id1), "claude --session-id passes UUID v4")
 
   // Pi also uses non-deterministic UUID v4 (not pi-<hash>.jsonl)
   let p_pi = make_profile("p-pi", Some(RuntimeKind::Pi), "/homes/pi", true, false, Some("deepseek-r2"), AccessKind::OpencodeGo, "ocg-key", None, None, [], None)
@@ -755,7 +754,7 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
   expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/subagent-hook.mjs'"), "subagent-hook uses hook_node()")
   expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "repo-rules-hook uses hook_node()")
   expect(station_common::str_contains(settings, "\"skillOverrides\"") && station_common::str_contains(settings, "\"anthropic-skills:computer-use\":\"off\""), "claude skillOverrides included")
-  expect(station_common::str_array_contains(s_cl.args, "--effort"), "claude preserves explicit --effort even when empty string")
+  expect(s_cl.args.to_array().contains("--effort"), "claude preserves explicit --effort even when empty string")
 
   let tui_opts = OpenOptions::{ ..opts, tui: true }
   let s_tui = match build_claude_launch(tui_opts) {
@@ -788,7 +787,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 92, "all 92 notes 121..212 present")
+  expect(notes.length() == 104, "all 104 notes 121..224 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -809,7 +808,18 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[89].0 == 210 && station_common::str_contains(notes[89].1, "sf-<server>"), "note 210 present")
   expect(notes[90].0 == 211 && station_common::str_contains(notes[90].1, "mine: true"), "note 211 present")
   expect(notes[91].0 == 212 && station_common::str_contains(notes[91].1, "local profile"), "note 212 present")
-  expect(latest_told(true) == 212, "latest_told(true) == 212")
+  expect(notes[92].0 == 213 && station_common::str_contains(notes[92].1, "Monoid Agent Runtime"), "note 213 present")
+  expect(notes[93].0 == 214 && station_common::str_contains(notes[93].1, "In Pi sessions") && station_common::str_contains(notes[93].1, "tool_search"), "note 214 present")
+  expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
+  expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
+  expect(notes[96].0 == 217 && station_common::str_contains(notes[96].1, "The archive_policy tool is gone"), "note 217 present")
+  expect(notes[97].0 == 218 && station_common::str_contains(notes[97].1, "In Feishu chats, chat_post now replaces local image references"), "note 218 present")
+  expect(notes[98].0 == 219 && station_common::str_contains(notes[98].1, "Chat organization is personal"), "note 219 present")
+  expect(notes[99].0 == 220 && station_common::str_contains(notes[99].1, "[@name](mailto:email)"), "note 220 present")
+  expect(notes[100].0 == 221 && station_common::str_contains(notes[100].1, "In Telegram chats, chat_post now sends images as an album"), "note 221 present")
+  expect(notes[101].0 == 222 && station_common::str_contains(notes[101].1, "New tool station_enroll"), "note 222 present")
+  expect(notes[102].0 == 223 && station_common::str_contains(notes[102].1, "New tool folders_organize"), "note 223 present")
+  expect(latest_told(true) == 224, "latest_told(true) == 224")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -817,7 +827,7 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(station_common::str_contains(inst, "- need_human with need:"), "need_human rule present")
   expect(station_common::str_contains(inst, "- waiting with for and seconds:"), "waiting rule present")
   expect(station_common::str_contains(inst, "Ask only when a real choice blocks the work."), "ask rule present")
-  expect(station_common::str_contains(inst, "Never ask people to run a command or paste a secret:"), "secret/login rule present")
+  expect(station_common::str_contains(inst, "Prefer the login tool for CLI logins"), "secret/login rule present")
   expect(station_common::str_contains(inst, "Before fixing a bug, look whether someone already opened or merged a fix"), "bugfix rule present")
   expect(station_common::str_contains(inst, "Formatting: GitHub Markdown everywhere."), "Formatting table present")
   expect(station_common::str_contains(inst, "GIT_NO_LAZY_FETCH=1 git -C /repos/<repo>"), "read-only cache inspection guidance present")
@@ -954,17 +964,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 9933, "out1 byte length must match TS 9933, got " + len1.to_string())
+  expect(len1 == 9725, "out1 byte length must match TS 9725, got " + len1.to_string())
   expect(
-    sha1 == "9f262d9dcb42d412baba252b8bfbae382d95795ad35505b3d29199c4eb0797c7",
+    sha1 == "2a4305d20f735f1994eae46455473d46596e8e013ae709f515b20bed46fff0ee",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8807, "out2 byte length must match TS 8807, got " + len2.to_string())
+  expect(len2 == 9261, "out2 byte length must match TS 9261, got " + len2.to_string())
   expect(
-    sha2 == "42115ce2e9c29116fcde8008571d8801e95a3b1318374e7d19b7972fe4e40e65",
+    sha2 == "db5637245d41454d2a3012ec9906f4fef83fb997413d951278b8060ae29575a5",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -988,14 +998,14 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   let comma_idx = str_index_of(out_cm, "<comma-memory>\nComma Router fact\n</comma-memory>", 0)
   expect(host_idx >= 0, "host memory retained in Comma Task")
   expect(comma_idx > host_idx, "comma memory layered after host memory")
-  expect(station_common::str_contains(out_cm, "strictly read-only in a Comma Task"), "comma read-only guidance present")
+  expect(station_common::str_contains(out_cm, "read-only in a Comma Task"), "comma read-only guidance present")
   expect(!station_common::str_contains(out_cm, "Route memory into four layers"), "four-layer write rules omitted")
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 7903, "out_cm byte length must match TS 7903, got " + len_cm.to_string())
+  expect(len_cm == 8323, "out_cm byte length must match TS 8323, got " + len_cm.to_string())
   expect(
-    sha_cm == "d8807e5dbd3b9c01644f963c4788b20eb26702753a4134f647543b4ca97ddc57",
+    sha_cm == "b3779a008ec39ddb768dc2d4bf77ef6ba4b197ba5d78bf8c293639c981a28eb3",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1014,12 +1024,12 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   expect(station_common::str_contains(out_cm_empty, "<memory path=\"/mem/MEMORY.md\">\n" + host_mem + "\n</memory>"), "empty comma memory retains host memory")
   expect(!station_common::str_contains(out_cm_empty, "\n\n<comma-memory>\n") && !station_common::str_contains(out_cm_empty, "</comma-memory>"), "empty comma memory omits tag")
-  expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
+  expect(station_common::str_contains(out_cm_empty, "read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 7853, "out_cm_empty byte length must match TS 7853, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8273, "out_cm_empty byte length must match TS 8273, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "d4884630b3bc85c9b6e79594ff580af23048abad0e5ba1bfc26bcb9303554c1b",
+    sha_cm_empty == "d555e1a5ce8d4b611f71ad6d662d72143cd491f03ea01e670bc3e221860eeada",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1038,9 +1048,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 9858, "out_norm byte length must match TS 9858, got " + len_norm.to_string())
+  expect(len_norm == 9650, "out_norm byte length must match TS 9650, got " + len_norm.to_string())
   expect(
-    sha_norm == "ea1427b72622892f238ef0d327f0926a3eb3bf4c2d9027987c5df5a554c317dd",
+    sha_norm == "9405b46695fa623d806ba0226288534887ea914ebbba595786b9e08e3e6c8faa",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -1068,9 +1078,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s_hm.env, "HERMES_HOME"), Some("/home/tester/orig-hermes")), "resumed hermes uses transcript hermesHome expanded via home_dir")
-  expect(opt_str_eq(env_get(s_hm.env, "CLAUDE_CONFIG_DIR"), Some("/home/tester/orig-hermes/claude")), "resumed hermes derives CLAUDE_CONFIG_DIR from resumed HERMES_HOME")
-  expect(opt_str_eq(env_get(s_hm.env, "CODEX_HOME"), Some("/home/tester/orig-hermes/codex")), "resumed hermes derives CODEX_HOME from resumed HERMES_HOME")
+  expect(opt_str_eq(s_hm.env_var("HERMES_HOME"), Some("/home/tester/orig-hermes")), "resumed hermes uses transcript hermesHome expanded via home_dir")
+  expect(opt_str_eq(s_hm.env_var("CLAUDE_CONFIG_DIR"), Some("/home/tester/orig-hermes/claude")), "resumed hermes derives CLAUDE_CONFIG_DIR from resumed HERMES_HOME")
+  expect(opt_str_eq(s_hm.env_var("CODEX_HOME"), Some("/home/tester/orig-hermes/codex")), "resumed hermes derives CODEX_HOME from resumed HERMES_HOME")
 
   // Legacy transcript without hermesHome falls back to profile's private home, not new profile HERMES_HOME
   let hm_legacy = OpenOptions::{
@@ -1082,7 +1092,7 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s_hm_legacy.env, "HERMES_HOME"), Some("/homes/hm/hermes")), "legacy resumed hermes falls back to private home")
+  expect(opt_str_eq(s_hm_legacy.env_var("HERMES_HOME"), Some("/homes/hm/hermes")), "legacy resumed hermes falls back to private home")
 
   // Resume without transcript header fails
   let hm_missing = OpenOptions::{
@@ -1493,41 +1503,28 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
     None => panic("expected stop grace on adopted aborting session")
   }
 
-  // 4. AcpTurnGuard: Agy defaults OFF (15m ACP_STALL_MS, no auto-reopen, no bg re-arm);
-  //    opting in via agy_fast_reset=true enables AGY_STALL_MS (4m), auto-reopen, and bg re-arming with 15m passive-wait ceiling.
   let agy_default = AcpTurnGuard::new(RuntimeKind::Agy)
-  expect(acp_stall_ms(RuntimeKind::Agy) == ACP_STALL_MS, "default acp_stall_ms(Agy) is 15m")
-  expect(!acp_auto_reopen_on_stall(RuntimeKind::Agy), "default acp_auto_reopen_on_stall(Agy) is false")
-  expect(acp_stall_ms_for(RuntimeKind::Agy, true) == AGY_STALL_MS, "fast_reset acp_stall_ms_for(Agy, true) is 4m")
-  expect(acp_auto_reopen_on_stall_for(RuntimeKind::Agy, true), "fast_reset acp_auto_reopen_on_stall_for(Agy, true) is true")
   let _ = agy_default.on_prompt(10000L)
-  expect(agy_default.tick(10000L + AGY_STALL_MS).is_none(), "default agy does not stall at 4m")
   expect(agy_default.tick(10000L + ACP_STALL_MS - 1L).is_none(), "default agy no stall before 15m")
   expect(agy_default.tick(10000L + ACP_STALL_MS).is_some(), "default agy stalls at 15m")
   match agy_default.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
       expect(station_common::str_contains(msg, "15 minutes"), "default agy stalled turn fails with 15 minutes")
-      expect(!stalled, "default agy does not set stalled=true")
     }
     _ => panic("expected Failed(Network) for default agy stall")
   }
-  // Default OFF keeps backgrounded calls in open_calls (does not re-arm stall)
   let def_bg = AcpTurnGuard::new(RuntimeKind::Agy)
   let _ = def_bg.on_prompt(10000L)
   def_bg.on_tool_call_start("call:bg1")
-  def_bg.on_model_output("call:", false)
-  expect(def_bg.open_calls.length() == 1 && def_bg.bg_calls.length() == 0, "default agy keeps call in open_calls")
   expect(def_bg.arm_stall(20000L).is_none(), "default agy keeps stall disarmed while call is open")
 
-  // Opted in via agy_fast_reset=true: 4m AGY_STALL_MS + auto-reopen
-  let acp = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let acp = AcpTurnGuard::new(RuntimeKind::Agy)
   let _ = acp.on_prompt(10000L)
-  expect(acp.tick(10000L + AGY_STALL_MS - 1L).is_none(), "no agy stall before 4m")
   // Output resets deadline
   let _ = acp.on_output_heard(10000L + 60000L)
-  expect(acp.tick(10000L + AGY_STALL_MS).is_none(), "output reset deadline")
+  expect(acp.tick(10000L + ACP_STALL_MS).is_none(), "output reset deadline")
   // Open tool call seeded from snapshot holds off stall
-  let seed_json = match json_parse_opt("{\"live\":{\"open\":[\"call:t1\"]},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub1\"]}}]]}") {
+  let seed_json = match json_parse_opt("{\"fastReset\":true,\"proxied\":true,\"stallRetries\":1,\"stallReopens\":2,\"live\":{\"open\":[\"call:t1\"]},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub1\"]}}]]}") {
     Some(v) => v
     None => panic("bad seed json")
   }
@@ -1543,199 +1540,40 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(acp.stall_deadline_at.is_none(), "background tasks hold off stall")
   acp.on_live_tasks(0)
   let _ = acp.on_output_heard(40000L)
-  expect(acp.tick(40000L + AGY_STALL_MS).is_some(), "silent 4m with no tool/bg kills agy process when fast_reset=true")
+  expect(acp.tick(40000L + ACP_STALL_MS).is_some(), "silent 15m ends the process")
   match acp.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
-      expect(station_common::str_contains(msg, "4 minutes"), "stalled agy turn fails with Network reason (4 minutes)")
-      expect(stalled, "stalled agy turn marks stalled=true for auto-reopen when fast_reset=true")
+    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
+      expect(station_common::str_contains(msg, "15 minutes"), "stalled agy turn fails with Network reason (15 minutes)")
     }
     _ => panic("expected Failed(Network) for stalled agy turn")
   }
 
-  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m) and do not opt in to auto-reopen even if agy_fast_reset=true
-  let devin = AcpTurnGuard::for_fast_reset(RuntimeKind::Devin, true)
+  let devin = AcpTurnGuard::new(RuntimeKind::Devin)
   let _ = devin.on_prompt(10000L)
-  expect(devin.tick(10000L + AGY_STALL_MS).is_none(), "devin does not stall at AGY_STALL_MS")
   expect(devin.tick(10000L + ACP_STALL_MS - 1L).is_none(), "devin no stall before 15m")
   expect(devin.tick(10000L + ACP_STALL_MS).is_some(), "devin stalls at 15m")
   match devin.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
       expect(station_common::str_contains(msg, "15 minutes"), "stalled devin turn fails with 15 minutes")
-      expect(!stalled, "non-agy ACP runtime does not set stalled=true")
     }
     _ => panic("expected Failed(Network) for stalled devin turn")
   }
 
-  // Custom ceiling (used by host_sessions until it wires stall reopen)
-  let host_agy = AcpTurnGuard::with_stall_ms(RuntimeKind::Agy, ACP_STALL_MS)
-  let _ = host_agy.on_prompt(10000L)
-  expect(host_agy.tick(10000L + AGY_STALL_MS).is_none(), "with_stall_ms respects explicit 15m ceiling")
-  expect(host_agy.tick(10000L + ACP_STALL_MS).is_some(), "with_stall_ms fires at explicit 15m ceiling")
-
-  // Backgrounded calls (fast_reset=true): background_open_calls moves matching prefix into bg_calls,
-  // assistant text enters passive wait bounded at 15m ACP_STALL_MS, and end/thinking/fg-tool/steer/handover re-arm properly.
-  let bg = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = bg.on_prompt(10000L)
-  bg.on_tool_call_start("call:bg1")
-  bg.on_tool_call_start("call:bg1")
-  bg.on_tool_call_start("sub:c1:call:s1")
-  expect(bg.open_calls.length() == 2, "on_tool_call_start deduplicates entries")
-  bg.background_open_calls("call:")
-  expect(bg.open_calls.length() == 1 && bg.open_calls[0] == "sub:c1:call:s1", "main background_open_calls preserves subagent foreground call")
-  expect(bg.bg_calls.length() == 1 && bg.bg_calls[0] == "call:bg1", "main background_open_calls records call in bg_calls")
-  bg.background_open_calls("sub:c1:call:")
-  expect(bg.open_calls.length() == 0, "subagent background_open_calls clears matching subagent call")
-  let bg_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\",\"call:fg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub_bg\",\"call:sub_fg\"],\"background\":[\"call:sub_bg\"]}}]]}") {
-    Some(v) => v
-    None => panic("bad bg seed json")
-  }
-  bg.seed_from_state(bg_seed)
-  expect(bg.open_calls.length() == 2, "seed_from_state keeps only non-backgrounded main + subagent calls")
-  expect(station_common::str_array_contains(bg.open_calls, "call:fg1"), "seed_from_state keeps main foreground call")
-  expect(station_common::str_array_contains(bg.bg_calls, "call:bg1"), "seed_from_state puts main backgrounded call in bg_calls")
-  expect(station_common::str_array_contains(bg.open_calls, "sub:c1:call:sub_fg"), "seed_from_state keeps subagent foreground call")
-  expect(station_common::str_array_contains(bg.bg_calls, "sub:c1:call:sub_bg"), "seed_from_state puts subagent backgrounded call in bg_calls")
-  expect(!bg.awaiting_bg_after_text, "open foreground calls prevent passive-wait seed")
-
-  // Passive wait Part 2 deterministic checks (text -> 15m ceiling, end -> 4m, thinking -> 4m, fg tool -> 4m, steer -> 4m, handover seed)
-  // (a) Text after backgrounded call steps up to 15m ceiling; hung bg call hits 15m with stalled=false.
-  let pw_hung = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = pw_hung.on_prompt(1000L)
-  pw_hung.on_tool_call_start("call:bg1")
-  pw_hung.on_model_output("call:", true)
-  expect(pw_hung.is_passive_bg_wait(), "assistant text with main bg call enters passive wait")
-  expect(pw_hung.arm_stall(2000L) == Some(2000L + ACP_STALL_MS), "passive wait arms 15m ACP_STALL_MS ceiling instead of 4m")
-  expect(pw_hung.tick(2000L + AGY_STALL_MS * 2L).is_none(), "passive wait survives 8m")
-  expect(pw_hung.tick(2000L + ACP_STALL_MS - 1L).is_none(), "passive wait survives 1ms before 15m")
-  expect(pw_hung.tick(2000L + ACP_STALL_MS).is_some(), "hung backgrounded call hits 15m ceiling")
-  match pw_hung.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
-      expect(station_common::str_contains(msg, "15 minutes while waiting on a backgrounded call"), "15m ceiling failure message")
-      expect(!stalled, "15m passive-wait ceiling does not set stalled=true auto-reopen")
-    }
-    _ => panic("expected Failed(Network) for hung passive wait")
-  }
-
-  // (b) Backgrounded call end re-arms 4m watchdog with stalled=true.
-  let pw_end = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = pw_end.on_prompt(1000L)
-  pw_end.on_tool_call_start("call:bg1")
-  pw_end.on_model_output("call:", true)
-  let _ = pw_end.arm_stall(2000L)
-  pw_end.on_tool_call_end("call:bg1")
-  expect(!pw_end.is_passive_bg_wait(), "bg1 end clears passive wait")
-  expect(pw_end.arm_stall(5000L) == Some(5000L + AGY_STALL_MS), "bg1 end re-arms 4m watchdog")
-  expect(pw_end.tick(5000L + AGY_STALL_MS).is_some(), "stalls at 4m after bg1 end")
-  match pw_end.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
-      expect(station_common::str_contains(msg, "4 minutes"), "4m failure message after bg1 end")
-      expect(stalled, "4m stall after bg1 end keeps stalled=true")
-    }
-    _ => panic("expected Failed(Network) after bg1 end")
-  }
-
-  // (c) New thinking clears passive wait and re-arms 4m while bg1 remains open.
-  let pw_think = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = pw_think.on_prompt(1000L)
-  pw_think.on_tool_call_start("call:bg1")
-  pw_think.on_model_output("call:", true)
-  let _ = pw_think.arm_stall(2000L)
-  pw_think.on_model_output("call:", false)
-  expect(!pw_think.is_passive_bg_wait(), "thinking clears passive wait")
-  expect(pw_think.arm_stall(6000L) == Some(6000L + AGY_STALL_MS), "thinking re-arms 4m watchdog")
-
-  // (d) New foreground tool clears passive wait, holds while open, then re-arms 4m on completion.
-  let pw_fg = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = pw_fg.on_prompt(1000L)
-  pw_fg.on_tool_call_start("call:bg1")
-  pw_fg.on_model_output("call:", true)
-  pw_fg.on_tool_call_start("call:fg2")
-  expect(!pw_fg.awaiting_bg_after_text && pw_fg.arm_stall(7000L).is_none(), "fg2 clears passive wait and disarms while open")
-  pw_fg.on_tool_call_end("call:fg2")
-  expect(pw_fg.arm_stall(8000L) == Some(8000L + AGY_STALL_MS), "fg2 end re-arms 4m while bg1 remains open")
-
-  // (e) Steer clears passive wait and re-arms 4m.
-  let pw_steer = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  let _ = pw_steer.on_prompt(1000L)
-  pw_steer.on_tool_call_start("call:bg1")
-  pw_steer.on_model_output("call:", true)
-  pw_steer.on_steer()
-  expect(!pw_steer.is_passive_bg_wait(), "steer clears passive wait")
-  expect(pw_steer.arm_stall(9000L) == Some(9000L + AGY_STALL_MS), "steer re-arms 4m watchdog")
-
-  // (f) Handover seeding preserves passive wait (15m ceiling) when live.said ends with /text, and arms 4m when /thinking.
-  let ho_text_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
-    Some(v) => v
-    None => panic("bad ho text seed")
-  }
-  let pw_ho = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  pw_ho.stop.busy = true
-  pw_ho.seed_from_state(ho_text_seed)
-  expect(pw_ho.is_passive_bg_wait(), "handover seed restores passive wait for /text")
-  expect(pw_ho.arm_stall(10000L) == Some(10000L + ACP_STALL_MS), "handed-over passive wait arms 15m ceiling")
-  pw_ho.on_tool_call_end("call:bg1")
-  expect(pw_ho.arm_stall(12000L) == Some(12000L + AGY_STALL_MS), "bg1 end after handover re-arms 4m")
-  let ho_think_seed = match json_parse_opt("{\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/thinking\"}}") {
-    Some(v) => v
-    None => panic("bad ho think seed")
-  }
-  let pw_ho_think = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  pw_ho_think.stop.busy = true
-  pw_ho_think.seed_from_state(ho_think_seed)
-  expect(!pw_ho_think.is_passive_bg_wait(), "handover seed does not enter passive wait for /thinking")
-  expect(pw_ho_think.arm_stall(10000L) == Some(10000L + AGY_STALL_MS), "handed-over /thinking arms 4m immediately")
-
-  // Cross-config handover: snapshot fastReset takes precedence over receiving station config in both directions.
-  // true -> false: guard starts with agy_fast_reset=false, snapshot carries fastReset=true + bg1 + /text -> 15m passive-wait ceiling.
-  let ho_t2f = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, false)
-  ho_t2f.stop.busy = true
-  let snap_t2f = match json_parse_opt("{\"fastReset\":true,\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
-    Some(v) => v
-    None => panic("bad snap_t2f")
-  }
-  ho_t2f.seed_from_state(snap_t2f)
-  expect(ho_t2f.background_calls_rearm_stall, "true->false handover restores background_calls_rearm_stall=true")
-  expect(ho_t2f.stall_ms == AGY_STALL_MS && ho_t2f.auto_reopen_on_stall, "true->false handover restores 4m watchdog + auto_reopen")
-  expect(ho_t2f.open_calls.length() == 0 && ho_t2f.bg_calls.length() == 1, "true->false handover places bg1 in bg_calls")
-  expect(ho_t2f.is_passive_bg_wait(), "true->false handover enters passive wait")
-  expect(ho_t2f.arm_stall(1000L) == Some(1000L + ACP_STALL_MS), "true->false handover arms 15m passive-wait ceiling")
-  ho_t2f.on_tool_call_end("call:bg1")
-  expect(ho_t2f.bg_calls.length() == 0, "bg1 end clears bg_calls")
-  expect(ho_t2f.arm_stall(2000L) == Some(2000L + AGY_STALL_MS), "true->false handover re-arms 4m after bg1 end")
-
-  // false -> true: guard starts with agy_fast_reset=true, snapshot carries fastReset=false + bg1 + /text -> bg1 stays in open_calls.
-  let ho_f2t = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
-  ho_f2t.stop.busy = true
-  let snap_f2t = match json_parse_opt("{\"fastReset\":false,\"live\":{\"open\":[\"call:bg1\"],\"background\":[\"call:bg1\"],\"said\":\"said:1/text\"}}") {
-    Some(v) => v
-    None => panic("bad snap_f2t")
-  }
-  ho_f2t.seed_from_state(snap_f2t)
-  expect(!ho_f2t.background_calls_rearm_stall, "false->true handover restores background_calls_rearm_stall=false")
-  expect(ho_f2t.stall_ms == ACP_STALL_MS && !ho_f2t.auto_reopen_on_stall, "false->true handover restores 15m ceiling + no auto_reopen")
-  expect(ho_f2t.open_calls.length() == 1 && ho_f2t.bg_calls.length() == 0, "false->true handover keeps bg1 in open_calls")
-  expect(!ho_f2t.is_passive_bg_wait(), "false->true handover does not enter passive wait")
-  expect(ho_f2t.arm_stall(1000L) is None, "false->true handover leaves stall disarmed while bg1 is open")
-
   // Handover elapsed silence subtraction: 10m elapsed leaves 5m; elapsed >= ceiling fires immediately.
-  let ho_el = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, false)
+  let ho_el = AcpTurnGuard::new(RuntimeKind::Agy)
   ho_el.stop.busy = true
   ho_el.adopted(5000L, elapsed_ms=600_000L)
   expect(ho_el.stall_deadline_at == Some(5000L + (ACP_STALL_MS - 600_000L)), "adopted subtracts 10m elapsed from 15m ceiling")
   expect(ho_el.tick(5000L + (ACP_STALL_MS - 600_000L) - 1L) is None, "not stalled 1ms before remaining budget")
   expect(ho_el.tick(5000L + (ACP_STALL_MS - 600_000L)).is_some(), "stalls at remaining budget")
-  let ho_over = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let ho_over = AcpTurnGuard::new(RuntimeKind::Agy)
   ho_over.stop.busy = true
-  ho_over.adopted(9000L, elapsed_ms=AGY_STALL_MS + 5000L)
+  ho_over.adopted(9000L, elapsed_ms=ACP_STALL_MS + 5000L)
   expect(ho_over.stall_deadline_at == Some(9000L), "elapsed past ceiling clamps deadline to now")
   expect(ho_over.tick(9000L).is_some(), "clamped deadline fires immediately")
 
-  // Terminal notice grace preempts both normal stall and passive bg wait at AGY_TERMINAL_NOTICE_GRACE_MS (15s).
-  let tn = AcpTurnGuard::for_fast_reset(RuntimeKind::Agy, true)
+  let tn = AcpTurnGuard::new(RuntimeKind::Agy)
   tn.stop.busy = true
-  tn.on_tool_call_start("call:bg1")
-  tn.on_model_output("call:", true)
-  expect(tn.is_passive_bg_wait(), "passive bg wait active before terminal notice")
   tn.terminal_notice_grace_ms = Some(AGY_TERMINAL_NOTICE_GRACE_MS)
   expect(tn.arm_stall(10_000L) == Some(10_000L + AGY_TERMINAL_NOTICE_GRACE_MS), "terminal notice preempts passive bg wait with 15s grace")
   expect(tn.tick(10_000L + AGY_TERMINAL_NOTICE_GRACE_MS - 1L) is None, "not fired 1ms before 15s grace")
@@ -1757,38 +1595,38 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  match env_get(spec_norm.env, "STILLFAIL_AGY_STATE_DIR") {
+  match spec_norm.env_var("STILLFAIL_AGY_STATE_DIR") {
     Some(dir) => {
       expect(station_common::str_contains(dir, "/run/agy-state/agy-"), "normal agy launch sets STILLFAIL_AGY_STATE_DIR")
-      expect(station_common::str_array_contains(spec_norm.args, "--log-file"), "normal agy launch passes --log-file")
-      expect(station_common::str_array_contains(spec_norm.args, agy_log_file(dir, "/")), "normal agy launch points --log-file inside stateDir")
+      expect(spec_norm.args.to_array().contains("--log-file"), "normal agy launch passes --log-file")
+      expect(spec_norm.args.to_array().contains(agy_log_file(dir, "/")), "normal agy launch points --log-file inside stateDir")
     }
     None => panic("normal agy launch must set STILLFAIL_AGY_STATE_DIR")
   }
-  expect(station_common::str_array_contains(spec_norm.args, "--dangerously-skip-permissions"), "normal agy launch passes --dangerously-skip-permissions")
+  expect(spec_norm.args.to_array().contains("--dangerously-skip-permissions"), "normal agy launch passes --dangerously-skip-permissions")
   let opts_text = OpenOptions::{ ..opts_norm, text_only: true }
   let spec_text = match build_agy_launch(opts_text) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_text.args, "--dangerously-skip-permissions"), "text_only agy omits --dangerously-skip-permissions")
-  expect(!station_common::str_array_contains(spec_text.args, "--log-file"), "text_only agy omits --log-file")
-  expect(env_get(spec_text.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(!spec_text.args.to_array().contains("--dangerously-skip-permissions"), "text_only agy omits --dangerously-skip-permissions")
+  expect(!spec_text.args.to_array().contains("--log-file"), "text_only agy omits --log-file")
+  expect(spec_text.env_var("STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
   expect(spec_text.mcp_config_json == Some("[]"), "text_only agy sends empty mcpServers")
   let opts_probe = OpenOptions::{ ..opts_norm, probe: true }
   let spec_probe = match build_agy_launch(opts_probe) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_probe.args, "--log-file"), "probe agy omits --log-file")
-  expect(env_get(spec_probe.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(!spec_probe.args.to_array().contains("--log-file"), "probe agy omits --log-file")
+  expect(spec_probe.env_var("STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
   expect(spec_probe.mcp_config_json == Some("[]"), "probe agy sends empty mcpServers")
   let p_agy_api = Profile::{ ..p_agy, access_kind: AccessKind::ApiProvider, access_provider: Some("google"), access_key: "gemini-key" }
   let spec_api = match build_agy_launch(OpenOptions::{ ..opts_norm, profile: p_agy_api }) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_api.args, "--log-file"), "api-provider agy omits --log-file")
+  expect(!spec_api.args.to_array().contains("--log-file"), "api-provider agy omits --log-file")
   expect(agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"consumer\"}"), "consumer token accepted")
   expect(agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"oauth\"}"), "legacy oauth token accepted")
   expect(!agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"gcp\",\"project_id\":\"acme\"}"), "gcp company token rejected")
@@ -1946,13 +1784,13 @@ test "claude keeps its temporary files in the session's own room when given one"
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s.env, "CLAUDE_CODE_TMPDIR"), Some("/data/sessions/chat/k/tmp")), "CLAUDE_CODE_TMPDIR is the session's tmp/")
+  expect(opt_str_eq(s.env_var("CLAUDE_CODE_TMPDIR"), Some("/data/sessions/chat/k/tmp")), "CLAUDE_CODE_TMPDIR is the session's tmp/")
   let terminal = test_opts("chat:t2", p_cl, "/home/me/project", "http://127.0.0.1:9000/mcp", "tok-1")
   let s2 = match build_claude_launch(terminal) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s2.env, "CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
+  expect(opt_str_eq(s2.env_var("CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
 }
 
 test "api key priority ordering and 402 credit classification" {
@@ -2209,7 +2047,35 @@ test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, a
   let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
   let o_grok = OpenOptions::{ ..test_opts("chat:c-cap-grok", p_grok, "/ws/grok", "http://127.0.0.1:9000/mcp", "tok"), instructions: "rules" }
   match build_grok_launch(o_grok) {
-    Ok(spec) => expect(opt_str_is_some(spec.opening_meta_json), "grok launch carries opening_meta_json")
+    Ok(spec) => {
+      expect(opt_str_is_some(spec.opening_meta_json), "grok launch carries opening_meta_json")
+      for kv in spec.env { expect(kv.0 != "GROK_AUTH_PATH", "grok on a login of its own") }
+    }
+    Err(e) => panic(e)
+  }
+  let said = fn(env : ImmArray[(String, String)], name : String) -> Option[String] {
+    for kv in env { if kv.0 == name { return Some(kv.1) } }
+    None
+  }
+  // On the machine's login: its own home, the login where a terminal's Grok Build keeps it.
+  let o_mach = OpenOptions::{ ..o_grok, profile: Profile::{ ..p_grok, machine: true }, home_dir: "/users/lin", station_env: [] }
+  match build_grok_launch(o_mach) {
+    Ok(spec) => {
+      expect(said(spec.env, "GROK_AUTH_PATH") == Some("/users/lin/.grok/auth.json"), "grok on the machine's login")
+      expect(said(spec.env, "GROK_HOME") == Some("/homes/grok/grok"), "grok's own home")
+    }
+    Err(e) => panic(e)
+  }
+
+  // On the machine's own command line over ACP: its login looked for where the terminal's is.
+  let p_acp = Profile::{ ..make_profile("p-acp", Some(RuntimeKind::Acp), "/homes/acp", true, false, None, AccessKind::Env, "", None, None, [], None), acp: Some(AcpSpec::{ builtin: None, command: "copilot", args: ["--acp"] }) }
+  let o_acp = OpenOptions::{ ..test_opts("chat:c-cap-acp", p_acp, "/ws/acp", "http://127.0.0.1:9000/mcp", "tok"), station_env: [("COPILOT_HOME", "/users/lin/copilot-work"), ("CURSOR_CONFIG_DIR", "/users/lin/cursor-work"), ("SOME_SECRET", "x")] }
+  match build_generic_acp_launch(o_acp) {
+    Ok(spec) => {
+      expect(said(spec.env, "COPILOT_HOME") == Some("/users/lin/copilot-work"), "copilot on another directory's login")
+      expect(said(spec.env, "CURSOR_CONFIG_DIR") == Some("/users/lin/cursor-work"), "cursor on another directory's login")
+      expect(said(spec.env, "SOME_SECRET") is None, "the station's environment given whole")
+    }
     Err(e) => panic(e)
   }
 
@@ -2275,6 +2141,22 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+
+  let monthly = "429 You've reached your monthly Google AI Ultra allowance in third-party apps."
+  expect(is_monthly_limit_message(monthly), "detects monthly allowance message")
+  expect(!is_monthly_limit_message("Rate limit reached, try again later"), "generic rate limit is not monthly")
+  expect(is_monthly_limit_message("Monthly quota exceeded"), "noun then exhaustion word")
+  expect(is_monthly_limit_message("You have hit your monthly usage limit."), "hit ... monthly usage limit")
+  expect(is_monthly_limit_message("Your monthly budget is used up"), "used up")
+  expect(!is_monthly_limit_message("429 Rate limit per minute exceeded. Monthly quota remaining: 90%"), "what is left of a monthly quota is no monthly limit")
+  expect(!is_monthly_limit_message("Rate limit exceeded; monthly quota left: 12 requests"), "monthly quota left")
+  expect(!is_monthly_limit_message("Your monthly limit resets on the 1st"), "a monthly limit named, none said used up")
+  expect(spent_cooldown_ms(true, 900000L, monthly, 3) == 900000L, "ok-quota account keeps default cooldown")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 1) == UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 1 is 1h")
+  expect(spent_cooldown_ms(false, 900000L, "rate limit", 2) == 2L * UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 2 is 2h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 1) == MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 1 is 6h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 2) == 2L * MONTHLY_LIMIT_SPENT_BASE_MS, "monthly strike 2 is 12h")
+  expect(spent_cooldown_ms(false, 900000L, monthly, 3) == SPENT_BACKOFF_MAX_MS, "monthly strike 3 caps at 24h")
 }
 
 test "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable" {
@@ -2370,9 +2252,9 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(station_common::str_array_contains(s.args, "--append-system-prompt-file"), "passes --append-system-prompt-file")
-  expect(station_common::str_array_contains(s.args, expected), "passes deterministic instructions file path")
-  expect(!station_common::str_array_contains(s.args, "--append-system-prompt"), "does not pass inline --append-system-prompt")
+  expect(s.args.to_array().contains("--append-system-prompt-file"), "passes --append-system-prompt-file")
+  expect(s.args.to_array().contains(expected), "passes deterministic instructions file path")
+  expect(!s.args.to_array().contains("--append-system-prompt"), "does not pass inline --append-system-prompt")
   for i in 0..<s.args.length() {
     expect(!station_common::str_contains(s.args[i], "\n") && !station_common::str_contains(s.args[i], "\r"), "claude argv has no CR/LF")
   }
@@ -2386,14 +2268,14 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(station_common::str_array_contains(s_tui.args, "--append-system-prompt-file") && station_common::str_array_contains(s_tui.args, expected), "claude TUI passes --append-system-prompt-file")
+  expect(s_tui.args.to_array().contains("--append-system-prompt-file") && s_tui.args.to_array().contains(expected), "claude TUI passes --append-system-prompt-file")
 
   let empty = OpenOptions::{ ..multiline, instructions: "" }
   let s_empty = match build_claude_launch(empty) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(s_empty.args, "--append-system-prompt-file") && !station_common::str_array_contains(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
+  expect(!s_empty.args.to_array().contains("--append-system-prompt-file") && !s_empty.args.to_array().contains("--append-system-prompt"), "empty instructions omit flag")
   expect(opt_str_eq(s_empty.opening_meta_json, None), "empty instructions omit opening_meta_json")
 }
 
@@ -2406,7 +2288,7 @@ test "kiro macos: build_kiro_launch isolates HOME for live sessions and probes, 
   }
   let home_of = fn(res : Result[DriverLaunchSpec, String]) -> Option[String] {
     match res {
-      Ok(spec) => env_get(spec.env, "HOME")
+      Ok(spec) => spec.env_var("HOME")
       Err(e) => {
         expect(false, "unexpected launch error: " + e)
         None
@@ -2602,10 +2484,7 @@ pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   self.stop.busy = true
   self.stalled = false
   self.stalled_ms = self.stall_ms
-  self.stalled_passive_wait = false
   acp_clear_calls(self.open_calls)
-  acp_clear_calls(self.bg_calls)
-  self.awaiting_bg_after_text = false
   self.background_count = 0
   self.arm_stall(now_ms)
 }
@@ -2930,7 +2809,8 @@ pub fn runtime_package(kind : RuntimeKind) -> String {
     RuntimeKind::Copilot => "@microsoft/copilot-sdk"
     RuntimeKind::Kiro => "kiro-cli"
     RuntimeKind::Fx => "fx"
-    RuntimeKind::Acp => ""
+    RuntimeKind::Vibe => "mistral-vibe"
+    RuntimeKind::Acp | RuntimeKind::Mar => ""
   }
 }
 
@@ -3365,8 +3245,8 @@ test "instructions: session_instructions injects extra_instructions for CMFT Rou
 
 test "isolated_session_instructions matches the Node station byte for byte" {
   // (the same literals as `station/test/cmft-host-isolation.test.ts`)
-  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
-  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
+  expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
 }
 
 test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {
@@ -3407,7 +3287,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("default claude spec failed: " + e)
   }
   expect(!spec_on.settings_json.unwrap_or("").contains("\"enableArtifact\""), "default ON omits enableArtifact")
-  expect(env_get(spec_on.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "default ON omits CLAUDE_CODE_DISABLE_ARTIFACT")
+  expect(spec_on.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "default ON omits CLAUDE_CODE_DISABLE_ARTIFACT")
 
   let p_off = Profile::{ ..p_on, claude_artifacts: false }
   let opts_off = OpenOptions::{ ..opts_on, key: "s-off", profile: p_off }
@@ -3416,7 +3296,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("off claude spec failed: " + e)
   }
   expect(spec_off.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "-p off sets enableArtifact:false")
-  expect(env_get(spec_off.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "-p off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  expect(spec_off.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "-p off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
 
   let opts_tui = OpenOptions::{ ..opts_off, tui: true }
   let spec_tui = match build_claude_launch(opts_tui) {
@@ -3424,7 +3304,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("tui off claude spec failed: " + e)
   }
   expect(spec_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "TUI off sets enableArtifact:false")
-  expect(env_get(spec_tui.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "TUI off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  expect(spec_tui.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "TUI off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
 
   let opts_term = OpenOptions::{ ..opts_off, instructions: "" }
   let spec_term = match build_claude_launch(opts_term) {
@@ -3432,7 +3312,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("terminal claude spec failed: " + e)
   }
   expect(!spec_term.settings_json.unwrap_or("").contains("\"enableArtifact\""), "terminal session leaves enableArtifact unset")
-  expect(env_get(spec_term.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
+  expect(spec_term.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
 }
 
 test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpoint" {
@@ -3443,7 +3323,7 @@ test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpo
   expect(acp_mcp.contains("tok-1"), "acp_mcp_servers_json includes bearer token")
 }
 
-test "agy upstream proxy launch wraps consumer subscriptions and respects effective env overrides" {
+test "Antigravity consumer tokens and local paths" {
   expect(agy_is_consumer_token("{\"auth_method\":\"consumer\",\"token\":{\"access_token\":\"ya29.x\"}}"), "consumer token")
   expect(agy_is_consumer_token("{\"auth_method\":\"oauth\",\"token\":{\"access_token\":\"ya29.x\"}}"), "legacy oauth token")
   expect(!agy_is_consumer_token("{\"auth_method\":\"consumer\",\"project_id\":\"gcp-1\",\"token\":{\"access_token\":\"ya29.x\"}}"), "project_id excluded")
@@ -3453,134 +3333,6 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(agy_token_path("C:\\home", "\\") == "C:\\home\\agy\\.gemini\\antigravity-cli\\antigravity-oauth-token", "windows sep token path")
   expect(agy_mcp_socket_path("/var/stillfail", "/") == "/var/stillfail/run/mcp.sock", "posix mcp.sock path")
   expect(agy_mcp_unix_url("/var/stillfail", "/") == "unix:///var/stillfail/run/mcp.sock", "pure unix:// MCP URL")
-  expect(parse_agy_version("1.5.20") == Some("1.5.20"), "exact version")
-  expect(parse_agy_version("agy v1.5.25\n") == Some("1.5.25"), "prefixed version")
-  expect(parse_agy_version("agy 1.5.25-rc.1") is None, "prerelease rejected")
-  expect(parse_agy_version("agy 1.5.25+dirty") is None, "build metadata rejected")
-  expect(parse_agy_version("agy 1.5.25.1") is None, "4-part version rejected")
-  expect(agy_version_supports_proxy("1.5.20\n"), "1.5.20 supported")
-  expect(agy_version_supports_proxy("antigravity-cli v1.5.25 (abc)"), "1.5.25 supported")
-  expect(!agy_version_supports_proxy("1.5.20-rc.1"), "1.5.20-rc.1 rejected")
-  expect(!agy_version_supports_proxy("1.5.21"), "1.5.21 rejected")
-  expect(!agy_version_supports_proxy("agy 1.6.0 (was 1.5.25)"), "first semver token wins")
-  expect(agy_has_custom_upstream_env([("CLOUD_CODE_URL", "https://custom.example")]), "CLOUD_CODE_URL")
-  expect(agy_has_custom_upstream_env([("AGY_LLM_GATEWAY_PROXY_URL", "http://127.0.0.1:8888")]), "AGY_LLM_GATEWAY_PROXY_URL")
-  expect(agy_has_custom_upstream_env([("https_proxy", "http://127.0.0.1:8080")]), "https_proxy")
-  expect(agy_has_custom_upstream_env([("HTTP_PROXY", "http://127.0.0.1:8080")]), "HTTP_PROXY")
-  expect(agy_has_custom_upstream_env([("ALL_PROXY", "socks5://127.0.0.1:1080")]), "ALL_PROXY")
-  expect(!agy_has_custom_upstream_env([("CLOUD_CODE_URL", "   "), ("PATH", "/usr/bin")]), "blank ignored")
-
-  let p_sub_default = Profile::{
-    ..Profile::default("agy-sub", Some(RuntimeKind::Agy), "/home/agy"),
-    access_kind: AccessKind::Subscription,
-  }
-  expect(!p_sub_default.agy_fast_reset, "agy_fast_reset defaults to false")
-  let p_sub = Profile::{ ..p_sub_default, agy_fast_reset: true }
-  let base = OpenOptions::{
-    ..test_opts("chat:agy-p1", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
-    data_dir: "/var/stillfail",
-    node_exec: "",
-    assets_dir: "/opt/stillfail/station",
-    agy_upstream_proxy: true,
-    agy_upstream_proxy_bin: Some("/opt/stillfail/station/stillfail-station-pion"),
-  }
-  // Off by default: even if agy_upstream_proxy is passed true, agy_fast_reset=false stays byte-identical direct launch.
-  let fixed_uuid = fn() -> String { "11111111-1111-4111-8111-111111111111" }
-  let default_off = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default, next_uuid: fixed_uuid }) { Ok(s) => s; Err(e) => panic(e) }
-  let baseline_direct = match build_agy_launch(OpenOptions::{ ..base, profile: p_sub_default, agy_upstream_proxy: false, next_uuid: fixed_uuid }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(default_off.program == "agy" && default_off.bridge_script.is_none(), "default off uses direct agy")
-  expect(default_off.args == baseline_direct.args && default_off.mcp_config_json == baseline_direct.mcp_config_json, "default off launch matches direct launch")
-
-  // Opted in (agy_fast_reset=true): wraps via stillfail-station-pion (zero Node dependency) and uses unix://<data>/run/mcp.sock.
-  let wrapped = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
-  expect(wrapped.program == "/opt/stillfail/station/stillfail-station-pion", "wraps via stillfail-station-pion without Node")
-  expect(wrapped.args[0] == "agy-upstream-proxy", "subcommand first")
-  expect(wrapped.args[1] == "--verified" && wrapped.args[2] == "--" && wrapped.args[3] == "agy" && wrapped.args[4] == "acp", "passes --verified and forwards agy acp")
-  expect(station_common::str_array_contains(wrapped.args, "--log-file"), "proxied subscription launch preserves --log-file")
-  expect(!station_common::str_array_contains(wrapped.args, "--cloud_code_endpoint"), "no endpoint in argv")
-  expect(wrapped.bridge_script == Some("/opt/stillfail/station/stillfail-station-pion"), "bridge_script recorded")
-  let wrapped_mcp = wrapped.mcp_config_json.unwrap_or("")
-  expect(wrapped_mcp.contains("unix:///var/stillfail/run/mcp.sock"), "proxied launch routes station MCP over unix://<data>/run/mcp.sock")
-  expect(!wrapped_mcp.contains("http://127.0.0.1"), "proxied launch must never pass HTTP MCP URL")
-
-  // Missing proxy binary fails open cleanly to direct agy even when agy_fast_reset=true.
-  let missing_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(missing_bin.program == "agy" && missing_bin.bridge_script.is_none(), "missing proxy binary fails open to direct agy")
-
-  // Toggled back off (agy_fast_reset=false): returns cleanly to direct launch.
-  let toggled_off = match build_agy_launch(OpenOptions::{ ..base, profile: Profile::{ ..p_sub, agy_fast_reset: false } }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(toggled_off.program == "agy" && toggled_off.bridge_script.is_none(), "toggled off returns to direct agy")
-  expect(toggled_off.mcp_config_json == baseline_direct.mcp_config_json, "toggled off restores HTTP MCP URL")
-
-  // Direct launch uses HTTP MCP URL and does not scrub Node diagnostic env vars.
-  let direct_diag = match build_agy_launch(OpenOptions::{
-    ..base,
-    agy_upstream_proxy: false,
-    agent_env: [("NODE_DEBUG", "http")],
-  }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(direct_diag.program == "agy", "direct launch")
-  expect(env_get(direct_diag.env, "NODE_DEBUG") == Some("http"), "diagnostic env kept when proxy inactive")
-  expect(direct_diag.mcp_config_json.unwrap_or("").contains("http://127.0.0.1:9000/mcp"), "direct launch uses HTTP MCP URL")
-
-  // config.json agent_env override must disable wrapper (effective launch env check).
-  let with_agent_env = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("CLOUD_CODE_URL", "https://override.example")] }) {
-    Ok(s) => s
-    Err(e) => panic(e)
-  }
-  expect(with_agent_env.program == "agy", "agent_env CLOUD_CODE_URL skips wrapper")
-
-  let with_agent_proxy = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("HTTPS_PROXY", "http://127.0.0.1:8888")] }) {
-    Ok(s) => s
-    Err(e) => panic(e)
-  }
-  expect(with_agent_proxy.program == "agy", "agent_env HTTPS_PROXY skips wrapper")
-
-  let with_agent_gw = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("AGY_LLM_GATEWAY_PROXY_URL", "http://127.0.0.1:8888")] }) {
-    Ok(s) => s
-    Err(e) => panic(e)
-  }
-  expect(with_agent_gw.program == "agy", "agent_env AGY_LLM_GATEWAY_PROXY_URL skips wrapper")
-
-  let with_agent_http = match build_agy_launch(OpenOptions::{ ..base, agent_env: [("http_proxy", "http://127.0.0.1:8888")] }) {
-    Ok(s) => s
-    Err(e) => panic(e)
-  }
-  expect(with_agent_http.program == "agy", "agent_env http_proxy skips wrapper")
-
-  // Non-subscription / probe / text_only / empty agy_upstream_proxy_bin / empty mcp_url / empty data_dir / Windows fall back to direct agy.
-  let p_api = Profile::{ ..p_sub, access_kind: AccessKind::ApiProvider }
-  let api_spec = match build_agy_launch(OpenOptions::{ ..base, profile: p_api }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(api_spec.program == "agy", "api-provider skips wrapper")
-  let probe_spec = match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(probe_spec.program == "agy", "probe skips wrapper")
-  let text_spec = match build_agy_launch(OpenOptions::{ ..base, text_only: true }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(text_spec.program == "agy", "text_only skips wrapper")
-  let no_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: None }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(no_bin.program == "agy", "missing agy_upstream_proxy_bin skips wrapper")
-  let empty_bin = match build_agy_launch(OpenOptions::{ ..base, agy_upstream_proxy_bin: Some("") }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(empty_bin.program == "agy", "empty agy_upstream_proxy_bin skips wrapper")
-  let no_mcp = match build_agy_launch(OpenOptions::{ ..base, mcp_url: "" }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(no_mcp.program == "agy", "empty mcp_url skips wrapper")
-  let no_data = match build_agy_launch(OpenOptions::{ ..base, data_dir: "" }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(no_data.program == "agy", "empty data_dir skips wrapper")
-  let win_spec = match build_agy_launch(OpenOptions::{ ..base, os_name: "windows" }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(win_spec.program == "agy", "windows falls back to direct Google HTTPS")
-  let win32_spec = match build_agy_launch(OpenOptions::{ ..base, os_name: "win32" }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(win32_spec.program == "agy", "win32 falls back to direct Google HTTPS")
-
-  // Wrapper scrubs Node diagnostic env vars while preserving NODE_EXTRA_CA_CERTS.
-  let diag_spec = match build_agy_launch(OpenOptions::{
-    ..base,
-    agent_env: [
-      ("NODE_DEBUG", "http,child_process"),
-      ("NODE_OPTIONS", "--inspect"),
-      ("NODE_EXTRA_CA_CERTS", "/etc/ssl/corp-ca.pem"),
-    ],
-  }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(diag_spec.program == "/opt/stillfail/station/stillfail-station-pion", "diag env still wraps")
-  expect(env_get(diag_spec.env, "NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
-  expect(env_get(diag_spec.env, "NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
-  expect(env_get(diag_spec.env, "NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")
 }
 
 test "no_local_tools: an external user's chat runs Claude Code with no shell or file tool and only its threads' MCP tools; other runtimes refuse" {
@@ -3602,8 +3354,8 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   expect(at("--mcp-config") >= 0 && station_common::str_contains(s.args[at("--mcp-config") + 1], "\"stillfail\""), "the station's MCP server kept")
   expect(!s.pty_mode && !s.silent_subagents_enabled, "no TUI, no subagents")
   let settings = match s.settings_json { Some(x) => x; None => "" }
-  expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "\"disableAllHooks\":false"), "no hooks")
-  expect(env_get(s.env, "IS_SANDBOX").is_none(), "not told it is sandboxed as root")
+  expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "disableAllHooks"), "no hooks")
+  expect(s.env_var("IS_SANDBOX").is_none(), "not told it is sandboxed as root")
   for k in [RuntimeKind::Codex, RuntimeKind::Agy, RuntimeKind::Cursor, RuntimeKind::Copilot, RuntimeKind::Pi, RuntimeKind::Dsh, RuntimeKind::Devin, RuntimeKind::Grok, RuntimeKind::Hermes, RuntimeKind::Kiro] {
     match build_driver_launch(k, opts) {
       Err(e) => expect(e == NO_LOCAL_TOOLS_REFUSAL, "refused: " + e)
@@ -3612,7 +3364,7 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   }
   // (a member's chat as before)
   let member = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: false }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(station_common::str_array_contains(member.args, "--dangerously-skip-permissions") && !station_common::str_array_contains(member.args, "--allowedTools"), "a member's chat unchanged")
+  expect(member.args.to_array().contains("--dangerously-skip-permissions") && !member.args.to_array().contains("--allowedTools"), "a member's chat unchanged")
 }
 
 test "claude MCP server split mounts stillfail on /mcp/core and each external server on sf-<server> -> /mcp/x/<mount>" {
@@ -3697,4 +3449,55 @@ test "a Codex subscription's speed changed alone changes the tier its turns ask,
   let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
   let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
+}
+
+test "codex.ts open: a context cap sets Codex's window and compacts at 90% of it; none leaves both unset" {
+  let p = make_profile("p-cx-ctx", Some(RuntimeKind::Codex), "/homes/cxc", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let base = OpenOptions::{ ..test_opts("chat:t-ctx", p, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), model: Some("gpt-6.2-sol") }
+  let cfg = fn(context : Option[Int]) -> String {
+    match build_codex_launch(OpenOptions::{ ..base, context: context }) { Ok(s) => s.mcp_config_json.unwrap_or(""); Err(e) => panic(e) }
+  }
+  let small = cfg(Some(200000))
+  debug_assert(small.contains("\"model_context_window\":200000") && small.contains("\"model_auto_compact_token_limit\":180000"), "200K: " + small)
+  let wide = cfg(Some(500000))
+  debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "500K: " + wide)
+  let largest = cfg(Some(2147483647))
+  debug_assert(largest.contains("\"model_auto_compact_token_limit\":1932735282"), "90% fits after wide multiplication: " + largest)
+  let none = cfg(None)
+  debug_assert(!none.contains("model_context_window") && !none.contains("model_auto_compact_token_limit"), "none: " + none)
+}
+
+test "agy mounts stillfail and each third-party server apart, by path over HTTP and by X-Stillfail-Mcp-Scope over unix://" {
+  let p_sub = Profile::{
+    ..Profile::default("agy-split", Some(RuntimeKind::Agy), "/home/agy"),
+    access_kind: AccessKind::Subscription,
+  }
+  let base = OpenOptions::{
+    ..test_opts("chat:agy-split", p_sub, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok-1"),
+    data_dir: "/var/stillfail",
+    mcp_servers: ["cft=cft", "github", "a b=open loop@st1", "cft=other"],
+    plugin_tools: true,
+  }
+  let direct = match build_agy_launch(base) { Ok(s) => s; Err(e) => panic(e) }
+  let auth = "{\"name\":\"Authorization\",\"value\":\"Bearer tok-1\"}"
+  let want_http = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"http://127.0.0.1:9000/mcp/x/cft%3Dcft\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"http://127.0.0.1:9000/mcp/x/github\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"http://127.0.0.1:9000/mcp/x/a%20b%3Dopen%20loop%40st1\",\"headers\":[" + auth + "]}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"http://127.0.0.1:9000/mcp/plugins\",\"headers\":[" + auth + "]}]"
+  expect(direct.mcp_config_json == Some(want_http), "HTTP mounts: " + direct.mcp_config_json.unwrap_or(""))
+  // Over unix:// each keeps the socket's URL and names its scope.
+  let unix = acp_split_mcp_servers_json(base, agy_mcp_unix_url("/var/stillfail", "/"))
+  let sock = "unix:///var/stillfail/run/mcp.sock"
+  let scoped = fn(s : String) -> String { "[" + auth + ",{\"name\":\"X-Stillfail-Mcp-Scope\",\"value\":\"" + s + "\"}]" }
+  let want_unix = "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"" + sock + "\",\"headers\":" + scoped("core") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-cft\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:cft%3Dcft") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-github\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:github") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf-a b\",\"url\":\"" + sock + "\",\"headers\":" + scoped("x:a%20b%3Dopen%20loop%40st1") + "}," +
+  "{\"type\":\"http\",\"name\":\"sf_plugins\",\"url\":\"" + sock + "\",\"headers\":" + scoped("plugins") + "}]"
+  expect(unix == want_unix, "unix:// mounts: " + unix)
+  // No local tools: the station's own alone; probe and text-only: none.
+  let bare = match build_agy_launch(OpenOptions::{ ..base, no_local_tools: true }) { Ok(s) => s; Err(e) => panic(e) }
+  expect(bare.mcp_config_json == Some("[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"http://127.0.0.1:9000/mcp/core\",\"headers\":[" + auth + "]}]"), "no local tools: stillfail alone")
+  match build_agy_launch(OpenOptions::{ ..base, probe: true }) { Ok(s) => expect(s.mcp_config_json == Some("[]"), "probe: none"); Err(e) => panic(e) }
 }

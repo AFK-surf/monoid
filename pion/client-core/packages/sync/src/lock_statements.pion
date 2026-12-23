@@ -117,6 +117,14 @@ fn KeptBodies::copy(self : KeptBodies) -> KeptBodies {
 
 /// `prevOf` (`order=whole`): the `h` of the latest statement of `ws`'s tag on `log` whose body, and every body along
 /// its own `prev` chain, is kept here; None where there is none.
+/// Whether the body kept of hash `h` is a succession (`succeed`).
+fn st_succession(kept : KeptBodies, h : String) -> Bool {
+  match kept.by.get(h) {
+    Some(b) => st_text(b, "kind") == Some("succeed")
+    None => false
+  }
+}
+
 fn statement_prev_of(ws : String, log : Array[form::Json], kept : KeptBodies) -> Option[String] {
   if log.length() == 0 {
     return None
@@ -146,7 +154,8 @@ fn statement_prev_of(ws : String, log : Array[form::Json], kept : KeptBodies) ->
       match mv_fget(e, "body") {
         Some(b) =>
         match (st_text(b, "t"), st_text(b, "h")) {
-          (Some(bt), Some(bh)) => if bt == t && whole(bh) { return Some(bh) }
+          // (a succession is a leaf beside the statements, pion/rules roster.pion: never another's `prev`)
+          (Some(bt), Some(bh)) => if bt == t && !st_succession(kept, bh) && whole(bh) { return Some(bh) }
           _ => ()
         }
         None => ()
@@ -267,7 +276,15 @@ struct Listed {
 }
 
 /// `listed`: of `moved` (the chain as it moved, read as it moved, `roster_moved`), else of the root alone.
-fn statement_listed(ws : String, root : String, chains : Array[Array[form::Json]], bodies : Array[form::Json], c : lock::Crypto, moved : Option[Array[form::Json]]) -> Option[Listed] {
+fn statement_listed(
+  ws : String,
+  root : String,
+  chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  c : lock::Crypto,
+  moved : Option[Array[form::Json]],
+  lc : lock::Crypto = native_lock_crypto(),
+) -> Option[Listed] {
   let r = match moved {
     Some(m) => lock::roster_moved(ws, m, chains, bodies, [], c)
     None => lock::roster(ws, root, chains, bodies, c)
@@ -281,7 +298,7 @@ fn statement_listed(ws : String, root : String, chains : Array[Array[form::Json]
   }
   let kept = kept_bodies(bodies)
   let was : Option[lock::LockState] = match moved {
-    Some(m) => match lock::fold(m, None, native_lock_crypto()) {
+    Some(m) => match lock::fold(m, None, lc) {
       Ok(s) => Some(s)
       Err(_) => None
     }
@@ -350,6 +367,7 @@ fn statement_plan(
   moved : Option[Array[form::Json]],
   root_out : Bool,
   c : lock::Crypto,
+  lc : lock::Crypto = native_lock_crypto(),
 ) -> Result[Array[MovedSaid], String] {
   // (statements and the roster are checked as a person's own log is: `lock-statements.ts` `crypto`)
   let named = if root_out { statement_root_of(root, chains) } else { None }
@@ -364,7 +382,7 @@ fn statement_plan(
       others.push(chains[i].1)
     }
   }
-  let before = match statement_listed(ws, root, all, bodies, c, moved) {
+  let before = match statement_listed(ws, root, all, bodies, c, moved, lc=lc) {
     Some(l) => l
     None => return Err("the workspace's root log is not held here")
   }
@@ -450,7 +468,7 @@ fn statement_plan(
     for i in 0..<new_bodies.length() {
       after_bodies.push(new_bodies[i])
     }
-    let after = match statement_listed(ws, root, after_chains, after_bodies, c2, moved) {
+    let after = match statement_listed(ws, root, after_chains, after_bodies, c2, moved, lc=lc) {
       Some(l) => l
       None => return Err("the workspace's root log is not held here")
     }
@@ -631,102 +649,4 @@ fn statement_bind_bytes(ws : String, sub : String, log : String, moved : String)
     Some(digest) => if digest.length() == 32 { Some(tagged_bytes(lock::bind_tag, digest)) } else { None }
     None => None
   }
-}
-
-/// A statement as said in JSON (`Said`), None where it is none.
-fn said_of(j : form::Json) -> Option[MovedSaid] {
-  let s = fn(k : String) -> Option[String] { st_text(j, k) }
-  match s("kind") {
-    Some("member") =>
-    match (s("sub"), s("email"), s("lock"), s("role")) {
-      (Some(a), Some(b), Some(c), Some(d)) => Some(MovedSaid::Member(a, b, c, d))
-      _ => None
-    }
-    Some("member.remove") => match s("sub") { Some(a) => Some(MovedSaid::MemberRemove(a)); None => None }
-    Some("station") => match s("key") { Some(a) => Some(MovedSaid::Station(a)); None => None }
-    Some("station.remove") => match s("key") { Some(a) => Some(MovedSaid::StationRemove(a)); None => None }
-    Some("off") => Some(MovedSaid::Off)
-    Some("bind") => match (s("key"), s("sig")) { (Some(a), Some(b)) => Some(MovedSaid::Bind(a, b)); _ => None }
-    Some("open") => {
-      let os : Array[String] = []
-      match mv_fget(j, "origins") {
-        Some(form::Json::Arr(xs)) => {
-          for i in 0..<xs.length() {
-            match xs[i] {
-              form::Json::Str(o) => os.push(o)
-              _ => return None
-            }
-          }
-        }
-        _ => return None
-      }
-      match (s("rp_id"), mv_fget(j, "cloud_keys"), s("email")) {
-        (Some(rp), Some(keys), Some(email)) => Some(MovedSaid::Open(os, rp, keys, email))
-        _ => None
-      }
-    }
-    _ => None
-  }
-}
-
-/// `plan` then `bodiesOf` of what it says, as JSON in and out (the parity harness's, `l5real.movedSay`): `{ws, root,
-/// chains: [{genesis, entries}], bodies, own: {genesis, sub, key}, meant, now, moved, rootOut, salts}` to `{says,
-/// bodies}`, or why it cannot be said.
-pub fn statements_planned_json(args : base_codec::Json, pc : lock::Crypto) -> Result[base_codec::Json, String] {
-  let a = codec_to_form(args)
-  let text = fn(k : String) -> String { match st_text(a, k) { Some(x) => x; None => "" } }
-  let arr = fn(j : Option[form::Json]) -> Array[form::Json] { match j { Some(form::Json::Arr(xs)) => xs; _ => [] } }
-  let chains : Array[(String, Array[form::Json])] = []
-  let cs = arr(mv_fget(a, "chains"))
-  for i in 0..<cs.length() {
-    chains.push((match st_text(cs[i], "genesis") { Some(g) => g; None => "" }, arr(mv_fget(cs[i], "entries"))))
-  }
-  let own_j = match mv_fget(a, "own") { Some(o) => o; None => return Err("no own") }
-  let own = StatementOwn::{
-    genesis: match st_text(own_j, "genesis") { Some(x) => x; None => "" },
-    sub: match st_text(own_j, "sub") { Some(x) => x; None => "" },
-    key: match st_text(own_j, "key") { Some(x) => x; None => "" },
-  }
-  let meant : Array[MovedSaid] = []
-  let ms = arr(mv_fget(a, "meant"))
-  for i in 0..<ms.length() {
-    match said_of(ms[i]) {
-      Some(x) => meant.push(x)
-      None => return Err("not a statement")
-    }
-  }
-  let now = match mv_fget(a, "now") { Some(form::Json::Num(n)) => n; _ => 0.0 }
-  let moved = match mv_fget(a, "moved") { Some(form::Json::Arr(xs)) => Some(xs); _ => None }
-  let root_out = match mv_fget(a, "rootOut") { Some(form::Json::Bool(b)) => b; _ => false }
-  let bodies = arr(mv_fget(a, "bodies"))
-  let root = text("root")
-  let ws = text("ws")
-  let says = match statement_plan(ws, root, chains, bodies, own, meant, now, moved, root_out, pc) {
-    Ok(x) => x
-    Err(why) => return Err(why)
-  }
-  let salts = arr(mv_fget(a, "salts"))
-  let at = [0]
-  let salt = fn() -> String {
-    let s = if at[0] < salts.length() { match salts[at[0]] { form::Json::Str(x) => x; _ => "" } } else { "" }
-    at[0] += 1
-    s
-  }
-  let mut log : Array[form::Json] = []
-  for i in 0..<chains.length() {
-    if chains[i].0 == own.genesis {
-      log = chains[i].1
-    }
-  }
-  let named = if root_out { statement_root_of(root, chains) } else { None }
-  let made = statement_bodies_of(ws, says, log, kept_bodies(bodies), salt, named)
-  let says_j : Array[base_codec::Json] = []
-  for i in 0..<says.length() {
-    says_j.push(form_to_codec(form::Json::Obj(said_fields(says[i]))))
-  }
-  let bodies_j : Array[base_codec::Json] = []
-  for i in 0..<made.length() {
-    bodies_j.push(form_to_codec(made[i]))
-  }
-  Ok(base_codec::json_obj([("says", base_codec::json_arr(says_j)), ("bodies", base_codec::json_arr(bodies_j))]))
 }

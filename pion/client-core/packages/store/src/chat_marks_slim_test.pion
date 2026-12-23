@@ -1,0 +1,143 @@
+import "base_codec"
+import "sql"
+
+// `chat_marks_slim_json` reads only the fields it keeps and writes what keeping them of the record read whole writes.
+
+/// The record read whole and its other fields let go of, as `chat_marks_slim_json` was first written.
+fn cms_whole(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if MARKS_ROW_KEYS.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => raw
+  }
+}
+
+fn cms_opened(n : Int) -> String {
+  let items : Array[String] = []
+  for i in 0..<n {
+    items.push("{\"thread\":" + i.to_string() + ",\"title\":\"sub \\u4e2d\\ud83d\\ude00 \\\"q\\\"\",\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"need\":\"x\"}}],\"n\":-1.25e+7}")
+  }
+  "[" + items.join(",") + "]"
+}
+
+fn cms_cases() -> Array[String] {
+  let opened = cms_opened(80)
+  [
+    "{\"id\":\"a\",\"opened\":" + opened + ",\"session\":\"s\",\"thread\":3,\"title\":\"T\",\"named\":{\"kind\":\"x\"},\"agents\":[{\"key\":\"k\",\"lastTurn\":{\"ending\":\"final\"}}],\"card\":{\"seq\":1,\"card\":{\"type\":\"options\"}},\"decision\":null,\"need\":{\"seq\":2},\"last\":{\"seq\":9},\"creator\":{\"email\":\"lin@example.com\"},\"state\":\"run\",\"unsent\":[1],\"mine\":true,\"unread\":true,\"muted\":false,\"lastActiveAt\":12,\"archived\":0,\"opener\":{\"led\":false},\"origin\":{\"thread\":1},\"autoTitle\":\"x\",\"pinned\":5}",
+    // (said twice: where first, as last said; a key escaped; none of them)
+    "{\"title\":\"first\",\"opened\":" + opened + ",\"title\":\"second\",\"\\u0074hread\":8,\"thread\":9,\"x\":{\"title\":\"nested\"}}",
+    "{\"opened\":" + opened + ",\"other\":true}", "{}", " { \"id\" : \"spaced\" , \"opened\" : [ ] } ",
+    "{\"session\":\"\\u0000\\\\\\\"\",\"thread\":12345678901234567890,\"lastActiveAt\":1.5e3,\"last\":{\"seq\":-0}}",
+    // (no object, or no JSON: the text as it is)
+    "", "{", "[]", "123", "null", "\"s\"", "{\"a\":1} x", "{\"opened\":[1,}", "{\"opened\":\"\\ud800\\uzzzz\"}", "{\"id\":\"x\",}", "[{\"id\":\"x\"}]",
+    "{\"opened\":\"\\ud800\\u0041\",\"id\":\"lone\"}", "{\"opened\":1e999,\"id\":\"far\"}",
+  ]
+}
+
+test "a marked chat's record kept of its fields is what keeping them of it read whole is" {
+  let cases = cms_cases()
+  for raw in cases {
+    let got = chat_marks_slim_json(raw)
+    if got != cms_whole(raw) { panic("chat_marks_slim_test: " + raw.slice(0, if raw.length() > 160 { 160 } else { raw.length() }) + " -> " + got) }
+  }
+  if chat_marks_slim_json(cases[0]).contains("opened") || chat_marks_slim_json(cases[0]).contains("pinned") { panic("chat_marks_slim_test: kept what it reads not") }
+}
+
+fn cms_param_text(params : Array[sql::SqlParam]) -> String {
+  let out : Array[String] = []
+  for p in params {
+    out.push(match p {
+      sql::SqlParam::Text(t) => "t:" + t
+      sql::SqlParam::Int64(n) => "i:" + n.to_string()
+      sql::SqlParam::Null => "null"
+      _ => "other"
+    })
+  }
+  out.join("|")
+}
+
+test "a marked chat's record held parsed is written out as its slim text, and read back as it was held" {
+  for raw in cms_cases() {
+    let text = chat_marks_slim_json(raw)
+    match chat_marks_slim_parsed(raw) {
+      Some(slim) => {
+        if base_codec::json_stringify(slim) != text { panic("chat_marks_slim_test: parsed " + raw.slice(0, if raw.length() > 80 { 80 } else { raw.length() })) }
+        // (read back, it is the record held: what a reader of the text would read)
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(back) => if base_codec::json_stringify(back) != text || !cms_same(back, slim) { panic("chat_marks_slim_test: round trip") }
+          base_codec::JsonParseResult::Err(_) => panic("chat_marks_slim_test: slim text unread")
+        }
+        for unread in [None, Some(0L), Some(1L)] {
+          let parsed = MarksRowFill::{ station: "ws/st", id: "c", at: 5L, unread, slim: MarksRowSlim::Parsed(slim) }
+          let plain = MarksRowFill::{ station: "ws/st", id: "c", at: 5L, unread, slim: MarksRowSlim::Text(text) }
+          if cms_param_text(marks_row_params(parsed)) != cms_param_text(marks_row_params(plain)) { panic("chat_marks_slim_test: params differ") }
+        }
+      }
+      None => if text != raw { panic("chat_marks_slim_test: unparsed kept not as it is") }
+    }
+  }
+}
+
+/// Whether two records are the same tree, each number as it was written.
+fn cms_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Obj(x), base_codec::Json::Obj(y)) => {
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() {
+        if x[i].0 != y[i].0 || !cms_same(x[i].1, y[i].1) { return false }
+      }
+      true
+    }
+    (base_codec::Json::Arr(x), base_codec::Json::Arr(y)) => {
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() {
+        if !cms_same(x[i], y[i]) { return false }
+      }
+      true
+    }
+    (base_codec::Json::Num(m, r), base_codec::Json::Num(n, q)) => (m == n || (m != m && n != n)) && r == q
+    _ => base_codec::json_stringify(a) == base_codec::json_stringify(b)
+  }
+}
+
+test "marks rows held parsed are held once each, at most MARKS_ROW_PENDING_MOST, never on a read-only handle or another database" {
+  let fake = FakeDb::new()
+  let db = match open_account_db(fake.shell, "acct-marks-pending") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let slim = match chat_marks_slim_parsed("{\"id\":\"c\",\"opened\":[1],\"title\":\"T\"}") { Some(j) => j; None => panic("slim") }
+  let p = MarksRowPending::new()
+  for i in 0..<(MARKS_ROW_PENDING_MOST + 7) {
+    p.hold_parsed(db, "ws/st", "c" + (i % (MARKS_ROW_PENDING_MOST + 3)).to_string(), 1L, None, slim)
+  }
+  if p.fills.length() != MARKS_ROW_PENDING_MOST { panic("chat_marks_slim_test: held " + p.fills.length().to_string()) }
+  // (one held as text and one parsed, alike, by the same key: once)
+  let q = MarksRowPending::new()
+  q.hold(db, "ws/st", "c", 1L, Some(1L), base_codec::json_stringify(slim))
+  q.hold_parsed(db, "ws/st", "c", 2L, None, slim)
+  q.hold_parsed(db, "ws/s", "tc", 3L, None, slim)
+  if q.fills.length() != 2 || cms_param_text(marks_row_params(q.fills[0])) != "t:ws/st|t:c|i:1|i:1|t:" + base_codec::json_stringify(slim) { panic("chat_marks_slim_test: held once") }
+  if cms_param_text(marks_row_params(q.fills[1])) != "t:ws/s|t:tc|i:3|null|t:{\"id\":\"c\",\"title\":\"T\"}" { panic("chat_marks_slim_test: station and id apart") }
+  // (another database: what was held for the first let go of)
+  let other = match open_account_db(FakeDb::new().shell, "acct-marks-pending-2") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  q.hold_parsed(other, "ws/st", "d", 1L, None, slim)
+  if q.fills.length() != 1 { panic("chat_marks_slim_test: another database") }
+  other.set_read_only(true)
+  let r = MarksRowPending::new()
+  r.hold_parsed(other, "ws/st", "e", 1L, None, slim)
+  r.hold(other, "ws/st", "f", 1L, None, "{}")
+  if r.fills.length() != 0 { panic("chat_marks_slim_test: read-only held") }
+  q.clear()
+  if q.fills.length() != 0 || q.seen.length() != 0 { panic("chat_marks_slim_test: clear") }
+  db.close()
+  other.close()
+}

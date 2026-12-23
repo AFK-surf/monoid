@@ -1,0 +1,451 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// An agent's ask to enroll a new station in the workspace as its card in the chat (rig_ask_node's two zones of glass):
+// proposed name, mode (full station vs tasks-only station), the agent's reason, and a note that approving mints a
+// one-time enrollment token on the approver's device and delivers it to the station in RAM only (injected into the
+// install command with output scrubbing, never exposed to chat or the model) via `station.decideEnroll`.
+// Full stations require workspace owner/admin; tasks-only stations require any non-viewer member and an app device
+// enrolled in their personal lock (same check as rig_lacks).
+
+///|
+/// What an enrollment request's card says, as its message has it now.
+
+#derive(Eq)
+pub struct EnrollCard {
+  pub request : String
+  pub ws : String
+  pub name : String
+  pub mode : String
+  pub reason : String
+  pub mine : Bool
+  pub who : Option[String]
+  pub status : String
+  pub by : String
+  pub session : String
+}
+
+///|
+/// Who the viewer is to an enrollment ask, as the core says it now.
+
+#derive(Eq)
+enum EnrollStanding {
+  /// Workspace role not loaded yet.
+  Unknown
+  /// Card targets another person.
+  NotAssignee
+  /// Viewer is a read-only viewer: cannot approve or deny.
+  Viewer
+  /// Full station requires owner or admin.
+  ManagersOnly
+  /// Tasks-only station on a web page: app required for personal lock signing.
+  AppOnly
+  /// Tasks-only station on an unjoined device: join personal lock first.
+  NeedLock
+  /// This device can approve or deny the ask.
+  Approves
+}
+
+///|
+/// Evaluate viewer standing for `card` on `station`.
+fn enroll_viewer(core : Core, station : String, card : EnrollCard) -> EnrollStanding {
+  if !card.mine {
+    return EnrollStanding::NotAssignee
+  }
+  let ws = if card.ws != "" { card.ws } else { workspace_of(station) }
+  let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
+  let role = match w.value {
+    Some(_) => text(w.value, "role")
+    Option::None => return if w.error is Some(_) { EnrollStanding::Viewer } else { EnrollStanding::Unknown }
+  }
+  if role == "viewer" {
+    return EnrollStanding::Viewer
+  }
+  if card.mode != "tasks" {
+    if role == "owner" || role == "admin" {
+      return EnrollStanding::Approves
+    }
+    return EnrollStanding::ManagersOnly
+  }
+  match rig_lacks(core, station) {
+    Some((_, true)) => EnrollStanding::NeedLock
+    Some((_, false)) => EnrollStanding::AppOnly
+    Option::None => EnrollStanding::Approves
+  }
+}
+
+///|
+/// Whether the viewer is allowed to deny the ask.
+fn enroll_can_deny(s : EnrollStanding) -> Bool {
+  s == EnrollStanding::Approves || s == EnrollStanding::NeedLock || s == EnrollStanding::AppOnly
+}
+
+///|
+/// Mode description words for `mode` (`"full"` or `"tasks"`).
+fn enroll_mode_words(mode : String) -> String {
+  if mode == "tasks" {
+    tr("web-pages.stations.enrollAsk.mode.tasks")
+  } else {
+    tr("web-pages.stations.enrollAsk.mode.full")
+  }
+}
+
+///|
+/// Outcome summary words for a decided enrollment ask.
+pub fn enroll_outcome_words(status : String, name : String, by : String) -> String {
+  match status {
+    "approved" =>
+    if by != "" {
+      fill("web-pages.stations.enrollAsk.approvedBy", [("name", name), ("by", by)])
+    } else {
+      fill("web-pages.stations.enrollAsk.approved", [("name", name)])
+    }
+    "denied" =>
+    if by != "" {
+      fill("web-pages.stations.enrollAsk.deniedBy", [("name", name), ("by", by)])
+    } else {
+      fill("web-pages.stations.enrollAsk.denied", [("name", name)])
+    }
+    "expired" => fill("web-pages.stations.enrollAsk.expired", [("name", name)])
+    "withdrawn" => fill("web-pages.stations.enrollAsk.withdrawn", [("name", name)])
+    _ => ""
+  }
+}
+
+///|
+/// Whether `s` contains ASCII control characters (C0 or DEL), matching station/client-core validation.
+fn enroll_name_has_control(s : String) -> Bool {
+  let n = utf16::len(s)
+  for i in 0..<n {
+    let c = utf16::code_unit_at(s, i).to_int()
+    if c < 0x20 || c == 0x7f {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Validate an edited station name (trimmed) before approving; returns `""` when valid.
+fn enroll_name_error(trimmed : String) -> String {
+  if trimmed == "" {
+    return tr("web-pages.stations.enrollAsk.nameEmpty")
+  }
+  if utf16::len(trimmed) > 64 || enroll_name_has_control(trimmed) {
+    return tr("web-pages.stations.enrollAsk.nameInvalid")
+  }
+  ""
+}
+
+///|
+/// Send `station.decideEnroll` for enrollment request `card` (`yes`: allow & mint one-time token, else deny).
+/// When `yes` is true and `chosen_name` is given, passes the approver's edited name to `station.decideEnroll`.
+fn enroll_decide(core : Core, station : String, card : () -> EnrollCard, yes : Bool, chosen_name? : String) -> Unit {
+  if core.read_only != "" {
+    (core.say)(core.read_only)
+    return
+  }
+  let now = signals::untracked(card)
+  let request = now.request
+  let k = "enroll/" + request
+  if request == "" || vault_pending.contains(k) {
+    return
+  }
+  let name = if yes {
+    let raw = match chosen_name {
+      Some(n) => n
+      None => now.name
+    }
+    let trimmed = utf16::trim(raw, chars=" \t\n\r")
+    if enroll_name_error(trimmed) != "" {
+      return
+    }
+    trimmed
+  } else {
+    ""
+  }
+  vault_pending.put(k, yes)
+  let mode = if now.mode == "tasks" { "tasks" } else { "full" }
+  let params : Array[(String, codec::Json)] = [
+    ("station", str(station)),
+    ("request", str(request)),
+    ("allow", if yes { codec::Json::True } else { codec::Json::False }),
+    ("mode", str(mode)),
+  ]
+  if yes && name != "" {
+    params.push(("name", str(name)))
+  }
+  if now.session != "" {
+    params.push(("session", str(now.session)))
+  }
+  (core.call)("station.decideEnroll", obj(params), fn(r) {
+    match r {
+      Err(e) => {
+        vault_pending.remove(k, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+        let what = tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })
+        (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
+      }
+      Ok(_) => vault_typed.remove(k + "/name", loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+    }
+  })
+}
+
+///|
+/// The card of enrollment ask `card` in `v`: two zones of glass, title with proposed station name, mode pill, reason,
+/// one-time token note, top-right `×` to deny while waiting, and the answer tray under a hairline.
+pub fn enroll_card_node(v : view::View, core : Option[Core], station : String, card : () -> EnrollCard, lock? : () -> Unit) -> Unit {
+  let lock = match lock { Some(x) => x, None => fn() { } }
+  let key = fn() { "enroll/" + card().request }
+  let pending = fn() { vault_pending.get(key()) }
+  let under = fn() {
+    match core {
+      Some(c) => pending() is Option::Some(_) || is_doing(c, ["station.decideEnroll"], [("station", station), ("request", card().request)])
+      Option::None => pending() is Option::Some(_)
+    }
+  }
+  let viewer = fn() {
+    match core {
+      Some(c) => enroll_viewer(c, station, card())
+      Option::None => EnrollStanding::NotAssignee
+    }
+  }
+  let waits = fn() { card().status == "" }
+  let title = fn() { fill("web-pages.stations.enrollAsk.title", [("name", card().name)]) }
+  let comma = sf::comma_look_now()
+  let foot_has_buttons = fn() {
+    let s = viewer()
+    s == EnrollStanding::Approves || s == EnrollStanding::NeedLock
+  }
+  let top_deny = fn() { waits() && enroll_can_deny(viewer()) && (!comma || !foot_has_buttons()) }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
+    k.box(fn(what) {
+      sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+      what.box(fn(head) {
+        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+        head.box(fn(title_col) {
+          sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          title_col
+          .words_runs(.By(fn() { [text::span(title(), weight=600, color=sf::theme().p.text)] }), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          .ink(.By(fn() { ui::style_ink(sf::ask_title) }), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+        |> ignore
+        match core {
+          Some(c) =>
+          ask_top_dismiss_node(head, top_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { enroll_decide(c, station, card, false) }, comma_pad=comma)
+          Option::None => ()
+        }
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      |> ignore
+      what.box(fn(pill_row) {
+        sf::style_node(pill_row, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+        pill_row.pick(fn() { card().mode == "tasks" }, fn(at, is_tasks) {
+          sf::pill_node(at, fn() { enroll_mode_words(if is_tasks { "tasks" } else { "full" }) }, tone=if is_tasks { sf::PillTone::Neutral } else { sf::PillTone::Accented }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      |> ignore
+      what.show(fn() { card().reason != "" }, fn(n) {
+        sf::words_node(n, fn() { card().reason }, fn() { sf::ask_note }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      what.show(waits, fn(n) {
+        sf::words_node(n, fn() { tr("web-pages.stations.enrollAsk.note") }, fn() { sf::ask_note }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+    }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+    |> ignore
+    match core {
+      Some(c) =>
+      k.show(fn() { !waits() || viewer() != EnrollStanding::Unknown }, fn(s) {
+        s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+        answered_in_place_node(s, fn() {
+          let a = card()
+          if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(enroll_outcome_words(a.status, a.name, a.by))])) }
+        }, fn(a) {
+          ask_tray_node(a, words_in=comma, fn(tray) { enroll_foot_node(tray, c, station, card, viewer, under, pending, lock, comma=comma) })
+        })
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      Option::None =>
+      k.show(fn() { !waits() }, fn(s) {
+        s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+        answered_in_place_node(s, fn() {
+          let a = card()
+          if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(enroll_outcome_words(a.status, a.name, a.by))])) }
+        }, fn(a) {
+          ask_tray_node(a, words_in=comma, fn(tray) {
+            ask_tray_note_node(tray, fn() { enroll_outcome_words(card().status, card().name, card().by) }, standalone=fn() { true }, words_in=comma)
+          })
+        })
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+    }
+  })
+}
+
+///|
+/// Answer tray for an enrollment ask in `v`.
+fn enroll_foot_node(v : view::View, core : Core, station : String, card : () -> EnrollCard, viewer : () -> EnrollStanding, under : () -> Bool, pending : () -> Option[Bool], lock : () -> Unit, comma? : Bool) -> Unit {
+  let comma = match comma { Some(c) => c, None => false }
+  let fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+  let field_of = fn(req : String) -> ui::Field {
+    let key = "enroll/" + req + "/name"
+    match collections::ordered_map_get_mapkey(fields, key) {
+      Some(f) => f
+      Option::None => {
+        let f = match signals::untracked(fn() { vault_typed.get(key) }) {
+          Some(kept) => kept
+          Option::None => ui::Field::new(text=signals::untracked(card).name)
+        }
+        fields.set(key, f)
+        f
+      }
+    }
+  }
+  let keep = fn(req : String, f : ui::Field) -> Unit {
+    let key = "enroll/" + req + "/name"
+    if !signals::untracked(fn() { vault_typed.contains(key) }) {
+      vault_typed.put(key, f)
+    }
+  }
+  let trimmed_name = fn() { utf16::trim(field_of(card().request).text(), chars=" \t\n\r") }
+  let name_err = fn() { enroll_name_error(trimmed_name()) }
+  let name_valid = fn() { name_err() == "" }
+  let approve = fn() {
+    let chosen = signals::untracked(trimmed_name)
+    enroll_decide(core, station, card, true, chosen_name=chosen)
+  }
+  let approve_disabled = fn() { under() || !name_valid() }
+  let field_in : Option[Double] = if comma { Some(vault_comma_field_in) } else { Option::None }
+  let field_words : Option[ui::TextSize] = if comma { Some(.Ui) } else { Option::None }
+  let field_high : Option[Double] = if comma { Some(sf::button_height()) } else { Option::None }
+  let words_pad = fn() {
+    if comma {
+      (0.0, 0.0, 0.0, 0.0)
+    } else {
+      let p = sf::card_foot_in(sf::button_height())
+      let more = sf::card_pad_now() - p
+      (more, 0.0, more, 0.0)
+    }
+  }
+  let note = fn() {
+    match viewer() {
+      EnrollStanding::Unknown => {
+        let a = card()
+        if a.status != "" { enroll_outcome_words(a.status, a.name, a.by) } else { "" }
+      }
+      EnrollStanding::NotAssignee => card().who.unwrap_or("")
+      EnrollStanding::Viewer => tr("web-pages.stations.enrollAsk.viewersCannot")
+      EnrollStanding::ManagersOnly => tr("web-pages.stations.enrollAsk.managersOnly")
+      EnrollStanding::AppOnly => tr("web-pages.rigs.ask.appOnly")
+      EnrollStanding::NeedLock => tr("android-misc.adb.lock.join")
+      _ => ""
+    }
+  }
+  let has_buttons = fn() {
+    let s = viewer()
+    s == EnrollStanding::Approves || s == EnrollStanding::NeedLock
+  }
+  v.show(fn() { note() != "" }, fn(s) {
+    s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+    ask_tray_note_node(s, note, standalone=fn() { !has_buttons() }, words_in=comma)
+  }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+  v.show(has_buttons, fn(act) {
+    act.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+    act.pick(fn() { viewer() == EnrollStanding::Approves }, fn(p, approves) {
+      p.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail").gap(.Is(10.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+      if approves {
+        p.pick(fn() { (card().request, sf::language()) }, fn(np, key) {
+          let req = key.0
+          let f = field_of(req)
+          np.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+          np.box(fn(b) {
+            b.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail").gap(.Is(4.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+            if comma {
+              b.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+            }
+            b.box(fn(lbl) {
+              lbl.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail").padding(.By(words_pad), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+              sf::words_node(lbl, fn() { tr("android-settings.station.name") }, fn() { step_label_words }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+            }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+            |> ignore
+            sf::input_node(
+              b,
+              f,
+              label=signals::untracked(fn() { tr("android-settings.station.name") }),
+              placeholder_by=fn() { tr("android-settings.station.namePlaceholder") },
+              disabled=under,
+              invalid=fn() { !name_valid() },
+              solid=!comma,
+              card_words=!comma,
+              inset?=field_in,
+              words?=field_words,
+              small=comma,
+              high?=field_high,
+              edited=fn(_) { keep(req, f) },
+              submitted=fn(_) {
+                if signals::untracked(fn() { !under() && name_valid() }) {
+                  approve()
+                }
+              },
+            )
+            |> ignore
+            b.show(fn() { !name_valid() }, fn(err) {
+              err.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail").padding(.By(words_pad), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+              sf::words_node(err, name_err, fn() { add_error_words }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+            }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      }
+      if comma {
+        comma_ask_foot(p, Option::None, fn(g) {
+          sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { enroll_decide(core, station, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          |> ignore
+          if approves {
+            sf::button_node(g, fn() { tr("web-pages.stations.enrollAsk.allow") }, approve, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=approve_disabled, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+            |> ignore
+          } else {
+            sf::button_node(g, fn() { tr("web-pages.security.trustGo") }, lock, tone=.Primary, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+            |> ignore
+          }
+        })
+        return
+      }
+      p.box(fn(f) {
+        sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+        f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+        if approves {
+          sf::button_node(f, fn() { tr("web-pages.stations.enrollAsk.allow") }, approve, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=approve_disabled, card_words=true, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          |> ignore
+        } else {
+          sf::button_node(f, fn() { tr("web-pages.security.trustGo") }, lock, tone=.Primary, card_words=true, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+  }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+}
+
+///|
+/// Outcome line in `v` for a decided enrollment ask.
+pub fn enroll_outcome_node(v : view::View, status : () -> String, name : () -> String, by : () -> String, inline : () -> Bool, history? : Option[(view::View) -> Unit]) -> Unit {
+  let history = match history { Some(x) => x, None => Option::None }
+  ask_outcome_node(v, fn() { status() == "approved" }, fn() { [text::span(enroll_outcome_words(status(), name(), by()))] }, inline, history=history)
+}
+
+///|
+/// Details panel for a decided enrollment ask.
+pub fn enroll_ask_details_node(v : view::View, card : () -> EnrollCard) -> Unit {
+  sf::ask_words_node(v, fn() { fill("web-pages.stations.enrollAsk.title", [("name", card().name)]) }, fn() {
+    let c = card()
+    let mode = enroll_mode_words(c.mode)
+    if c.reason != "" { mode + "\n" + c.reason } else { mode }
+  }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+  |> ignore
+}

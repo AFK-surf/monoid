@@ -3,26 +3,62 @@ import "base_codec"
 // A CMFT v2 connect's notifications to Comma (surface.ts `sendNotification`, cmft.ts `sendUsage`): sent as they come
 // while the socket is up. A turn's `cmft.usage` the socket could not take is kept, CMFT_USAGE_PENDING_MOST at most,
 // and sent again under the same `id`, in order, before the next and as the socket comes back; a `cmft.draft` shows
-// what a turn does now and is let go when it cannot be sent at once.
+// what a turn does now and is let go when it cannot be sent at once, but its last (`idle`), which is kept as `usage`
+// is. A session's newer draft lets go of its `idle` still queued, so an `idle` kept never follows the next turn's
+// `working`.
 
 let CMFT_USAGE_PENDING_MOST : Int = 256
 let CMFT_DRAFT_SEND_MS : Int64 = 1000L
 
-/// Whether a notice of `method` is kept until it is sent.
-fn comma_notice_kept(method : String) -> Bool { method == "cmft.usage" }
+/// Whether a notice of `method` (its `params` JSON) is kept until it is sent: a turn's usage, and its last draft.
+fn comma_notice_kept(method : String, params : String) -> Bool {
+  method == "cmft.usage" || (method == "cmft.draft" && comma_notice_field(params, "status") == "idle")
+}
 
-fn comma_notice_timeout_ms(method : String) -> Int64 { if comma_notice_kept(method) { 0L } else { CMFT_DRAFT_SEND_MS } }
+fn comma_notice_timeout_ms(method : String, params : String) -> Int64 { if comma_notice_kept(method, params) { 0L } else { CMFT_DRAFT_SEND_MS } }
 
-/// The kept notices beyond CMFT_USAGE_PENDING_MOST, the oldest first, let go (cmft.ts `CMFT_USAGE_PENDING_MAX`).
+fn comma_notice_field(params : String, name : String) -> String {
+  match base_codec::json_parse(params) {
+    Ok(j) => match base_codec::json_get(j, name) { Some(Str(v)) => v; _ => "" }
+    Err(_) => ""
+  }
+}
+
+/// A session's `idle` still queued let go of as a newer draft of it comes, and the kept notices beyond
+/// CMFT_USAGE_PENDING_MOST, the oldest first, let go (cmft.ts `CMFT_USAGE_PENDING_MAX`).
 fn comma_notices_bound(queued : Array[QueuedOutbound]) -> Unit {
-  let mut kept = 0
-  for item in queued { match item.cmd { Notify(m, _) if comma_notice_kept(m) => kept = kept + 1; _ => () } }
-  if kept <= CMFT_USAGE_PENDING_MOST { return }
+  let n = queued.length()
+  match (if n > 0 { Some(queued[n - 1].cmd) } else { None }) {
+    Some(Notify(m, p)) if m == "cmft.draft" => {
+      let chat = comma_notice_field(p, "chat_key")
+      let older : Array[QueuedOutbound] = []
+      for i in 0..<(n - 1) {
+        match queued[i].cmd {
+          Notify(m2, p2) if m2 == "cmft.draft" && chat != "" && comma_notice_field(p2, "chat_key") == chat && comma_notice_field(p2, "status") == "idle" => ()
+          _ => older.push(queued[i])
+        }
+      }
+      if older.length() < n - 1 {
+        let last = queued[n - 1]
+        queued.clear()
+        for item in older { queued.push(item) }
+        queued.push(last)
+      }
+    }
+    _ => ()
+  }
+  // (usage and idle drafts each within CMFT_USAGE_PENDING_MOST of their own: idles never push a usage out)
+  let mut usages = 0
+  let mut idles = 0
+  for item in queued { match item.cmd { Notify(m, p) if comma_notice_kept(m, p) => { if m == "cmft.usage" { usages = usages + 1 } else { idles = idles + 1 } }; _ => () } }
+  if usages <= CMFT_USAGE_PENDING_MOST && idles <= CMFT_USAGE_PENDING_MOST { return }
   let out : Array[QueuedOutbound] = []
-  let mut drop = kept - CMFT_USAGE_PENDING_MOST
+  let mut drop_usage = if usages > CMFT_USAGE_PENDING_MOST { usages - CMFT_USAGE_PENDING_MOST } else { 0 }
+  let mut drop_idle = if idles > CMFT_USAGE_PENDING_MOST { idles - CMFT_USAGE_PENDING_MOST } else { 0 }
   for item in queued {
     match item.cmd {
-      Notify(m, _) if drop > 0 && comma_notice_kept(m) => drop = drop - 1
+      Notify(m, p) if drop_usage > 0 && m == "cmft.usage" => drop_usage = drop_usage - 1
+      Notify(m, p) if drop_idle > 0 && m != "cmft.usage" && comma_notice_kept(m, p) => drop_idle = drop_idle - 1
       _ => out.push(item)
     }
   }
@@ -38,7 +74,7 @@ fn comma_notice_send(ws : Int64, item : QueuedOutbound, queued : Array[QueuedOut
       let p = match base_codec::json_parse(params) { Ok(v) => v; Err(_) => return true }
       let frame = base_codec::json_obj([("type", base_codec::json_str("notification")), ("method", base_codec::json_str(method)), ("params", p)])
       if ws_send_json(ws, frame) { return true }
-      if comma_notice_kept(method) {
+      if comma_notice_kept(method, params) {
         let rest : Array[QueuedOutbound] = [item]
         for q in queued { rest.push(q) }
         queued.clear()

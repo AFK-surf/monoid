@@ -1,0 +1,924 @@
+// A job's own schedule (`jobs.schedule_json`): when the station itself wakes its agent (`wake`, its `prompt`) or runs
+// its command once (`command`), with no process of its own waiting between: a cron line (five fields, minute hour day
+// month weekday, read in its zone), an interval (`every 30m`: from when it was set, `atMs`) or once (`atMs`).
+//
+// Pure: what a schedule says (`parse_schedule`, its canonical JSON `schedule_json`), its next time after an instant
+// (`next_run_after`) and, at a wake, the one slot due (`due_slot`): a station asleep through ten slots runs the newest
+// once, never ten. The same words and the same instants as the Node station's (station/src/store/job-schedule.ts),
+// which reads its zones with `Intl`; this one reads the system's IANA zone files (TZif v1/v2/v3 with their POSIX tail)
+// each time it is asked (through `w`), keeping nothing between calls (no process-wide `tzset`, no cache other threads share), and
+// where there are none (Windows, a slim container) the rules of the zones people use most (`BUILT_IN_ZONES`).
+
+import "base_codec"
+import "fs"
+
+/// The shortest interval a schedule may run at.
+pub let SCHEDULE_MIN_EVERY_SEC : Int64 = 60L
+
+let MINUTE_MS : Int64 = 60000L
+let HOUR_MS : Int64 = 3600000L
+let DAY_MS : Int64 = 86400000L
+
+/// What a schedule says.
+pub struct ScheduleSpec {
+  /// `cron`, `interval` or `once`.
+  kind : String
+  /// A cron line (`cron` alone).
+  expr : String
+  /// Seconds between runs (`interval` alone).
+  every_sec : Int64
+  /// When it runs (`once`), or when its intervals count from (`interval`).
+  at_ms : Int64
+  /// Its IANA zone (`UTC`, `Asia/Shanghai`, `+08:00`).
+  tz : String
+  /// `wake` (its agent is woken with its prompt) or `command` (its command runs once).
+  mode : String
+}
+
+/// The slot a schedule runs for at a wake: its key (its instant, in ms, as decimal), that instant, and when it runs
+/// next after now (none: a `once` that ran).
+pub struct DueSlot {
+  slot : String
+  at_ms : Int64
+  next : Option[Int64]
+}
+
+/// What `expr` says in zone `tz` (`""`: UTC), run as `mode`, read at `now_ms`: a cron line (or `@hourly`, `@daily`,
+/// `@weekly`, `@monthly`), `every <n><s|m|h|d>` (at least `min_every_sec`), or a time (`2026-12-20T09:00`, in `tz`,
+/// or with its own offset), which must be still to come. Else why not, in words an agent can act on.
+pub fn parse_schedule(w : World, expr : String, tz : String, mode : String, now_ms : Int64, min_every_sec~ : Int64 = SCHEDULE_MIN_EVERY_SEC) -> Result[ScheduleSpec, String] {
+  let zone_name = if tz.trim() == "" { "UTC" } else { tz.trim() }
+  let zone = zone_of(w, zone_name)?
+  if mode != "wake" && mode != "command" {
+    return Err("a schedule's mode is wake or command")
+  }
+  let text = expr.trim()
+  if text == "" {
+    return Err("a schedule is a cron line (\"0 9 * * *\"), \"every 30m\" or a time (\"2026-12-20T09:00\")")
+  }
+  if text.starts_with("every ") || text.starts_with("every\t") {
+    let every = parse_every(text.slice(6, text.length()).trim())?
+    if every < min_every_sec {
+      return Err("a schedule runs at most every " + min_every_sec.to_string() + "s")
+    }
+    return Ok(ScheduleSpec::{ kind: "interval", expr: "", every_sec: every, at_ms: now_ms, tz: zone_name, mode })
+  }
+  let b = text.to_bytes()
+  if b.length() >= 10 && digit_at(b, 0) && digit_at(b, 3) && (b[4].to_int() & 0xFF) == 45 {
+    let at = parse_local_time(text, zone)?
+    if at <= now_ms {
+      return Err("that time has passed: give one still to come")
+    }
+    return Ok(ScheduleSpec::{ kind: "once", expr: "", every_sec: 0L, at_ms: at, tz: zone_name, mode })
+  }
+  let line = macro_line(text)
+  let cron = parse_cron(line)?
+  let spec = ScheduleSpec::{ kind: "cron", expr: cron_text(line), every_sec: 0L, at_ms: 0L, tz: zone_name, mode }
+  match cron_next(cron, zone, now_ms) {
+    Some(_) => Ok(spec)
+    None => Err("that cron line never runs")
+  }
+}
+
+/// A schedule's canonical JSON, as `jobs.schedule_json` keeps it (keys in this order alone).
+pub fn schedule_json(spec : ScheduleSpec) -> String {
+  let fields : Array[(String, base_codec::Json)] = [("type", base_codec::json_str(spec.kind))]
+  if spec.kind == "cron" {
+    fields.push(("expr", base_codec::json_str(spec.expr)))
+  }
+  if spec.kind == "interval" {
+    fields.push(("everySec", base_codec::json_int64(spec.every_sec)))
+  }
+  if spec.kind == "interval" || spec.kind == "once" {
+    fields.push(("atMs", base_codec::json_int64(spec.at_ms)))
+  }
+  fields.push(("tz", base_codec::json_str(spec.tz)))
+  fields.push(("mode", base_codec::json_str(spec.mode)))
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// What `schedule_json` wrote (none: not one).
+pub fn schedule_of_json(text : String) -> Option[ScheduleSpec] {
+  let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return None }
+  let s = fn(name : String) -> String { match base_codec::json_get(j, name) { Some(base_codec::Json::Str(v)) => v; _ => "" } }
+  let n = fn(name : String) -> Int64 {
+    match base_codec::json_get(j, name) {
+      Some(base_codec::Json::Num(d, repr)) => match base_codec::parse_int64_str(repr) { Some(v) => v; None => d.to_int64() }
+      _ => 0L
+    }
+  }
+  let kind = s("type")
+  if kind != "cron" && kind != "interval" && kind != "once" {
+    return None
+  }
+  Some(ScheduleSpec::{ kind, expr: s("expr"), every_sec: n("everySec"), at_ms: n("atMs"), tz: if s("tz") == "" { "UTC" } else { s("tz") }, mode: if s("mode") == "command" { "command" } else { "wake" } })
+}
+
+/// When `spec` runs next strictly after `after_ms` (none: a `once` past, or a zone no longer known).
+pub fn next_run_after(w : World, spec : ScheduleSpec, after_ms : Int64) -> Option[Int64] {
+  match spec.kind {
+    "once" => if spec.at_ms > after_ms { Some(spec.at_ms) } else { None }
+    "interval" => {
+      let every = spec.every_sec * 1000L
+      if every <= 0L {
+        return None
+      }
+      if after_ms < spec.at_ms {
+        return Some(spec.at_ms + every)
+      }
+      let k = floor_div(after_ms - spec.at_ms, every) + 1L
+      Some(spec.at_ms + (if k < 1L { 1L } else { k }) * every)
+    }
+    "cron" => {
+      let zone = match zone_of(w, spec.tz) { Ok(z) => z; Err(_) => return None }
+      match parse_cron(spec.expr) {
+        Ok(cron) => cron_next(cron, zone, after_ms)
+        Err(_) => None
+      }
+    }
+    _ => None
+  }
+}
+
+/// The slot `spec` runs for at `now_ms`, its next run kept as `next_run_at`: none before it is due; else the newest of
+/// those due by now (a station asleep through many runs once), and when it runs next strictly after now.
+pub fn due_slot(w : World, spec : ScheduleSpec, now_ms : Int64, next_run_at : Int64) -> Option[DueSlot] {
+  if next_run_at > now_ms {
+    return None
+  }
+  match spec.kind {
+    "once" => Some(DueSlot::{ slot: spec.at_ms.to_string(), at_ms: spec.at_ms, next: None })
+    "interval" => {
+      let every = spec.every_sec * 1000L
+      if every <= 0L || now_ms < spec.at_ms {
+        return Some(DueSlot::{ slot: next_run_at.to_string(), at_ms: next_run_at, next: next_run_after(w, spec, now_ms) })
+      }
+      let k = floor_div(now_ms - spec.at_ms, every)
+      let at = if k < 1L { next_run_at } else { spec.at_ms + k * every }
+      Some(DueSlot::{ slot: at.to_string(), at_ms: at, next: next_run_after(w, spec, now_ms) })
+    }
+    _ => {
+      // (its zone and line read once: the newest due by now looked for back from it, never stepped to from before)
+      let zone = match zone_of(w, spec.tz) { Ok(z) => z; Err(_) => return Some(DueSlot::{ slot: next_run_at.to_string(), at_ms: next_run_at, next: None }) }
+      let cron = match parse_cron(spec.expr) { Ok(c) => c; Err(_) => return Some(DueSlot::{ slot: next_run_at.to_string(), at_ms: next_run_at, next: None }) }
+      let at = match cron_prev(cron, zone, now_ms) { Some(p) if p > next_run_at => p; _ => next_run_at }
+      Some(DueSlot::{ slot: at.to_string(), at_ms: at, next: cron_next(cron, zone, now_ms) })
+    }
+  }
+}
+
+/// Whether `tz` names a zone this station reads.
+pub fn zone_known(w : World, tz : String) -> Bool {
+  match zone_of(w, tz) { Ok(_) => true; Err(_) => false }
+}
+
+/// Zone `tz`'s offset from UTC at `utc_ms`, in ms (none: not a zone known).
+pub fn zone_offset_ms(w : World, tz : String, utc_ms : Int64) -> Option[Int64] {
+  match zone_of(w, tz) { Ok(z) => Some(z.offset_at(utc_ms)); Err(_) => None }
+}
+
+// ── intervals and times ──
+
+fn parse_every(text : String) -> Result[Int64, String] {
+  let b = text.to_bytes()
+  let mut i = 0
+  let mut n = 0L
+  while i < b.length() && digit_at(b, i) {
+    n = n * 10L + ((b[i].to_int() & 0xFF) - 48).to_int64()
+    if n > 1000000000L {
+      return Err("that interval is too long")
+    }
+    i = i + 1
+  }
+  if i == 0 {
+    return Err("an interval is \"every 30m\", \"every 2h\" or \"every 1d\"")
+  }
+  let unit = text.slice(i, text.length()).trim()
+  let mult = match unit {
+    "s" | "sec" | "secs" | "second" | "seconds" => 1L
+    "m" | "min" | "mins" | "minute" | "minutes" => 60L
+    "h" | "hr" | "hrs" | "hour" | "hours" => 3600L
+    "d" | "day" | "days" => 86400L
+    _ => return Err("an interval is \"every 30m\", \"every 2h\" or \"every 1d\"")
+  }
+  if n == 0L {
+    return Err("an interval is more than none")
+  }
+  Ok(n * mult)
+}
+
+// `YYYY-MM-DD[T| ]HH:MM[:SS][Z|±HH:MM]`: with no offset, a time in `zone`.
+fn parse_local_time(text : String, zone : Zone) -> Result[Int64, String] {
+  let bad = Err("a time is \"2026-12-20T09:00\" (in its zone) or \"2026-12-20T09:00+08:00\"")
+  let b = text.to_bytes()
+  let num = fn(from : Int, len : Int) -> Option[Int] {
+    if from + len > b.length() { return None }
+    let mut v = 0
+    for k in 0..<len {
+      if !digit_at(b, from + k) { return None }
+      v = v * 10 + ((b[from + k].to_int() & 0xFF) - 48)
+    }
+    Some(v)
+  }
+  let at = fn(i : Int, c : Int) -> Bool { i < b.length() && (b[i].to_int() & 0xFF) == c }
+  let (year, month, day) = match (num(0, 4), num(5, 2), num(8, 2)) { (Some(y), Some(m), Some(d)) => (y, m, d); _ => return bad }
+  if !at(4, 45) || !at(7, 45) || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
+    return bad
+  }
+  let mut hour = 0
+  let mut minute = 0
+  let mut second = 0
+  let mut i = 10
+  if i < b.length() {
+    if !at(i, 84) && !at(i, 32) { return bad }
+    match (num(i + 1, 2), num(i + 4, 2)) { (Some(h), Some(m)) => { hour = h; minute = m }; _ => return bad }
+    if !at(i + 3, 58) || hour > 23 || minute > 59 { return bad }
+    i = i + 6
+    if at(i, 58) {
+      match num(i + 1, 2) { Some(s) if s <= 59 => second = s; _ => return bad }
+      i = i + 3
+    }
+  }
+  let local = days_from_civil(year, month, day) * DAY_MS + hour.to_int64() * HOUR_MS + minute.to_int64() * MINUTE_MS + second.to_int64() * 1000L
+  if i >= b.length() {
+    return Ok(zone.local_to_utc(local))
+  }
+  if at(i, 90) && i + 1 == b.length() {
+    return Ok(local)
+  }
+  match parse_offset(text.slice(i, text.length())) {
+    Some(off) => Ok(local - off * 1000L)
+    None => bad
+  }
+}
+
+// `±HH:MM`, `±HHMM` or `±HH`: seconds east of UTC.
+fn parse_offset(text : String) -> Option[Int64] {
+  let b = text.to_bytes()
+  if b.length() < 3 { return None }
+  let sign = match b[0].to_int() & 0xFF { 43 => 1L; 45 => -1L; _ => return None }
+  if !digit_at(b, 1) || !digit_at(b, 2) { return None }
+  let h = ((b[1].to_int() & 0xFF) - 48) * 10 + ((b[2].to_int() & 0xFF) - 48)
+  let mut m = 0
+  let rest = if b.length() > 3 && (b[3].to_int() & 0xFF) == 58 { 4 } else { 3 }
+  if b.length() > rest {
+    if b.length() != rest + 2 || !digit_at(b, rest) || !digit_at(b, rest + 1) { return None }
+    m = ((b[rest].to_int() & 0xFF) - 48) * 10 + ((b[rest + 1].to_int() & 0xFF) - 48)
+  } else if rest == 4 {
+    return None
+  }
+  if h > 14 || m > 59 { return None }
+  Some(sign * (h * 3600 + m * 60).to_int64())
+}
+
+// ── cron ──
+
+struct Cron {
+  minutes : Array[Bool]
+  hours : Array[Bool]
+  days : Array[Bool]
+  months : Array[Bool]
+  weekdays : Array[Bool]
+  // (its day or weekday field starting `*`, `*/n` too)
+  any_day : Bool
+  any_weekday : Bool
+}
+
+fn macro_line(text : String) -> String {
+  match text {
+    "@hourly" => "0 * * * *"
+    "@daily" | "@midnight" => "0 0 * * *"
+    "@weekly" => "0 0 * * 0"
+    "@monthly" => "0 0 1 * *"
+    "@yearly" | "@annually" => "0 0 1 1 *"
+    _ => text
+  }
+}
+
+fn cron_fields(line : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in line.replace("\t", " ").split(" ") {
+    if part != "" { out.push(part) }
+  }
+  out
+}
+
+// The line as kept: its fields one space apart.
+fn cron_text(line : String) -> String {
+  let fields = cron_fields(line)
+  let sb = StringBuilder()
+  for i in 0..<fields.length() {
+    if i > 0 { sb.write_string(" ") }
+    sb.write_string(fields[i])
+  }
+  sb.to_string()
+}
+
+fn parse_cron(line : String) -> Result[Cron, String] {
+  let fields = cron_fields(line)
+  if fields.length() != 5 {
+    return Err("a cron line has five fields: minute hour day month weekday (\"0 9 * * 1-5\")")
+  }
+  let minutes = cron_field(fields[0], 0, 59, "minute")?
+  let hours = cron_field(fields[1], 0, 23, "hour")?
+  let days = cron_field(fields[2], 1, 31, "day")?
+  let months = cron_field(fields[3], 1, 12, "month")?
+  let week = cron_field(fields[4], 0, 7, "weekday")?
+  let weekdays : Array[Bool] = []
+  for d in 0..<7 { weekdays.push(week[d] || (d == 0 && week[7])) }
+  Ok(Cron::{ minutes, hours, days, months, weekdays, any_day: fields[2].starts_with("*"), any_weekday: fields[4].starts_with("*") })
+}
+
+// One field: `*`, `*/n`, `a`, `a-b`, `a-b/n`, `a/n`, each of a comma's list; values `lo`..`hi`.
+fn cron_field(field : String, lo : Int, hi : Int, what : String) -> Result[Array[Bool], String] {
+  let bad = Err("the cron line's " + what + " field \"" + field + "\" is not " + lo.to_string() + "-" + hi.to_string() + ", *, */n, a-b or a,b")
+  let set : Array[Bool] = []
+  for _ in 0..(hi + 1) { set.push(false) }
+  for item in field.split(",") {
+    let slash = item.index_of("/")
+    let range = if slash >= 0 { item.slice(0, slash) } else { item }
+    let step = if slash >= 0 {
+      match small_int(item.slice(slash + 1, item.length())) { Some(n) if n > 0 => n; _ => return bad }
+    } else { 1 }
+    let (from, to) = if range == "*" {
+      (lo, hi)
+    } else {
+      let dash = range.index_of("-")
+      if dash >= 0 {
+        match (small_int(range.slice(0, dash)), small_int(range.slice(dash + 1, range.length()))) {
+          (Some(a), Some(z)) => (a, z)
+          _ => return bad
+        }
+      } else {
+        match small_int(range) {
+          Some(a) => (a, if slash >= 0 { hi } else { a })
+          None => return bad
+        }
+      }
+    }
+    if from < lo || to > hi || from > to {
+      return bad
+    }
+    let mut v = from
+    while v <= to {
+      set[v] = true
+      v = v + step
+    }
+  }
+  Ok(set)
+}
+
+fn small_int(text : String) -> Option[Int] {
+  let b = text.to_bytes()
+  if b.length() == 0 || b.length() > 4 { return None }
+  let mut v = 0
+  for i in 0..<b.length() {
+    if !digit_at(b, i) { return None }
+    v = v * 10 + ((b[i].to_int() & 0xFF) - 48)
+  }
+  Some(v)
+}
+
+// A day of `cron` (Vixie cron's rule): with either of its day and weekday starting `*` (`*/2` too) both must say it;
+// with neither, either may.
+fn cron_day_ok(cron : Cron, days : Int64, day : Int) -> Bool {
+  let wd = (floor_mod(days + 4L, 7L)).to_int()
+  if cron.any_day || cron.any_weekday { return cron.days[day] && cron.weekdays[wd] }
+  cron.days[day] || cron.weekdays[wd]
+}
+
+// How far a change of clocks reaches on the local clock: a run found near one is weighed against those this far on.
+let SHIFT_WINDOW_MS : Int64 = 10800000L
+
+// Whether the clocks change within a day of `utc_ms`.
+fn shifting(zone : Zone, utc_ms : Int64) -> Bool {
+  zone.offset_at(utc_ms - DAY_MS) != zone.offset_at(utc_ms + DAY_MS)
+}
+
+fn max3(a : Int64, b : Int64, c : Int64) -> Int64 {
+  let ab = if a > b { a } else { b }
+  if ab > c { ab } else { c }
+}
+
+fn min3(a : Int64, b : Int64, c : Int64) -> Int64 {
+  let ab = if a < b { a } else { b }
+  if ab < c { ab } else { c }
+}
+
+// The last minute of `cron` in `zone` at or before `at_ms`, read on its local clock as `cron_next` reads it: from the
+// latest local clock a day around says, and near a change of clocks the latest of the runs a window below (a local
+// time repeated or skipped is not in order on the wall).
+fn cron_prev(cron : Cron, zone : Zone, at_ms : Int64) -> Option[Int64] {
+  let start = at_ms + max3(zone.offset_at(at_ms), zone.offset_at(at_ms - DAY_MS), zone.offset_at(at_ms + DAY_MS))
+  let mut t = floor_div(start, MINUTE_MS) * MINUTE_MS
+  let mut limit = start - 9L * 366L * DAY_MS
+  let mut best : Option[Int64] = None
+  while t > limit {
+    let days = floor_div(t, DAY_MS)
+    let (y, mo, d) = civil_from_days(days)
+    if !cron.months[mo] {
+      t = days_from_civil(y, mo, 1) * DAY_MS - MINUTE_MS
+      continue
+    }
+    if !cron_day_ok(cron, days, d) {
+      t = days * DAY_MS - MINUTE_MS
+      continue
+    }
+    let of_day = t - days * DAY_MS
+    let h = (of_day / HOUR_MS).to_int()
+    if !cron.hours[h] {
+      t = days * DAY_MS + h.to_int64() * HOUR_MS - MINUTE_MS
+      continue
+    }
+    let m = ((of_day / MINUTE_MS) % 60L).to_int()
+    if !cron.minutes[m] {
+      t = t - MINUTE_MS
+      continue
+    }
+    let u = zone.local_to_utc(t)
+    if u <= at_ms {
+      match best {
+        None => {
+          if !shifting(zone, u) { return Some(u) }
+          limit = t - SHIFT_WINDOW_MS
+          best = Some(u)
+        }
+        Some(b) => if u > b { best = Some(u) }
+      }
+    }
+    t = t - MINUTE_MS
+  }
+  best
+}
+
+// The first minute of `cron` in `zone` strictly after `after_ms`, read on its local clock: a local time a change of
+// clocks skips runs as late as the clocks jumped (02:30 skipped by an hour, at 03:30), one they repeat once (the first).
+// Read from the earliest local clock a day around says, and near a change of clocks the earliest of the runs a window on.
+fn cron_next(cron : Cron, zone : Zone, after_ms : Int64) -> Option[Int64] {
+  let start = after_ms + min3(zone.offset_at(after_ms), zone.offset_at(after_ms - DAY_MS), zone.offset_at(after_ms + DAY_MS))
+  let mut t = floor_div(start, MINUTE_MS) * MINUTE_MS + MINUTE_MS
+  let mut limit = start + 9L * 366L * DAY_MS
+  let mut best : Option[Int64] = None
+  while t < limit {
+    let days = floor_div(t, DAY_MS)
+    let (y, mo, d) = civil_from_days(days)
+    if !cron.months[mo] {
+      let (ny, nm) = if mo == 12 { (y + 1, 1) } else { (y, mo + 1) }
+      t = days_from_civil(ny, nm, 1) * DAY_MS
+      continue
+    }
+    if !cron_day_ok(cron, days, d) {
+      t = (days + 1L) * DAY_MS
+      continue
+    }
+    let of_day = t - days * DAY_MS
+    let h = (of_day / HOUR_MS).to_int()
+    if !cron.hours[h] {
+      t = days * DAY_MS + (h + 1).to_int64() * HOUR_MS
+      continue
+    }
+    let m = ((of_day / MINUTE_MS) % 60L).to_int()
+    if !cron.minutes[m] {
+      t = t + MINUTE_MS
+      continue
+    }
+    let u = zone.local_to_utc(t)
+    if u > after_ms {
+      match best {
+        None => {
+          if !shifting(zone, u) { return Some(u) }
+          limit = t + SHIFT_WINDOW_MS
+          best = Some(u)
+        }
+        Some(b) => if u < b { best = Some(u) }
+      }
+    }
+    t = t + MINUTE_MS
+  }
+  best
+}
+
+// ── zones ──
+
+// A zone: its changes of offset (UTC seconds, each with the offset from it on), and the rule after the last.
+struct Zone {
+  at : Array[Int64]
+  offsets : Array[Int64]
+  first : Int64
+  tail : Option[PosixRule]
+}
+
+// A POSIX TZ rule (`CST-8`, `EST5EDT,M3.2.0,M11.1.0`): its standard offset and, with summer time, that offset and when
+// it begins and ends (each in the local time then in force), seconds east of UTC.
+struct PosixRule {
+  std_off : Int64
+  dst_off : Int64
+  has_dst : Bool
+  start : RuleDate
+  end : RuleDate
+}
+
+// `Mm.w.d` (`kind` 0: month, week 1-5, weekday), `Jn` (1: day n of 365, no Feb 29) or `n` (2: day n of 366, from 0),
+// and its time of day in seconds.
+struct RuleDate {
+  kind : Int
+  month : Int
+  week : Int
+  day : Int
+  secs : Int64
+}
+
+fn Zone::offset_at(self : Zone, utc_ms : Int64) -> Int64 {
+  let s = floor_div(utc_ms, 1000L)
+  let n = self.at.length()
+  if n == 0 || s < self.at[0] {
+    if n == 0 {
+      return match self.tail { Some(r) => rule_offset(r, s) * 1000L; None => self.first * 1000L }
+    }
+    return self.first * 1000L
+  }
+  if s >= self.at[n - 1] {
+    match self.tail {
+      Some(r) => return rule_offset(r, s) * 1000L
+      None => return self.offsets[n - 1] * 1000L
+    }
+  }
+  let mut lo = 0
+  let mut hi = n - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if self.at[mid] <= s { lo = mid } else { hi = mid - 1 }
+  }
+  self.offsets[lo] * 1000L
+}
+
+// The instant local time `local_ms` is in this zone: the first where it is twice, and where it is not at all, as
+// read on the offset before the jump (as late as the clocks jumped).
+fn Zone::local_to_utc(self : Zone, local_ms : Int64) -> Int64 {
+  let before = local_ms - self.offset_at(local_ms - DAY_MS)
+  let after = local_ms - self.offset_at(local_ms + DAY_MS)
+  let first = if before < after { before } else { after }
+  let second = if before < after { after } else { before }
+  if first + self.offset_at(first) == local_ms { return first }
+  if second + self.offset_at(second) == local_ms { return second }
+  before
+}
+
+fn rule_offset(r : PosixRule, s : Int64) -> Int64 {
+  if !r.has_dst {
+    return r.std_off
+  }
+  let year = civil_from_days(floor_div(s + r.std_off, 86400L)).0
+  let begin = rule_instant(r.start, year) - r.std_off
+  let end = rule_instant(r.end, year) - r.dst_off
+  let summer = if begin < end { s >= begin && s < end } else { !(s >= end && s < begin) }
+  if summer { r.dst_off } else { r.std_off }
+}
+
+// When `d` falls in `year`, in seconds of local time counted from the epoch.
+fn rule_instant(d : RuleDate, year : Int) -> Int64 {
+  let days = match d.kind {
+    0 => {
+      let first = days_from_civil(year, d.month, 1)
+      let wd = floor_mod(first + 4L, 7L).to_int()
+      let mut day = 1 + (d.day - wd + 7) % 7 + (d.week - 1) * 7
+      let last = days_in_month(year, d.month)
+      while day > last { day = day - 7 }
+      first + (day - 1).to_int64()
+    }
+    1 => {
+      let leap_shift = if is_leap(year) && d.day >= 60 { 1L } else { 0L }
+      days_from_civil(year, 1, 1) + (d.day - 1).to_int64() + leap_shift
+    }
+    _ => days_from_civil(year, 1, 1) + d.day.to_int64()
+  }
+  days * 86400L + d.secs
+}
+
+/// The zone named `tz`: an offset (`+08:00`, `UTC+8`), `UTC`, else the system's zone file, else its built-in rule.
+fn zone_of(w : World, tz : String) -> Result[Zone, String] {
+  let name = tz.trim()
+  let unknown = Err("unknown time zone \"" + name + "\": use an IANA name (\"Asia/Shanghai\", \"America/New_York\") or an offset (\"+08:00\")")
+  if name == "UTC" || name == "Etc/UTC" || name == "GMT" || name == "Z" || name == "Etc/GMT" {
+    return Ok(fixed_zone(0L))
+  }
+  let offset_text = if name.starts_with("UTC+") || name.starts_with("UTC-") || name.starts_with("GMT+") || name.starts_with("GMT-") { name.slice(3, name.length()) } else { name }
+  if offset_text.starts_with("+") || offset_text.starts_with("-") {
+    return match parse_offset(offset_text) { Some(off) => Ok(fixed_zone(off)); None => unknown }
+  }
+  if !zone_name_ok(name) {
+    return unknown
+  }
+  for dir in ["/usr/share/zoneinfo/", "/usr/lib/zoneinfo/", "/usr/share/lib/zoneinfo/"] {
+    match fs::read_file(w, dir + name) {
+      Ok(bytes) => match parse_tzif(bytes) {
+        Some(z) => return Ok(z)
+        None => ()
+      }
+      Err(_) => ()
+    }
+  }
+  match built_in_zone(name) {
+    Some(rule) => match parse_posix(rule) { Some(r) => Ok(Zone::{ at: [], offsets: [], first: r.std_off, tail: Some(r) }); None => unknown }
+    None => unknown
+  }
+}
+
+fn fixed_zone(off : Int64) -> Zone {
+  Zone::{ at: [], offsets: [], first: off, tail: None }
+}
+
+// A zone's name as a path below the zone directory: `[A-Za-z0-9_+./-]`, each part from a capital, no `..`, not from the
+// root.
+fn zone_name_ok(name : String) -> Bool {
+  let b = name.to_bytes()
+  if b.length() == 0 || b.length() > 64 || name.starts_with("/") || name.contains("..") {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    // (each part of an IANA name begins with a capital, as its file is named on any file system)
+    if (i == 0 || (b[i - 1].to_int() & 0xFF) == 47) && !(c >= 65 && c <= 90) { return false }
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 43 || c == 46 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+// A TZif file (RFC 8536): v1's 32-bit data, or v2+'s 64-bit data and its POSIX footer.
+fn parse_tzif(b : Bytes) -> Option[Zone] {
+  if b.length() < 44 || (b[0].to_int() & 0xFF) != 84 || (b[1].to_int() & 0xFF) != 90 || (b[2].to_int() & 0xFF) != 105 || (b[3].to_int() & 0xFF) != 102 {
+    return None
+  }
+  let version = b[4].to_int() & 0xFF
+  let counts = fn(at : Int) -> Array[Int] {
+    let out : Array[Int] = []
+    for k in 0..<6 { out.push(be32(b, at + 20 + k * 4).to_int()) }
+    out
+  }
+  let c1 = counts(0)
+  // isutcnt, isstdcnt, leapcnt, timecnt, typecnt, charcnt
+  let v1_len = c1[3] * 5 + c1[4] * 6 + c1[5] + c1[2] * 8 + c1[1] + c1[0]
+  if version == 0 {
+    return tzif_block(b, 44, c1, 4, None)
+  }
+  let second = 44 + v1_len
+  if second + 44 > b.length() {
+    return None
+  }
+  let c2 = counts(second)
+  let data = second + 44
+  let v2_len = c2[3] * 9 + c2[4] * 6 + c2[5] + c2[2] * 12 + c2[1] + c2[0]
+  let foot_at = data + v2_len
+  let mut footer : Option[PosixRule] = None
+  if foot_at + 1 < b.length() && (b[foot_at].to_int() & 0xFF) == 10 {
+    let mut end = foot_at + 1
+    while end < b.length() && (b[end].to_int() & 0xFF) != 10 { end = end + 1 }
+    let sb = StringBuilder()
+    for i in (foot_at + 1)..<end { sb.write_char((b[i].to_int() & 0xFF).unsafe_to_char()) }
+    footer = parse_posix(sb.to_string())
+  }
+  tzif_block(b, data, c2, 8, footer)
+}
+
+fn tzif_block(b : Bytes, data : Int, c : Array[Int], width : Int, tail : Option[PosixRule]) -> Option[Zone] {
+  let timecnt = c[3]
+  let typecnt = c[4]
+  if typecnt == 0 || data + timecnt * (width + 1) + typecnt * 6 > b.length() {
+    return None
+  }
+  let types_at = data + timecnt * width + timecnt
+  let type_off = fn(i : Int) -> Int64 { be32(b, types_at + i * 6) }
+  let at : Array[Int64] = []
+  let offsets : Array[Int64] = []
+  for i in 0..<timecnt {
+    let t = if width == 8 { be64(b, data + i * 8) } else { be32(b, data + i * 4) }
+    let idx = b[data + timecnt * width + i].to_int() & 0xFF
+    if idx >= typecnt { return None }
+    at.push(t)
+    offsets.push(type_off(idx))
+  }
+  // Before the first change: the first type not summer time, else the first (RFC 8536 3.2).
+  let mut first = type_off(0)
+  for i in 0..<typecnt {
+    if (b[types_at + i * 6 + 4].to_int() & 0xFF) == 0 { first = type_off(i); break }
+  }
+  Some(Zone::{ at, offsets, first, tail })
+}
+
+fn be32(b : Bytes, at : Int) -> Int64 {
+  let mut v = 0L
+  for k in 0..<4 { v = v * 256L + (b[at + k].to_int() & 0xFF).to_int64() }
+  if v >= 2147483648L { v - 4294967296L } else { v }
+}
+
+fn be64(b : Bytes, at : Int) -> Int64 {
+  let mut v = 0L
+  for k in 0..<8 { v = (v << 8) | (b[at + k].to_int() & 0xFF).to_int64() }
+  v
+}
+
+// A POSIX TZ string's rule: `std offset [dst [offset] [,start[/time],end[/time]]]`, names plain or `<...>`.
+fn parse_posix(text : String) -> Option[PosixRule] {
+  let b = text.to_bytes()
+  let mut i = 0
+  let skip_name = fn(from : Int) -> Int {
+    if from < b.length() && (b[from].to_int() & 0xFF) == 60 {
+      let mut k = from + 1
+      while k < b.length() && (b[k].to_int() & 0xFF) != 62 { k = k + 1 }
+      return if k < b.length() { k + 1 } else { -1 }
+    }
+    let mut k = from
+    while k < b.length() && is_alpha(b[k].to_int() & 0xFF) { k = k + 1 }
+    if k - from >= 3 { k } else { -1 }
+  }
+  i = skip_name(0)
+  if i < 0 { return None }
+  let (std_west, after_std) = posix_time(b, i, true)?
+  let std_off = -std_west
+  i = after_std
+  if i >= b.length() {
+    return Some(PosixRule::{ std_off, dst_off: std_off, has_dst: false, start: no_date(), end: no_date() })
+  }
+  i = skip_name(i)
+  if i < 0 { return None }
+  let mut dst_off = std_off + 3600L
+  if i < b.length() && (b[i].to_int() & 0xFF) != 44 {
+    let (west, after) = posix_time(b, i, true)?
+    dst_off = -west
+    i = after
+  }
+  // No rule given: the US's since 2007, as POSIX leaves it to the system.
+  if i >= b.length() {
+    return Some(PosixRule::{ std_off, dst_off, has_dst: true, start: RuleDate::{ kind: 0, month: 3, week: 2, day: 0, secs: 7200L }, end: RuleDate::{ kind: 0, month: 11, week: 1, day: 0, secs: 7200L } })
+  }
+  if (b[i].to_int() & 0xFF) != 44 { return None }
+  let (start, after_start) = posix_date(b, i + 1)?
+  if after_start >= b.length() || (b[after_start].to_int() & 0xFF) != 44 { return None }
+  let (end, after_end) = posix_date(b, after_start + 1)?
+  if after_end != b.length() { return None }
+  Some(PosixRule::{ std_off, dst_off, has_dst: true, start, end })
+}
+
+fn no_date() -> RuleDate {
+  RuleDate::{ kind: 2, month: 0, week: 0, day: 0, secs: 0L }
+}
+
+// `[+|-]hh[:mm[:ss]]` from `at`: seconds (west of UTC for an offset), and where it ends.
+fn posix_time(b : Bytes, at : Int, signed : Bool) -> Option[(Int64, Int)] {
+  let mut i = at
+  let mut sign = 1L
+  if signed && i < b.length() && ((b[i].to_int() & 0xFF) == 43 || (b[i].to_int() & 0xFF) == 45) {
+    if (b[i].to_int() & 0xFF) == 45 { sign = -1L }
+    i = i + 1
+  } else if i < b.length() && (b[i].to_int() & 0xFF) == 45 {
+    sign = -1L
+    i = i + 1
+  }
+  let mut parts : Array[Int64] = []
+  while parts.length() < 3 {
+    let from = i
+    let mut v = 0L
+    while i < b.length() && digit_at(b, i) && i - from < 3 {
+      v = v * 10L + ((b[i].to_int() & 0xFF) - 48).to_int64()
+      i = i + 1
+    }
+    if i == from { return if parts.length() == 0 { None } else { None } }
+    parts.push(v)
+    if i < b.length() && (b[i].to_int() & 0xFF) == 58 && parts.length() < 3 { i = i + 1 } else { break }
+  }
+  let h = parts[0]
+  let m = if parts.length() > 1 { parts[1] } else { 0L }
+  let s = if parts.length() > 2 { parts[2] } else { 0L }
+  Some((sign * (h * 3600L + m * 60L + s), i))
+}
+
+fn posix_date(b : Bytes, at : Int) -> Option[(RuleDate, Int)] {
+  let mut i = at
+  let read = fn(from : Int) -> (Int, Int) {
+    let mut k = from
+    let mut v = 0
+    while k < b.length() && digit_at(b, k) { v = v * 10 + ((b[k].to_int() & 0xFF) - 48); k = k + 1 }
+    (v, k)
+  }
+  let mut date = no_date()
+  if i < b.length() && (b[i].to_int() & 0xFF) == 77 {
+    let (month, a) = read(i + 1)
+    if a >= b.length() || (b[a].to_int() & 0xFF) != 46 { return None }
+    let (week, c) = read(a + 1)
+    if c >= b.length() || (b[c].to_int() & 0xFF) != 46 { return None }
+    let (day, e) = read(c + 1)
+    if month < 1 || month > 12 || week < 1 || week > 5 || day > 6 { return None }
+    date = RuleDate::{ kind: 0, month, week, day, secs: 7200L }
+    i = e
+  } else if i < b.length() && (b[i].to_int() & 0xFF) == 74 {
+    let (day, e) = read(i + 1)
+    if day < 1 || day > 365 { return None }
+    date = RuleDate::{ kind: 1, month: 0, week: 0, day, secs: 7200L }
+    i = e
+  } else {
+    let (day, e) = read(i)
+    if e == i || day > 365 { return None }
+    date = RuleDate::{ kind: 2, month: 0, week: 0, day, secs: 7200L }
+    i = e
+  }
+  if i < b.length() && (b[i].to_int() & 0xFF) == 47 {
+    let (secs, after) = posix_time(b, i + 1, false)?
+    date = RuleDate::{ ..date, secs }
+    i = after
+  }
+  Some((date, i))
+}
+
+/// The zones' rules where the system has no zone files: those people use most (their rules as of 2026).
+fn built_in_zone(name : String) -> Option[String] {
+  if name.starts_with("Etc/GMT+") || name.starts_with("Etc/GMT-") {
+    // `Etc/GMT-8` is 8 hours east: POSIX's sign, as its name has it.
+    let hours = match small_int(name.slice(8, name.length())) { Some(h) if h <= 14 => h; _ => return None }
+    return Some("<Z>" + name.slice(7, 8) + hours.to_string())
+  }
+  match name {
+    "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Harbin" | "PRC" | "Asia/Taipei" | "Asia/Macau" => Some("CST-8")
+    "Asia/Hong_Kong" => Some("HKT-8")
+    "Asia/Singapore" | "Asia/Kuala_Lumpur" | "Asia/Manila" => Some("<+08>-8")
+    "Asia/Tokyo" => Some("JST-9")
+    "Asia/Seoul" => Some("KST-9")
+    "Asia/Kolkata" | "Asia/Calcutta" => Some("IST-5:30")
+    "Asia/Dubai" => Some("<+04>-4")
+    "Asia/Bangkok" | "Asia/Ho_Chi_Minh" | "Asia/Jakarta" => Some("<+07>-7")
+    "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" => Some("GMT0BST,M3.5.0/1,M10.5.0")
+    "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome" | "Europe/Amsterdam" | "Europe/Stockholm" | "Europe/Zurich" | "Europe/Vienna" | "Europe/Warsaw" | "Europe/Prague" | "Europe/Brussels" => Some("CET-1CEST,M3.5.0,M10.5.0/3")
+    "Europe/Athens" | "Europe/Helsinki" | "Europe/Kiev" | "Europe/Kyiv" => Some("EET-2EEST,M3.5.0/3,M10.5.0/4")
+    "Europe/Moscow" => Some("MSK-3")
+    "America/New_York" | "America/Toronto" | "US/Eastern" => Some("EST5EDT,M3.2.0,M11.1.0")
+    "America/Chicago" | "US/Central" => Some("CST6CDT,M3.2.0,M11.1.0")
+    "America/Denver" | "US/Mountain" => Some("MST7MDT,M3.2.0,M11.1.0")
+    "America/Phoenix" => Some("MST7")
+    "America/Los_Angeles" | "America/Vancouver" | "US/Pacific" => Some("PST8PDT,M3.2.0,M11.1.0")
+    "America/Anchorage" => Some("AKST9AKDT,M3.2.0,M11.1.0")
+    "Pacific/Honolulu" => Some("HST10")
+    "America/Sao_Paulo" => Some("<-03>3")
+    "Australia/Sydney" | "Australia/Melbourne" | "Australia/Canberra" | "Australia/Hobart" => Some("AEST-10AEDT,M10.1.0,M4.1.0/3")
+    "Australia/Brisbane" => Some("AEST-10")
+    "Australia/Adelaide" => Some("ACST-9:30ACDT,M10.1.0,M4.1.0/3")
+    "Australia/Perth" => Some("AWST-8")
+    "Pacific/Auckland" => Some("NZST-12NZDT,M9.5.0,M4.1.0/3")
+    _ => None
+  }
+}
+
+// ── calendar ──
+
+fn floor_div(a : Int64, b : Int64) -> Int64 {
+  let q = a / b
+  if (a % b) < 0L { q - 1L } else { q }
+}
+
+fn floor_mod(a : Int64, b : Int64) -> Int64 {
+  a - floor_div(a, b) * b
+}
+
+fn is_leap(y : Int) -> Bool {
+  (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+fn days_in_month(y : Int, m : Int) -> Int {
+  match m {
+    2 => if is_leap(y) { 29 } else { 28 }
+    4 | 6 | 9 | 11 => 30
+    _ => 31
+  }
+}
+
+fn days_from_civil(year : Int, month : Int, day : Int) -> Int64 {
+  let y = year.to_int64() - (if month <= 2 { 1L } else { 0L })
+  let era = floor_div(y, 400L)
+  let yoe = y - era * 400L
+  let mp = (if month > 2 { month - 3 } else { month + 9 }).to_int64()
+  let doy = (153L * mp + 2L) / 5L + day.to_int64() - 1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
+}
+
+fn civil_from_days(z : Int64) -> (Int, Int, Int) {
+  let z1 = z + 719468L
+  let era = floor_div(z1, 146097L)
+  let doe = z1 - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let day = doy - (153L * mp + 2L) / 5L + 1L
+  let month = if mp < 10L { mp + 3L } else { mp - 9L }
+  let year = yoe + era * 400L + (if month <= 2L { 1L } else { 0L })
+  (year.to_int(), month.to_int(), day.to_int())
+}
+
+fn digit_at(b : Bytes, i : Int) -> Bool {
+  if i >= b.length() { return false }
+  let c = b[i].to_int() & 0xFF
+  c >= 48 && c <= 57
+}
+
+fn is_alpha(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}

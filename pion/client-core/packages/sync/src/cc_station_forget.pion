@@ -23,7 +23,48 @@ fn station_inventory_sql() -> String {
   "WITH RECURSIVE " + walks.join(", ") + " " + reads.join(" UNION ")
 }
 
-fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : CloudWorkspace, previous : base_codec::Json) -> sql::SqlResult[Array[String]] {
+/// Tables this device writes rows of a station into of its own, whatever its link (a draft, a message queued, a chat
+/// being made or changed): a write to any of them since a workspace was found clean may be of a station outside its
+/// roster, so it is found again.
+let LOCAL_STATION_TABLES : Array[String] = ["draft", "outbox", "pending", "first", "changing"]
+
+/// What a workspace's kept rows were last found of (`ClientCore.ws_inventory_clean`).
+struct InventoryClean {
+  db_id : Int
+  wanted : Map[String, Bool]
+  local_gens : Array[Int64]
+}
+
+fn local_station_gens(db : sql::Sql) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for t in LOCAL_STATION_TABLES {
+    out.push(db.table_generation(t))
+  }
+  out
+}
+
+/// Whether `was` still holds for this database: the same, and none of the tables this device writes of a station of
+/// its own written since.
+fn ClientCore::inventory_still_clean(self : ClientCore, was : InventoryClean) -> Bool {
+  if was.db_id != self.db.id { return false }
+  let now = local_station_gens(self.db)
+  for i in 0..<now.length() {
+    if now[i] != was.local_gens[i] { return false }
+  }
+  true
+}
+
+/// `was_clean`: the roster every kept row of the workspace was last found of, in which database (`ws_inventory_clean`):
+/// where it is this database's, what left it is gone and no table is read. `clean`: set to the roster every kept row is
+/// now found of, taken by the caller once its transaction commits.
+fn ClientCore::cloud_stations_gone(
+  self : ClientCore,
+  b : sql::Burst,
+  ws : CloudWorkspace,
+  previous : base_codec::Json,
+  was_clean : Option[InventoryClean] = None,
+  clean : Array[Map[String, Bool]] = [],
+) -> sql::SqlResult[Array[String]] {
   if self.db.is_read_only() { return sql::SqlResult::Ok([]) }
   let raw = match base_codec::json_get(ws.raw, "stations") {
     Some(base_codec::Json::Arr(rows)) => rows
@@ -53,6 +94,17 @@ fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : Cloud
     }
     _ => ()
   }
+  match was_clean {
+    Some(c) if self.inventory_still_clean(c) => {
+      // (every kept row was of `c.wanted`, and a station linked outside it since let it go: what left it is all that goes)
+      for st in c.wanted.keys() {
+        if wanted.get(st).is_none() { gone.set(st, true) }
+      }
+      if self.links_only_of(prefix, wanted) { clean.push(wanted) }
+      return sql::SqlResult::Ok(gone.keys())
+    }
+    _ => ()
+  }
   let rows = match b.all(station_inventory_sql(), params=bounds) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -61,7 +113,22 @@ fn ClientCore::cloud_stations_gone(self : ClientCore, b : sql::Burst, ws : Cloud
     let st = sql::col_text(row, 0)
     if st.starts_with(prefix) && wanted.get(st).is_none() { gone.set(st, true) }
   }
+  if self.links_only_of(prefix, wanted) { clean.push(wanted) }
   sql::SqlResult::Ok(gone.keys())
+}
+
+/// Whether every station of the workspace (`prefix`) linked now is of `wanted`: one linked outside it may write rows of
+/// its own after (its stream's events, until its link is let go of), so what is kept is found clean only where none is.
+fn ClientCore::links_only_of(self : ClientCore, prefix : String, wanted : Map[String, Bool]) -> Bool {
+  if self.station.starts_with(prefix) && !wanted.contains(self.station) {
+    return false
+  }
+  for st in self.local_outbox.station_transports.keys() {
+    if st.starts_with(prefix) && !wanted.contains(st) {
+      return false
+    }
+  }
+  true
 }
 
 // Roster inputs to project_profiles, in the order used to break representative ties.
@@ -85,6 +152,7 @@ fn workspace_profile_station_roster(raw : base_codec::Json) -> base_codec::Json 
 fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], owns : (String) -> Bool) -> Array[String] {
   self.drop_md_stores_for(stations)
   self.archive_forget_where(owns)
+  self.client_reports.drop_stations(stations)
   self.memory_docs.drop_stations(stations)
   self.link_cards.drop_stations(stations)
   self.station_resources.drop_stations(stations)
@@ -92,6 +160,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.browse_held.forget_stations(owns)
   self.profile_models.drop_stations(owns)
   self.puts_let_go(self.puts.drop_stations(owns))
+  self.station_now_cache.clear()
   self.overview_cache.drop_stations(owns)
   self.overview_readings.drop_stations(owns)
   self.drive_replies_stale(self.drive_folders.forget_stations(owns))
@@ -100,6 +169,14 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.station_host.drop_stations(stations)
   self.chat_page_reads.drop_stations(stations)
   self.station_cards.drop_stations(stations)
+  for k in self.screens.names.keys() {
+    if self.screens.names.get(k) is Some(e) {
+      if owns(e.station) { self.screens.names.remove(k) }
+    }
+  }
+  for st in self.transcripts.listed_sessions_cache.keys() {
+    if owns(st) { self.transcripts.listed_sessions_cache.remove(st) }
+  }
   self.transcripts.drop_stations(stations)
   self.history.drop_stations(stations)
   self.read_recovery.drop_stations(stations)
@@ -133,6 +210,9 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
     self.chat_move_reads.remove(st)
     self.profile_pace.remove(st)
     self.profile_pace_reads.remove(st)
+    self.pace_slots.forget(st)
+    self.etag_cache.forget_station(st)
+    self.reconnect_bg_forget(st)
     self.ws_settings_read.remove(st)
     for kind in ["screens", "terminals"] {
       let key = screens_key(kind, st)
@@ -154,6 +234,7 @@ fn ClientCore::forget_station_memory(self : ClientCore, stations : Array[String]
   self.usage_memo.drop_stations(stations)
   for st in stations {
     self.detach_station_transport(st)
+    self.workspace_marks.changed(st, [])
     self.local_outbox.clear_station(st)
     self.composers.clear_station(st)
     self.forget_drawn_chats(st, [])

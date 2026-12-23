@@ -1,0 +1,159 @@
+// Generations that in-memory caches of job ends (host_sessions `RemoteJobsEndsDesk`) are valid under. A cache keeps
+// only what never changes once written (an ended job's state, end and newest notices); what can still change it is a
+// row of `jobs` deleted (an id read again later must not come back from memory) or a notice added to a job after it
+// ended (a remote task's kernel OOM notice). Each writer bumps its generation, naming the job where it knows it; a
+// cache that read under an older generation asks which jobs changed since (`jobs_deleted_since`,
+// `job_notices_since`) and drops those alone, or everything when the log no longer holds all of them.
+//
+// The generation is read with no lock (the cache's every ask compares it first). It is stored under the log's lock
+// once the log holds what it counts, so whoever reads it finds every job it counts in the log, or a wipe past it.
+
+import "sql_db"
+
+// (a `#remote` poll reads its thousands of ended tasks once between deletes: a ring this deep names every job a prune
+// pass or a removed chat deletes meanwhile, so the poll drops those alone)
+pub let JOB_CACHE_LOG_CAP : Int = 8192
+
+// What changed, newest `JOB_CACHE_LOG_CAP` named jobs: each with the generation it was said at. Every change at or
+// below `wipe_gen` may be missing (said without a job, or pushed out of the ring), so asking since an older one
+// answers None.
+struct JobCacheLog {
+  mut gen : Int
+  mut wipe_gen : Int
+  gens : Array[Int]
+  ids : Array[String]
+  // (the oldest entry once the ring is full)
+  mut head : Int
+}
+
+fn JobCacheLog::new() -> JobCacheLog {
+  JobCacheLog::{ gen: 0, wipe_gen: 0, gens: [], ids: [], head: 0 }
+}
+
+fn JobCacheLog::wipe(self : JobCacheLog) -> Int {
+  self.gen += 1
+  self.wipe_gen = self.gen
+  self.gens.clear()
+  self.ids.clear()
+  self.head = 0
+  self.gen
+}
+
+fn JobCacheLog::add(self : JobCacheLog, id : String) -> Unit {
+  self.gen += 1
+  if self.gens.length() < JOB_CACHE_LOG_CAP {
+    self.gens.push(self.gen)
+    self.ids.push(id)
+    return
+  }
+  // (the oldest pushed out: whoever read before it was said can no longer be told it)
+  self.wipe_gen = self.gens[self.head]
+  self.gens[self.head] = self.gen
+  self.ids[self.head] = id
+  self.head = (self.head + 1) % JOB_CACHE_LOG_CAP
+}
+
+// The current generation and the jobs changed after `since_gen`, once each, oldest first; None when some may be
+// missing.
+fn JobCacheLog::since(self : JobCacheLog, since_gen : Int) -> Option[(Int, ImmArray[String])] {
+  let cur = self.gen
+  if since_gen >= cur { return Some((cur, [].to_imm())) }
+  if since_gen < self.wipe_gen { return None }
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let n = self.gens.length()
+  for k in 0..<n {
+    let i = (self.head + k) % n
+    if self.gens[i] > since_gen && !seen.contains(self.ids[i]) {
+      seen.set(self.ids[i], true)
+      out.push(self.ids[i])
+    }
+  }
+  Some((cur, out.to_imm()))
+}
+
+let JOBS_DELETED_GEN : AtomicInt = AtomicInt::new(0)
+
+let JOBS_DELETED_LOG : Mutex[JobCacheLog] = Mutex::new(JobCacheLog::new())
+
+let JOB_NOTICES_GEN : AtomicInt = AtomicInt::new(0)
+
+let JOB_NOTICES_LOG : Mutex[JobCacheLog] = Mutex::new(JobCacheLog::new())
+
+/// Said after rows of `jobs` whose ids are not at hand are deleted (a session deleted): every cache drops all it kept.
+pub fn note_jobs_deleted() -> Unit {
+  JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Unit { JOBS_DELETED_GEN.store(l.wipe()) })
+}
+
+/// Said after the row of `jobs` with this id is deleted (prune).
+pub fn note_jobs_deleted_id(id : String) -> Unit {
+  note_jobs_deleted_ids([id])
+}
+
+/// Said after the rows of `jobs` with these ids are deleted (prune, a person removing ended jobs, a chat deleted).
+/// More than the log holds is said as a wipe at once, not pushed through the ring.
+pub fn note_jobs_deleted_ids(ids : Array[String]) -> Unit {
+  if ids.length() == 0 { return }
+  JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Unit {
+    if ids.length() > JOB_CACHE_LOG_CAP {
+      JOBS_DELETED_GEN.store(l.wipe())
+      return
+    }
+    for id in ids { l.add(id) }
+    JOBS_DELETED_GEN.store(l.gen)
+  })
+}
+
+// Deletes of `jobs` begun and not yet said (`begin_jobs_deleted_commit` .. `end_jobs_deleted_commit`, around the
+// write and the note after its commit): while any is under way, a cache neither answers nor keeps an end it read, as
+// a row it holds may be gone with its id not yet in the log (sql_db's `jobs_added_committing`, the other way).
+let JOBS_DELETED_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// Said before a write deleting rows of `jobs`; `end_jobs_deleted_commit` once it is said (or failed), always.
+pub fn begin_jobs_deleted_commit() -> Unit {
+  let _ = JOBS_DELETED_COMMITTING.fetch_add(1)
+}
+
+pub fn end_jobs_deleted_commit() -> Unit {
+  let _ = JOBS_DELETED_COMMITTING.fetch_add(-1)
+}
+
+pub fn jobs_deleted_committing() -> Bool {
+  JOBS_DELETED_COMMITTING.load() > 0
+}
+
+pub fn jobs_deleted_gen() -> Int {
+  JOBS_DELETED_GEN.load()
+}
+
+/// The generation now and the ids of `jobs` deleted after `since_gen`; None when some may not be named (drop all).
+pub fn jobs_deleted_since(since_gen : Int) -> Option[(Int, ImmArray[String])] {
+  JOBS_DELETED_LOG.with_lock(fn(l : JobCacheLog) -> Option[(Int, ImmArray[String])] { l.since(since_gen) })
+}
+
+/// Said after rows of `job_notices` of jobs not at hand change: every cache drops all notices it kept.
+pub fn note_job_notices_changed() -> Unit {
+  JOB_NOTICES_LOG.with_lock(fn(l : JobCacheLog) -> Unit { JOB_NOTICES_GEN.store(l.wipe()) })
+}
+
+/// Said after a row of `job_notices` of this job is added (`add_job_notice_in_tx`).
+pub fn note_job_notice_changed(job_id : String) -> Unit {
+  JOB_NOTICES_LOG.with_lock(fn(l : JobCacheLog) -> Unit {
+    l.add(job_id)
+    JOB_NOTICES_GEN.store(l.gen)
+  })
+}
+
+pub fn job_notices_gen() -> Int {
+  JOB_NOTICES_GEN.load()
+}
+
+/// The generation now and the jobs whose notices changed after `since_gen`; None when some may not be named.
+pub fn job_notices_since(since_gen : Int) -> Option[(Int, ImmArray[String])] {
+  JOB_NOTICES_LOG.with_lock(fn(l : JobCacheLog) -> Option[(Int, ImmArray[String])] { l.since(since_gen) })
+}
+
+/// Said after a writer bypassing `sql_db` inserts or upserts a row in `jobs` (`host_devices` `DevicesStore::upsert_job`).
+pub fn note_jobs_added_id(id : String) -> Unit {
+  sql_db::note_jobs_added_id(id)
+}

@@ -108,8 +108,6 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Backup => backup_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .StationBackup(st) => station_backup_node(p, core, here, st, on_back=core.pop, frame=frame, width=width)
     .Progress => progress_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .AutoDecisions => decisions_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .AutoCompletion => completion_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Usage => usage_node(p, core, src, here, on_back=core.pop, frame=frame, width=width)
     .Shortcuts => {
       // (recording while it is the one on top, as every frame says it: its stay there as it is made)
@@ -117,14 +115,13 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
       shortcuts_node(p, core, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stay }, width=width)
     }
     .Notifications => notify_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
-    .AutoPolicy(st) => policy_node(p, core, here, st, on_back=core.pop, frame=frame, width=width)
     .General => general_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Network => network_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Appearance => appearance_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Experimental => experimental_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .Projects => projects_page_node(p, src, core, here(), on_back=core.pop, frame=frame, width=width)
-    .Project(name) => project_detail_page_node(p, src, core, here(), name, on_back=core.pop, frame=frame, width=width)
+    .Classic => classic_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .LocalStation => local_station_node(p, core, on_back=core.pop, frame=frame, width=width)
+    .Skydive => skydive_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Permissions => permissions_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Security => security_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .SecurityOpen => security_open_node(p, core, here, on_back=core.pop, frame=frame, width=width)
@@ -136,11 +133,22 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Plugin(id) => plugin_detail_node(p, core, here, id, on_back=core.pop, frame=frame, width=width)
     .Connects(only) => connects_node(p, src, core, here, only, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .Connect(station, id) => connect_node(p, src, core, here, station, id, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
-    .Profile(a, id) => profile_node(p, core, here, a, id, on_back=core.pop, frame=frame, width=width)
+    .Profile(a, id) => profile_node(p, core, here, a, id, on_back=core.pop, frame=frame, width=width, tips=sf::window_tips())
     .NewProfile(a) => new_profile_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
     .Station(a) => station_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
     .Stations => stations_list_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .StationsOverview => stations_overview_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .Jobs => jobs_page_node(p, core, here, src=src, on_back=core.pop, frame=frame, width=width)
+    .StationsOverview => {
+      // (another workspace come into view under the page, as the wide frame keeps it: so_test_ws's)
+      let shown = fn() {
+        let h = here()
+        match so_test_ws.get() {
+          "" => h
+          ws => settings::Here::{ ..h, workspace: ws }
+        }
+      }
+      stations_overview_node(p, core, shown, open_updates?=so_test_open_updates.v, on_back=core.pop, frame=frame, width=width)
+    }
     .Scheduling => scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Profiles(only) => profiles_list_node(p, core, here, only, on_back=core.pop, frame=frame, width=width)
     .ProfilesOverview => profiles_overview_node(p, core, here, on_back=core.pop, frame=frame, width=width)
@@ -201,4 +209,29 @@ fn tap_words(t : ui::Tester, words : String) -> Result[Unit, MbtFailure] {
   }
   t.tap(at.1 + at.3 / 2.0, at.2 + at.4 / 2.0)
   Ok(())
+}
+
+/// Audit the whole card grid without the desktop divider, which spans both panes.
+test "instant picker standalone classic page audit" {
+  for lang in ["zh", "en"] {
+    for scale in [1.0, 1.3] {
+      let t = setting_tester(.Classic, 1280.0, h=800.0, mode="settings-classic", ready=fn() {
+        sf::set_language(Some(lang))
+        sf::set_comma_look(true)
+      }, host=fn(t) { t.set_font_scale(scale) })
+      t.run_for(ui::move_most_ms)
+      t.wheel(640.0, 500.0, 3000.0)
+      t.run_for(ui::move_most_ms)
+      let label = sf::t("web-pages.classic.modelInstant.title")
+      if t.query(.Switch, label=label).is_none() { panic("missing " + label + " " + t.dump()) }
+      let off = t.audit()
+      if !off.is_empty() { panic(off.join("\n")) }
+      t.click(.Switch, label=label)
+      t.run_for(ui::move_most_ms)
+      let on = t.audit()
+      if !on.is_empty() { panic(on.join("\n")) }
+      sf::set_comma_look(false)
+      sf::set_language(None)
+    }
+  }
 }

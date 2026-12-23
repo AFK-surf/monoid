@@ -22,8 +22,9 @@ const pagesOf = (p: unknown): PageBase | null => {
   return v !== null && typeof v === "object" && typeof v.origin === "string" && typeof v.workspace === "string" && typeof v.station === "string"
     ? { origin: v.origin, workspace: v.workspace, station: v.station } : null;
 };
-/// A span of usage read at once, at most (as a Comma connect reads it, comma/stats.ts).
-const SPAN_MAX_MS = 31 * 24 * 60 * 60_000;
+/// A span of usage read at once, at most: what a Comma connect's build reads (comma/stats.ts buildFrom), from the start
+/// of the day BUILD_DAYS ago until now, up to a day more than BUILD_DAYS.
+const SPAN_MAX_MS = 32 * 24 * 60 * 60_000;
 
 export const usageOps: Record<string, ReadOp> = {
   /// The turns a part of a transcript's calls were made in, as the usage counter read them in TypeScript

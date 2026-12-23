@@ -8,7 +8,7 @@
 // fails here (the disk) 500, with its words.
 import { type Answer, type Request, error, genericError, json, param } from "../request.ts";
 import type { Route } from "../admin.ts";
-import { DraftRefusal } from "../../../../client/core-ts/src/board-drafts.ts";
+import { DraftRefusal } from "../../../../shared/board-drafts.ts";
 import type { BoardDrafts } from "../../sessions/board-drafts.ts";
 
 export type BoardDeps = { drafts: BoardDrafts; told?: (ws: string, sub: string) => void };

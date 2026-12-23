@@ -13,7 +13,7 @@ import "view"
 pub fn text_toggle_node(parent : view::View, words : () -> String, press : () -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(b) {
     b.padding(.Is((text_toggle_x, text_toggle_y, text_toggle_x, text_toggle_y)), loc="src/controls/keys_node.pion@ui") |> ignore
-    pressed_node(b, press, .Is(1.0e6), .Button, words, loc="src/controls/keys_node.pion@ui")
+    pressed_node(b, press, .Is(capsule_control_corner()), .Button, words, loc="src/controls/keys_node.pion@ui")
     words_node(b, words, fn() { if lit_node(b) { text_toggle_hot } else { text_toggle_words } }, loc="src/controls/keys_node.pion@ui") |> ignore
   }, loc="src/controls/keys_node.pion@ui")
   |> ignore
@@ -50,8 +50,10 @@ pub fn keys_rows_node(parent : view::View, rows : (view::View) -> Unit, loc~ : S
     |> ignore
   }
   match part_of(parent).look {
+    // (in Comma's look a card as the other settings', a line between two rows)
+    _ if comma_look_set.untracked() => group_node(parent, rows, loc=loc)
     Look::Wide => list(parent, 0.0)
-    .Narrow => page_card_node(loc=loc, parent, fn(k) { list(k, (keys_record_h - keys_row_h) / 2.0 + (card_corner - card_pad)) })
+    .Narrow => page_card_node(loc=loc, parent, fn(k) { list(k, (keys_record_h - keys_row_h) / 2.0 + (card_corner - card_pad_now())) })
   }
 }
 
@@ -67,10 +69,13 @@ pub fn keys_rows_node(parent : view::View, rows : (view::View) -> Unit, loc~ : S
 
 pub fn keys_row_node(parent : view::View, name : () -> String, keys : () -> String, none : () -> Bool, recording : () -> Bool, record : () -> Unit, changed : () -> Bool, reset : () -> Unit, reset_words : () -> String, recording_words : () -> String, fixed? : Bool, loc~ : String = "") -> Unit {
   let fixed = match fixed { Some(v) => v, None => false }
+  let listed = part_of(parent).list || list_row_flush(parent)
+  if listed { list_row_rule_node(parent) }
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/keys_node.pion@ui")
     .min_height(.Is(Some(keys_row_h)), loc="src/controls/keys_node.pion@ui")
+    .padding(.Is(if listed { (text_in, 4.0, text_in, 4.0) } else { (0.0, 0.0, 0.0, 0.0) }), loc="src/controls/keys_node.pion@ui")
     .gap(.Is(keys_row_gap), loc="src/controls/keys_node.pion@ui")
     .wraps(.Is(Some(0.0)), loc="src/controls/keys_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/keys_node.pion@ui")
@@ -125,12 +130,12 @@ fn keys_record_node(parent : view::View, name : () -> String, keys : () -> Strin
     .padding(.Is((keys_record_x, 2.0, keys_record_x, 2.0)), loc="src/controls/keys_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/keys_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/keys_node.pion@ui")
-    .radius(.Is(1.0e6), loc="src/controls/keys_node.pion@ui")
+    .radius(.Is(capsule_control_corner()), loc="src/controls/keys_node.pion@ui")
     .ground(.By(fn() { ui::tree_theme().color(if recording() { .AccentBg } else { .Hover }) }), loc="src/controls/keys_node.pion@ui")
     |> ignore
     if !fixed {
       hover_ground_node(b)
-      pressed_node(b, record, .Is(1.0e6), .Button, name, loc="src/controls/keys_node.pion@ui")
+      pressed_node(b, record, .Is(capsule_control_corner()), .Button, name, loc="src/controls/keys_node.pion@ui")
     }
     words_node(b, fn() { if recording() { recording_words() } else { keys() } }, fn() {
       if recording() {

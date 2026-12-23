@@ -62,6 +62,7 @@ test "b6b1b2 lock-state-invariants: confirming the signer changes Security and V
   b6b1b2_cloud_must(lw_ok(Some(confirmed)), "the signer confirmation must succeed")
   b6b1b2_assert_law_c(w.core, 93, true, true, false)
   w.core.stop()
+  ho_reset()
 }
 
 struct B6b1b2BoundWorld {

@@ -1,0 +1,69 @@
+import "host_runtime"
+import "json"
+
+// Live loopback tests proving `serve_routes` honors absolute monotonic `(grace_deadline_us, hard_deadline_us)`
+// even when a door starts draining late (never re-sleeping a full relative `drain_ms + 500ms`).
+
+fn ddl_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+test "serve_routes late-starting door respects absolute grace and hard deadlines for 503 flush" (w : World) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  ddl_check(listener >= 0, "listen")
+  let port = tcp_local_port(w, listener)
+  ddl_check(port > 0, "port")
+
+  let token = host_runtime::CancelToken::new()
+  let inbox_res : Result[host_runtime::Mailbox[Publication], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_res { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Bool] = Channel::new(1)
+  let arrived : Channel[Bool] = Channel::new(1)
+  let deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
+  let done : Channel[Int64] = Channel::new(1)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let routes = Routes::new()
+      routes.add("POST", "/held", Route::HandleJson(fn(_req : Request) -> Handler {
+        Handler::Later(fn(_body : json::JsonValue, _pending : Pending) -> Unit {
+          let _ = arrived.send(true)
+        })
+      }))
+      let _ = serve_routes(w, None, token, listener, Door::Agents, inbox, fn() -> String { "" }, ready, routes, drain_deadlines=Some(deadlines))
+      let _ = done.send(clock_monotonic_us())
+    })
+    ddl_check(ready.recv() == Some(true), "server ready")
+
+    let cli = tcp_connect(w, "127.0.0.1", port)
+    ddl_check(cli >= 0, "connect")
+    let req = "POST /held HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    ddl_check(tcp_write(w, cli, req) > 0, "write req")
+    ddl_check(arrived.recv() == Some(true), "request held")
+
+    // Simulate a late-starting door: grace deadline already elapsed 1s ago, hard deadline is 200ms from now.
+    let cancel_at = clock_monotonic_us()
+    let _ = deadlines.lock()
+    deadlines.set((cancel_at - 1_000_000L, cancel_at + 200_000L))
+    deadlines.unlock()
+    host_runtime::cancel(token)
+
+    let resp = StringBuilder()
+    let mut got_503 = false
+    for _ in 0..<20 {
+      let chunk = tcp_read(w, cli, 4096)
+      if chunk == "" { break }
+      resp.write_string(chunk)
+      if resp.to_string().contains("503 Service Unavailable") { got_503 = true; break }
+    }
+    tcp_close(w, cli)
+
+    let finished_at = match done.recv() { Some(t) => t; None => panic("done") }
+    let elapsed_ms = (finished_at - cancel_at) / 1000L
+    ddl_check(got_503, "late door immediately sends 503: got " + resp.to_string())
+    ddl_check(elapsed_ms < 450L, "late door must exit within hard deadline instead of sleeping full drain_ms+500ms; elapsed_ms=" + elapsed_ms.to_string())
+  })
+  tcp_close(w, listener)
+  inbox.stop()
+  inbox.release(w)
+}

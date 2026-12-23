@@ -1,5 +1,6 @@
 import "cellbuf"
 import "widgets"
+import "tui_words"
 import "codec"
 import "richtext"
 
@@ -15,12 +16,12 @@ fn Workbench::board(self : Workbench) -> Array[Array[codec::Json]] {
 fn Workbench::draw_board(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect) -> Unit {
   let theme = self.theme
   let lanes = self.board()
-  let titles = ["待派发", "运行中", "待处理", "已完成"]
-  let colors = [theme.accent, theme.running_green, theme.need_human_amber, theme.muted]
+  let titles = [tui_words::tr("tui.ui.board.laneDrafts"), tui_words::tr("tui.ui.board.laneRunning"), tui_words::tr("tui.ui.common.pending"), tui_words::tr("tui.ui.board.laneDone")]
+  let colors = [theme.accent, theme.active_green, theme.warning_amber, theme.muted]
   let shown = if area.w >= 68 { 4 } else if area.w >= 42 { 2 } else { 1 }
   let first_col = (self.board_col / shown) * shown
   let (_, inner) = area.inset(1, 0).split_v(3)
-  widgets::label(screen, area.inset(1, 0), 1, "看板  ·  h j k l 移动  ·  n 新建草稿", widgets::style(theme.text, theme.background, 1))
+  widgets::label(screen, area.inset(1, 0), 1, tui_words::tr("tui.ui.board.header"), widgets::style(theme.text, theme.background, 1))
   for i in 0..<shown {
     let col = i + first_col
     let left = inner.x + i * inner.w / shown
@@ -70,13 +71,13 @@ fn Workbench::board_key(self : Workbench, key : Int) -> Array[Action] {
 fn Workbench::open_draft(self : Workbench, row : codec::Json) -> Unit {
   self.overlay = Overlay::Draft
   self.menu_row = row
-  self.reset_input("输入草稿标题", false)
+  self.reset_input(tui_words::tr("tui.ui.board.draftTitlePlaceholder"), false)
   self.field.text = words(row, "title")
 }
 
 fn Workbench::save_board_draft(self : Workbench) -> Array[Action] {
   let title = self.field.text.trim()
-  if title == "" { self.result = "请输入草稿标题。"; return [] }
+  if title == "" { self.result = tui_words::tr("tui.ui.board.draftTitleRequired"); return [] }
   let mut station = words(self.menu_row, "station")
   let mut station_name = words(self.menu_row, "stationName")
   let old = words(self.menu_row, "id")
@@ -89,7 +90,7 @@ fn Workbench::save_board_draft(self : Workbench) -> Array[Action] {
       }
     }
   }
-  if station == "" { self.result = "暂无在线 Station，连上后可以保存草稿。"; return [] }
+  if station == "" { self.result = tui_words::tr("tui.ui.board.noStationOnline"); return [] }
   self.send_id = self.send_id + 1
   let id = first(old, self.client_prefix + "-draft-" + self.send_id.to_string())
   let fields = [("id", str(id)), ("title", str(title)), ("station", str(station)), ("stationName", str(station_name))]

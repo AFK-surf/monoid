@@ -1,0 +1,823 @@
+import "base_codec"
+import "connects_proto"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+fn cpf_make_handle(data : String, overviews_reply : String) -> (ConnectsHandle, host_runtime::Mailbox[ConnectsCmd]) {
+  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let handle = ConnectsHandle::{
+    box,
+    browser,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    next_term_id: AtomicInt::new(1),
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views: ScreenViews::new(),
+    simulator_debug: None,
+    simulator_types: Mutex::new(Map::new()),
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    android_screens: None,
+    user_screens: UserBrowserScreens::load(data, false),
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(None),
+    watches: None,
+    people: PeopleNames::new(),
+  }
+  let _ = overviews_reply
+  (handle, box)
+}
+
+fn cpf_find_by_id(xs : Array[base_codec::Json], id : String) -> base_codec::Json {
+  for x in xs {
+    if j_str(x, "id") == id { return x }
+  }
+  panic("missing connect id in overview: " + id)
+}
+
+test "B3 F-11 F-12 F-15: build_connects_overview emits workerBind, feishu subobject + team/botImage, and preserves reconnecting/starting + lastError" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-connects-overview")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cm-with-wb")),
+        ("kind", base_codec::json_str("comma")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("opus"))])),
+        ("workerBind", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-5"))])),
+        ("comma", base_codec::json_obj([("server", base_codec::json_str("https://comma.example.com")), ("token", base_codec::json_str("tok_secret_1234")), ("product", base_codec::json_str("cft"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cm-no-wb")),
+        ("kind", base_codec::json_str("comma")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("comma", base_codec::json_obj([("server", base_codec::json_str("https://comma.example.com")), ("token", base_codec::json_str("tok_secret_5678"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("fs-1")),
+        ("kind", base_codec::json_str("feishu")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("feishu", base_codec::json_obj([
+          ("appId", base_codec::json_str("cli_abc123")),
+          ("appSecret", base_codec::json_str("supersecret9876")),
+          ("domain", base_codec::json_str("lark")),
+          ("threads", base_codec::json_bool(true)),
+          ("directThreads", base_codec::json_bool(true)),
+          ("botName", base_codec::json_str("LarkBot")),
+          ("botImage", base_codec::json_str("https://img.example.com/lark.png")),
+          ("tenant", base_codec::json_obj([("key", base_codec::json_str("tk1")), ("name", base_codec::json_str("Acme Corp"))])),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-reconn")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-123456789")), ("botToken", base_codec::json_str("xoxb-123456789"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-start")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-123456789")), ("botToken", base_codec::json_str("xoxb-123456789"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config.json")
+
+  let overviews_payload = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("sl-reconn")), ("status", base_codec::json_str("Reconnecting")), ("connected", base_codec::json_bool(false)), ("botUserId", base_codec::json_str("U_BOT_1")), ("lastError", base_codec::json_str("socket reset"))]),
+    base_codec::json_obj([("id", base_codec::json_str("sl-start")), ("status", base_codec::json_str("Starting")), ("connected", base_codec::json_bool(false))]),
+    base_codec::json_obj([("id", base_codec::json_str("fs-1")), ("status", base_codec::json_str("Error")), ("connected", base_codec::json_bool(false)), ("lastError", base_codec::json_str("invalid secret"))]),
+  ]))
+
+  let (handle, box) = cpf_make_handle(data, overviews_payload)
+  let done_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(ConnectsCmd::ListOverviews(reply_ch))) => {
+            let _ = reply_ch.send(overviews_payload)
+          }
+          _ => break
+        }
+      }
+    })
+    let items = build_connects_overview(w, data, handle, Map::new())
+    box.stop()
+    handle.browser.stop()
+    let _ = done_ch.send(base_codec::json_stringify(base_codec::json_arr(items)))
+  })
+  box.release(w)
+  handle.browser.release(w)
+  let items = match done_ch.recv() {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("bad overview arr") }
+    None => panic("no overview items")
+  }
+
+  // F-11: Comma workerBind serialized when set, null when unset, omitted on non-Comma
+  let cm_wb = cpf_find_by_id(items, "cm-with-wb")
+  match base_codec::json_get(cm_wb, "workerBind") {
+    Some(wb) => {
+      debug_assert(j_str(wb, "runtime") == "codex", "F-11: workerBind.runtime must be codex")
+      debug_assert(j_str(wb, "model") == "gpt-5", "F-11: workerBind.model must be gpt-5")
+    }
+    None => panic("F-11: comma connect must include workerBind")
+  }
+  let cm_no_wb = cpf_find_by_id(items, "cm-no-wb")
+  match base_codec::json_get(cm_no_wb, "workerBind") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("F-11: comma connect without workerBind must serialize workerBind: null")
+  }
+
+  // F-12: Feishu subobject + real team/botImage
+  let fs = cpf_find_by_id(items, "fs-1")
+  debug_assert(j_str(fs, "team") == "Acme Corp", "F-12: feishu team must come from feishu.tenant.name")
+  debug_assert(j_str(fs, "botImage") == "https://img.example.com/lark.png", "F-12: feishu botImage must be preserved")
+  let fsub = match base_codec::json_get(fs, "feishu") { Some(v) => v; None => panic("F-12: feishu subobject missing") }
+  debug_assert(j_str(fsub, "appId") == "cli_abc123", "F-12: feishu.appId")
+  debug_assert(j_str(fsub, "appSecret") == "\u{2022}\u{2022}\u{2022}\u{2022}9876", "F-12: feishu.appSecret masked")
+  debug_assert(j_str(fsub, "domain") == "lark", "F-12: feishu.domain")
+  debug_assert(j_bool(fsub, "threads", false), "F-12: feishu.threads")
+  debug_assert(j_bool(fsub, "directThreads", false), "F-12: feishu.directThreads")
+
+  // F-15: reconnecting/starting preserved + lastError emitted
+  let sl_r = cpf_find_by_id(items, "sl-reconn")
+  let conn_r = base_codec::json_get(sl_r, "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(conn_r, "state") == "reconnecting", "F-15: reconnecting must not collapse to connecting")
+  debug_assert(j_str(conn_r, "lastError") == "socket reset", "F-15: reconnecting must emit lastError")
+  let sl_s = cpf_find_by_id(items, "sl-start")
+  let conn_s = base_codec::json_get(sl_s, "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(conn_s, "state") == "starting", "F-15: starting must not collapse to connecting")
+  let conn_fs = base_codec::json_get(fs, "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(conn_fs, "state") == "error", "F-15: error state preserved")
+  debug_assert(j_str(conn_fs, "error") == "invalid secret", "F-15: error field preserved")
+  debug_assert(base_codec::json_get(conn_fs, "lastError").is_none(), "F-15: error state omits lastError (Node connections.ts:135)")
+  let conn_cm = base_codec::json_get(cm_wb, "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(conn_cm, "state") == "starting", "F-15: default enabled connect state is starting")
+}
+
+test "B3 F-34: build_feishu_card_json text card (orange header + replyHint + placeholder) and feishu_card_ended_json i18n + sender name" {
+  let zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  let en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // Text question card with placeholder
+  let text_card = base_codec::json_obj([
+    ("type", base_codec::json_str("text")),
+    ("placeholder", base_codec::json_str("sk_test_...")),
+  ])
+  let built_zh = build_feishu_card_json("Enter API key", text_card, "om_thread_1", words=Some(zh))
+  let parsed_zh = match base_codec::json_parse(built_zh) { Ok(j) => j; Err(e) => panic(e) }
+  let hdr = base_codec::json_get(parsed_zh, "header").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(hdr, "template") == "orange", "F-34: text card header must be orange")
+  let hdr_title = j_str(base_codec::json_get(hdr, "title").unwrap_or(base_codec::json_null()), "content")
+  debug_assert(hdr_title == zh.tr("station.card.asking", []), "F-34: text card header title must use i18n station.card.asking")
+  debug_assert(built_zh.contains(zh.tr("station.feishu.replyHint", [])), "F-34: text card body must include i18n replyHint")
+  debug_assert(built_zh.contains("sk_test_..."), "F-34: text card body must include placeholder")
+
+  // Ended card i18n + sender name (not hardcoded English)
+  let ended_text_zh = feishu_card_ended_json("text", "Key?", "message", who="张三", words=Some(zh))
+  let parsed_ended = match base_codec::json_parse(ended_text_zh) { Ok(j) => j; Err(e) => panic(e) }
+  let ehdr = base_codec::json_get(parsed_ended, "header").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(ehdr, "template") == "green", "F-34: replied text card header must be green")
+  let etitle = j_str(base_codec::json_get(ehdr, "title").unwrap_or(base_codec::json_null()), "content")
+  debug_assert(etitle == zh.tr("station.card.replied", [("name", "张三")]), "F-34: replied title must include sender name in zh")
+
+  let ended_opt_en = feishu_card_ended_json("options", "Merge?", "message", who="Alice", words=Some(en))
+  debug_assert(ended_opt_en.contains(en.tr("station.card.endedByMessage", [("name", "Alice")])), "F-34: options endedByMessage includes sender name")
+  let ended_withdrawn_zh = feishu_card_ended_json("options", "Merge?", "withdrawn", words=Some(zh))
+  debug_assert(ended_withdrawn_zh.contains(zh.tr("station.card.endedWithdrawn", [])), "F-34: withdrawn uses i18n")
+}
+
+test "B3 F-22: NameBook persists non-Telegram people/channels to *-names.json and Slack inbound resolves conversations.info" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-namebook")
+  let stop = host_runtime::CancelToken::new()
+  let people = PeopleNames::new()
+
+  // Local HTTP stub serving Slack users.info and conversations.info
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "bind stub failed")
+  let port = tcp_local_port(w, listener)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let req_count = AtomicInt::new(0)
+  let srv_stop = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, peer); break }
+        let _ = req_count.fetch_add(1)
+        let raw = tcp_read(w, peer, 4096)
+        let resp_body = if raw.contains("/users.info") {
+          "{\"ok\":true,\"user\":{\"id\":\"U100\",\"name\":\"ada\",\"real_name\":\"Ada Lovelace\",\"profile\":{\"display_name\":\"Ada\",\"email\":\"ada@example.com\",\"image_72\":\"https://img.example.com/ada.png\"}}}"
+        } else if raw.contains("channel=C_ENG") {
+          "{\"ok\":true,\"channel\":{\"id\":\"C_ENG\",\"name\":\"engineering\",\"is_im\":false,\"is_mpim\":false}}"
+        } else {
+          "{\"ok\":true,\"channel\":{\"id\":\"D_DM\",\"name\":\"\",\"is_im\":true,\"is_mpim\":false}}"
+        }
+        let http_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
+        let _ = tcp_write(w, peer, http_resp)
+        tcp_close(w, peer)
+      }
+    })
+
+    slack_learn_person(w, stop, people, base, "xoxb-test", "sl1", "U100", data=data, team_id="T_TEAM")
+    slack_learn_channel(w, stop, people, base, "xoxb-test", "sl1", "C_ENG", data=data, team_id="T_TEAM")
+    slack_learn_channel(w, stop, people, base, "xoxb-test", "sl1", "D_DM", data=data, team_id="T_TEAM")
+    // Cached calls must not hit HTTP again
+    slack_learn_person(w, stop, people, base, "xoxb-test", "sl1", "U100", data=data, team_id="T_TEAM")
+    slack_learn_channel(w, stop, people, base, "xoxb-test", "sl1", "C_ENG", data=data, team_id="T_TEAM")
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  tcp_close(w, listener)
+
+  debug_assert(req_count.load() == 3, "F-22: expected exactly 3 HTTP calls (1 users.info + 2 conversations.info)")
+  debug_assert(people.known("sl1", "U100") == Some("Ada"), "F-22: in-memory person cached")
+  debug_assert(people.known_channel("sl1", "C_ENG") == Some(Some("engineering")), "F-22: in-memory channel cached")
+  debug_assert(people.known_channel("sl1", "D_DM") == Some(None), "F-22: in-memory DM cached as None")
+
+  // Verify persisted slack-names.json matches Node NameBook format
+  let raw_file = match station_sys::read_file_strict(data + "/slack-names.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("F-22: slack-names.json must be written")
+  }
+  let parsed = match base_codec::json_parse(raw_file) { Ok(j) => j; Err(e) => panic(e) }
+  let u_entry = base_codec::json_get(parsed, "u:T_TEAM:U100").unwrap_or(base_codec::json_null())
+  let u_person = base_codec::json_get(u_entry, "person").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(u_person, "name") == "Ada", "F-22: persisted person.name")
+  debug_assert(j_str(u_person, "email") == "ada@example.com", "F-22: persisted person.email")
+  debug_assert(j_str(u_person, "picture") == "https://img.example.com/ada.png", "F-22: persisted person.picture")
+  let c_entry = base_codec::json_get(parsed, "c:T_TEAM:C_ENG").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(c_entry, "channel") == "engineering", "F-22: persisted channel name")
+  let dm_entry = base_codec::json_get(parsed, "c:T_TEAM:D_DM").unwrap_or(base_codec::json_null())
+  match base_codec::json_get(dm_entry, "channel") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("F-22: persisted DM channel must be null")
+  }
+
+  // Also verify Feishu non-Telegram persistence to feishu-names.json
+  feishu_learn_person(w, stop, people, base, "t-tok", "fs1", "cli_bot_1", data=data)
+  debug_assert(namebook_known_person(data, "feishu", "fs1", "cli_bot_1") == Some("cli_bot_1"), "F-22: feishu-names.json persisted")
+}
+
+test "B3 review P2-6 & P2-7: F-15 first-connect error vs post-connect reconnecting, F-11/F-12 normalize_shown_bind & Feishu live team fallback" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-f15-f11-f12-review")
+  let cfg_json = base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-first-fail")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-123456789")), ("botToken", base_codec::json_str("xoxb-123456789"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-reconn-null")),
+        ("kind", base_codec::json_str("slack")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("slack", base_codec::json_obj([("appToken", base_codec::json_str("xapp-123456789")), ("botToken", base_codec::json_str("xoxb-123456789"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("fs-live-team")),
+        ("kind", base_codec::json_str("feishu")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_live")), ("appSecret", base_codec::json_str("sec123456"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cm-norm")),
+        ("kind", base_codec::json_str("comma")),
+        ("enabled", base_codec::json_bool(true)),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ("workerBind", base_codec::json_obj([
+          ("runtime", base_codec::json_str("codex")),
+          ("model", base_codec::json_str("")),
+          ("effort", base_codec::json_str("high")),
+          ("profiles", base_codec::json_arr([base_codec::json_str(" p1 "), base_codec::json_str(""), base_codec::json_str("p1")])),
+          ("auto", base_codec::json_obj([
+            ("decisionModel", base_codec::json_str("gpt-mini")),
+            ("tiers", base_codec::json_obj([
+              ("low", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("m-low"))])),
+              ("medium", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("m-med"))])),
+            ])),
+          ])),
+        ])),
+        ("comma", base_codec::json_obj([("server", base_codec::json_str("https://comma.example.com")), ("token", base_codec::json_str("tok_123456"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config")
+  let overviews_payload = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("sl-first-fail")), ("status", base_codec::json_str("Reconnecting")), ("connected", base_codec::json_bool(false)), ("botUserId", base_codec::json_str("")), ("lastError", base_codec::json_str("dns failed"))]),
+    base_codec::json_obj([("id", base_codec::json_str("sl-reconn-null")), ("status", base_codec::json_str("Reconnecting")), ("connected", base_codec::json_bool(false)), ("botUserId", base_codec::json_str("U_BOT_2"))]),
+    base_codec::json_obj([("id", base_codec::json_str("fs-live-team")), ("status", base_codec::json_str("Connected")), ("connected", base_codec::json_bool(true)), ("botUserId", base_codec::json_str("ou_bot"))]),
+  ]))
+  // Wave 2 Item 6 (F-12): populate Feishu live team via real `/open-apis/tenant/v2/tenant/query` endpoint.
+  let t_listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(t_listener >= 0, "bind tenant stub")
+  let t_port = tcp_local_port(w, t_listener)
+  let t_stop = host_runtime::CancelToken::new()
+  let live_tname : Channel[String] = Channel::new(1)
+  let t_srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, t_listener)
+      if peer >= 0 {
+        if t_srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let req = tcp_read(w, peer, 4096)
+          debug_assert(req.contains("/open-apis/tenant/v2/tenant/query"), "F-12: fetches tenant/v2/tenant/query")
+          let body = "{\"code\":0,\"data\":{\"tenant\":{\"name\":\"Live Org\",\"tenant_key\":\"tk_live\"}}}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
+      }
+    })
+    let fetched = feishu_fetch_tenant_name(w, t_stop, "http://127.0.0.1:" + t_port.to_string(), "t-tok")
+    t_srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", t_port)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = live_tname.send(fetched)
+  })
+  tcp_close(w, t_listener)
+  let fetched_team = live_tname.recv().unwrap_or("")
+  debug_assert(fetched_team == "Live Org", "Wave2 Item 6: feishu_fetch_tenant_name parses tenant.name")
+  let run_a = feishu_live_team_claim(data, "fs-live-team", "cli_live", "feishu")
+  debug_assert(feishu_live_team_set(data, "fs-live-team", run_a, "cli_live", "feishu", fetched_team), "Wave4 P2-1: active owner run_a writes live team")
+
+  // Wave 3 P1: same connect_id with different appId / domain or different data dir must NOT inherit old live team.
+  let data2 = make_temp_dir("b3-feishu-iso")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_other", "feishu") == "", "Wave3 P1: different appId must not inherit live team")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_live", "lark") == "", "Wave3 P1: different domain must not inherit live team")
+  debug_assert(feishu_live_team_of(data2, "fs-live-team", "cli_live", "feishu") == "", "Wave3 P1: different data dir must not inherit live team")
+
+  let (handle, box) = cpf_make_handle(data, overviews_payload)
+  let done_ch : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(ConnectsCmd::ListOverviews(reply_ch))) => { let _ = reply_ch.send(overviews_payload) }
+          _ => break
+        }
+      }
+    })
+    let items = build_connects_overview(w, data, handle, Map::new())
+    box.stop()
+    handle.browser.stop()
+    let _ = done_ch.send(base_codec::json_stringify(base_codec::json_arr(items)))
+  })
+  box.release(w)
+  handle.browser.release(w)
+
+  // Wave 4 P2-1 (a) & (b): stale worker A late write & late exit cannot overwrite or clear newer worker B (rebind + reconnect)
+  // Case 1: rebind to new app (cli_new)
+  let run_b = feishu_live_team_claim(data, "fs-live-team", "cli_new", "feishu")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_live", "feishu") == "", "Wave4 P2-1: claim clears previous owner")
+  debug_assert(!feishu_live_team_set(data, "fs-live-team", run_a, "cli_live", "feishu", "Stale Org"), "Wave4 P2-1: stale worker A write rejected")
+  debug_assert(feishu_live_team_set(data, "fs-live-team", run_b, "cli_new", "feishu", "New App Org"), "Wave4 P2-1: new worker B write succeeds")
+  debug_assert(!feishu_live_team_release(data, "fs-live-team", run_a), "Wave4 P2-1: stale worker A late release rejected")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_new", "feishu") == "New App Org", "Wave4 P2-1: new worker B team survives stale A exit")
+  // Case 2: reconnect same app (cli_new -> run_c)
+  let run_c = feishu_live_team_claim(data, "fs-live-team", "cli_new", "feishu")
+  debug_assert(!feishu_live_team_set(data, "fs-live-team", run_b, "cli_new", "feishu", "Old Reconn Org"), "Wave4 P2-1: old same-app worker B write rejected after run_c claim")
+  debug_assert(feishu_live_team_set(data, "fs-live-team", run_c, "cli_new", "feishu", "Fresh Reconn Org"), "Wave4 P2-1: run_c write succeeds")
+  debug_assert(!feishu_live_team_release(data, "fs-live-team", run_b), "Wave4 P2-1: old same-app worker B late exit does not clear run_c")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_new", "feishu") == "Fresh Reconn Org", "Wave4 P2-1: run_c team preserved")
+  debug_assert(feishu_live_team_release(data, "fs-live-team", run_c), "Wave4 P2-1: active owner run_c release succeeds")
+  debug_assert(feishu_live_team_of(data, "fs-live-team", "cli_new", "feishu") == "", "Wave4 P2-1: released owner clears live team")
+  let items = match done_ch.recv() {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("bad arr") }
+    None => panic("no items")
+  }
+
+  // First-connect failure without botUserId -> state="error" + error="dns failed", NO lastError (Node connections.ts:135)
+  let c1 = base_codec::json_get(cpf_find_by_id(items, "sl-first-fail"), "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(c1, "state") == "error" && j_str(c1, "error") == "dns failed", "P2-6: first-connect failure must report error")
+  debug_assert(base_codec::json_get(c1, "lastError").is_none(), "Wave2 Item 7: error state must NOT emit lastError")
+
+  // Post-connect disconnect with botUserId and no error -> state="reconnecting" + lastError: null
+  let c2 = base_codec::json_get(cpf_find_by_id(items, "sl-reconn-null"), "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(c2, "state") == "reconnecting", "P2-6: post-connect disconnect reports reconnecting")
+  match base_codec::json_get(c2, "lastError") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("P2-6: reconnecting with empty error must emit lastError: null")
+  }
+  debug_assert(base_codec::json_get(c2, "error").is_none(), "Wave2 Item 7: reconnecting must NOT emit error")
+
+  // Connected with no error -> state="connected" + lastError: null (Node connections.ts:137)
+  let fs_live = cpf_find_by_id(items, "fs-live-team")
+  let c3 = base_codec::json_get(fs_live, "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(c3, "state") == "connected", "Wave2 Item 7: connected state")
+  match base_codec::json_get(c3, "lastError") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("Wave2 Item 7: connected with no error must emit lastError: null")
+  }
+  // Starting connect -> state="starting" only, no error/lastError
+  let c4 = base_codec::json_get(cpf_find_by_id(items, "cm-norm"), "connection").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(c4, "state") == "starting" && base_codec::json_get(c4, "lastError").is_none() && base_codec::json_get(c4, "error").is_none(), "Wave2 Item 7: starting omits error and lastError")
+
+  // Feishu missing tenant.name falls back to real live team registry
+  debug_assert(j_str(fs_live, "team") == "Live Org", "P2-7: feishu live team fallback")
+
+  // Comma workerBind normalization: single deduped profile -> profile="p1", no profiles array, empty model -> null, incomplete auto dropped
+  let wb = base_codec::json_get(cpf_find_by_id(items, "cm-norm"), "workerBind").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(wb, "profile") == "p1", "P2-7: single deduped profile collapsed to profile")
+  debug_assert(base_codec::json_get(wb, "profiles").is_none(), "P2-7: single profile omits profiles array")
+  debug_assert(base_codec::json_get(wb, "model") is Some(base_codec::Json::Null), "P2-7: empty model becomes null")
+  debug_assert(base_codec::json_get(wb, "auto").is_none(), "P2-7: incomplete auto tiers dropped")
+
+  // Multi-profile + complete auto tiers kept
+  let full_wb = normalize_shown_bind(base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("profiles", base_codec::json_arr([base_codec::json_str(" a "), base_codec::json_str("b"), base_codec::json_str("a")])),
+    ("auto", base_codec::json_obj([
+      ("decisionModel", base_codec::json_str("gpt-mini")),
+      ("tiers", base_codec::json_obj([
+        ("low", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("m-low"))])),
+        ("medium", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("m-med"))])),
+        ("high", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("m-high"))])),
+      ])),
+    ])),
+  ]))
+  match base_codec::json_get(full_wb, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => debug_assert(ps.length() == 2, "P2-7: multi profiles deduplicated to 2")
+    _ => panic("P2-7: expected profiles array")
+  }
+  debug_assert(base_codec::json_get(full_wb, "auto").is_some(), "P2-7: complete auto tiers preserved")
+}
+
+test "B3 review P1-1, P1-2, P2-9: NameBook cold-start offline hit, all platforms, and failed-lookup backoff" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-namebook-cold")
+  let stop = host_runtime::CancelToken::new()
+  let now = clock_now_ms(w)
+
+  // Pre-populate disk files BEFORE creating a fresh PeopleNames (simulates restart cold-start)
+  let slack_disk = base_codec::json_obj([
+    ("u:T_COLD:U_COLD", base_codec::json_obj([
+      ("person", base_codec::json_obj([("name", base_codec::json_str("Cold Alice")), ("email", base_codec::json_str("alice@example.com"))])),
+      ("at", base_codec::json_int64(now)),
+    ])),
+  ])
+  let feishu_disk = base_codec::json_obj([
+    ("u:fs_cold:ou_cold", base_codec::json_obj([
+      ("person", base_codec::json_obj([("name", base_codec::json_str("冷启动张三")), ("email", base_codec::json_str("zs@example.com"))])),
+      ("at", base_codec::json_int64(now)),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(data + "/slack-names.json", base_codec::json_stringify(slack_disk).to_bytes()), "write slack-names.json")
+  debug_assert(station_sys::write_file_atomic(data + "/feishu-names.json", base_codec::json_stringify(feishu_disk).to_bytes()), "write feishu-names.json")
+
+  // Bind a loopback stub that counts requests; cold-start hits MUST make 0 HTTP calls
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "bind stub")
+  let port = tcp_local_port(w, listener)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let hits = AtomicInt::new(0)
+  let fresh_people = PeopleNames::new()
+
+  // Cold-start hits succeed offline without even accepting on listener
+  slack_learn_person(w, stop, fresh_people, base, "xoxb-tok", "sl_cold", "U_COLD", data=data, team_id="T_COLD")
+  feishu_learn_person(w, stop, fresh_people, base, "t-tok", "fs_cold", "ou_cold", data=data)
+  debug_assert(fresh_people.known("sl_cold", "U_COLD") == Some("Cold Alice"), "P1-1: Slack cold-start hydrated from disk")
+  debug_assert(fresh_people.known("fs_cold", "ou_cold") == Some("冷启动张三"), "P1-1: Feishu cold-start hydrated from disk")
+  // Wave 2 Item 2: strict platform + team scoping — NO cross-team or cross-platform leakage!
+  debug_assert(namebook_lookup_person_for_surface(data, "slack:T_COLD", "sl_cold", "U_COLD") == Some("Cold Alice"), "Wave2 Item 2: exact Slack team hits")
+  debug_assert(namebook_lookup_person_for_surface(data, "slack:T_OTHER", "sl_other", "U_COLD") == None, "Wave2 Item 2: cross-team Slack lookup must be isolated")
+  debug_assert(namebook_lookup_person_for_surface(data, "slack", "sl_cold", "U_COLD") == None, "Wave2 Item 2: Slack without team returns unknown")
+  debug_assert(namebook_lookup_person_for_surface(data, "feishu:tk1", "sl_cold", "U_COLD") == None, "Wave2 Item 2: cross-platform lookup must not leak Slack name")
+  debug_assert(namebook_lookup_person_for_surface(data, "feishu:tk1", "fs_cold", "ou_cold") == Some("冷启动张三"), "Wave2 Item 2: exact Feishu connect hits")
+
+  // Failed lookup triggers 10-min backoff: second immediate call must make 0 HTTP calls
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        if srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let _ = hits.fetch_add(1)
+          let _ = tcp_read(w, peer, 2048)
+          let body = "{\"ok\":false,\"error\":\"user_not_found\"}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
+      }
+    })
+    slack_learn_person(w, stop, fresh_people, base, "xoxb-tok", "sl_cold", "U_MISS", data=data, team_id="T_COLD")
+    slack_learn_person(w, stop, fresh_people, base, "xoxb-tok", "sl_cold", "U_MISS", data=data, team_id="T_COLD")
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  tcp_close(w, listener)
+  debug_assert(hits.load() == 1, "P2-9: failed lookup must back off and not retry immediately")
+
+  // P1-2: Comma, Group (member + space + rename), Weixin, Feishu channel NameBook writes & reads
+  comma_learn_person(data, "cm1", "u_c1", "Comma Bob", "bob@example.com", "https://img.example.com/b.png", now)
+  debug_assert(namebook_known_person(data, "comma", "cm1", "u_c1") == Some("Comma Bob"), "P1-2: comma-names.json written")
+
+  group_learn_person(data, "gp1", "m1", "Old Name", now)
+  debug_assert(namebook_known_person(data, "group", "gp1", "m1") == Some("Old Name"), "P1-2: group person written")
+  group_learn_person(data, "gp1", "m1", "New Name", now + 10L)
+  debug_assert(namebook_known_person(data, "group", "gp1", "m1") == Some("New Name"), "P1-2: group person rename updated")
+  group_learn_channel(data, "gp1", "sp1", "Alpha", now)
+  debug_assert(namebook_known_channel(data, "group", "gp1", "sp1") == Some(Some("Alpha")), "P1-2: group space written")
+  group_learn_channel(data, "gp1", "sp1", "Beta", now + 10L)
+  debug_assert(namebook_known_channel(data, "group", "gp1", "sp1") == Some(Some("Beta")), "P1-2: group space rename updated")
+
+  weixin_learn_person(data, "wx1", "wx_u1", now)
+  debug_assert(namebook_known_person(data, "weixin", "wx1", "wx_u1") == Some("wx_u1"), "P1-2: weixin-names.json written")
+
+  feishu_learn_channel(w, stop, fresh_people, base, "", "fs_cold", "oc_grp", data=data, known_name=Some(Some("Dev Group")))
+  feishu_learn_channel(w, stop, fresh_people, base, "", "fs_cold", "oc_dm", data=data, known_name=Some(None))
+  debug_assert(namebook_known_channel(data, "feishu", "fs_cold", "oc_grp") == Some(Some("Dev Group")), "P1-2: feishu group channel persisted")
+  debug_assert(namebook_known_channel(data, "feishu", "fs_cold", "oc_dm") == Some(None), "P1-2: feishu p2p channel persisted as null")
+}
+
+test "B3 Wave2 Item 1: concurrent NameBook writes never clobber same file and Slack ACK path defers disk flush" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-namebook-conc")
+  let now = clock_now_ms(w)
+  // 4 concurrent workers writing distinct keys into the SAME slack-names.json file
+  scope(w, fn(s : Scope) -> Unit {
+    for wid in 0..<4 {
+      let d = data
+      let worker_id = wid
+      spawn(s, fn() -> Unit {
+        for j in 0..<5 {
+          let uid = "U_W" + worker_id.to_string() + "_" + j.to_string()
+          let uname = "Worker " + worker_id.to_string() + " User " + j.to_string()
+          namebook_note_person(d, "slack", "T_CONC", uid, uname, "", "", now + j.to_int64())
+        }
+      })
+    }
+  })
+  // Read the raw slack-names.json directly from disk and verify ALL 20 entries survived
+  let raw = match station_sys::read_file_strict_capped(data + "/slack-names.json", NAMEBOOK_MOST) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read slack-names.json failed")
+  }
+  let doc = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(e) => panic("parse slack-names.json failed: " + e)
+  }
+  for wid in 0..<4 {
+    for j in 0..<5 {
+      let key = "u:T_CONC:U_W" + wid.to_string() + "_" + j.to_string()
+      let entry = base_codec::json_get(doc, key).unwrap_or(base_codec::json_null())
+      let person = base_codec::json_get(entry, "person").unwrap_or(base_codec::json_null())
+      let expected = "Worker " + wid.to_string() + " User " + j.to_string()
+      debug_assert(j_str(person, "name") == expected, "Wave2 Item 1: missing concurrent key " + key)
+    }
+  }
+
+  // Slack ACK hot-path (`persist=false`) must learn in memory WITHOUT writing slack-names.json before ACK
+  let ack_data = make_temp_dir("b3-namebook-ack")
+  let stop = host_runtime::CancelToken::new()
+  let people = PeopleNames::new()
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, listener)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let learned_ch : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        if srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let _ = tcp_read(w, peer, 4096)
+          let body = "{\"ok\":true,\"user\":{\"id\":\"U_ACK\",\"profile\":{\"display_name\":\"Ack Alice\",\"email\":\"ack@example.com\"}}}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
+      }
+    })
+    let res = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_ack", "U_ACK", data=ack_data, team_id="T_ACK", persist=false)
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = learned_ch.send(res)
+  })
+  tcp_close(w, listener)
+  debug_assert(people.known("sl_ack", "U_ACK") == Some("Ack Alice"), "Wave2 Item 1: memory learned before ACK")
+  debug_assert(station_sys::lstat_raw(ack_data + "/slack-names.json").is_none(), "Wave2 Item 1: no disk write before ACK")
+  // Wave 4 P2-2: pre-warm channel on same ack_data -> learn new user + delivery timeout + disk write failure
+  // (chmod 0o500 on ack_data) must NOT clear pending_persist -> recover disk (chmod 0o700) and redeliver same user ->
+  // read slack-names.json directly from disk and assert both pre-warmed channel and user are persisted!
+  let _ = learned_ch.recv()
+  // Pre-warm slack-names.json with a channel entry so the book is already loaded & exists on disk
+  namebook_note_channel(ack_data, "slack", "T_ACK", "C_WARM", Some("warm-chan"), now)
+  if station_sys::os_name() != "win32" && station_sys::chmod(ack_data, 320) {
+    let redeliv_fail = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_ack", "U_ACK", data=ack_data, team_id="T_ACK", persist=false)
+    match redeliv_fail {
+      Some((pname, pemail, ppic, pnow)) => {
+        debug_assert(!slack_persist_learned_person(people, ack_data, "T_ACK", "U_ACK", pname, pemail, ppic, pnow), "Wave4 P2-2: read-only dir write failure returns false")
+      }
+      None => {
+        let _ = station_sys::chmod(ack_data, 448)
+        panic("Wave4 P2-2: expected pending_persist before failed write")
+      }
+    }
+    let _ = station_sys::chmod(ack_data, 448)
+  }
+  // Recover disk (0o700) and redeliver same user: pending_persist MUST still be intact and flush dirty state!
+  let redeliv_ok = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_ack", "U_ACK", data=ack_data, team_id="T_ACK", persist=false)
+  match redeliv_ok {
+    Some((pname, pemail, ppic, pnow)) => {
+      debug_assert(slack_persist_learned_person(people, ack_data, "T_ACK", "U_ACK", pname, pemail, ppic, pnow), "Wave4 P2-2: recovered disk write returns true")
+      // Read slack-names.json directly from disk to prove persistence of both channel and user
+      let raw_ack = match station_sys::read_file_strict_capped(ack_data + "/slack-names.json", NAMEBOOK_MOST) {
+        Ok(b) => b.to_string()
+        Err(_) => panic("Wave4 P2-2: slack-names.json must exist on disk after recovery")
+      }
+      debug_assert(raw_ack.contains("c:T_ACK:C_WARM") && raw_ack.contains("warm-chan"), "Wave4 P2-2: pre-warmed channel preserved on disk")
+      debug_assert(raw_ack.contains("u:T_ACK:U_ACK") && raw_ack.contains("Ack Alice"), "Wave4 P2-2: slack-names.json contains persisted user")
+      // Once persisted cleanly, a subsequent call returns None (pending_persist cleared).
+      let third = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_ack", "U_ACK", data=ack_data, team_id="T_ACK", persist=false)
+      debug_assert(third.is_none(), "Wave3 P2-2: pending_persist cleared after successful disk write")
+    }
+    None => panic("Wave4 P2-2: pending_persist must survive failed disk write and persist on redelivery")
+  }
+}
+
+test "B3 rows-parity: NameBook lowercases email, always emits picture key, persists bot=true only when true, and handles no-op/overwrite" (w : World) {
+  station_sys::set_world(w)
+  let data = make_temp_dir("b3-namebook-norm")
+  let stop = host_runtime::CancelToken::new()
+  let people = PeopleNames::new()
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "bind stub failed")
+  let port = tcp_local_port(w, listener)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let deferred_bot : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
+  let deferred_bot_2 : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
+
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<4 {
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, peer); break }
+        let raw = tcp_read(w, peer, 4096)
+        let body = if raw.contains("user=U_ADA") {
+          "{\"ok\":true,\"user\":{\"id\":\"U_ADA\",\"is_bot\":false,\"profile\":{\"display_name\":\"Ada\",\"email\":\"Ada@Example.test\",\"image_72\":\"\"}}}"
+        } else if raw.contains("user=U_BOT") {
+          "{\"ok\":true,\"user\":{\"id\":\"U_BOT\",\"is_bot\":true,\"profile\":{\"display_name\":\"HelperBot\",\"email\":\"Bot@Example.test\",\"image_72\":\"\"}}}"
+        } else if raw.contains("user=USLACKBOT") {
+          "{\"ok\":true,\"user\":{\"id\":\"USLACKBOT\",\"is_bot\":false,\"profile\":{\"display_name\":\"Slackbot\",\"email\":\"SB@Example.test\",\"image_72\":\"\"}}}"
+        } else {
+          "{\"code\":0,\"data\":{\"user\":{\"name\":\"Ada Feishu\",\"email\":\"Ada@Example.test\",\"avatar\":{}}}}"
+        }
+        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+        tcp_close(w, peer)
+      }
+    })
+    slack_learn_person(w, stop, people, base, "xoxb-tok", "sl_n", "U_ADA", data=data, team_id="T_N")
+    let bot_rec = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_n", "U_BOT", data=data, team_id="T_N", persist=false)
+    let bot_rec_2 = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_n", "U_BOT", data=data, team_id="T_N", persist=false)
+    let _ = deferred_bot.send(bot_rec)
+    let _ = deferred_bot_2.send(bot_rec_2)
+    slack_learn_person(w, stop, people, base, "xoxb-tok", "sl_n", "USLACKBOT", data=data, team_id="T_N")
+    feishu_learn_person(w, stop, people, base, "t-tok", "fs_n", "ou_ada", data=data)
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  tcp_close(w, listener)
+
+  // Deferred ACK path persists bot=true even when caller omits bot~ (matching slack_file_hydration.pion);
+  // a second concurrent deferred persist with bot=None after the first clears pending_persist is a safe no-op.
+  let (bot_name, bot_email, bot_pic, bot_now) = match deferred_bot.recv() {
+    Some(Some((pname, pemail, ppic, pnow))) => {
+      debug_assert(pemail == "bot@example.test", "slack_learn_person_mem returns lowercased email")
+      debug_assert(slack_persist_learned_person(people, data, "T_N", "U_BOT", pname, pemail, ppic, pnow), "deferred bot persist ok")
+      (pname, pemail, ppic, pnow)
+    }
+    _ => panic("expected deferred bot record")
+  }
+  match deferred_bot_2.recv() {
+    Some(Some((pname2, pemail2, ppic2, pnow2))) => {
+      debug_assert(slack_persist_learned_person(people, data, "T_N", "U_BOT", pname2, pemail2, ppic2, pnow2), "stale deferred bot persist returns true without overwriting")
+    }
+    _ => panic("expected second deferred bot record")
+  }
+
+  let s_raw = match station_sys::read_file_strict(data + "/slack-names.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read slack-names.json")
+  }
+  let s_doc = match base_codec::json_parse(s_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let p_ada = base_codec::json_get(base_codec::json_get(s_doc, "u:T_N:U_ADA").unwrap_or(base_codec::json_null()), "person").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(p_ada, "email") == "ada@example.test", "Slack email lowercased")
+  debug_assert(base_codec::json_get(p_ada, "picture") is Some(base_codec::Json::Str("")), "Slack empty picture key explicitly emitted")
+  debug_assert(base_codec::json_get(p_ada, "bot").is_none(), "Slack non-bot omits bot key")
+
+  let p_bot = base_codec::json_get(base_codec::json_get(s_doc, "u:T_N:U_BOT").unwrap_or(base_codec::json_null()), "person").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(p_bot, "email") == "bot@example.test", "Slack deferred bot email lowercased")
+  debug_assert(base_codec::json_get(p_bot, "picture") is Some(base_codec::Json::Str("")), "Slack deferred bot empty picture key emitted")
+  debug_assert(base_codec::json_get(p_bot, "bot") is Some(base_codec::Json::Bool(true)), "Slack deferred is_bot preserves bot:true across stale second flush")
+
+  // Explicit bot=Some(false) still clears bot key.
+  debug_assert(slack_persist_learned_person(people, data, "T_N", "U_BOT", bot_name, bot_email, bot_pic, bot_now + 1L, bot=Some(false)), "explicit bot=Some(false) persists")
+  let s_after = match base_codec::json_parse(station_sys::read_file_strict(data + "/slack-names.json").unwrap_or(Bytes::new(0)).to_string()) { Ok(j) => j; Err(e) => panic(e) }
+  let p_bot_after = base_codec::json_get(base_codec::json_get(s_after, "u:T_N:U_BOT").unwrap_or(base_codec::json_null()), "person").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(p_bot_after, "bot").is_none(), "explicit bot=Some(false) removes bot key")
+
+  let p_sb = base_codec::json_get(base_codec::json_get(s_doc, "u:T_N:USLACKBOT").unwrap_or(base_codec::json_null()), "person").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(p_sb, "email") == "sb@example.test", "USLACKBOT email lowercased")
+  debug_assert(base_codec::json_get(p_sb, "bot") is Some(base_codec::Json::Bool(true)), "USLACKBOT persists bot:true")
+
+  let f_raw = match station_sys::read_file_strict(data + "/feishu-names.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read feishu-names.json")
+  }
+  let f_doc = match base_codec::json_parse(f_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let p_fs = base_codec::json_get(base_codec::json_get(f_doc, "u:fs_n:ou_ada").unwrap_or(base_codec::json_null()), "person").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(p_fs, "email") == "ada@example.test", "Feishu email lowercased")
+  debug_assert(base_codec::json_get(p_fs, "picture") is Some(base_codec::Json::Str("")), "Feishu empty picture key explicitly emitted")
+  debug_assert(base_codec::json_get(p_fs, "bot").is_none(), "Feishu non-bot omits bot key")
+
+  // Seed legacy unnormalized entries (mixed-case email, missing picture key, bot:false) and verify overwrite + no-op.
+  let leg_data = make_temp_dir("b3-namebook-legacy")
+  let leg_json = base_codec::json_obj([
+    ("u:T_L:U_OLD", base_codec::json_obj([
+      ("at", base_codec::json_int64(100L)),
+      ("person", base_codec::json_obj([
+        ("name", base_codec::json_str("Legacy Ada")),
+        ("email", base_codec::json_str("Ada@Example.test")),
+        ("bot", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(leg_data + "/slack-names.json", base_codec::json_stringify(leg_json).to_bytes()), "seed legacy book")
+  let read_book = fn(path : String) -> base_codec::Json {
+    let raw = match station_sys::read_file_strict(path) {
+      Ok(b) => b.to_string()
+      Err(_) => panic("read " + path)
+    }
+    match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+  }
+  namebook_note_person(leg_data, "slack", "T_L", "U_OLD", "Legacy Ada", "Ada@Example.test", "", 200L)
+  let r1 = read_book(leg_data + "/slack-names.json")
+  let e1 = base_codec::json_get(r1, "u:T_L:U_OLD").unwrap_or(base_codec::json_null())
+  let pe1 = base_codec::json_get(e1, "person").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(e1, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 200L; _ => false }, "legacy unnormalized entry overwritten (at=200)")
+  debug_assert(j_str(pe1, "email") == "ada@example.test", "legacy email lowercased on overwrite")
+  debug_assert(base_codec::json_get(pe1, "picture") is Some(base_codec::Json::Str("")), "legacy missing picture key added")
+  debug_assert(base_codec::json_get(pe1, "bot").is_none(), "legacy bot:false removed")
+
+  // Identical normalized rewrite is a no-op (`at` stays 200).
+  namebook_note_person(leg_data, "slack", "T_L", "U_OLD", "Legacy Ada", "ADA@EXAMPLE.TEST", "", 300L)
+  let r2 = read_book(leg_data + "/slack-names.json")
+  let e2 = base_codec::json_get(r2, "u:T_L:U_OLD").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(e2, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 200L; _ => false }, "normalized identical write is no-op (at stays 200)")
+
+  // Flipping bot false -> true writes bot:true and bumps `at`.
+  namebook_note_person(leg_data, "slack", "T_L", "U_OLD", "Legacy Ada", "ada@example.test", "", 400L, bot=true)
+  let r3 = read_book(leg_data + "/slack-names.json")
+  let e3 = base_codec::json_get(r3, "u:T_L:U_OLD").unwrap_or(base_codec::json_null())
+  let pe3 = base_codec::json_get(e3, "person").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(e3, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 400L; _ => false }, "bot false->true updates entry")
+  debug_assert(base_codec::json_get(pe3, "bot") is Some(base_codec::Json::Bool(true)), "bot:true written")
+
+  // Identical bot=true rewrite is a no-op (`at` stays 400).
+  namebook_note_person(leg_data, "slack", "T_L", "U_OLD", "Legacy Ada", "ada@example.test", "", 500L, bot=true)
+  let r4 = read_book(leg_data + "/slack-names.json")
+  let e4 = base_codec::json_get(r4, "u:T_L:U_OLD").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(e4, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 400L; _ => false }, "identical bot:true write is no-op")
+
+  // Flipping bot true -> false omits bot key and bumps `at`.
+  namebook_note_person(leg_data, "slack", "T_L", "U_OLD", "Legacy Ada", "ada@example.test", "", 600L, bot=false)
+  let r5 = read_book(leg_data + "/slack-names.json")
+  let e5 = base_codec::json_get(r5, "u:T_L:U_OLD").unwrap_or(base_codec::json_null())
+  let pe5 = base_codec::json_get(e5, "person").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(e5, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 600L; _ => false }, "bot true->false updates entry")
+  debug_assert(base_codec::json_get(pe5, "bot").is_none(), "bot key omitted when flipped back to false")
+}

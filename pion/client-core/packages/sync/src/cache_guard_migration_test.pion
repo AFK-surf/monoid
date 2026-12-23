@@ -1,0 +1,123 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn guard_seed(db : sql::Sql) -> Unit {
+  let _ = dns_ok(store::ensure_slack_said(db))
+  let _ = dns_ok(store::ensure_slack_who(db))
+  mt_run(db, "INSERT INTO slack_who VALUES ('ws/a','U1',1,'One',1)")
+  mt_run(db, "INSERT OR REPLACE INTO workspace_pref VALUES ('ws','inboxState','{\"sub\":\"u\",\"actor\":\"One\"}')")
+  mt_run(db, "INSERT INTO chat(station,id,archived,ord,json,state,thread) VALUES ('ws/b','guard',0,0,'{}','run',71)")
+  mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',71,1,'{}')")
+}
+
+fn guard_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chatWatch", params: [("station", base_codec::json_str("ws/b")), ("session", base_codec::json_str("guard"))] }
+}
+
+fn guard_read(core : ClientCore, changed : Bool, warm : Bool) -> Unit {
+  let db = core.db
+  let name = if changed { "Two" } else { "One" }
+  let names = core.slack_names_of(CO_ST)
+  co_must(names.length() == 1 && names[0].1 == name, "Slack " + name)
+  match core.inbox_record("ws", "u") {
+    Ok(h) => co_must(h.actor == Some(name), "inbox " + name)
+    Err(e) => panic(e)
+  }
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set("ws/b", true)
+  core.rows_memo.begin_fleet(db, allowed, 1)
+  co_must(core.rows_memo.fleet_running(db, "ws/b") == (if changed { 0 } else { 1 }), "fleet " + name)
+  co_must(core.rows_memo.fleet_member(db, "ws/b", "guard") == !changed, "member " + name)
+  let topic = guard_topic()
+  let th = if changed { 72 } else { 71 }
+  co_must(core.row_may_read_thread(topic, "ws/b", 73) == !warm, "row hint " + name)
+  if !warm {
+    let rows = mt_rows(db, "SELECT thread FROM chat WHERE station='ws/b' AND id='guard'")
+    co_must(sql::col_int(rows[0], 0) == th, "destination")
+    core.note_row_target(topic, "ws/b", base_codec::json_obj([("thread", base_codec::json_int(th))]))
+  }
+  co_must(core.row_may_read_thread(topic, "ws/b", th), "current thread")
+  co_must(core.current_entry_run(CO_ST, 71).is_some() == warm, "page run " + name)
+  if !warm {
+    let (n, _, _) = core.chat_held(CO_ST, 71)
+    co_must(n == (if changed { 2 } else { 1 }), "entry count " + name)
+  }
+}
+
+test "cache_guard: pending reads, matching notifications after rollback, raw SQL and unrelated writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "guard-loss", 0)
+  let db = core.db
+  guard_seed(db)
+  guard_read(core, false, false)
+  let updates = [
+    "UPDATE slack_who SET who='Two'",
+    "UPDATE workspace_pref SET json='{\"sub\":\"u\",\"actor\":\"Two\"}' WHERE key='inboxState'",
+    "UPDATE chat SET state=NULL,thread=72 WHERE id='guard'",
+    "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',71,2,'{}')",
+  ]
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  for q in updates { let _ = dns_ok(db.run_soon(q, [], schedule)) }
+  guard_read(core, true, false)
+  guard_read(core, true, true)
+  let chat = db.table_generation("chat")
+  let entry = db.table_generation("entry")
+  let losses = db.soon_rollback_count()
+  sh.fail_commits = 1
+  co_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "lost commit")
+  // Even a span that covers the generation bump from ROLLBACK must not carry the pending values.
+  core.rows_memo.count_commit(Some((chat, db.table_generation("chat"))))
+  (core.events.on_entries_committed)(entry, db.table_generation("entry"), [8])
+  guard_read(core, false, false)
+  for q in updates { mt_run(db, q) }
+  guard_read(core, true, false)
+  let before = db.table_generation("entry")
+  let other = core.page_entry_run("ws/b", 71, 0)
+  mt_run(db, "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',8,1,'{}')")
+  (core.events.on_entries_committed)(before, db.table_generation("entry"), [8])
+  co_must(physical_equal(other, core.page_entry_run("ws/b", 71, 0)), "other station")
+  mt_run(db, "DELETE FROM meta WHERE key='unused'")
+  let at = sh.ran.length()
+  guard_read(core, true, true)
+  co_must(sh.ran.length() == at, "no SQL for warm reads")
+  core.stop()
+  sh.dispose()
+}
+
+test "cache_guard: same keys on another handle, read only, writable and closed" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "guard-a", 0)
+  let other = co_open(rt, sh, "guard-b", 0)
+  let db = core.db
+  guard_seed(db)
+  guard_seed(other.db)
+  guard_read(core, false, false)
+  core.db = other.db
+  let at = sh.ran.length()
+  guard_read(core, false, false)
+  co_must(co_ran(sh, at, views::sql_fleet_count()) == 1, "new fleet handle")
+  core.db = db
+  guard_read(core, false, false)
+  db.set_read_only(true)
+  guard_read(core, false, false)
+  guard_read(core, false, false)
+  co_must(core.inbox_memo.records.get("ws").is_none() && core.transcripts.slack_names_cache.get(CO_ST).is_none(), "no read-only records")
+  db.set_read_only(false)
+  guard_read(core, false, false)
+  guard_read(core, false, true)
+  db.close()
+  co_must(core.current_entry_run(CO_ST, 71).is_none(), "closed page")
+  co_must(core.row_may_read_thread(guard_topic(), "ws/b", 73), "closed hint")
+  co_must(core.rows_memo.fleet_running(db, "ws/b") == 0, "closed fleet")
+  co_must(core.slack_names_of(CO_ST).length() == 0, "closed Slack")
+  co_must(core.inbox_record("ws", "u") is Err(_), "closed inbox")
+  other.stop()
+  sh.dispose()
+}

@@ -1,7 +1,7 @@
 // Cross-platform H.264 video encoder for remote browser views (Chrome TabView and FarviewView):
 //   1. macOS: still.fail Helper `frames.encode` (ImageIO JPEG decode -> VideoToolbox hardware H.264 AVCC)
 //   2. Linux / Windows / fallback: persistent `ffmpeg` (`libx264 -preset ultrafast -tune zerolatency`) with streaming
-//      Annex-B -> avcC + AVCC framing
+//      FLV -> avcC + AVCC framing
 //   3. Graceful fallback: returns null so the caller seamlessly stays on JPEG.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import type { Socket } from "node:net";
@@ -17,7 +17,8 @@ export const MAX_BROWSER_BITRATE = 25_000_000;
 export const DEFAULT_BROWSER_FPS = 30;
 const FFMPEG_BITRATE_CHANGE_RATIO = 0.35;
 const FFMPEG_RESTART_COOLDOWN_MS = 3_000;
-const FFMPEG_AU_FLUSH_MS = 2;
+const MAX_FLV_PACKET = 16 * 1024 * 1024;
+const MAX_TS_QUEUE = 64;
 export const MAX_QUEUED_FRAMES = 4;
 
 /**
@@ -32,6 +33,7 @@ export class H264FrameQueue {
   #waiters: ((f: Frame | null) => void)[] = [];
   #awaitingKey = false;
   #droppedConfig: FrameConfig | undefined;
+  #ended = false;
   #closed = false;
 
   constructor(onNeedKeyframe: () => void, max = MAX_QUEUED_FRAMES) {
@@ -40,7 +42,7 @@ export class H264FrameQueue {
   }
 
   push(frame: Frame): void {
-    if (this.#closed) return;
+    if (this.#ended || this.#closed) return;
     if (this.#awaitingKey) {
       if (!frame.key) {
         if (frame.config) this.#droppedConfig = frame.config;
@@ -114,12 +116,21 @@ export class H264FrameQueue {
   next(): Promise<Frame | null> {
     const queued = this.#queue.shift();
     if (queued !== undefined) return Promise.resolve(queued);
-    if (this.#closed) return Promise.resolve(null);
+    if (this.#ended || this.#closed) return Promise.resolve(null);
     return new Promise((resolve) => this.#waiters.push(resolve));
+  }
+
+  /** Mark end-of-stream without discarding already-queued complete frames. */
+  end(): void {
+    if (this.#ended || this.#closed) return;
+    this.#ended = true;
+    for (const w of this.#waiters.splice(0)) w(null);
+    this.#droppedConfig = undefined;
   }
 
   close(): void {
     if (this.#closed) return;
+    this.#ended = true;
     this.#closed = true;
     for (const w of this.#waiters.splice(0)) w(null);
     this.#queue.length = 0;
@@ -373,6 +384,110 @@ export class AnnexBParser {
     this.#auHasVcl = false;
     this.#auIsKey = false;
     out.push(au);
+  }
+}
+
+function validateAvccNalus(data: Uint8Array, key: boolean): void {
+  if (data.length < 5) throw new Error("empty H.264 video payload");
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let off = 0;
+  let nalus = 0;
+  let hasIdr = false;
+  while (off < data.length) {
+    if (off + 4 > data.length) throw new Error("truncated H.264 NALU length");
+    const naluLen = view.getUint32(off, false);
+    if (naluLen <= 0 || off + 4 + naluLen > data.length) {
+      throw new Error("invalid H.264 NALU length");
+    }
+    const kind = data[off + 4]! & 0x1f;
+    if (kind === 5) hasIdr = true;
+    nalus++;
+    off += 4 + naluLen;
+  }
+  if (nalus === 0 || off !== data.length) throw new Error("invalid AVCC NALU framing");
+  if (key && !hasIdr) throw new Error("keyframe missing IDR NALU");
+}
+
+/**
+ * Exact-length FLV AVC stream parser (mirrors `station/src/screens/x11-h264.ts`):
+ * parses FLV header, AVC sequence header (`avcC`), and AVC NALU tags (`11 + len + 4` bytes),
+ * emitting complete Access Units immediately with zero idle-flush timer.
+ */
+export class FlvParser {
+  #carry: Buffer = Buffer.alloc(0);
+  #header = false;
+  #description: Uint8Array | null = null;
+  #sentDescription: Uint8Array | null = null;
+
+  reset(): void {
+    this.#carry = Buffer.alloc(0);
+    this.#header = false;
+    this.#description = null;
+    this.#sentDescription = null;
+  }
+
+  push(chunk: Uint8Array): ParsedAccessUnit[] {
+    if (chunk.length === 0) return [];
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    if (this.#carry.length + buf.length > MAX_FLV_PACKET) {
+      throw new Error("H.264 packet is too large");
+    }
+    this.#carry = this.#carry.length > 0 ? Buffer.concat([this.#carry, buf]) : buf;
+
+    if (!this.#header) {
+      if (this.#carry.length < 9) return [];
+      const offset = this.#carry.readUInt32BE(5);
+      if (this.#carry.toString("ascii", 0, 3) !== "FLV" || this.#carry[3] !== 1 || offset < 9 || offset > 1024) {
+        throw new Error("invalid H.264 stream header");
+      }
+      if (this.#carry.length < offset + 4) return [];
+      if (this.#carry.readUInt32BE(offset) !== 0) {
+        throw new Error("invalid H.264 stream header");
+      }
+      this.#carry = this.#carry.subarray(offset + 4);
+      this.#header = true;
+    }
+
+    const out: ParsedAccessUnit[] = [];
+    while (this.#carry.length >= 11) {
+      const type = this.#carry[0]!;
+      const length = this.#carry.readUIntBE(1, 3);
+      if (length > MAX_FLV_PACKET) throw new Error("H.264 packet is too large");
+      const total = 11 + length + 4;
+      if (this.#carry.length < total) break;
+      if (this.#carry.readUInt32BE(11 + length) !== 11 + length) {
+        throw new Error("invalid FLV previous tag size");
+      }
+      const payload = this.#carry.subarray(11, 11 + length);
+      this.#carry = this.#carry.subarray(total);
+      if (type !== 9 || payload.length < 5 || (payload[0]! & 15) !== 7) continue;
+      const avcType = payload[1]!;
+      if (avcType === 0) {
+        const desc = Uint8Array.from(payload.subarray(5));
+        if (desc.length < 7) throw new Error("invalid H.264 configuration record");
+        this.#description = desc;
+        continue;
+      }
+      if (avcType !== 1) continue;
+      if (this.#description === null) {
+        throw new Error("H.264 stream missing configuration before video frame");
+      }
+      if (payload.length <= 5) throw new Error("empty H.264 video payload");
+      const key = (payload[0]! >> 4) === 1;
+      const data = Uint8Array.from(payload.subarray(5));
+      validateAvccNalus(data, key);
+      const configChanged = !bytesEqual(this.#description, this.#sentDescription);
+      if (configChanged && !key) {
+        throw new Error("H.264 stream changed configuration before a key frame");
+      }
+      let avcc: Uint8Array | undefined;
+      if (configChanged) {
+        this.#sentDescription = this.#description;
+        avcc = this.#description;
+      }
+      out.push({ key, data, ...(avcc ? { avcc } : {}) });
+    }
+    return out;
   }
 }
 
@@ -723,7 +838,7 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
   #bitrate: number;
   #activeBitrate: number;
   #child: ChildProcess | null = null;
-  #parser = new AnnexBParser();
+  #parser = new FlvParser();
   #width = 0;
   #height = 0;
   #rawWidth = 0;
@@ -731,15 +846,17 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
   #headerWritten = false;
   #clusterBaseTs: number | null = null;
   #lastClusterTs = -1;
-  #tsQueue: number[] = [];
+  #generation = 0;
+  #latestJpegSeq = 0;
+  #tsQueue: { ts: number; jpegSeq: number }[] = [];
   #lastOutTs = 0;
   #lastInTs = 0;
   #lastJpeg: Uint8Array | null = null;
-  #pendingWrite: Uint8Array | null = null;
+  #activeConfig: FrameConfig | null = null;
+  #lastIdr: { config: FrameConfig; data: Uint8Array } | null = null;
+  #pendingWrite: { data: Uint8Array; jpegSeq: number } | null = null;
   #draining = false;
   #lastRestart = -Infinity;
-  #flushTimer: (() => void) | null = null;
-  #emittedForChild = false;
   readonly #out: H264FrameQueue;
   #closed = false;
 
@@ -800,12 +917,22 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
       String(maxrate),
       "-bufsize",
       String(bufsize),
+      "-flvflags",
+      "no_duration_filesize",
       "-flush_packets",
       "1",
       "-f",
-      "h264",
+      "flv",
       "pipe:1",
     ];
+  }
+
+  #rateChanged(now: number): boolean {
+    return (
+      this.#child !== null &&
+      Math.abs(this.#bitrate - this.#activeBitrate) / Math.max(1, this.#activeBitrate) >= FFMPEG_BITRATE_CHANGE_RATIO &&
+      now - this.#lastRestart >= FFMPEG_RESTART_COOLDOWN_MS
+    );
   }
 
   pushJpeg(data: Uint8Array, ts: number): void {
@@ -822,19 +949,18 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
     }
 
     this.#lastJpeg = data;
+    const jpegSeq = ++this.#latestJpegSeq;
+    this.#lastIdr = null;
     this.#lastInTs = Math.max(this.#lastInTs + 1, Math.floor(ts));
 
     const now = this.#now();
-    const rateChanged =
-      this.#child !== null &&
-      Math.abs(this.#bitrate - this.#activeBitrate) / Math.max(1, this.#activeBitrate) >= FFMPEG_BITRATE_CHANGE_RATIO &&
-      now - this.#lastRestart >= FFMPEG_RESTART_COOLDOWN_MS;
+    const rateChanged = this.#rateChanged(now);
 
     if (this.#child === null || sizeChanged || rateChanged) {
       this.#restartProcess();
     }
 
-    this.#writeFrame(data, this.#lastInTs);
+    this.#writeFrame(data, this.#lastInTs, jpegSeq);
   }
 
   setBitrate(bps: number): void {
@@ -845,10 +971,22 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
   requestKeyframe(): void {
     if (this.#closed) return;
     if (this.#lastJpeg === null) return;
+    // Reuse the cached static IDR directly when no P-frame, size, or bitrate change invalidated it.
+    if (this.#lastIdr !== null && this.#child !== null && this.#bitrate === this.#activeBitrate) {
+      const ts = Math.max(this.#lastOutTs + 1, ++this.#lastInTs);
+      this.#lastOutTs = ts;
+      this.#out.push({
+        config: this.#lastIdr.config,
+        key: true,
+        ts,
+        data: this.#lastIdr.data,
+      });
+      return;
+    }
     // Cleanly restart ffmpeg and re-feed the cached last JPEG so an IDR + config is emitted even on a static page.
     this.#restartProcess();
     this.#lastInTs += 1;
-    this.#writeFrame(this.#lastJpeg, this.#lastInTs);
+    this.#writeFrame(this.#lastJpeg, this.#lastInTs, this.#latestJpegSeq);
   }
 
   next(): Promise<Frame | null> {
@@ -860,21 +998,39 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
   }
 
   close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    this.#stopFlushTimer();
-    this.#killChild();
     this.#out.close();
+    if (this.#closed) return;
+    this.#cleanupState();
+    this.#killChild();
+  }
+
+  #cleanupState(): void {
+    this.#closed = true;
+    this.#generation++;
+    this.#parser.reset();
+    this.#lastJpeg = null;
+    this.#pendingWrite = null;
+    this.#tsQueue.length = 0;
+    this.#lastIdr = null;
+    this.#activeConfig = null;
+  }
+
+  #endFromChild(): void {
+    if (this.#closed) return;
+    this.#cleanupState();
+    this.#killChild();
+    this.#out.end();
   }
 
   #restartProcess() {
-    this.#stopFlushTimer();
+    const gen = ++this.#generation;
     this.#killChild();
-    this.#parser = new AnnexBParser();
+    this.#parser = new FlvParser();
     this.#tsQueue.length = 0;
+    this.#activeConfig = null;
+    this.#lastIdr = null;
     this.#pendingWrite = null;
     this.#draining = false;
-    this.#emittedForChild = false;
     this.#headerWritten = false;
     this.#clusterBaseTs = null;
     this.#lastClusterTs = -1;
@@ -886,51 +1042,49 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
     const parser = this.#parser;
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      if (this.#closed || this.#child !== child) return;
-      this.#emittedForChild = true;
-      this.#stopFlushTimer();
-      const aus = parser.push(chunk);
-      for (const au of aus) this.#emitAu(au);
-      if (parser.hasPendingVcl()) {
-        // timer: burst debouncing for trailing Annex-B AU from ffmpeg pipe
-        this.#flushTimer = wall.after(FFMPEG_AU_FLUSH_MS, () => {
-          this.#flushTimer = null;
-          if (this.#closed || this.#child !== child) return;
-          for (const au of parser.flush()) this.#emitAu(au);
-        });
+      if (this.#closed || this.#child !== child || this.#generation !== gen) return;
+      try {
+        const aus = parser.push(chunk);
+        for (const au of aus) {
+          if (this.#closed || this.#child !== child || this.#generation !== gen) break;
+          this.#emitAu(au, child, gen);
+        }
+      } catch (e) {
+        log.warn("browser", "ffmpeg FLV parse error", { error: (e as Error).message });
+        this.close();
       }
     });
 
     child.stdin?.on("error", () => {});
     child.stdin?.on("drain", () => {
-      if (this.#closed || this.#child !== child) return;
+      if (this.#closed || this.#child !== child || this.#generation !== gen) return;
       this.#draining = false;
-      const pending = this.#pendingWrite;
-      this.#pendingWrite = null;
-      if (pending !== null) this.#writeFrame(pending, ++this.#lastInTs);
+      if (this.#pendingWrite !== null && this.#tsQueue.length < MAX_TS_QUEUE) {
+        const pending = this.#pendingWrite;
+        this.#pendingWrite = null;
+        this.#writeFrame(pending.data, ++this.#lastInTs, pending.jpegSeq);
+      }
     });
 
     child.once("error", () => {
-      if (this.#child === child) {
+      if (this.#child === child && this.#generation === gen) {
         this.#child = null;
-        if (!this.#emittedForChild) this.close();
+        if (!this.#closed) this.#endFromChild();
       }
     });
-    child.once("exit", (code) => {
-      if (this.#child === child) {
-        this.#stopFlushTimer();
-        for (const au of parser.flush()) this.#emitAu(au);
+    child.once("close", () => {
+      if (this.#child === child && this.#generation === gen) {
         this.#child = null;
-        if (!this.#emittedForChild && code !== 0) this.close();
+        if (!this.#closed) this.#endFromChild();
       }
     });
   }
 
-  #writeFrame(data: Uint8Array, ts: number) {
+  #writeFrame(data: Uint8Array, ts: number, jpegSeq: number) {
     const stdin = this.#child?.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return;
-    if (this.#draining) {
-      this.#pendingWrite = data;
+    if (this.#draining || this.#tsQueue.length >= MAX_TS_QUEUE) {
+      this.#pendingWrite = { data, jpegSeq };
       return;
     }
     if (this.#clusterBaseTs === null) this.#clusterBaseTs = ts;
@@ -945,14 +1099,15 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
       const header = buildMkvMjpegHeader(this.#rawWidth || this.#width || 1280, this.#rawHeight || this.#height || 720, this.#fps);
       payload = Buffer.concat([header, cluster]);
     }
-    this.#tsQueue.push(ts);
+    this.#tsQueue.push({ ts, jpegSeq });
     const ok = stdin.write(payload);
     if (!ok) this.#draining = true;
   }
 
-  #emitAu(au: ParsedAccessUnit) {
-    const rawTs = this.#tsQueue.shift();
-    const ts = Math.max(this.#lastOutTs + 1, rawTs ?? this.#lastOutTs + 1);
+  #emitAu(au: ParsedAccessUnit, child: ChildProcess, gen: number) {
+    if (this.#closed || this.#child !== child || this.#generation !== gen) return;
+    const entry = this.#tsQueue.shift();
+    const ts = Math.max(this.#lastOutTs + 1, entry?.ts ?? this.#lastOutTs + 1);
     this.#lastOutTs = ts;
     const config: FrameConfig | undefined = au.avcc
       ? {
@@ -962,6 +1117,24 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
           description: au.avcc,
         }
       : undefined;
+    if (config) this.#activeConfig = config;
+    if (au.key) {
+      const cfg = config ?? this.#activeConfig;
+      if (
+        cfg &&
+        au.data.length > 0 &&
+        entry !== undefined &&
+        entry.jpegSeq === this.#latestJpegSeq &&
+        this.#tsQueue.length === 0 &&
+        this.#pendingWrite === null
+      ) {
+        this.#lastIdr = { config: cfg, data: au.data };
+      } else {
+        this.#lastIdr = null;
+      }
+    } else {
+      this.#lastIdr = null;
+    }
     const frame: Frame = {
       ...(config ? { config } : {}),
       key: au.key,
@@ -969,11 +1142,18 @@ export class FfmpegVideoEncoder implements BrowserVideoEncoder {
       data: au.data,
     };
     this.#out.push(frame);
-  }
-
-  #stopFlushTimer() {
-    this.#flushTimer?.();
-    this.#flushTimer = null;
+    if (
+      !this.#closed &&
+      this.#child === child &&
+      this.#generation === gen &&
+      !this.#draining &&
+      this.#pendingWrite !== null &&
+      this.#tsQueue.length < MAX_TS_QUEUE
+    ) {
+      const pending = this.#pendingWrite;
+      this.#pendingWrite = null;
+      this.#writeFrame(pending.data, ++this.#lastInTs, pending.jpegSeq);
+    }
   }
 
   #killChild() {

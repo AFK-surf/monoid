@@ -1,0 +1,28 @@
+// `receiving_said`: true while `receive_said` takes a message (before the frame), false in `receive` (the frame's), and
+// false again once either is done.
+
+///|
+fn rs_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+///|
+test "receiving_said is true only while receive_said takes a message, never in receive" {
+  serve(fn(_) { () }) |> ignore
+  let seen : Array[(String, Bool)] = []
+  time_topics(Some(fn(_, topic, _, first) { if first { seen.push((topic, receiving_said())) } }))
+  rs_must(!receiving_said(), "false before any message")
+  let said = subscribe("newChat")
+  rs_must(receive_said("{\"id\":\{said.id},\"value\":{\"rows\":[]}}", Option::None), "a topic's value is taken as it comes")
+  rs_must(!receiving_said(), "false again once receive_said is done")
+  let framed = subscribe("chats")
+  receive("{\"id\":\{framed.id},\"value\":{\"rows\":[]}}", Option::None)
+  rs_must(!receiving_said(), "false after receive")
+  rs_must(seen.length() == 2, "both first values timed: \{seen.length()}")
+  rs_must(seen[0].0 == "newChat" && seen[0].1, "the said value's first read is in receive_said")
+  rs_must(seen[1].0 == "chats" && !seen[1].1, "the frame's first read is not")
+  time_topics(Option::None)
+  serve_end()
+}

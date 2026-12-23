@@ -1,0 +1,274 @@
+// The call's own frame identifies the destination the write used. Never infer it from a message id.
+import "base_codec"
+import "protocol"
+import "sync"
+
+struct ReadRefresh {
+  lists : Array[RuntimeSub]
+  mut unchanged : Bool
+}
+
+struct CallRefresh {
+  read : Option[ReadRefresh]
+  name : String
+  auth : Int
+  mut sliced : Option[SlicedChats]
+  mut lists : Option[OverlayLists]
+  no_prior : Bool
+  epoch : Int64
+  moved : Int64
+  writes : Int64
+  takes : Int
+  watch : Option[(Option[sync::CoreEvent]) -> Option[(String, Int)]]
+  mut empty : Bool
+  chat : Int64
+  agent : Int64
+  single : Bool
+  mut events : Int
+  mut target : Option[(String, Int)]
+  mut outbox_queued : Option[(String, Int, String)]
+  mut frame_clean_send : Bool
+}
+
+fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Option[CallRefresh] {
+  match req {
+    protocol::CoreRequest::Call(_, name, p, _) => {
+      match affected_topic_for_call(name) {
+        Some("chat") | Some("chats") => ()
+        _ => return None
+      }
+      let box = sess.core.outbox
+      Some(CallRefresh::{
+        read: if name == "chat.read" {
+          Some(ReadRefresh::{ lists: sess.runtime_subs.named("chats"), unchanged: false })
+        } else { None },
+        name, auth: sess.core.auth.aggregate_auth_gen(), sliced: None, lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
+        writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
+        empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+        no_prior: sess.refreshes.left() == 0,
+        single: box.waiting() == 0 && !sess.db.is_read_only() && !opt_str_param(p, "session").unwrap_or("").starts_with("new:"),
+        events: -1, target: None, outbox_queued: None, frame_clean_send: false,
+      })
+    }
+    _ => None
+  }
+}
+
+fn CallRefresh::current(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  !sess.stopped && !sess.core.membership.is_session_invalidated() && !sess.core.membership.is_unauthenticated() &&
+  self.epoch == sess.core.account_epoch && self.moved == sess.db.table_generation("moved") &&
+  sess.core.outbox.takes() == self.takes + 1 && sess.core.outbox.waiting() == 0
+}
+
+// A pending reply can already have changed the view. Even an offline error can park a read or undo an overlay.
+fn CallRefresh::unchanged_refusal(self : CallRefresh, sess : RuntimeSession, reply : Option[protocol::CoreEvent]) -> Bool {
+  match reply {
+    Some(protocol::CoreEvent::Err(_, err)) if err.code == "bad_params" || err.code == "unknown_call" =>
+    self.writes == sess.db.write_generation() && self.empty && sess.refreshes.left() == 0 && self.name != "chat.delete"
+    _ => false
+  }
+}
+
+// One list pass and its continuation share this record. Only an overlay may filter
+// workspaces or finish a partial pass. A read must match the exact key and finish in one pass.
+struct OverlayLists {
+  read_key : Option[(String, String)]
+  writes : Int64
+  epoch : Int64
+  ws : String
+  auth : Int
+  moved : Int64
+  chat : Int64
+  agent : Int64
+  readers : Array[RuntimeSub]
+  mut complete : Bool
+}
+
+fn OverlayLists::current(self : OverlayLists, sess : RuntimeSession) -> Bool {
+  if self.epoch != sess.core.account_epoch || !sess.live_sync_enabled || sess.db.is_read_only() || !sess.core.attend_shown() || sess.stopped || slots_multi(sess) || !is_primary_slot(sess) ||
+  self.auth != sess.core.auth.aggregate_auth_gen() || self.moved != sess.db.table_generation("moved") ||
+  !chat_tables_current(sess, self.chat, self.agent) { return false }
+  let now = sess.runtime_subs.named("chats")
+  if now.length() != self.readers.length() { return false }
+  for i in 0..<now.length() {
+    if !physical_equal(now[i], self.readers[i]) { return false }
+  }
+  true
+}
+
+fn OverlayLists::filter(self : OverlayLists, sess : RuntimeSession) -> (protocol::Topic) -> Bool {
+  if self.read_key.is_some() || !self.current(sess) { return fn(_) { true } }
+  let ws = self.ws
+  let membership = sess.core.membership
+  fn(topic) {
+    match topic.param("scope") {
+      Some(base_codec::Json::Str(s)) => s == "" || s == ws || membership.role_of(s).is_none() || !membership.is_workspace_readable(s) || membership.has_pending_auth_confirm(s)
+      _ => true
+    }
+  }
+}
+
+fn overlay_lists(sess : RuntimeSession, ws : String, ev : sync::CoreEvent, call : Option[CallRefresh]) -> Option[OverlayLists] {
+  if !sess.live_sync_enabled || !is_primary_slot(sess) || slots_multi(sess) || sess.db.is_read_only() || sess.refreshes.own_from > 0 ||
+  !sess.core.attend_shown() || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let lists = OverlayLists::{
+    read_key: None, writes: 0L,
+    ws, epoch: sess.core.account_epoch, auth: sess.core.auth.aggregate_auth_gen(), moved: sess.db.table_generation("moved"),
+    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    readers: sess.runtime_subs.named("chats"), complete: false,
+  }
+  if call is Some(c) {
+    if !c.no_prior || !c.single || c.events != 1 || !c.current(sess) || c.auth != lists.auth || c.chat != lists.chat || c.agent != lists.agent ||
+    !(ev is sync::CoreEvent::OverlayApplied(_, _, kind) && kind == c.name) { return None }
+    c.lists = Some(lists)
+  }
+  Some(lists)
+}
+
+// The call must still answer now. Run exactly the unmade readers in their original
+// order, before followers, even when its frame gave way before the first list.
+fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  let lists = match self.lists { Some(l) => l; None => return false }
+  if lists.read_key.is_some() || !lists.current(sess) || !self.current(sess) { return false }
+  if lists.complete { return true }
+  let q = sess.refreshes
+  for i in q.head..<q.waiting.length() {
+    let r = q.waiting[i]
+    if r.lists is Some(l) && physical_equal(l, lists) {
+      for j in i..<(q.waiting.length() - 1) {
+        q.waiting[j] = q.waiting[j + 1]
+      }
+      let _ = q.waiting.pop()
+      let _ = run_frame_refresh(sess, r, None)
+      return true
+    }
+  }
+  false
+}
+
+fn chat_tables_current(sess : RuntimeSession, chat : Int64, agent : Int64) -> Bool {
+  chat == sess.db.table_generation("chat") && agent == sess.db.table_generation("chat_agent")
+}
+
+struct SlicedChats {
+  readers : Array[RuntimeSub]
+  mut complete : Bool
+}
+
+fn CallRefresh::can_slice_chats(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  self.current(sess) && sess.live_sync_enabled && !sess.db.is_read_only() && sess.core.attend_shown() &&
+  self.auth == sess.core.auth.aggregate_auth_gen() && chat_tables_current(sess, self.chat, self.agent) &&
+  sess.core.router.active_subs_named("chats").length() == 0
+}
+
+fn CallRefresh::sliced_chats(self : CallRefresh, sess : RuntimeSession) -> Option[SlicedChats] {
+  if affected_topic_for_call(self.name) != Some("chats") || !self.can_slice_chats(sess) { return None }
+  let sliced = SlicedChats::{ readers: sess.runtime_subs.named("chats"), complete: false }
+  self.sliced = Some(sliced)
+  Some(sliced)
+}
+
+fn SlicedChats::same_readers(self : SlicedChats, sess : RuntimeSession) -> Bool {
+  let readers = sess.runtime_subs.named("chats")
+  if self.readers.length() != readers.length() { return false }
+  for i in 0..<readers.length() {
+    if !physical_equal(self.readers[i], readers[i]) { return false }
+  }
+  true
+}
+
+fn CallRefresh::finish_sliced_chats(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  let sliced = match self.sliced { Some(s) => s; None => return false }
+  if !self.can_slice_chats(sess) || !sliced.same_readers(sess) { return false }
+  if sliced.complete { return true }
+  let q = sess.refreshes
+  for i in q.head..<q.waiting.length() {
+    let r = q.waiting[i]
+    if r.sliced is Some(s) && physical_equal(s, sliced) {
+      for j in i..<(q.waiting.length() - 1) { q.waiting[j] = q.waiting[j + 1] }
+      let _ = q.waiting.pop()
+      if i < q.own_from { q.own_from -= 1 }
+      return run_frame_refresh(sess, r, None).is_none()
+    }
+  }
+  false
+}
+
+fn read_lists_ready(sess : RuntimeSession, readers : Array[RuntimeSub]) -> Bool {
+  if sess.core.router.active_subs_named("chats").length() > 0 { return false }
+  let now = sess.runtime_subs.named("chats")
+  if now.length() != readers.length() { return false }
+  for i in 0..<now.length() {
+    let sub = now[i]
+    if !physical_equal(sub, readers[i]) || sub.unseen_change || sub.last_val.is_none() || sub.last_err.is_some() { return false }
+    let (ag, vg) = runtime_gens(sess, sub.topic)
+    if sub.auth_gen != ag || sub.vault_gen != vg { return false }
+  }
+  true
+}
+
+// A previous rollback or automatic read can still owe a row update. Keep both row followers.
+fn CallRefresh::unchanged_read(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  self.read is Some(r) && r.unchanged && self.single && self.empty && self.current(sess) &&
+  self.writes == sess.db.write_generation() && self.auth == sess.core.auth.aggregate_auth_gen() &&
+  sess.refreshes.left() == 0 && sess.live_sync_enabled && sess.core.attend_shown() && !slots_multi(sess) && is_primary_slot(sess) &&
+  read_lists_ready(sess, r.lists)
+}
+
+// Keep keyed coverage local to one call. The unfiltered list pass still visits every workspace.
+fn CallRefresh::read_lists(self : CallRefresh, sess : RuntimeSession, key : (String, String)) -> Option[OverlayLists] {
+  if self.read.is_none() || !self.no_prior || !self.single || self.events != 1 || !self.current(sess) ||
+  self.auth != sess.core.auth.aggregate_auth_gen() || sess.refreshes.own_from > 0 || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let lists = OverlayLists::{
+    read_key: Some(key), writes: sess.db.write_generation(), ws: "", epoch: self.epoch, auth: self.auth, moved: self.moved,
+    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    readers: sess.runtime_subs.named("chats"), complete: false,
+  }
+  if !lists.current(sess) { return None }
+  self.lists = Some(lists)
+  Some(lists)
+}
+
+fn CallRefresh::read_lists_done(self : CallRefresh, sess : RuntimeSession, keys : Option[Array[(String, String)]]) -> Bool {
+  self.lists is Some(l) && l.complete && self.current(sess) && l.read_key is Some(key) && keys is Some(ks) && ks.length() == 1 &&
+  ks[0].0 == key.0 && ks[0].1 == key.1 && l.writes == sess.db.write_generation() && l.current(sess) &&
+  sess.refreshes.left() == 0 && read_lists_ready(sess, l.readers)
+}
+
+/// A single dispatch owns this check, including the drain between its reply and its followers.
+fn composer_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Option[(Option[protocol::CoreEvent]) -> Option[(protocol::Topic) -> Bool]] {
+  let edit = match req {
+    protocol::CoreRequest::Call(_, name, p, _) => match name {
+      "composer.text" | "composer.append" | "composer.quote" | "composer.take" | "draft.put" => sess.core.composers.watch_edit(name, p)
+      _ => None
+    }
+    _ => None
+  }
+  let watched = match edit { Some(w) => w; None => return None }
+  let core = sess.core
+  let stable = fn() {
+    !sess.stopped && !slots_multi(sess) && is_primary_slot(sess) && !sess.db.is_read_only() &&
+    !core.membership.is_session_invalidated() && !core.membership.is_unauthenticated() &&
+    core.outbox.waiting() == 0 && sess.refreshes.left() == 0
+  }
+  if !stable() { return None }
+  let names = ["composer", "draft"]
+  let subs = core.router.settled_subscriptions(names)
+  if subs.is_none() { return None }
+  let epoch = core.account_epoch
+  let auth = core.auth.aggregate_auth_gen()
+  let vault = core.auth.vault_global_gen()
+  let conn = core.auth.conn_seq()
+  let takes = core.outbox.takes()
+  let moved = sess.db.table_generation("moved")
+  let pending = sess.db.table_generation("pending")
+  let chat = sess.db.table_generation("chat")
+  Some(fn(reply) {
+    if !stable() || core.account_epoch != epoch || core.auth.aggregate_auth_gen() != auth ||
+    core.auth.vault_global_gen() != vault || core.auth.conn_seq() != conn ||
+    core.outbox.takes() != takes + 1 || sess.db.table_generation("moved") != moved ||
+    sess.db.table_generation("pending") != pending || sess.db.table_generation("chat") != chat ||
+    core.router.settled_subscriptions(names) != subs { return None }
+    watched.remaining(core.composers, reply)
+  })
+}

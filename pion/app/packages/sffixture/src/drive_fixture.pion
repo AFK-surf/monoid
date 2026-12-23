@@ -10,7 +10,7 @@ import "utf16"
 // 文档 and a disk that is gone, its home browsable; Maple (away) lends 照片. Its folders take what the pages do to them
 // (rename, delete, a new folder, a file put up) while the app runs. Every word in it is made up.
 //
-// MBUI_FIXTURE: files (文件), drive (Willow's 文档), drive-sub (a folder in it), drive-upload (files going up, one whose
+// STILLFAIL_FIXTURE: files (文件), drive (Willow's 文档), drive-sub (a folder in it), drive-upload (files going up, one whose
 // name is taken, one failed), drive-download (a file and a folder being downloaded), drive-empty, reader
 // (a novel read), reader-bars (with its bars), reader-contents, reader-layout, reader-md (a Markdown file read);
 // chat-station-files (＋'s Station 文件 in a folder, a file ticked), chat-station-ref (a station's file in the draft),
@@ -123,7 +123,25 @@ pub fn fix_folder_json(root : String, path : String) -> codec::Json {
 pub fn fixture_drive_topic(f : Fixture, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
   match name {
-    "workspace" => Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("manager", codec::Json::True), ("role", codec::Json::String("owner"))])))
+    "workspace" => {
+      let pairs : Array[(String, codec::Json)] = [
+        ("id", codec::Json::String("ws1")),
+        ("name", codec::Json::String("星火工作室")),
+        ("manager", codec::Json::True),
+        ("role", codec::Json::String("owner")),
+      ]
+      if f.mode == "chat" || f.mode.starts_with("chat-") {
+        pairs.push((
+          "members",
+          codec::Json::Array([
+            codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u1")), ("email", codec::Json::String("lin@example.com")), ("name", codec::Json::String("林")), ("role", codec::Json::String("owner"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u2")), ("email", codec::Json::String("ana@example.com")), ("name", codec::Json::String("Ana")), ("role", codec::Json::String("admin"))])),
+            codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u3")), ("email", codec::Json::String("zhou@example.com")), ("name", codec::Json::String("周")), ("role", codec::Json::String("member"))])),
+          ]),
+        ))
+      }
+      Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
+    }
     "driveTransfers" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("transfers", codec::Json::Array(fix_transfers.copy()))])))
     "drive" =>

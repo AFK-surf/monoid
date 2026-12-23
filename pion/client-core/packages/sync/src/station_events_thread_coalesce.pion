@@ -1,0 +1,136 @@
+// Combine adjacent events only after the stream has counted every cursor.
+import "base_codec"
+import "present"
+import "store"
+
+fn burst_number(row : base_codec::Json, key : String) -> Option[Int] {
+  let n = j_opt_u64(row, key)?
+  if n < 0L || n > 2147483647L { return None }
+  Some(n.to_int())
+}
+
+fn advances_thread(row : base_codec::Json) -> Bool {
+  let kind = j_str(row, "kind")
+  if kind == "edit" { return true }
+  if kind != "message" { return false }
+  if j_has(row, "letter") || j_str(row, "authorKind") != "person" { return true }
+  let author = j_str(row, "author")
+  author != "local" && author.contains("@")
+}
+
+// Each event must account for every number in its interval. Letters may also
+// revise a number already seen, without extending the interval.
+fn burst_range(rows : Array[base_codec::Json], letters : Bool) -> Option[(Int, Int)] {
+  if rows.length() == 0 { return None }
+  let first = burst_number(rows[0], "n")?
+  let mut last = first
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    if !letters && !advances_thread(row) { return None }
+    if i == 0 { continue }
+    let n = burst_number(row, "n")?
+    if letters && n >= first && n <= last { continue }
+    if n <= last || n - last != 1 { return None }
+    last = n
+  }
+  Some((first, last))
+}
+
+fn coalesce_memory_letters(events : Array[(String, base_codec::Json, Bool)]) -> Array[(String, base_codec::Json, Bool)] {
+  if events.length() < 2 { return events }
+  let out : Array[(String, base_codec::Json, Bool)] = []
+  let mut i = 0
+  while i < events.length() {
+    let (name, data, again) = events[i]
+    i += 1
+    out.push((name, data, again))
+    if name != "letters" || i == events.length() || events[i].0 != name { continue }
+    guard burst_number(data, "id") is Some(id) else { continue }
+    let rows = present::cj_arr(data, name)
+    guard burst_range(rows, true) is Some((first, end)) else { continue }
+    let mut last = end
+    let joined : Array[base_codec::Json] = []
+    while i < events.length() && events[i].0 == name {
+      let next = events[i].1
+      if burst_number(next, "id") != Some(id) { break }
+      let more = present::cj_arr(next, name)
+      guard burst_range(more, true) is Some((lo, hi)) else { break }
+      if lo > last && lo - last == 1 { last = hi } else if lo < first || hi > last { break }
+      if joined.length() == 0 { for row in rows { joined.push(row) } }
+      for row in more { joined.push(row) }
+      i += 1
+    }
+    if joined.length() > 0 {
+      out[out.length() - 1] = (name, j_set_field(data, name, base_codec::json_arr(joined)), events[i - 1].2)
+    }
+  }
+  out
+}
+
+fn burst_again(item : ParsedSseEvent, head : Option[String]) -> Bool {
+  match (item.ev.id, head) {
+    (Some(id), Some(top)) => store::cursor_up_to(id, top)
+    _ => false
+  }
+}
+
+// Consume only the next contiguous run. The original wire items remain intact.
+fn coalesce_burst_threads(
+  told : Array[Option[ParsedSseEvent]], start : Int, item : ParsedSseEvent, head : Option[String], trace : Bool,
+) -> (ParsedSseEvent, Array[Int], Int) {
+  let single = (item, [], start + 1)
+  if trace || item.ev.name != "thread" || start + 1 == told.length() { return single }
+  guard item.payload is Some(data) else { return single }
+  guard burst_number(data, "id") is Some(id) else { return single }
+  let rows = present::cj_arr(data, "entries")
+  guard burst_range(rows, false) is Some((_, end)) else { return single }
+  let again = burst_again(item, head)
+  let mut last = end
+  let joined : Array[base_codec::Json] = []
+  let ends : Array[Int] = []
+  let mut i = start + 1
+  while i < told.length() {
+    guard told[i] is Some(next) else { i += 1; continue }
+    if next.ev.name != "thread" || burst_again(next, head) != again { break }
+    guard next.payload is Some(payload) else { break }
+    if burst_number(payload, "id") != Some(id) { break }
+    let more = present::cj_arr(payload, "entries")
+    guard burst_range(more, false) is Some((lo, hi)) else { break }
+    if lo <= last || lo - last != 1 { break }
+    if ends.length() == 0 {
+      for row in rows { joined.push(row) }
+      ends.push(joined.length())
+    }
+    for row in more { joined.push(row) }
+    ends.push(joined.length())
+    last = hi
+    i += 1
+  }
+  if ends.length() == 0 { return single }
+  let payload = j_set_field(data, "entries", base_codec::json_arr(joined))
+  (ParsedSseEvent::{ ev: item.ev, payload: Some(payload) }, ends, i)
+}
+
+// Only an event with a replacement may correct the summary. A replay in a
+// different event can carry older attachments than the current summary.
+fn revised_burst_message(
+  prior : base_codec::Json, entries : Array[base_codec::Json], last : Int64,
+  ends : Array[Int], replaced : Array[(Int, Int)], first : Int,
+) -> base_codec::Json {
+  if ends.length() <= 1 { return revised_last_message(prior, entries, last).0 }
+  let mut view = prior
+  let mut lo = 0
+  let mut r = first
+  for hi in ends {
+    let start = r
+    let top = j_int(entries[hi - 1], "n")
+    while r < replaced.length() && replaced[r].1 <= top { r += 1 }
+    if r > start {
+      let part : Array[base_codec::Json] = []
+      for i in lo..<hi { part.push(entries[i]) }
+      view = revised_last_message(view, part, last).0
+    }
+    lo = hi
+  }
+  view
+}

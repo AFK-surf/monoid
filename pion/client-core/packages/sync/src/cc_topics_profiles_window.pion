@@ -91,8 +91,8 @@ fn ClientCore::pw_item(self : ClientCore, ws : String, roster : PcRoster, key : 
     base_codec::JsonParseResult::Ok(j) => j
     _ => return None
   }
-  let (s, p0) = match self.pw_member_row(roster, rep_address, rep_pid) {
-    Some(x) => x
+  let p0 = match self.pw_member_row(roster, rep_address, rep_pid) {
+    Some((_, x)) => x
     None => return None
   }
   let trouble = present::cj_at(seed, "trouble")
@@ -104,22 +104,213 @@ fn ClientCore::pw_item(self : ClientCore, ws : String, roster : PcRoster, key : 
   } else {
     None
   }
+  Some(self.pw_row_of(roster, key, seed, rep_address, p0, q))
+}
+
+/// Account `key`'s row of its seed, its representative's station (its address) and row (`station`, `p0`) and, where it
+/// is in trouble on another station, that member's row (`q`): one way, whichever way they were read.
+fn ClientCore::pw_row_of(
+  self : ClientCore,
+  roster : PcRoster,
+  key : String,
+  seed : base_codec::Json,
+  station : String,
+  p0 : base_codec::Json,
+  q : Option[base_codec::Json],
+) -> base_codec::Json {
   let name = fn(id : String) -> String {
     match roster.by_id.get(id) {
       Some(i) => roster.list[i].name
       None => if id.length() > 8 { id.slice(0, 8) } else { id }
     }
   }
-  Some(present::account_row_of_seed(key, seed, s, p0, q, name, self.lang, self.cloud_origin))
+  present::account_row_of_seed(key, seed, station, p0, q, name, self.lang, self.cloud_origin)
+}
+
+/// A page of the list whole of what is kept (`pc_accounts_page_rows`: each account's row),
+/// as `pw_item` makes each, read a page at a time: the representatives' and troubled members' profiles taken as parsed
+/// where their `sum` is as parsed (`PcState.parsed`: unasked where parsed of this reading of what is kept,
+/// `PcState.parsed_reading`; their sums alone read together where it moved since), the rest read together and parsed
+/// once; no station's head read
+/// (a row says its representative's station by its address alone). An account no making touched since the list before
+/// (`reuse`: its items by key, and the keys the makings since touched) is its item as it was. Only where what is kept
+/// says the list may be read of it (`pw_whole`: `pw_kept_says`, fresh), so what is shown of a profile is what is kept
+/// of it. A read that fails fails the page: none of it is kept.
+fn ClientCore::pw_page_items(
+  self : ClientCore,
+  ws : String,
+  roster : PcRoster,
+  page : Array[store::PcListedAccount],
+  items : Array[(String, base_codec::Json)],
+  reuse : Option[(Map[String, base_codec::Json], Map[String, Bool])],
+) -> Bool {
+  let seeds : Array[Option[base_codec::Json]] = []
+  let kept : Array[Option[base_codec::Json]] = []
+  let sums : Map[String, String] = Map::new()
+  let pairs : Map[String, (String, String)] = Map::new()
+  let asked : Array[(String, String)] = []
+  for a in page {
+    let was = match reuse {
+      Some((old, touched)) => if touched.get(a.order.key).is_none() { old.get(a.order.key) } else { None }
+      None => None
+    }
+    kept.push(was)
+    if was.is_some() {
+      seeds.push(None)
+      continue
+    }
+    pairs.set(pc_row_key(a.rep_address, a.rep_pid), (a.rep_address, a.rep_pid))
+    let seed = match base_codec::json_parse(a.seed) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      _ => None
+    }
+    seeds.push(seed)
+    match seed {
+      Some(j) => {
+        let t = present::cj_at(j, "trouble")
+        if present::cj_is_obj(t) {
+          let pair = (present::cj_string(t, "station").unwrap_or(""), present::cj_string(t, "pid").unwrap_or(""))
+          let k = pc_row_key(pair.0, pair.1)
+          if pairs.get(k).is_none() {
+            pairs.set(k, pair)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let misses : Array[(String, String)] = []
+  for key in pairs.keys() {
+    let pair = match pairs.get(key) { Some(pair) => pair; None => continue }
+    let held = self.pc.parsed_get(ws, pair.0, pair.1)
+    let cached = match self.pc.profile_sums.get(pair.0) { Some(station) => station.get(pair.1); None => None }
+    match cached {
+      Some((_, digest)) => match held {
+        Some(row) if row.sum == digest => {
+          row.seen = self.pc.parsed_reading
+          sums.set(key, digest)
+        }
+        _ => misses.push(pair)
+      }
+      // (held of this reading of what is kept: its `sum` is what is kept, asked of nothing)
+      None =>
+      match held {
+        Some(row) => if row.seen == self.pc.parsed_reading { sums.set(key, row.sum) } else { asked.push(pair) }
+        None => misses.push(pair)
+      }
+    }
+  }
+  if asked.length() > 0 {
+    match store::pc_profiles_by_pairs(self.db, asked, false) {
+      sql::SqlResult::Ok(rows) => {
+        let found : Map[String, Bool] = Map::new()
+        for row in rows {
+          found.set(pc_row_key(row.0, row.1), true)
+          match self.pc.parsed_get(ws, row.0, row.1) {
+            Some(held) if held.sum == row.2 => {
+              held.seen = self.pc.parsed_reading
+              sums.set(pc_row_key(row.0, row.1), row.2)
+            }
+            _ => misses.push((row.0, row.1))
+          }
+        }
+        // (one kept no more: nothing held of it, so it is not asked again)
+        for pair in asked {
+          if found.get(pc_row_key(pair.0, pair.1)).is_none() {
+            self.pc.parsed_drop(ws, pair.0, pair.1)
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  if misses.length() > 0 {
+    match store::pc_profiles_by_pairs(self.db, misses, true) {
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          sums.set(pc_row_key(r.0, r.1), r.2)
+          match r.3 {
+            Some(raw) => {
+              let _ = self.pc_parsed_of(ws, r.0, r.1, r.2, raw)
+            }
+            None => ()
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  // (a member's row as `pw_member_row` makes it: none where its station is not of the roster or its profile not kept)
+  let member = fn(address : String, pid : String) -> Option[base_codec::Json] {
+    if pd_roster_at(roster, address).is_none() {
+      return None
+    }
+    let sum = match sums.get(pc_row_key(address, pid)) {
+      Some(x) => x
+      None => return None
+    }
+    match self.pc.parsed_get(ws, address, pid) {
+      // (one kept as no profile, `null`: no member, as `pc_account_list` reads it)
+      Some(x) => if x.sum == sum && !present::cj_none(x.p) {
+        match self.overview_readings.profile_of(self.db.id, address, pid) {
+          Some(held_p) => {
+            let overlaid = profile_reading_overlay(x.p, held_p)
+            if physical_equal(overlaid, x.p) {
+              Some(self.pc_parsed_listed(x))
+            } else {
+              Some(pc_listed_row(overlaid, self.lang))
+            }
+          }
+          None => Some(self.pc_parsed_listed(x))
+        }
+      } else { None }
+      None => None
+    }
+  }
+  for i in 0..<page.length() {
+    let a = page[i]
+    match kept[i] {
+      Some(item) => {
+        self.pc.pw_kept = self.pc.pw_kept + 1
+        items.push((a.order.key, item))
+        continue
+      }
+      None => ()
+    }
+    let seed = match seeds[i] {
+      Some(j) => j
+      None => continue
+    }
+    let p0 = match member(a.rep_address, a.rep_pid) {
+      Some(x) => x
+      None => continue
+    }
+    let t = present::cj_at(seed, "trouble")
+    let q = if present::cj_is_obj(t) { member(present::cj_string(t, "station").unwrap_or(""), present::cj_string(t, "pid").unwrap_or("")) } else { None }
+    self.pc.pw_made = self.pc.pw_made + 1
+    items.push((a.order.key, self.pw_row_of(roster, a.order.key, seed, a.rep_address, p0, q)))
+  }
+  true
 }
 
 /// A row as said (`ProfileRow`), each window's refill and any `reauthText` said of now; where `kept` has it shaped of the same refills, that.
 fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentClock, kept : Map[String, (Array[String], base_codec::Json)]) -> base_codec::Json {
   let profile = present::cj_at(item, "profile")
-  let quota = present::cj_at(profile, "quota")
+  let mut got_quota : Option[base_codec::Json] = None
+  let mut got_reauth_at : Option[base_codec::Json] = None
+  if profile is base_codec::Json::Obj(fields) {
+    for pair in fields {
+      match pair.0 {
+        "quota" => if got_quota.is_none() { got_quota = Some(pair.1) }
+        "reauthAt" => if got_reauth_at.is_none() { got_reauth_at = Some(pair.1) }
+        _ => ()
+      }
+    }
+  }
+  let quota = got_quota.unwrap_or(base_codec::Json::Null)
   let windows = present::cj_arr(quota, "windows")
-  let reauth_at = match present::cj_num(profile, "reauthAt") {
-    Some(n) if n > 0.0 => Some(n)
+  let reauth_at = match got_reauth_at {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n)
     _ => None
   }
   let shown : Array[base_codec::Json] = []
@@ -127,8 +318,19 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
   for w in windows {
     let sw = present::kept_window_refills(w, clock)
     shown.push(sw)
-    refill_sig.push(present::cj_string(sw, "refills").unwrap_or(""))
-    refill_sig.push(present::cj_string(sw, "refillShort").unwrap_or(""))
+    let mut got_refills : Option[base_codec::Json] = None
+    let mut got_refill_short : Option[base_codec::Json] = None
+    if sw is base_codec::Json::Obj(fields) {
+      for pair in fields {
+        match pair.0 {
+          "refills" => if got_refills.is_none() { got_refills = Some(pair.1) }
+          "refillShort" => if got_refill_short.is_none() { got_refill_short = Some(pair.1) }
+          _ => ()
+        }
+      }
+    }
+    refill_sig.push(match got_refills { Some(base_codec::Json::Str(s)) => s; _ => "" })
+    refill_sig.push(match got_refill_short { Some(base_codec::Json::Str(s)) => s; _ => "" })
   }
   let reauth_str = match reauth_at {
     Some(at) => {
@@ -160,17 +362,6 @@ fn pw_shaped(key : String, item : base_codec::Json, clock : present::PresentCloc
   let row = present::as_shaped("ProfileRow", with_ws, tolerant=true)
   kept.set(key, (refill_sig, row))
   row
-}
-
-/// Account `key`'s row as said in a window (`pw_item`, `pw_shaped`).
-fn ClientCore::pw_row(self : ClientCore, ws : String, roster : PcRoster, key : String, clock : present::PresentClock) -> Option[base_codec::Json] {
-  match self.pw_item(ws, roster, key) {
-    Some(item) => {
-      let row = pw_shaped(key, item, clock, Map::new())
-      if present::cj_none(row) { None } else { Some(row) }
-    }
-    None => None
-  }
 }
 
 /// The machines' own logins the workspace's stations up offer as kept (`pc_machine_login`), in its roster's order:
@@ -228,37 +419,129 @@ fn ClientCore::pw_offers_said(self : ClientCore, offers : Array[(String, String,
 /// not read; what the stations offer. Each row shaped once for its refills (`shaped`).
 pub struct PwWhole {
   stamp : String
+  /// What it was made under but the making (its database, roster, authorization, language, origin): a list of another
+  /// is never taken up again.
+  ident : String
+  /// The making it is of, or (`touched` beside it) the making whose accounts touched since are said in `touched`.
+  mut made : Int
+  /// The accounts each making since it was made touched (`pw_note_making`): an account not among them is its item as
+  /// it was. Kept no longer than the list has accounts: past that, the list is let go of.
+  touched : Map[String, Bool]
   items : Array[(String, base_codec::Json)]
+  /// `items` by key, as a window of the list takes them (`pw_profiles_window`).
+  by_key : Map[String, base_codec::Json]
   waiting : Array[String]
   offers : Array[(String, String, base_codec::Json)]
   shaped : Map[String, (Array[String], base_codec::Json)]
 }
 
+/// A making of workspace `ws`'s kept accounts committed, touching accounts `keys` (`whole`: all let go of and made
+/// again): said to the list whole made before it, so the next reads again only those; a making it cannot follow (all
+/// made again, more touched than it has accounts, a making it missed) lets it go of.
+fn ClientCore::pw_note_making(self : ClientCore, ws : String, keys : Array[String], whole : Bool) -> Unit {
+  let made = self.pc.made.get(ws).unwrap_or(0) + 1
+  self.pc.made.set(ws, made)
+  let w = match self.pc.whole.get(ws) {
+    Some(w) => w
+    None => return
+  }
+  if whole || w.made + 1 != made {
+    self.pc.whole.remove(ws)
+    return
+  }
+  for k in keys {
+    w.touched.set(k, true)
+  }
+  if w.touched.length() > w.items.length() {
+    self.pc.whole.remove(ws)
+    return
+  }
+  w.made = made
+}
+
+/// What the list whole is made under (`ident`: its database, roster, language, origin), the making it is of, and both
+/// (`stamp`): a list whole of another stamp is not the list now.
+fn ClientCore::pw_stamp(self : ClientCore, ws : String, roster : PcRoster) -> (String, Int, String) {
+  let roster_addrs : Array[String] = if ws.length() > 0 && self.overview_readings.db_id == self.db.id && (self.overview_readings.profile_slots.length() > 0 || self.overview_readings.station_profiles_rev.length() > 0) {
+    let xs : Array[String] = []
+    for s in roster.list { xs.push(s.address) }
+    xs
+  } else {
+    []
+  }
+  let rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, roster_addrs)
+  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin + "\u{1}" + rev.0.to_string() + ":" + rev.1.to_string()
+  let made = self.pc.made.get(ws).unwrap_or(0)
+  (ident, made, made.to_string() + "\u{1}" + ident)
+}
+
+/// The list whole as made of this making and nothing touched since, where it is held (`pw_whole` made it), none
+/// where it is not: made of nothing (`pc_check_profile_generation` first).
+fn ClientCore::pw_whole_held(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
+  let (_, _, stamp) = self.pw_stamp(ws, roster)
+  match self.pc.whole.get(ws) {
+    Some(w) => if w.stamp == stamp && w.touched.length() == 0 { Some(w) } else { None }
+    None => None
+  }
+}
+
 /// The list whole of what is kept, made where it was not made of this making (read only where nothing is being put of
 /// an account, `pw_kept_says`: what is kept alone).
 fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
-  let stamp = self.pc.made.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
-  match self.pc.whole.get(ws) {
-    Some(w) => if w.stamp == stamp { return Some(w) }
-    None => ()
+  self.pc_check_profile_generation()
+  let (ident, made, stamp) = self.pw_stamp(ws, roster)
+  // (the list before, of the same making, or of makings since that touched the accounts it says: those made again)
+  let reuse = match self.pc.whole.get(ws) {
+    Some(w) => {
+      if w.stamp == stamp && w.touched.length() == 0 {
+        return Some(w)
+      }
+      if w.ident == ident && w.made == made {
+        let old : Map[String, base_codec::Json] = Map::new()
+        for x in w.items {
+          old.set(x.0, x.1)
+        }
+        Some((old, w.touched, w.shaped))
+      } else {
+        None
+      }
+    }
+    None => None
   }
+  self.pc.whole.remove(ws)
   let items : Array[(String, base_codec::Json)] = []
+  let page_reuse = match reuse {
+    Some((old, touched, _)) => Some((old, touched))
+    None => None
+  }
   let mut after : Option[store::PcOrder] = None
   while true {
-    let page = match store::pc_accounts_page(self.db, ws, after, store::PC_PAGE_MOST) {
+    let page = match store::pc_accounts_page_rows(self.db, ws, after, store::PC_PAGE_MOST) {
       sql::SqlResult::Ok(p) => p
       sql::SqlResult::Err(_) => return None
     }
-    for o in page {
-      match self.pw_item(ws, roster, o.key) {
-        Some(item) => items.push((o.key, item))
-        None => ()
-      }
+    if !self.pw_page_items(ws, roster, page, items, page_reuse) {
+      return None
     }
     if page.length() < store::PC_PAGE_MOST {
       break
     }
-    after = Some(page[page.length() - 1])
+    after = Some(page[page.length() - 1].order)
+  }
+  // (the rows shaped before of the accounts not touched: kept, each checked again of its refills as it is said)
+  let shaped : Map[String, (Array[String], base_codec::Json)] = Map::new()
+  match reuse {
+    Some((_, touched, was)) => {
+      for x in items {
+        if touched.get(x.0).is_none() {
+          match was.get(x.0) {
+            Some(e) => shaped.set(x.0, e)
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
   }
   // (the stations up whose overview is not read: kept apart as they are read, few)
   let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
@@ -279,7 +562,11 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     Some(o) => o
     None => return None
   }
-  let w = PwWhole::{ stamp, items, waiting, offers, shaped: Map::new() }
+  let by_key : Map[String, base_codec::Json] = Map::new()
+  for x in items {
+    by_key.set(x.0, x.1)
+  }
+  let w = PwWhole::{ stamp, ident, made, touched: Map::new(), items, by_key, waiting, offers, shaped }
   if self.pc.whole.length() >= 8 && self.pc.whole.get(ws).is_none() {
     self.pc.whole.clear()
   }
@@ -366,25 +653,71 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
     }
     _ => return pd_refused(id, "cursor")
   }
-  let page = match store::pc_accounts_page(self.db, ws, after, rows + 1) {
-    sql::SqlResult::Ok(p) => p
-    sql::SqlResult::Err(_) => return None
-  }
+  // (each account of the window and its row: of the list whole where it is held of what is kept now, its rows
+  // shaped once; else of what is kept, the window's accounts and their representatives read together, `pw_page_items`)
+  self.pc_check_profile_generation()
   let clock = self.station_clock()
+  let orders : Array[store::PcOrder] = []
+  let made : Map[String, base_codec::Json] = Map::new()
+  let shaped = match self.pw_whole_held(ws, roster) {
+    Some(w) => {
+      match store::pc_accounts_page(self.db, ws, after, rows + 1) {
+        sql::SqlResult::Ok(p) => { for o in p { orders.push(o) } }
+        sql::SqlResult::Err(_) => return None
+      }
+      for i in 0..<orders.length() {
+        if i >= rows { break }
+        match w.by_key.get(orders[i].key) {
+          Some(item) => made.set(orders[i].key, item)
+          None => ()
+        }
+      }
+      w.shaped
+    }
+    None => {
+      // (the window's rows with their seeds; whether one follows by its place alone, its seed never read)
+      let shown = match store::pc_accounts_page_rows(self.db, ws, after, rows) {
+        sql::SqlResult::Ok(p) => p
+        sql::SqlResult::Err(_) => return None
+      }
+      for a in shown {
+        orders.push(a.order)
+      }
+      if shown.length() == rows {
+        match store::pc_accounts_page(self.db, ws, Some(shown[rows - 1].order), 1) {
+          sql::SqlResult::Ok(p) => { for o in p { orders.push(o) } }
+          sql::SqlResult::Err(_) => return None
+        }
+      }
+      let got : Array[(String, base_codec::Json)] = []
+      if !self.pw_page_items(ws, roster, shown, got, None) {
+        return None
+      }
+      for x in got {
+        made.set(x.0, x.1)
+      }
+      Map::new()
+    }
+  }
   let items : Array[base_codec::Json] = []
   let mut last = base_codec::Json::Null
-  for i in 0..<page.length() {
+  for i in 0..<orders.length() {
     if i >= rows {
       break
     }
-    match self.pw_row(ws, roster, page[i].key, clock) {
-      Some(r) => {
-        items.push(r)
-        last = r
-      }
-      None => last = base_codec::json_obj([("key", base_codec::json_str(page[i].key))])
+    let key = orders[i].key
+    let row = match made.get(key) {
+      Some(item) => pw_shaped(key, item, clock, shaped)
+      None => base_codec::Json::Null
+    }
+    if present::cj_none(row) {
+      last = base_codec::json_obj([("key", base_codec::json_str(key))])
+    } else {
+      items.push(row)
+      last = row
     }
   }
+  let page = orders
   let (total, looks) = match store::pc_view_counts(self.db, ws) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(_) => (items.length(), 0)

@@ -21,3 +21,61 @@ test "agy direct: a tier's plan by its id, else its name, else a Google Cloud ti
   debug_assert(plan("{\"id\":\"gcp-other\",\"name\":\"unknown\"}") == Some("Enterprise"), "gcp")
   debug_assert(plan("{\"id\":\"x\"}") == None, "none")
 }
+
+test "FB-157: agy_direct_quota_with tolerates project-only loadCodeAssist and keeps no-tier no-project blocked" {
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
+  let words = host_upkeep::words_for("zh")
+  let base = "https://daily.example.test"
+  let prod = "https://prod.example.test"
+
+  // 1. No paidTier/currentTier, but routed to cloudaicompanionProject + models return quota -> state ok, no plan.
+  let routed = agy_project_of("tok", parse("{\"cloudaicompanionProject\":\"aicode-consumers\",\"ineligibleTiers\":[{\"tierId\":\"free-tier\",\"reasonCode\":\"UNSUPPORTED_LOCATION\"}]}"))
+  debug_assert(routed.tier.is_none() && routed.has_project, "project-only has_project=true")
+  let ok_q = agy_direct_quota_with(base, prod, routed, true, words, 1000L, fn(_b, path, _tok, body) {
+    debug_assert(field(body, "project") == "aicode-consumers", "passes project payload")
+    if path == AGY_QUOTA_SUMMARY {
+      return Some(parse("{\"groups\":[]}"))
+    }
+    if path == "/v1internal:fetchAvailableModels" {
+      return Some(parse("{\"models\":{\"gemini-4-hydrogen-sonar\":{\"quotaInfo\":{\"remainingFraction\":0.92,\"resetTime\":\"2030-01-15T08:00:00Z\"}}}}"))
+    }
+    None
+  })
+  match ok_q {
+    Some(q) => {
+      debug_assert(field(q, "state") == "ok", "project-only with windows -> ok")
+      debug_assert(prop(q, "plan") is Null, "project-only omits plan")
+      match prop(q, "windows") {
+        Arr(ws) => debug_assert(ws.length() == 1 && field(ws[0], "scope") == "gemini", "contains gemini window")
+        _ => panic("expected windows array")
+      }
+    }
+    None => panic("expected Some(ok) for project-only account with model windows")
+  }
+
+  // 2. Project-only, but neither summary nor models return any window -> None (falls back to agyLocationUnavailable, never blocked).
+  let empty_q = agy_direct_quota_with(base, prod, routed, true, words, 1000L, fn(_b, path, _tok, _body) {
+    if path == AGY_QUOTA_SUMMARY {
+      return Some(parse("{\"groups\":[]}"))
+    }
+    if path == "/v1internal:fetchAvailableModels" {
+      return Some(parse("{\"models\":{}}"))
+    }
+    None
+  })
+  debug_assert(empty_q.is_none(), "project-only with no windows returns None, not blocked")
+
+  // 3. Neither tier nor project on location refusal -> blocked (station.quota.agyNoPlan), preserving #9040.
+  let unrouted = agy_project_of("tok", parse("{\"ineligibleTiers\":[{\"tierId\":\"free-tier\",\"reasonCode\":\"UNSUPPORTED_LOCATION\"}]}"))
+  debug_assert(unrouted.tier.is_none() && !unrouted.has_project, "unrouted has_project=false")
+  let blocked_q = agy_direct_quota_with(base, prod, unrouted, true, words, 1000L, fn(_b, _path, _tok, _body) {
+    panic("must not query quota endpoints when neither tier nor project exists")
+  })
+  match blocked_q {
+    Some(q) => {
+      debug_assert(field(q, "state") == "blocked", "no tier and no project -> blocked")
+      debug_assert(field(q, "detail") == words.tr("station.quota.agyNoPlan", []), "detail is agyNoPlan")
+    }
+    None => panic("expected blocked for no tier and no project")
+  }
+}

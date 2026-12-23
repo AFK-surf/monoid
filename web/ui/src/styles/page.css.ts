@@ -12,7 +12,7 @@ export const iconBtn = style({
   selectors: {
     "&:hover": { background: vars.hover, color: vars.text },
     "&[aria-pressed=\"true\"]": { background: vars.selected, color: vars.text },
-    // On, pressing it turns it off: pointed at, the ink over its grey (mbui ui/hand_moves.mbt).
+    // On, pressing it turns it off: pointed at, the ink over its grey (Invar's ui/hand_moves.pion).
     "&[aria-pressed=\"true\"]:hover": litOver,
   },
 });

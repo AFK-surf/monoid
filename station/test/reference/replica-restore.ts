@@ -2,13 +2,15 @@
 // stillfail-pion, src/replica/restore.ts `takeBackSoon`): the tests' only, what mb-replica.test.ts holds the program to,
 // and how the tests' own stations take a copy back.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { HASH, type Head, type Rec, type Row, Folded, OWN_LOG, RESTORE_ORDER, THREAD_COLUMNS, asHead, attachedPaths, bumpedTs, decodeBatch } from "./replica-format.ts";
 import { type ManifestBudget, parseLeafManifest, parseRootManifest } from "../../src/replica/manifest.ts";
 import { headFile } from "./replica-export.ts";
+import { validSingleFilename } from "../../src/replica/carry-paths.ts";
+import { isExternalWorkspaceLexical, sessionUploadTag } from "../../src/sessions/uploads-dir.ts";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "../../src/store/rows.ts";
 import { NotEmpty, type Outcome, type Ready, carriedTo, copyDir, moved, outcomeFile, readyFile, restoreDir } from "../../src/replica/restore.ts";
 import { settleConversationInTx } from "../../src/store/conversations.ts";
@@ -28,6 +30,83 @@ function isTranscriptPath(dataDir: string, path: string): boolean {
     parts[4] === "antigravity-cli" &&
     (parts[5] === "conversations" || parts[5] === "brain" || parts[5] === "annotations")
   );
+}
+
+function managedUploadParts(dataDir: string, path: string): string[] | null {
+  const parts = relative(dataDir, path).split(sep);
+  return parts[0] === "session-uploads" ? parts : null;
+}
+
+function filterManagedRestoreFiles(d: DatabaseSync, dataDir: string, merging: boolean, legacy = false): number {
+  d.exec("CREATE TEMP TABLE authorized_managed_uploads (path TEXT PRIMARY KEY) WITHOUT ROWID");
+  const authorize = d.prepare("INSERT OR IGNORE INTO temp.authorized_managed_uploads VALUES (?)");
+  const allowed = d.prepare("SELECT 1 FROM temp.authorized_managed_uploads WHERE path = ?");
+  const pending = d.prepare("SELECT 1 FROM replica_restore_files WHERE path = ?");
+  let missing = 0;
+  // An old merge ledger does not identify which sessions came from the copy.
+  if (!legacy || !merging) {
+    const sessions = d.prepare("SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?" +
+      (merging ? " AND s.key NOT IN (SELECT key FROM temp.existing_sessions)" : ""));
+    for (const table of ["entries", "letters"]) {
+      const from = merging ? `${table} t JOIN temp.imported_rows ir ON ir.tbl = '${table}' AND ir.rid = t.rowid` : `${table} t`;
+      const scan = d.prepare(`SELECT t.rowid AS r, t.thread, t.attachments FROM ${from} WHERE t.rowid > ? AND t.attachments IS NOT NULL AND t.attachments <> '[]' ORDER BY t.rowid LIMIT 500`);
+      const update = d.prepare(`UPDATE ${table} SET attachments = ? WHERE rowid = ?`);
+      for (let after = 0; ; ) {
+        const rows = scan.all(after) as { r: number; thread: number; attachments: string }[];
+        for (const row of rows) {
+          const tags = new Set((sessions.all(row.thread) as { key: string; workspace: string }[])
+            .filter((s) => s.key !== "" && !s.workspace.includes("\0") && isExternalWorkspaceLexical(dataDir, s.workspace))
+            .map((s) => sessionUploadTag(s.key)));
+          const rejected = new Set<string>();
+          for (const path of attachedPaths(row)) {
+            const parts = managedUploadParts(dataDir, path);
+            if (parts === null) continue;
+            if (tags.has(parts[1] ?? "") && validSingleFilename(parts.at(-1)!) &&
+                (parts.length === 3 || (parts.length === 4 && /^[0-9a-f]{12}$/.test(parts[2]!)))) {
+              authorize.run(path);
+            } else if (!legacy) {
+              rejected.add(path);
+              if (pending.get(path) !== undefined) missing++;
+            }
+          }
+          if (rejected.size > 0) {
+            const attachments = JSON.parse(row.attachments) as (Record<string, unknown> | null)[];
+            update.run(JSON.stringify(attachments.map((a) => typeof a?.path === "string" && rejected.has(a.path) ? { ...a, path: "" } : a)), row.r);
+          }
+        }
+        if (rows.length < 500) break;
+        after = rows[rows.length - 1]!.r;
+      }
+    }
+  }
+  const ledger = d.prepare("SELECT path FROM replica_restore_files WHERE path > ? ORDER BY path LIMIT 500");
+  const drop = d.prepare("DELETE FROM replica_restore_files WHERE path = ?");
+  for (let after = ""; ; ) {
+    const rows = ledger.all(after) as { path: string }[];
+    for (const { path } of rows) {
+      if (managedUploadParts(dataDir, path) !== null && allowed.get(path) === undefined) {
+        drop.run(path);
+        if (legacy) missing++;
+      }
+    }
+    if (rows.length < 500) break;
+    after = rows[rows.length - 1]!.path;
+  }
+  return missing;
+}
+
+function checkManagedUploadDestination(dataDir: string, path: string): void {
+  const parts = managedUploadParts(dataDir, path);
+  if (parts === null) return;
+  let current = dataDir;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false }); // sync: the tests' reference only
+    if (stat === undefined) return;
+    if (index === parts.length - 1 ? !stat.isFile() : !stat.isDirectory()) {
+      throw new Error(`unsafe managed upload destination: ${current}`);
+    }
+  }
 }
 
 /// A generation folded: its head, and what its batches say now. Throws where a batch the head names is not there.
@@ -76,22 +155,29 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
   if (head === null) throw new Error("no copy here, or one of a newer station's");
   if (head.transcriptManifest !== undefined) {
     const budget: ManifestBudget = { bytes: 0, entries: 0 };
-    const rootBytes = readFileSync(join(files, head.transcriptManifest)); // sync: the tests' reference only
+    // (a generation of `own/` itself whose root is not among the copy's files: the whole manifest from its replica's
+    // `manifests/`, restore.pion `restore_manifest`; nothing else read from anywhere but the copy's files)
+    const ownLayout = basename(dirname(dirname(dir))) === "own";
+    const mfs = !existsSync(join(files, head.transcriptManifest)) && ownLayout ? join(dirname(dirname(dirname(dir))), "manifests") : files; // sync: the tests' reference only
+    const rootBytes = readFileSync(join(mfs, head.transcriptManifest)); // sync: the tests' reference only
     const root = parseRootManifest(rootBytes, head.transcriptManifest, budget);
     for (const [bucket, leafHash] of Object.entries(root.buckets)) {
-      const leafBytes = readFileSync(join(files, leafHash)); // sync: the tests' reference only
+      const leafBytes = readFileSync(join(mfs, leafHash)); // sync: the tests' reference only
       parseLeafManifest(leafBytes, leafHash, bucket, budget);
     }
   }
   const d = new DatabaseSync(db, { timeout: 30_000 });
   const rows: Record<string, number> = {};
+  let missing = 0;
   try {
     d.exec(RESTORED);
     const done = d.prepare("SELECT rows FROM replica_restored WHERE origin = ? AND gen = ?").get(head.origin, head.gen) as { rows: string } | undefined;
     if (done === undefined) {
       d.exec("BEGIN IMMEDIATE");
       try {
-        const has = (t: string) => d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) !== undefined;
+        // The destination schema stays fixed throughout the restore. Look it up once for all the rows.
+        const tables = new Set((d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name));
+        const has = (t: string) => tables.has(t);
         if (!has("threads") || !has("sessions")) throw new Error("this station's database is not made yet");
         const empty = d.prepare("SELECT 1 FROM threads LIMIT 1").get() === undefined && d.prepare("SELECT 1 FROM sessions LIMIT 1").get() === undefined;
         if (!empty && !merge) throw new NotEmpty();
@@ -112,8 +198,13 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
           if (x === undefined) statements.set(sql, (x = d.prepare(sql)));
           return x;
         };
+        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY, hash TEXT, ext TEXT)");
         d.exec("CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID");
-        d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID");
+        d.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
+        if (merging) {
+          d.exec("CREATE TEMP TABLE existing_sessions AS SELECT key FROM sessions; CREATE UNIQUE INDEX temp.existing_sessions_key ON existing_sessions (key)");
+          d.exec("CREATE TEMP TABLE imported_rows (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid)) WITHOUT ROWID");
+        }
         // Folded first, on disk (what was said again, deleted after, or a pass said twice: each key's last row, nothing
         // of what went), then each row put in once, table by table in RESTORE_ORDER, in the order it was last said: the
         // store's triggers see what a station that made them saw, whichever batches the copy is.
@@ -175,15 +266,22 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
               if (merging) {
                 put[rec.r] = (put[rec.r] ?? 0) + Number(done.changes);
                 if (rec.r === "threads") ids.set(Number(rec.row.id), Number(done.lastInsertRowid));
+                if (Number(done.changes) > 0 && (rec.r === "entries" || rec.r === "letters")) {
+                  st("INSERT INTO temp.imported_rows VALUES (?, ?)").run(rec.r, done.lastInsertRowid);
+                }
               }
+            } else if ("thumb" in rec) {
+              if (["jpg", "png", "poster.jpg"].includes(rec.ext) && /^[0-9a-f]{64}$/.test(rec.thumb))
+                st("INSERT OR REPLACE INTO replica_restore_thumbs VALUES (?, ?, ?)").run(moved(rec.path, head.dataDir, dataDir), rec.thumb, rec.ext);
             } else if ("file" in rec) {
               st("INSERT OR REPLACE INTO restore_files (path, hash) VALUES (?, ?)").run(moved(rec.path, head.dataDir, dataDir), rec.file);
             } else if ("tr" in rec) {
-              st("INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)").run(
+              st("INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json, raw) VALUES (?, ?, ?, ?, ?)").run(
                 rec.tr,
                 rec.room ?? null,
                 rec.mode ?? 0o644,
                 JSON.stringify(rec.chunks ?? []),
+                rec.raw === true ? 1 : 0,
               );
             }
           }
@@ -198,7 +296,8 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
         d.prepare("INSERT INTO replica_restored (origin, gen, at, rows) VALUES (?, ?, ?, ?)").run(head.origin, head.gen, now, JSON.stringify(rows));
         // (where the files go stays beside the rows until they are placed)
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_files SELECT path, hash FROM temp.restore_files;");
-        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;");
+        missing = filterManagedRestoreFiles(d, dataDir, merging);
+        d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts (path, room, mode, chunks_json, raw) SELECT path, room, mode, chunks_json, raw FROM temp.restore_transcripts;");
         d.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_meta (k, v) VALUES ('auth_v', '2');");
         d.exec("COMMIT");
       } catch (e) {
@@ -209,13 +308,18 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     // The files the rows still name, where they say, a page of rows at a time (placed already: left as they are). One
     // that cannot be placed (the disk full, a folder that cannot be made) leaves what was brought, and where the files
     // go, for the next start to place the rest (`FilesPending`).
-    d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID");
+    d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID");
+    d.exec("CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID");
+    if (d.prepare("SELECT 1 FROM replica_restore_meta WHERE k = 'auth_v' AND v = '2'").get() === undefined) {
+      missing += filterManagedRestoreFiles(d, dataDir, merge, true);
+    }
     let placed = 0;
-    let missing = 0;
     const named =
       (d.prepare("SELECT COUNT(*) AS n FROM replica_restore_files").get() as { n: number }).n +
       (d.prepare("SELECT COUNT(*) AS n FROM replica_restore_transcripts").get() as { n: number }).n;
     try {
+      d.exec("CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY, hash TEXT, ext TEXT)");
+      const thumbs = d.prepare("SELECT hash, ext FROM replica_restore_thumbs WHERE path = ?");
       const where = d.prepare("SELECT hash FROM replica_restore_files WHERE path = ?");
       for (const table of ["entries", "letters"]) {
         for (let after = 0; ; ) {
@@ -224,6 +328,16 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
             for (const path of attachedPaths({ attachments: p.attachments })) {
               const f = where.get(path) as { hash: string } | undefined;
               if (f === undefined) continue;
+              checkManagedUploadDestination(dataDir, path);
+              const thumb = thumbs.get(path) as { hash: string; ext: string } | undefined;
+              if (thumb && existsSync(join(files, thumb.hash))) { // sync: the tests' reference only
+                const buf = readFileSync(join(files, thumb.hash)); // sync: the tests' reference only
+                if (createHash("sha256").update(buf).digest("hex") === thumb.hash) {
+                  const name = createHash("sha256").update(path).digest("hex").slice(0, 32) + "." + thumb.ext;
+                  mkdirSync(join(dataDir, "thumbs"), { recursive: true }); // sync: the tests' reference only
+                  writeFileSync(join(dataDir, "thumbs", name), buf); // sync: the tests' reference only
+                }
+              }
               // (placed by a start before this one: verify content matches hash)
               if (existsSync(path)) { // sync: the tests' reference only
                 const existingHash = createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -253,7 +367,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
         }
       }
       for (let afterPath = ""; ; ) {
-        const trRows = d.prepare("SELECT path, room, mode, chunks_json FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500").all(afterPath) as { path: string; room: string | null; mode: number; chunks_json: string }[];
+        const trRows = d.prepare("SELECT path, room, mode, chunks_json, raw FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500").all(afterPath) as { path: string; room: string | null; mode: number; chunks_json: string; raw?: number }[];
         for (const row of trRows) {
           afterPath = row.path;
           const roomHere = row.room !== null && row.room !== "" ? moved(row.room, head.dataDir, dataDir) : null;
@@ -273,7 +387,8 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
           const fd = openSync(tmp, "w"); // sync: the tests' reference only
           try {
             for (const ch of chunks) {
-              const plain = zstdDecompressSync(readFileSync(join(files, ch))); // sync: the tests' reference only
+              const rawBytes = readFileSync(join(files, ch)); // sync: the tests' reference only
+              const plain = row.raw === 1 ? rawBytes : zstdDecompressSync(rawBytes); // sync: the tests' reference only
               if (plain.length > 0) writeSync(fd, plain); // sync: the tests' reference only
             }
             fsyncSync(fd); // sync: the tests' reference only
@@ -293,6 +408,7 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
     } catch (e) {
       throw new FilesPending(e as Error, Math.max(0, named - placed - missing));
     }
+    d.exec("DELETE FROM replica_restore_thumbs");
     d.exec("DELETE FROM replica_restore_files");
     d.exec("DELETE FROM replica_restore_transcripts");
     d.exec("DROP TABLE IF EXISTS replica_restore_meta");

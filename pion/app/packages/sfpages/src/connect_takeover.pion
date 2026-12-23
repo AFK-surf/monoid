@@ -7,6 +7,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
@@ -252,8 +253,12 @@ fn drain_connects(s : Option[codec::Json]) -> Array[codec::Json] {
 
 ///|
 /// Its ⋯'s 准备维护 (station_menu_items'): only while it is online, holds a connect of the workspace, another full
-/// station is online and the viewer is an owner or admin.
+/// station is online and the viewer is an owner or admin; never where the workspace's org hid its connects from the
+/// person.
 fn station_drain_item(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Option[sf::MenuItem] {
+  if !sfbase::workspace_feature_allowed(here.workspace, "connects") {
+    return Option::None
+  }
   let role = role_of(core, here)
   let address = settings::text(s, "station")
   if !settings::flag(s, "online") || (role != "owner" && role != "admin") || drain_connects(s).length() == 0 || drain_targets(core, here, address).length() == 0 {

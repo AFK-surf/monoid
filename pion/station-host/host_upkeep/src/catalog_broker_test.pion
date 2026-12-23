@@ -1,0 +1,612 @@
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn cb_assert(cond : Bool) -> Unit {
+  if !cond {
+    panic("catalog_broker_test assertion failed")
+  }
+}
+
+fn cb_kv_get(headers : Map[String, String], name : String) -> Option[String] {
+  let want = station_common::ascii_lower(name)
+  for k in headers.keys() {
+    if station_common::ascii_lower(k) == want {
+      return headers.get(k)
+    }
+  }
+  None
+}
+
+fn cb_xml_escape(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 38 { sb.write_string("&amp;") }
+    else if c == 60 { sb.write_string("&lt;") }
+    else if c == 62 { sb.write_string("&gt;") }
+    else { sb.write_byte(c.to_byte()) }
+  }
+  sb.to_string()
+}
+
+fn cb_query_param(url : String, name : String) -> Option[String] {
+  let q = url.index_of("?")
+  if q < 0 { return None }
+  let raw = url.slice(q + 1, url.length())
+  for part in raw.split("&") {
+    let eq = part.index_of("=")
+    if eq > 0 && part.slice(0, eq) == name {
+      return Some(cb_pct_decode(part.slice(eq + 1, part.length())))
+    }
+  }
+  None
+}
+
+fn cb_hex_val(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else { -1 }
+}
+
+fn cb_pct_decode(s : String) -> String {
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 37 && i + 2 < s.length() {
+      let hi = cb_hex_val(s.code_unit_at(i + 1))
+      let lo = cb_hex_val(s.code_unit_at(i + 2))
+      if hi >= 0 && lo >= 0 {
+        out.push(((hi << 4) | lo).to_byte())
+        i += 3
+        continue
+      }
+    }
+    if c == 43 { out.push(32.to_byte()) } else { out.push(c.to_byte()) }
+    i += 1
+  }
+  let b = Bytes::new(out.length())
+  for j in 0..<out.length() { b[j] = out[j] }
+  b.to_string()
+}
+
+fn cb_res(status : Int, body : Bytes, etag : String = "", extra : Array[(String, String)] = []) -> station_replica::S3HttpResponse {
+  let hdrs : Map[String, String] = Map::new()
+  if etag != "" { hdrs.set("etag", etag) }
+  hdrs.set("content-length", body.length().to_string())
+  for p in extra { hdrs.set(p.0, p.1) }
+  station_replica::S3HttpResponse::{ status: status, headers: hdrs, body: body }
+}
+
+fn cb_range_slice(b : Bytes, spec : String) -> Option[(Int, Int, Int, Bytes)] {
+  if !spec.starts_with("bytes=") { return None }
+  let dash = spec.index_of("-")
+  if dash < 6 { return None }
+  let total = b.length()
+  let a = spec.slice(6, dash)
+  let z = spec.slice(dash + 1, spec.length())
+  let st = if a == "" {
+    let n = base_codec::parse_int64_str(z).unwrap_or(-1L).to_int()
+    if n <= 0 { return None }
+    if n >= total { 0 } else { total - n }
+  } else {
+    base_codec::parse_int64_str(a).unwrap_or(-1L).to_int()
+  }
+  let en = if a == "" || z == "" { total - 1 } else {
+    let n = base_codec::parse_int64_str(z).unwrap_or(-1L).to_int()
+    if n >= total { total - 1 } else { n }
+  }
+  if st < 0 || en < st || st >= total { return None }
+  let out = Bytes::new(en - st + 1)
+  for i in 0..<out.length() { out[i] = b[st + i] }
+  Some((st, en, total, out))
+}
+
+struct CbBrokerFence {
+  pin : station_replica::FencePin
+  root : Option[String]
+  etag : String
+  domain : String
+}
+
+struct CbBrokerGrant {
+  sha256 : String
+  max_bytes : Int64
+  expires_at_ms : Int64
+}
+
+fn cb_opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn cb_hash_opt(raw : String) -> Result[Option[String], String] {
+  if raw == "-" { return Ok(None) }
+  if !station_replica::is_hash(raw) { return Err("bad hash") }
+  Ok(Some(raw))
+}
+
+fn cb_make_broker(
+  domain : String,
+  prefix : String,
+  enc_key : String,
+  now_ms : () -> Int64,
+) -> (station_replica::BrokerClient, Map[String, Bytes], Map[String, Int], () -> Unit) {
+  let token = "broker-catalog-test-token"
+  let endpoint = "https://broker.example.test"
+  let objects : Map[String, Bytes] = Map::new()
+  let etags : Map[String, String] = Map::new()
+  let fences : Map[String, CbBrokerFence] = Map::new()
+  let grants : Map[String, CbBrokerGrant] = Map::new()
+  let counts : Map[String, Int] = Map::new()
+  let leaked : Array[String] = []
+  let mut seq = 0
+  let bump = fn(name : String) -> Unit {
+    counts.set(name, counts.get(name).unwrap_or(0) + 1)
+  }
+  let next_tag = fn() -> String {
+    seq += 1
+    "\"cbv" + seq.to_string() + "\""
+  }
+  let send = fn(method_name : String, url : String, hdrs : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if url.contains(enc_key) { leaked.push(url) }
+    for hk in hdrs.keys() {
+      if hdrs.get(hk).unwrap_or("").contains(enc_key) { leaked.push(hk) }
+    }
+    let path_start = endpoint.length()
+    let q_idx = url.index_of("?")
+    let path = if q_idx >= 0 { url.slice(path_start, q_idx) } else { url.slice(path_start, url.length()) }
+
+    // Single-key presigned PUT (no Bearer token permitted).
+    if method_name == "PUT" && path.starts_with("/presigned/") {
+      bump("presigned_put")
+      if cb_kv_get(hdrs, "authorization").is_some() {
+        return Ok(cb_res(403, "bearer forbidden".to_bytes()))
+      }
+      let key = cb_pct_decode(path.slice(11, path.length()))
+      let g = match grants.get(key) { Some(v) => v; None => return Ok(cb_res(403, "no grant".to_bytes())) }
+      if now_ms() >= g.expires_at_ms { return Ok(cb_res(403, "expired".to_bytes())) }
+      if cb_kv_get(hdrs, "if-none-match") != Some("*") { return Ok(cb_res(412, "missing inm".to_bytes())) }
+      if crypto::sha256_hex(body) != g.sha256 || body.length().to_int64() > g.max_bytes {
+        return Ok(cb_res(400, "sha or quota".to_bytes()))
+      }
+      if objects.contains(key) { return Ok(cb_res(412, "exists".to_bytes())) }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      return Ok(cb_res(200, Bytes::new(0), etag=tag))
+    }
+
+    if cb_kv_get(hdrs, "authorization") != Some("Bearer " + token) {
+      return Ok(cb_res(401, "unauthorized".to_bytes()))
+    }
+
+    if method_name == "POST" && path == "/v1/replica/presign-put" {
+      bump("presign")
+      let j = match base_codec::json_parse(body.to_string()) { Ok(v) => v; Err(_) => return Ok(cb_res(400, "bad json".to_bytes())) }
+      let key = station_common::json_str_field(j, "key").unwrap_or("")
+      let sha = station_common::json_str_field(j, "sha256").unwrap_or("")
+      let len = station_common::json_strict_int64_field(j, "contentLength").unwrap_or(-1L)
+      let ttl = station_common::json_strict_int64_field(j, "ttlSec").unwrap_or(180L)
+      if station_replica::is_protected_fence_key(key) {
+        return Ok(cb_res(403, "protected".to_bytes()))
+      }
+      let issued = now_ms()
+      let expires = issued + ttl * 1000L
+      grants.set(key, CbBrokerGrant::{ sha256: sha, max_bytes: len, expires_at_ms: expires })
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("url", base_codec::json_str(endpoint + "/presigned/" + station_replica::encode_s3_path(key) + "?expires=" + expires.to_string())),
+        ("method", base_codec::json_str("PUT")),
+        ("key", base_codec::json_str(key)),
+        ("sha256", base_codec::json_str(sha)),
+        ("maxBytes", base_codec::json_int64(len)),
+        ("issuedAtMs", base_codec::json_int64(issued)),
+        ("expiresAtMs", base_codec::json_int64(expires)),
+        ("headers", base_codec::json_obj([
+          ("if-none-match", base_codec::json_str("*")),
+          ("x-sf-sha256", base_codec::json_str(sha)),
+        ])),
+      ]))
+      return Ok(cb_res(200, resp.to_bytes(), extra=[("content-type", "application/json")]))
+    }
+
+    if method_name == "PUT" && (path == "/v1/replica/probe" || path == "/v1/replica/fence/tombstone" || path == "/v1/replica/fence/origin") {
+      bump("cond_put")
+      let key = cb_query_param(url, "key").unwrap_or("")
+      let existing = etags.get(key)
+      if cb_kv_get(hdrs, "if-none-match") == Some("*") && existing.is_some() {
+        return Ok(cb_res(412, "exists".to_bytes()))
+      }
+      match cb_kv_get(hdrs, "if-match") {
+        Some(im) if existing != Some(im) => return Ok(cb_res(412, "etag mismatch".to_bytes()))
+        _ => ()
+      }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      return Ok(cb_res(200, Bytes::new(0), etag=tag))
+    }
+
+    if method_name == "POST" && path == "/v1/replica/fence/publish" {
+      bump("publish_fence")
+      if cb_kv_get(hdrs, "x-sf-domain") != Some(domain) {
+        return Ok(cb_res(403, "wrong domain".to_bytes()))
+      }
+      let src = cb_kv_get(hdrs, "x-sf-source").unwrap_or("")
+      let base = cb_kv_get(hdrs, "x-sf-base").unwrap_or("")
+      let key = cb_kv_get(hdrs, "x-sf-key").unwrap_or("")
+      let sha = crypto::sha256_hex(body)
+      if key != base + "/fence.enc" || cb_kv_get(hdrs, "x-sf-body-sha256") != Some(sha) {
+        return Ok(cb_res(400, "bad fence request".to_bytes()))
+      }
+      let next_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-next-pin").unwrap_or("")) {
+        Ok(p) => p
+        Err(_) => return Ok(cb_res(400, "bad next pin".to_bytes()))
+      }
+      let next_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-next-root").unwrap_or("-")) {
+        Ok(r) => r
+        Err(e) => return Ok(cb_res(400, e.to_bytes()))
+      }
+      match fences.get(key) {
+        None => if cb_kv_get(hdrs, "if-none-match") != Some("*") { return Ok(cb_res(412, "need inm".to_bytes())) }
+        Some(old) => {
+          let exp_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-expected-pin").unwrap_or("")) {
+            Ok(p) => p
+            Err(_) => return Ok(cb_res(412, "bad expected pin".to_bytes()))
+          }
+          let exp_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-expected-root").unwrap_or("-")) {
+            Ok(r) => r
+            Err(_) => return Ok(cb_res(412, "bad expected root".to_bytes()))
+          }
+          if cb_kv_get(hdrs, "if-match") != Some(old.etag) || old.domain != src ||
+          !station_replica::same_fence_pin(old.pin, exp_pin) || !cb_opt_str_eq(old.root, exp_root) {
+            return Ok(cb_res(412, "fence conflict".to_bytes()))
+          }
+        }
+      }
+      let tag = next_tag()
+      objects.set(key, body)
+      etags.set(key, tag)
+      fences.set(key, CbBrokerFence::{ pin: next_pin, root: next_root, etag: tag, domain: src })
+      return Ok(cb_res(200, Bytes::new(0), etag=tag, extra=[("x-sf-fence-hash", sha)]))
+    }
+
+    if method_name == "POST" && path == "/v1/replica/gc/delete" {
+      bump("delete_retired")
+      let j = match base_codec::json_parse(body.to_string()) { Ok(v) => v; Err(_) => return Ok(cb_res(400, "bad json".to_bytes())) }
+      let src = cb_kv_get(hdrs, "x-sf-source").unwrap_or("")
+      let base = cb_kv_get(hdrs, "x-sf-base").unwrap_or("")
+      let fkey = base + "/fence.enc"
+      let cur = match fences.get(fkey) { Some(v) => v; None => return Ok(cb_res(412, "missing fence".to_bytes())) }
+      let exp_pin = match station_replica::parse_fence_pin_header(cb_kv_get(hdrs, "x-sf-pin").unwrap_or("")) {
+        Ok(p) => p
+        Err(_) => return Ok(cb_res(412, "bad pin".to_bytes()))
+      }
+      let exp_root = match cb_hash_opt(cb_kv_get(hdrs, "x-sf-root").unwrap_or("-")) {
+        Ok(r) => r
+        Err(_) => return Ok(cb_res(412, "bad root".to_bytes()))
+      }
+      if cur.domain != src || cur.etag != cb_kv_get(hdrs, "if-match").unwrap_or("") ||
+      !station_replica::same_fence_pin(cur.pin, exp_pin) || !cb_opt_str_eq(cur.root, exp_root) {
+        return Ok(cb_res(412, "stale fence".to_bytes()))
+      }
+      let deleted : Array[String] = []
+      match base_codec::json_get(j, "keys") {
+        Some(base_codec::Json::Arr(items)) => {
+          for item in items {
+            match item {
+              base_codec::Json::Str(k) => {
+                if !station_replica::is_immutable_staging_key(base, k) {
+                  return Ok(cb_res(403, "protected key".to_bytes()))
+                }
+                let _ = objects.remove(k)
+                let _ = etags.remove(k)
+                deleted.push(k)
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      let resp = base_codec::json_stringify(base_codec::json_obj([
+        ("deleted", station_common::json_str_arr(deleted)),
+        ("errors", base_codec::json_arr([])),
+      ]))
+      return Ok(cb_res(200, resp.to_bytes(), extra=[("content-type", "application/json")]))
+    }
+
+    if method_name == "GET" && path == "/v1/replica/list" {
+      bump("list")
+      let lp = cb_query_param(url, "prefix").unwrap_or("")
+      let keys = objects.keys()
+      keys.sort()
+      let sb = StringBuilder::new()
+      sb.write_string("<ListBucketResult><IsTruncated>false</IsTruncated>")
+      for k in keys {
+        if k.starts_with(lp) {
+          sb.write_string("<Contents><Key>" + cb_xml_escape(k) + "</Key></Contents>")
+        }
+      }
+      sb.write_string("</ListBucketResult>")
+      return Ok(cb_res(200, sb.to_string().to_bytes(), extra=[("content-type", "application/xml")]))
+    }
+
+    if (method_name == "GET" || method_name == "HEAD") && path == "/v1/replica/object" {
+      let key = cb_query_param(url, "key").unwrap_or("")
+      if method_name == "HEAD" { bump("head") } else { bump("get") }
+      match objects.get(key) {
+        None => return Ok(cb_res(404, "missing".to_bytes()))
+        Some(b) => {
+          let tag = etags.get(key).unwrap_or("")
+          match cb_kv_get(hdrs, "if-match") {
+            Some(im) if im != tag => return Ok(cb_res(412, "etag mismatch".to_bytes()))
+            _ => ()
+          }
+          if method_name == "HEAD" {
+            return Ok(cb_res(200, Bytes::new(0), etag=tag, extra=[("content-length", b.length().to_string())]))
+          }
+          match cb_kv_get(hdrs, "range") {
+            Some(r) => match cb_range_slice(b, r) {
+              Some((st, en, tot, part)) => return Ok(cb_res(
+                206,
+                part,
+                etag=tag,
+                extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
+              ))
+              None => return Ok(cb_res(416, "bad range".to_bytes()))
+            }
+            None => return Ok(cb_res(200, b, etag=tag))
+          }
+        }
+      }
+    }
+
+    Ok(cb_res(404, "unknown route".to_bytes()))
+  }
+  let cfg = match station_replica::BrokerConfig::new(endpoint, domain, prefix, token, enc_key) {
+    Ok(c) => c
+    Err(e) => panic(e)
+  }
+  let client = station_replica::BrokerClient::new(cfg, now_ms, send)
+  let assert_clean = fn() -> Unit {
+    cb_assert(leaked.length() == 0)
+  }
+  (client, objects, counts, assert_clean)
+}
+
+test "Catalog runs end-to-end over CloudBroker ReplicaSink with zero direct S3Client calls" (w : World) {
+  station_sys::set_world(w)
+  let target = ca_backup_cfg(true, true, 15, "kept").s3[0]
+  let mut direct_s3_calls = 0
+  let poison_client = station_replica::S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      direct_s3_calls += 1
+      Err("direct S3Client must not be called in CloudBroker mode")
+    },
+  )
+  let (broker, objects, counts, assert_clean) = cb_make_broker(
+    "broker-domain",
+    target.prefix,
+    target.encryption_key,
+    fn() -> Int64 { 1700000000000L },
+  )
+  let sink = broker.to_sink()
+  let mut pinned : Option[station_replica::FencePin] = None
+  let mk_access = fn() -> CatalogAccess {
+    CatalogAccess::{
+      owner: CA_ORIGIN,
+      formerly: false,
+      pin: pinned,
+      check: fn() { Ok(()) },
+      save: fn(pin, _clear) { pinned = Some(pin); Ok(()) },
+      replay: empty_catalog_replay,
+    }
+  }
+
+  // 1. Create catalog + write_page + upload + commit over CloudBroker.
+  let writer = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let payload = "broker-catalog-object-payload".to_bytes()
+  let obj_key = writer.allocate("cas")
+  let sealed = match station_replica::sfb1_seal(writer.key, writer.ctx("cas/test"), payload, match ca_nonce() { Ok(n) => n; Err(e) => panic(e) }) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  live_ok(writer.upload(obj_key, sealed))
+  let small = "broker-small-entry".to_bytes()
+  let small_hash = crypto::sha256_hex(small)
+  live_ok(writer.stage_small(small_hash, small.length(), "", fn() { Ok(small) }))
+  live_ok(writer.set("c:" + crypto::sha256_hex(payload), Some(obj_key)))
+  live_ok(writer.commit([], 1700000000000L))
+  cb_assert(objects.contains(obj_key))
+  cb_assert(counts.get("presign").unwrap_or(0) > 0)
+  cb_assert(counts.get("presigned_put").unwrap_or(0) > 0)
+  cb_assert(counts.get("publish_fence").unwrap_or(0) >= 2)
+
+  // 2. Cold load + read_small + verify_direct over CloudBroker.
+  let reader = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, None, sink=Some(sink)))
+  cb_assert(reader.get("c:" + crypto::sha256_hex(payload)).unwrap_or(None) == Some(obj_key))
+  let got_small = live_ok(reader.read_small("b:s:" + small_hash))
+  cb_assert(got_small.to_string() == "broker-small-entry")
+  live_ok(reader.verify_direct(obj_key, fn() { () }))
+
+  // 3. Sweep + delete_retired physically removes aged orphan via broker GC delete.
+  let orphan = reader.base + "/objects/cas/" + crypto::sha256_hex("orphan".to_bytes()) + ".enc"
+  let _ = match broker.put_immutable(orphan, "orphan-bytes".to_bytes()) { Ok(v) => v; Err(_) => panic("seed orphan failed") }
+  cb_assert(objects.contains(orphan))
+  let sw1 = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let _ = live_ok(sw1.sweep(1700000000000L))
+  live_ok(sw1.commit([], 1700000000000L))
+  cb_assert(objects.contains(orphan))
+
+  let sw2 = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let _ = live_ok(sw2.sweep(1700000000000L + 86400001L))
+  live_ok(sw2.commit([], 1700000000000L + 86400001L))
+  cb_assert(!objects.contains(orphan))
+  cb_assert(objects.contains(obj_key))
+  cb_assert(counts.get("list").unwrap_or(0) > 0)
+  cb_assert(counts.get("delete_retired").unwrap_or(0) > 0)
+
+  // 4. discard_unpublished removes staged unpublished pages via broker GC delete.
+  let aborter = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  aborter.unpublished = Some([])
+  let page_hash = live_ok(aborter.write_page("P1", "P1\n[\"x\",\"y\"]".to_bytes()))
+  let page_key = aborter.path(page_hash)
+  cb_assert(objects.contains(page_key))
+  live_ok(aborter.discard_unpublished())
+  cb_assert(!objects.contains(page_key))
+
+  // 5. Proof: zero direct S3Client calls and zero key leaks.
+  cb_assert(direct_s3_calls == 0)
+  assert_clean()
+}
+
+test "LiveView publish and CloudSource restore run over CloudBroker ReplicaSink with zero direct S3Client calls" (w : World) {
+  station_sys::set_world(w)
+  let target = ca_backup_cfg(true, true, 15, "kept").s3[0]
+  let mut direct_s3_calls = 0
+  let poison_client = station_replica::S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      direct_s3_calls += 1
+      Err("direct S3Client must not be called in CloudBroker mode")
+    },
+  )
+  let (broker, objects, counts, assert_clean) = cb_make_broker(
+    "broker-live-domain",
+    target.prefix,
+    target.encryption_key,
+    fn() -> Int64 { 1700000000000L },
+  )
+  let sink = broker.to_sink()
+  let mut pinned : Option[station_replica::FencePin] = None
+  let mk_access = fn() -> CatalogAccess {
+    CatalogAccess::{
+      owner: CA_ORIGIN,
+      formerly: false,
+      pin: pinned,
+      check: fn() { Ok(()) },
+      save: fn(pin, _clear) { pinned = Some(pin); Ok(()) },
+      replay: empty_catalog_replay,
+    }
+  }
+
+  // 1. LiveView::publish writes head (put_immutable), origin.enc (put_conditional), and fence.enc (publish_fence) via Broker.
+  let writer = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let view = live_ok(LiveView::new(poison_client, "ws", CA_ORIGIN, writer))
+  let heads = live_ok(view.all_heads())
+  let head = station_replica::Head::{
+    light_files: None,
+    v: 1,
+    origin: CA_ORIGIN,
+    workspace: "ws",
+    gen: GEN,
+    name: "broker-test",
+    data_dir: "/d",
+    made: 1700000000000L,
+    to: 1L,
+    batches: [],
+    files: Map::new(),
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: 0,
+    messages: 0,
+    bytes: 0L,
+    runs: [],
+  }
+  live_ok(view.publish(heads, head, Map::new(), false))
+  cb_assert(counts.get("cond_put").unwrap_or(0) >= 1)
+  cb_assert(counts.get("presigned_put").unwrap_or(0) >= 1)
+  cb_assert(counts.get("publish_fence").unwrap_or(0) >= 2)
+  cb_assert(objects.contains(view.base + "origin.enc"))
+
+  // 2. LiveView::inventory runs live_objects_sink / live_exists_sink via Broker (zero direct S3Client calls).
+  let inv_cat = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let inv_plain = "live-view-inventory-object".to_bytes()
+  let inv_sha = crypto::sha256_hex(inv_plain)
+  let inv_key = inv_cat.allocate("cas")
+  let inv_sealed = match station_replica::sfb1_seal(inv_cat.key, inv_cat.ctx("cas/inv"), inv_plain, match ca_nonce() { Ok(n) => n; Err(e) => panic(e) }) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  live_ok(inv_cat.upload(inv_key, inv_sealed))
+  live_ok(inv_cat.set("c:" + inv_sha, Some(inv_key)))
+  live_ok(inv_cat.commit([], 1700000000000L))
+  let reader_cat = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, None, sink=Some(sink)))
+  let rview = live_ok(LiveView::new(poison_client, "ws", CA_ORIGIN, reader_cat))
+  let wanted : Map[String, Bool] = Map::new()
+  wanted.set(inv_sha, true)
+  let inv = live_ok(rview.inventory(wanted))
+  cb_assert(inv.present.contains(inv_sha) && inv.broken.length() == 0)
+
+  // 3. CloudSource restore path: read_item + cloud_ranges_opened + verify all run over CloudBroker ReplicaSink.
+  let writer2 = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, Some(mk_access()), sink=Some(sink)))
+  let archive_id = "0123456789abcdef0123456789abcdef"
+  let chat_plain = "cloud-broker-restore-chat-stream-payload-0123456789".to_bytes()
+  let chat_sha = crypto::sha256_hex(chat_plain)
+  let chat_key = writer2.allocate("chat")
+  let chat_ctx = writer2.ctx(station_replica::cloud_chat_logical(archive_id))
+  let chat_sealed = match station_replica::sfb1_seal(writer2.key, chat_ctx, chat_plain, match ca_nonce() { Ok(n) => n; Err(e) => panic(e) }) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  live_ok(writer2.upload(chat_key, chat_sealed))
+  live_ok(writer2.set("q:" + archive_id, Some(chat_key)))
+  live_ok(writer2.commit([], 1700000000000L))
+
+  let manifest = station_replica::CloudManifest::{
+    ws: "ws",
+    origin: CA_ORIGIN,
+    archive_id: archive_id,
+    conversation_key: "conv-broker-test",
+    sealed_at: 1700000000000L,
+    max_archived_at: 1700000000000L,
+    max_entry_n_json: base_codec::json_obj([]),
+    chat_key: "q:" + archive_id,
+    chat_sha256: chat_sha,
+    chat_raw_size: chat_plain.length().to_int64(),
+    chat_comp_size: chat_plain.length().to_int64(),
+    chat_rows: 1L,
+    threads: [],
+    members: ["conv-broker-test"],
+    transcripts: [],
+    attachments: [],
+  }
+  let rc = live_ok(Catalog::open(poison_client, "ws", CA_ORIGIN, None, sink=Some(sink)))
+  let src = CloudSource::{
+    client: poison_client,
+    sink: rc.sink,
+    key: rc.key,
+    manifest: manifest,
+    origin: CA_ORIGIN,
+    catalog: Some(rc),
+    reopened: true,
+    replay_owners: [],
+  }
+  let read_back = live_ok(src.read_item("q:" + archive_id, chat_ctx, 65536))
+  cb_assert(read_back.to_string() == chat_plain.to_string())
+
+  let pieces : Array[Bytes] = []
+  let mut total = 0
+  live_ok(cloud_ranges_opened(src, "q:" + archive_id, chat_ctx, 16, fn(p : Bytes) -> Result[Unit, String] {
+    pieces.push(p)
+    total += p.length()
+    Ok(())
+  }))
+  cb_assert(bytes_concat(pieces, total).to_string() == chat_plain.to_string())
+  live_ok(src.verify(fn() { () }))
+
+  // 4. Proof: zero direct S3Client calls and zero encryption_key leaks.
+  cb_assert(direct_s3_calls == 0)
+  assert_clean()
+}

@@ -1,4 +1,4 @@
-// still.fail's web pages of their own, apart from the app (index.html, mbui's): each light, none loading the app.
+// still.fail's web pages of their own, apart from the app (index.html, Invar's): each light, none loading the app.
 // Signing in (/login, /auth/callback: login/, no core) and, on the core but not the app, Slack sending back an app a
 // station made (/slack/installed), a service sending back a person who signed in to it for their vault (/vault/oauth)
 // L4ES sending back a manager who connected a workspace's compute (/l4es/connected), a console asking for a machine's station to be added to a workspace (/connect/station) and a station's web service on

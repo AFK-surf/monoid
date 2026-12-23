@@ -11,9 +11,10 @@ import type { Held } from "../src/vault/keeper.ts";
 import { Proxy } from "../src/secret-run/proxy.ts";
 import { runWith } from "../src/vault/run.ts";
 import { makeCa, makeLeaf, pem } from "../src/secret-run/x509.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
-const skip = binary === null ? NO_STATION : false;
+const skip = givenElsewhere(binary, NO_STATION);
 
 function readBody(req: IncomingMessage): Promise<any> {
   return new Promise((resolve, reject) => {

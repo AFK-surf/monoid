@@ -244,7 +244,8 @@ fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_jso
   (gc_normalize_events(events), gc_normalize_events(after_inject), resend_triggered)
 }
 
-test "parity(golden-corpus): sanitization gate across all corpus files and 11-runtime coverage gate" {
+test "parity(golden-corpus): sanitization gate across all corpus files and 11-runtime coverage gate" (w : World) {
+  station_sys::set_world(w)
   let corpus_files = gc_list_corpus_files_with_ext([".jsonl", ".md", ".ts"])
   debug_assert(corpus_files.length() >= 10, "expected at least 10 corpus files")
   let targets = corpus_files.copy()

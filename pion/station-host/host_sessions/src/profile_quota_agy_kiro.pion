@@ -142,15 +142,30 @@ fn agy_window_duration(raw_win : String, bucket_id : String) -> (Option[Int], St
   if raw_win.trim() != "" { (None, raw_win.trim(), "") } else { (None, "限额", "limit") } // non-ui: wire quota window label
 }
 
-/// Parses `agy -p /usage --output-format json` or Cloud Code quota summary (`agy-quota.ts` `agyAllowance`).
-pub fn agy_allowance_of(body : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json]) {
-  let groups = match prop(prop(prop(body, "command"), "data"), "groups") {
+fn agy_quota_groups(body : base_codec::Json) -> Array[base_codec::Json] {
+  match prop(prop(prop(body, "command"), "data"), "groups") {
     Arr(g) => g
     _ => match prop(prop(body, "quotaSummary"), "groups") {
       Arr(g) => g
       _ => match prop(body, "groups") { Arr(g) => g; _ => [] }
     }
   }
+}
+
+/// Whether `agy -p /usage` or Cloud Code quota summary reports an administrator-managed team quota (`agy-quota.ts` `agyAdminManagedQuota`).
+pub fn agy_admin_managed_quota(body : base_codec::Json) -> Bool {
+  for group in agy_quota_groups(body) {
+    let desc = station_common::ascii_lower(field(group, "description"))
+    if desc.contains("managed by your administrator") || desc.contains("contact your administrator for usage details") {
+      return true
+    }
+  }
+  false
+}
+
+/// Parses `agy -p /usage --output-format json` or Cloud Code quota summary (`agy-quota.ts` `agyAllowance`).
+pub fn agy_allowance_of(body : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let groups = agy_quota_groups(body)
   let multi = groups.length() > 1
   let windows : Array[base_codec::Json] = []
   let scoped : Array[base_codec::Json] = []
@@ -359,6 +374,9 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
       if chosen.length() == 0 {
         // (a company's account paying as it goes, a Google Cloud project with no subscription, has none to show)
         if company { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.agyPayAsYouGo", [])), now)) }
+        if agy_admin_managed_quota(j) {
+          return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.agyTeamManaged", [])), now))
+        }
         return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyNoWindows", [])), now))
       }
       let fs = make_quota("ok", chosen, None, now)
@@ -382,7 +400,7 @@ pub fn agy_quota_of_output(stdout : String, stderr : String, words : host_upkeep
         None => ()
       }
       if agy_location_ineligible(said) {
-        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocation", [])), now))
+        return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.agyLocationUnavailable", [])), now))
       }
       let detail = clip_keeping_links(said, 300)
       if agy_auth_failure(detail) {
@@ -428,31 +446,43 @@ fn agy_company_sign_in(w : World, home : String) -> Bool {
 
 // `agy -p /usage --output-format json` as profile `home`'s subscription login, ended once `agy_usage_stop_when` says
 // so or after `deadline_ms`.
-fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy") -> Option[(Int, String, String)] {
+fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy", data~ : String = "", profile_id~ : String = "") -> Option[(Int, String, String)] {
   let env_set : Map[String, String] = Map::new()
   env_set.set("HOME", home + "/agy")
   // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
   env_set.set("USERPROFILE", home + "/agy")
   env_set.set("ANTIGRAVITY_GEMINI_DIR", home + "/agy/.gemini")
-  env_set.set("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+  env_set.set(station_drivers::AGY_NO_UPDATES_VAR, station_drivers::AGY_NO_UPDATES_VALUE)
   env_set.set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
   env_set.set("SSH_CLIENT", "127.0.0.1 0 0")
   // (Google's endpoint a stand-in is given for, the CLI's too: agy-quota.ts `CLOUD_CODE_URL`)
   match env_get(w, "STILLFAIL_AGY_QUOTA_URL") { Some(u) if u.trim() != "" => env_set.set("CLOUD_CODE_URL", u); _ => () }
+  if data != "" && profile_id != "" {
+    let raw_profile = profile_entry_json(w, data, profile_id)
+    let share_id = field(prop(raw_profile, "share"), "id")
+    let pool_borrowed = match raw_profile {
+      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+      _ => None
+    }
+    match apply_pool_egress_to_env_map(w, data, profile_id, share_id, env_set, pool_borrowed=pool_borrowed) {
+      Ok(_) => ()
+      Err(_) => return None
+    }
+  }
   let devnull = if station_sys::os_name() == "win32" { "NUL" } else { "/dev/null" }
   run_status_cmd(w, stop, [cmd, "--log-file", devnull, "-p", "/usage", "--output-format", "json"], env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
 
-fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L) -> base_codec::Json {
+fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L, profile_id~ : String = "") -> base_codec::Json {
   if !fs_exists(w, agy_oauth_token_path(home)) {
     let fs = make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)
     fs.push(("signedOut", base_codec::json_bool(true)))
     return base_codec::json_obj(fs)
   }
-  match agy_usage_run(w, stop, home, deadline_ms, cmd=cmd) {
+  match agy_usage_run(w, stop, home, deadline_ms, cmd=cmd, data=data, profile_id=profile_id) {
     Some((_, stdout, stderr)) => {
       if direct {
-        match agy_direct_read(w, stop, data, home, stdout, stderr, words, now) { Some(q) => return q; None => () }
+        match agy_direct_read(w, stop, data, home, stdout, stderr, words, now, profile_id=profile_id) { Some(q) => return q; None => () }
       }
       agy_quota_of_output(stdout, stderr, words, now, company=agy_company_sign_in(w, home))
     }
@@ -498,9 +528,9 @@ fn agy_no_catalog_refusal(stdout : String, stderr : String) -> Option[String] {
 
 // The refusal of a subscription login whose `agy acp` offered no models (agy.ts `probeAgyNoCatalog`): None without
 // its sign-in's token file or when `agy -p /usage` did not refuse it within `AGY_NO_CATALOG_PROBE_MS`.
-fn agy_no_catalog_probe(w : World, stop : host_runtime::CancelToken, home : String) -> Option[String] {
+fn agy_no_catalog_probe(w : World, stop : host_runtime::CancelToken, home : String, data~ : String = "", profile_id~ : String = "") -> Option[String] {
   if host_runtime::cancelled(stop) || !fs_exists(w, agy_oauth_token_path(home)) { return None }
-  match agy_usage_run(w, stop, home, AGY_NO_CATALOG_PROBE_MS) {
+  match agy_usage_run(w, stop, home, AGY_NO_CATALOG_PROBE_MS, data=data, profile_id=profile_id) {
     Some((_, stdout, stderr)) if !host_runtime::cancelled(stop) => agy_no_catalog_refusal(stdout, stderr)
     _ => None
   }
@@ -510,7 +540,7 @@ fn agy_no_catalog_probe(w : World, stop : host_runtime::CancelToken, home : Stri
 // `AgyDriver.begin` asks only where `accessKind` is "subscription").
 fn agy_subscription_no_catalog_probe(w : World, stop : host_runtime::CancelToken, data : String, profile_id : String, home : String) -> Option[String] {
   match profile_config(w, data, profile_id, "agy") {
-    Ok(p) if station_drivers::access_kind_eq(p.access_kind, station_drivers::AccessKind::Subscription) => agy_no_catalog_probe(w, stop, home)
+    Ok(p) if station_drivers::access_kind_eq(p.access_kind, station_drivers::AccessKind::Subscription) => agy_no_catalog_probe(w, stop, home, data=data, profile_id=profile_id)
     _ => None
   }
 }

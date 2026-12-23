@@ -50,25 +50,24 @@ pub fn SimulatorDebug::clone(self : SimulatorDebug) -> SimulatorDebug {
 }
 
 fn SimulatorDebug::forget_logs(self : SimulatorDebug, udid : String) -> Unit {
-  let book = self.feeds.lock()
-  if let Some(feed) = book.get(udid) {
-    book.remove(udid)
-    host_runtime::cancel(feed.stop)
-  }
-  self.feeds.unlock()
+  self.feeds.with_lock(fn(book) {
+    if let Some(feed) = book.get(udid) {
+      book.remove(udid)
+      host_runtime::cancel(feed.stop)
+    }
+  })
 }
 
 fn SimulatorDebug::read(self : SimulatorDebug, udid : String, after : Int64) -> Result[String,String] {
-  let book = self.feeds.lock()
-  let feed = match book.get(udid) {
-    Some(feed) => feed
-    None => {
-      let feed = SimulatorLogFeed::{udid,state:Mutex::new(SimulatorLogState::{next:0L,until:0L,following:false}),lines:Mutex::new([]),stop:host_runtime::CancelToken::new()}
-      book.set(udid,feed)
-      feed
+  // (a feed is a handle of its own locks, shared by design)
+  let fresh = SimulatorLogFeed::{udid,state:Mutex::new(SimulatorLogState::{next:0L,until:0L,following:false}),lines:Mutex::new([]),stop:host_runtime::CancelToken::new()}
+  let mut feed = fresh
+  self.feeds.with_lock(fn(book) {
+    match book.get(udid) {
+      Some(kept) => feed = kept
+      None => book.set(udid,fresh)
     }
-  }
-  self.feeds.unlock()
+  })
   let held = feed.state.lock()
   if !held.following && !self.work.try_send(FollowLogs(feed)) { feed.state.unlock(); return Err("the simulator log reader is busy") }
   feed.state.set(SimulatorLogState::{..held,until:clock_monotonic_us()+LOG_IDLE_US,following:true})
@@ -79,16 +78,16 @@ fn SimulatorDebug::read(self : SimulatorDebug, udid : String, after : Int64) -> 
 fn SimulatorLogFeed::page(self : SimulatorLogFeed, after : Int64) -> String {
   let held = self.state.lock()
   let next = held.next
-  let ring = self.lines.lock()
-  let available = if ring.length() < LOGS_SENT { ring.length() } else { LOGS_SENT }
-  let earliest = next-available.to_int64()
-  let first = if after > earliest { after } else { earliest }
   let lines : Array[base_codec::Json] = []
-  for seq in first..<next {
-    let line = ring[(seq%LOGS_HELD.to_int64()).to_int()]
-    lines.push(base_codec::json_obj([("seq",base_codec::json_int64(seq)),input_word("at",line.at),input_word("level",line.level),input_word("app",line.app),input_word("text",line.text)]))
-  }
-  self.lines.unlock()
+  self.lines.with_lock(fn(ring) {
+    let available = if ring.length() < LOGS_SENT { ring.length() } else { LOGS_SENT }
+    let earliest = next-available.to_int64()
+    let first = if after > earliest { after } else { earliest }
+    for seq in first..<next {
+      let line = ring[(seq%LOGS_HELD.to_int64()).to_int()]
+      lines.push(base_codec::json_obj([("seq",base_codec::json_int64(seq)),input_word("at",line.at),input_word("level",line.level),input_word("app",line.app),input_word("text",line.text)]))
+    }
+  })
   self.state.unlock()
   base_codec::json_stringify(base_codec::json_obj([("next",base_codec::json_int64(next)),("lines",base_codec::json_arr(lines))]))
 }
@@ -131,11 +130,11 @@ fn decode_simulator_log(line : String) -> Option[SimulatorLogLine] {
 fn SimulatorLogFeed::record(self : SimulatorLogFeed, line : String) -> Unit {
   if let Some(decoded) = decode_simulator_log(line) {
     let held = self.state.lock()
-    let ring = self.lines.lock()
-    if ring.length() < LOGS_HELD { ring.push(decoded) }
-    else { ring[(held.next%LOGS_HELD.to_int64()).to_int()] = decoded }
-    self.state.set(SimulatorLogState::{..held,next:held.next+1L})
-    self.lines.unlock()
+    self.lines.with_lock(fn(ring) {
+      if ring.length() < LOGS_HELD { ring.push(decoded) }
+      else { ring[(held.next%LOGS_HELD.to_int64()).to_int()] = decoded }
+      self.state.set(SimulatorLogState::{..held,next:held.next+1L})
+    })
     self.state.unlock()
   }
 }
@@ -143,7 +142,7 @@ fn SimulatorLogFeed::record(self : SimulatorLogFeed, line : String) -> Unit {
 fn follow_simulator_logs(w : World, stop : host_runtime::CancelToken, feed : SimulatorLogFeed) -> Unit {
   if host_runtime::cancelled(stop) || host_runtime::cancelled(feed.stop) { return }
   let argv = [SIMCTL,"spawn",feed.udid,"log","stream","--style","ndjson","--level","debug","--predicate",LOG_PREDICATE]
-  let options = proc::SpawnOptions::{cwd:"",env_set:Map::new(),env_unset:[],clear_env:false}
+  let options = proc::spawn_options()
   let _ = host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
     let carry = wire::Carry::new()

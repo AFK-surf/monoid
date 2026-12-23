@@ -96,8 +96,8 @@ const TARGET = "st_target";
 
 test("a Comma Task asked to run on another station of the workspace runs there: invited, put, posted and asked back through the connect's station, its progress kept there, left; other stations and Tasks refused", async () => {
   const fake = await FakeComma.start();
-  const relay = new Rig();
-  const target = new Rig();
+  const relay = new Rig({ workspaces: [WS] });
+  const target = new Rig({ workspaces: [WS] });
   const dir = mkdtempSync(join(tmpdir(), "comma-relay-"));
   const relayTasks = new CommaTasks(join(dir, "relay-tasks.json"));
   const targetFile = join(dir, "target-tasks.json");
@@ -266,7 +266,7 @@ test("a Comma Task asked to run on another station of the workspace runs there: 
 
 test("a Task whose station does not answer: its status says so, and leaving it still leaves it on the connect's station", async () => {
   const fake = await FakeComma.start();
-  const relay = new Rig();
+  const relay = new Rig({ workspaces: [WS] });
   const dir = mkdtempSync(join(tmpdir(), "comma-relay-down-"));
   const tasks = new CommaTasks(join(dir, "tasks.json"));
   let up = true;

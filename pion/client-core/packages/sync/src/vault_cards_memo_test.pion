@@ -101,3 +101,170 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
   let ask0_app = base_codec::json_get(base_codec::json_get(app_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
   vt_must(vj_text(ask0_app, "status") == "granted" && vj_text(ask0_app, "scope") == "once", "local approval must show immediately")
 }
+
+test "vault_cards_memo: decided cards (including browse) return original view with 0 SQL, no ask_memo, and no browse_read" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vault-cards-decided-1", st, host, box_ready=false)
+  let args = "{" + vt_ws()
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 80, "vault.setup", args + "}"))
+  let vid = vj_text(setup, "made")
+  let _ = vt_ok(vt_call(core, 81, "vault.putItem", args + ",\"vault\":\"" + vid +
+    "\",\"plain\":{\"kind\":\"token\",\"name\":\"GH\",\"fields\":{\"value\":\"tok-1\"}}," +
+    "\"listing\":{\"name\":\"GH\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.github.com\"],\"lasts\":\"hour\"}}"))
+  let parse_card = fn(json : String) -> base_codec::Json {
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => panic("invalid vault card fixture")
+    }
+  }
+  let browse_raw = parse_card("{\"name\":\"Browse\",\"mode\":\"proxy\",\"reason\":\"browse\",\"browse\":{},\"outcome\":{\"status\":\"granted\"}}")
+  let use_raw = parse_card("{\"name\":\"GH\",\"mode\":\"proxy\",\"reason\":\"use\",\"hosts\":[\"api.github.com\"],\"outcome\":{\"status\":\"granted\",\"scope\":\"once\"}}")
+  let browse_ask = views::vault_ask_of("zh", browse_raw).unwrap_or(base_codec::json_null())
+  let use_ask = views::vault_ask_of("zh", use_raw).unwrap_or(base_codec::json_null())
+  vt_must(vj_text(browse_ask, "status") == "granted", "decided browse fixture must carry status=granted")
+  vt_must(vj_text(use_ask, "status") == "granted", "decided use fixture must carry status=granted")
+  let view = base_codec::json_obj([
+    ("messages", base_codec::json_arr([
+      base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_decided_browse")), ("vaultAsk", browse_ask)]))]),
+      base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_decided_use")), ("vaultAsk", use_ask)]))]),
+    ])),
+  ])
+
+  core.vault.ask_memo.clear()
+  core.vault.personal_lock_cache.clear()
+  core.vault.browse_read.clear()
+  let sql_reads = [0]
+  core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { sql_reads[0] += 1 })
+  let out = core.with_vault_cards(view, vt_addr())
+  core.db.trace_reads = None
+  vt_must(physical_equal(out, view), "decided-only chat must return original view reference")
+  vt_must(sql_reads[0] == 0, "decided-only with_vault_cards must do 0 SQLite reads, got " + sql_reads[0].to_string())
+  vt_must(core.vault.ask_memo.get(LW_WS).is_none(), "decided-only with_vault_cards must not build VaultAskMemo")
+  vt_must(core.vault.browse_read.length() == 0, "decided-only with_vault_cards must not trigger vault_browse/browse_read")
+}
+
+test "vault_cards_memo: locally approved card reflects status/scope immediately with 0 SQL and no ask_memo rebuild" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "vault-cards-local-1", st, host, box_ready=false)
+  let args = "{" + vt_ws()
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let setup = vt_ok(vt_call(core, 80, "vault.setup", args + "}"))
+  let vid = vj_text(setup, "made")
+  let item = vj_text(vt_ok(vt_call(core, 81, "vault.putItem", args + ",\"vault\":\"" + vid +
+    "\",\"plain\":{\"kind\":\"token\",\"name\":\"GH\",\"fields\":{\"value\":\"tok-1\"}}," +
+    "\"listing\":{\"name\":\"GH\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.github.com\"],\"lasts\":\"hour\"}}")), "id")
+  let req = vault_merge(b6b3c_request("r_local_0", vid, item, []), [
+    ("reason", base_codec::json_str("use")), ("mode", base_codec::json_str("proxy")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])),
+  ])
+  st.requests.push(req)
+  core.station_memory_told(vt_addr(), "vault-request", req)
+  let _ = vt_ok(vt_call(core, 82, "vault.approve", args + ",\"request\":\"r_local_0\",\"scope\":\"once\"}"))
+
+  let parse_card = fn(json : String) -> base_codec::Json {
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => panic("invalid vault card fixture")
+    }
+  }
+  let raw = parse_card("{\"name\":\"GH\",\"mode\":\"proxy\",\"reason\":\"use\",\"hosts\":[\"api.github.com\"]}")
+  let ask = views::vault_ask_of("zh", raw).unwrap_or(base_codec::json_null())
+  vt_must(vj_text(ask, "status") == "", "message ask has no server status yet")
+  let view = base_codec::json_obj([
+    ("messages", base_codec::json_arr([
+      base_codec::json_obj([("card", base_codec::json_obj([("vault", base_codec::json_str("r_local_0")), ("vaultAsk", ask)]))]),
+    ])),
+  ])
+
+  core.vault.ask_memo.clear()
+  core.vault.personal_lock_cache.clear()
+  core.vault.browse_read.clear()
+  let sql_reads = [0]
+  core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { sql_reads[0] += 1 })
+  let out = core.with_vault_cards(view, vt_addr())
+  core.db.trace_reads = None
+  let msgs = vj_arr(base_codec::json_get(out, "messages"))
+  let shown_ask = base_codec::json_get(base_codec::json_get(msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
+  vt_must(vj_text(shown_ask, "status") == "granted" && vj_text(shown_ask, "scope") == "once", "locally approved card must show status=granted and scope=once")
+  vt_must(sql_reads[0] == 0, "locally approved card must do 0 SQLite reads, got " + sql_reads[0].to_string())
+  vt_must(core.vault.ask_memo.get(LW_WS).is_none(), "locally approved card must not rebuild VaultAskMemo")
+  vt_must(core.vault.browse_read.length() == 0, "locally approved card must not trigger browse_read")
+}
+
+test "vault_cards_memo: personal lock cache survives heard/place workspace_pref writes and invalidates on vault or raw SQL writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = vjm_open(rt, s, VtStation::new())
+  vt_must(!core.vault_safe(LW_WS), "fixture must be in non-safe-mode personal lock mode")
+
+  // Warm vault_personal_lock cache.
+  let lock0 = match core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("initial vault_lock_of failed: " + e.code)
+  }
+  vt_must(!lock0.devices.contains(vs_bob_device()), "initial personal lock has no teammate device yet")
+  vt_must(core.vault.personal_lock_cache.length() == 1, "personal_lock_cache warmed with 1 entry")
+
+  // Non-vault workspace_pref writes (heard:*, place:*) must preserve vault_personal_lock cache -> 0 SQL reads & cache hit.
+  let _ = store::put_workspace_pref(core.db, LW_WS, "heard:" + vt_addr(), "\"ev-101\"")
+  let _ = store::put_workspace_pref(core.db, LW_WS, "place:" + vt_addr() + "/1", "{\"seq\":5}")
+  let _ = store::delete_workspace_pref(core.db, LW_WS, "place:" + vt_addr() + "/1")
+  let hit_reads = [0]
+  let sql_before_hit = s.ran.length()
+  core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { hit_reads[0] += 1 })
+  let res_hit = core.vault_lock_of(LW_WS)
+  core.db.trace_reads = None
+  vt_must(res_hit is Ok(_), "cached vault_lock_of after heard/place writes must succeed")
+  vt_must(hit_reads[0] == 0 && s.ran.length() == sql_before_hit, "heard/place writes must not invalidate vault_personal_lock cache, got " + hit_reads[0].to_string() + " SQL reads")
+  vt_must(core.vault.personal_lock_cache.length() == 1, "heard/place writes must hit existing personal_lock_cache entry")
+
+  // Writing `vault` pref with a teammate chain must invalidate vault_personal_lock cache and read the new value immediately.
+  let with_bob = base_codec::json_stringify(base_codec::json_obj([
+    ("memberChains", base_codec::json_obj([("u-bob", vjm_bob())])),
+    ("memberRoles", base_codec::json_obj([("u-bob", base_codec::json_str("member"))])),
+  ]))
+  let _ = store::put_workspace_pref(core.db, LW_WS, "vault", with_bob)
+  let lock_bob = match core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("vault_lock_of after vault pref write failed: " + e.code)
+  }
+  vt_must(core.vault.personal_lock_cache.length() == 2, "vault pref write must miss and repopulate personal_lock_cache")
+  vt_must(lock_bob.devices.contains(vs_bob_device()), "vault pref write must immediately reflect new teammate chain")
+
+  // Raw SQL write to workspace_pref must fail open, invalidate vault_personal_lock cache, and read the updated value from SQLite.
+  let _ = core.db.run("UPDATE workspace_pref SET json = '{}' WHERE workspace = ? AND key = 'vault'", params=[base_codec::json_str(LW_WS)])
+  let raw_sql_reads = [0]
+  core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { raw_sql_reads[0] += 1 })
+  let lock_raw = match core.vault_lock_of(LW_WS) {
+    Ok(l) => l
+    Err(e) => panic("vault_lock_of after raw SQL write failed: " + e.code)
+  }
+  core.db.trace_reads = None
+  vt_must(raw_sql_reads[0] > 0, "raw SQL write to workspace_pref must invalidate caches and re-read from SQLite")
+  vt_must(core.vault.personal_lock_cache.length() == 3, "raw SQL write must miss and repopulate personal_lock_cache")
+  vt_must(!lock_raw.devices.contains(vs_bob_device()), "raw SQL write must immediately reflect cleared teammate chain")
+  core.stop()
+}
+
+test "vault settlement: local outcome resolves only its own ask immediately" {
+  let core = vt_core(effect::Runtime::new(), "vault-local-settled", VtStation::new(), VtHost::new(), box_ready=false)
+  let view = match base_codec::json_parse("{\"decision\":{\"seq\":7},\"asks\":[{\"seq\":7}],\"messages\":[{\"seq\":7,\"asked\":true,\"decision\":{\"resolved\":false},\"card\":{\"vault\":\"r1\",\"vaultAsk\":{\"name\":\"GH\"}}}]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let _ = core.take_device_touched()
+  core.vault_settled(LW_WS, "r1", base_codec::json_obj([("status", base_codec::json_str("granted"))]))
+  let shown = core.with_vault_cards(view, vt_addr())
+  let text = base_codec::json_stringify(shown)
+  vt_must(text.contains("\"status\":\"granted\"") && text.contains("\"resolved\":true") && !text.contains("\"asked\"") && text.contains("\"asks\":[]") && base_codec::json_get(shown, "decision").is_none(), text)
+  vt_must(core.take_device_touched().contains("workspaceMarks"), "local marks")
+  core.station_memory_told(vt_addr(), "vault-request", base_codec::json_obj([("id", base_codec::json_str("r2")), ("status", base_codec::json_str("granted"))]))
+  vt_must(core.take_device_touched().contains("workspaceMarks"), "remote marks")
+}

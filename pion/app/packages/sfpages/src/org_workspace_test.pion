@@ -1,0 +1,45 @@
+import "codec"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+
+test "organization summary refreshes security while detail loads and expires on a complete list" {
+  sfbase::reset()
+  let load = fn(name : String, loaded : Bool) {
+    let org = so_obj([("name", settings::str(name))])
+    let rows = if name == "" { [] } else { [so_obj([("id", settings::str("studio")), ("org", org)])] }
+    let account = so_obj([("workspaces", codec::Json::Array(rows)), ("loaded", if loaded { codec::Json::True } else { codec::Json::False })])
+    let _ = sfbase::workspaces_of(Some(codec::Json::Array([account])))
+  }
+  let mut changed = false
+  let watch = signals::watch(fn() { changed = true })
+  let read = fn() { watch.read(fn() { security_org_name(None, "studio") }) }
+  load("Acme", true)
+  if read() != "Acme" { panic("summary unavailable") }
+  load("Acme", true)
+  if changed { panic("unchanged organization invalidated") }
+  load("Studio", true)
+  if !changed || read() != "Studio" { panic("rename missed") }
+  load("", false)
+  if read() != "Studio" { panic("partial list cleared organization") }
+  load("", true)
+  if read() != "" { panic("stale organization") }
+  watch.stop()
+  sfbase::reset()
+}
+
+test "organization direct security open shows no draft or activation control" {
+  let org = so_obj([("id", settings::str("acme")), ("name", settings::str("Acme"))])
+  let t = setting_tester(.SecurityOpen, 390.0, platform=2, mode="settings-security-open", over=so_view_with("org", Some(org)))
+  if t.find(sfbase::fill("web-pages.rigs.orgManaged", [("org", "Acme")])) is None { panic("no managed notice") }
+  if t.find(sf::t("web-pages.security.openTitle")) is Some(_) { panic("activation shown") }
+}
+
+test "fleet excludes managed rigs and blank warnings add no lines" {
+  let managed = so_obj([("managed", settings::str("org")), ("open", codec::Json::True)])
+  let rigs = [managed, so_rig("private", Some(false), None)]
+  let fleet = so_fleet([], rigs, [], so_glance([], rigs))
+  if fleet.rigs != 1 || fleet.rigs_open != 0 { panic("organization counted as personal") }
+  if so_warning_names([so_obj([]), so_obj([])]) != "" { panic("blank warnings") }
+}

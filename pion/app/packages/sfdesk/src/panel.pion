@@ -86,7 +86,8 @@ pub fn side_change(src : sfbase::Source, r : sfbase::ChatRef, action : String, t
 ///|
 /// File tab `tab` put beside chat `r` in the place of tab `was` (a picture's tab stepped to the one beside it: sfbase's
 /// viewer_tab.mbt), in front; a tab of that file open there already (view_beside's same_file), that one brought to the
-/// front, `was` closed; `was` over the whole window, the tab put there. The tab put in front.
+/// front, `was` closed; `was` over the whole window, the tab put there (over it alone, `lone`, as `was` was, the panel
+/// left as it is). The tab put in front.
 pub fn view_step(src : sfbase::Source, r : sfbase::ChatRef, tab : String, was : String) -> String {
   let now = side_now(src, r)
   let open = match sfbase::view_tab_file(tab) {
@@ -109,16 +110,36 @@ pub fn view_step(src : sfbase::Source, r : sfbase::ChatRef, tab : String, was : 
     Option::None => Option::None
   }
   let put = open.unwrap_or(tab)
+  // (that file in a window of its own: that window to the front, `was` left as it is: sfbase's tab_window_front)
+  if sfbase::tab_window_front(r, put) is Some(_) {
+    return put
+  }
   let full = signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, was) })
-  // (put there only to go over the whole window, as `was` was: lone, unless it was there already)
-  let lone = full && open is Option::None && sfbase::tab_full_lone()
+  // (`was` over the whole window alone, `lone`: never in the panel, so nothing there is replaced. The tab put there over
+  // it alone too, or one of that file in the panel already brought to the front over the whole window from there.)
+  if full && sfbase::tab_full_lone() {
+    signals::start_batch()
+    tab_let_go(src, r, was, closing_tab=false)
+    match open {
+      Some(existing) => {
+        side_change_from(src, r, "front", Some(existing), now)
+        sfbase::tab_full_open(r, existing, lone=false, drop_prev=false)
+      }
+      Option::None => {
+        tab_kept(r, put)
+        sfbase::tab_full_open(r, put, lone=true, drop_prev=false)
+      }
+    }
+    signals::end_batch()
+    return put
+  }
   side_changing(sfpages::chat_key(r), now.0, now.1, true)
   tab_let_go(src, r, was)
   tab_kept(r, put)
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("chat", codec::Json::String(tabs_key(r))), ("tab", codec::Json::String(put)), ("was", codec::Json::String(was))])
   (src.call)("chat.tabs.replace", codec::Json::Object(params), sfbase::answer_unread)
   if full {
-    sfbase::tab_full_open(r, put, lone=lone, drop_prev=false)
+    sfbase::tab_full_open(r, put, lone=false, drop_prev=false)
   }
   put
 }
@@ -152,9 +173,9 @@ pub fn side_front_pressed(src : sfbase::Source, r : sfbase::ChatRef, tab : Strin
         Option::None => true
       }
     }
-    sfbase::show_answered_with(src, side_tab_reads(r, tab), placed, at, front)
+    sfbase::show_answered_with(src, side_tab_reads(r, tab), placed, at, front, most=sf::open_hold_ms)
   } else {
-    sfbase::show_answered_wait(src, sfbase::decision_open(side_tab_reads(r, tab)), at, front)
+    sfbase::show_answered_wait(src, sfbase::decision_open(side_tab_reads(r, tab)), at, front, most=sf::open_hold_ms)
   }
   if w.waiting() {
     side_front_wait.v = Some(w)
@@ -195,15 +216,6 @@ fn side_change_from(src : sfbase::Source, r : sfbase::ChatRef, action : String, 
   match (action, tab) {
     ("closeOthers", Some(keep)) | ("closeRight", Some(keep)) if !tabs.contains(keep) => return
     _ => ()
-  }
-  let ck = sfpages::chat_key(r)
-  if action == "open" || action == "front" || action == "reopen" || action == "clear" {
-    if side_under_chat.v == ck {
-      side_under_chat.v = ""
-    }
-    if side_unseen.untracked() == ck {
-      side_unseen.set("")
-    }
   }
   let any = match action {
     "open" | "front" | "closeOthers" | "closeRight" | "reopen" => true
@@ -270,7 +282,7 @@ pub fn side_reopen(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 ///|
 /// Step the active side-panel tab of chat `r` by `delta` (-1 previous, +1 next), wrapping around.
 fn side_step(src : sfbase::Source, r : sfbase::ChatRef, delta : Int) -> Bool {
-  let (tabs, front) = side_now(src, r)
+  let (tabs, front) = side_visible_now(src, r)
   guard tabs.length() > 1 else { return false }
   let idx = collections::arr_search(tabs, front).unwrap_or(0)
   let next = tabs[(idx + delta + tabs.length()) % tabs.length()]
@@ -281,7 +293,7 @@ fn side_step(src : sfbase::Source, r : sfbase::ChatRef, delta : Int) -> Bool {
 ///|
 /// Close the currently active side-panel tab of chat `r` (`panel.tab.close`).
 fn side_close_front(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
-  let (tabs, front) = side_now(src, r)
+  let (tabs, front) = side_visible_now(src, r)
   guard tabs.length() > 0 && front != "" else { return false }
   side_change(src, r, "close", Some(front))
   true
@@ -311,7 +323,7 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab 
 /// File tab `tab` opened beside chat `r` (the shell's `beside`: sfapp's beside_where), in front; a tab of that file open
 /// there already (the same file, what it said of itself then aside: view_tab_file's same_file), that one brought to the
 /// front, never a second: the tab put in front, and whether it is new there. `full`: to go over the whole window at
-/// once, a new one put there under it with no slide of the panel (side_under).
+/// once, one not in the panel kept for the layer alone (`lone`), the panel's tabs never told of it.
 pub fn view_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, full? : Bool) -> (String, Bool) {
   let full = match full { Some(v) => v, None => false }
 
@@ -341,8 +353,12 @@ pub fn view_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, full
   }
   let put = open.unwrap_or(tab)
   if full && open is Option::None {
-    side_under(src, r, "open", put)
+    tab_kept(r, put)
   } else {
+    // (asked in the panel, ⌘ held, while over the whole window: the layer put away, the tab opened beside the chat)
+    if !full && signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, put) }) {
+      sfbase::tab_full_beside()
+    }
     side_change(src, r, "open", Some(put))
   }
   (put, open is Option::None)
@@ -355,78 +371,64 @@ fn tab_is_live(r : sfbase::ChatRef, tab : String) -> Bool {
 }
 
 ///|
-/// Tab `tab` of chat `r` opened in its panel (`action` open) or closed there (close) while over the whole window, put
-/// there only to go there (sfbase's tab_full.mbt, `lone`): the panel told nothing, so it is open or closed under it at
-/// once, sliding neither way as the whole window's layer comes or goes.
-pub fn side_under(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab : String) -> Unit {
-  let ck = sfpages::chat_key(r)
-  match action {
-    "open" => {
-      side_under_chat.v = ck
-      if side_now(src, r).0.is_empty() {
-        side_front_web_set(r, web_tab(tab) is Some(_))
-      }
-      // (nothing live in the panel before: it stays closed under the whole window, the chat's column as wide as it was,
-      // till the tab is put beside to stay or closed with the layer: side_unseen)
-      if { let mut __all_closing = true; for __t in side_now(src, r).0 { if tab_is_live(r, __t) { __all_closing = false; break } }; __all_closing } {
-        side_unseen.set(ck)
-      }
-      tab_kept(r, tab)
-    }
-    _ => {
-      let keep_under = sfbase::tab_full_lone() &&
-      sfbase::tab_full.untracked() is Some(cur) &&
-      sfpages::chat_key(cur.chat) == ck
-      if !keep_under {
-        if side_under_chat.v == ck {
-          side_under_chat.v = ""
-        }
-        if side_unseen.untracked() == ck {
-          side_unseen.set("")
-        }
-      }
-      tab_let_go(src, r, tab)
-    }
-  }
-  web_side_change(src, r, action, Some(tab), side_now(src, r).0)
+/// Chat `r`'s tabs `now` as its panel shows them: those a window of its own holds left out (drawn there, never a
+/// blank tab here), the one in front kept where it is still shown, else the first.
+fn side_visible_of(r : sfbase::ChatRef, now : (Array[String], String)) -> (Array[String], String) {
+  let (tabs, front) = now
+  let shown = collections::arr_filter(tabs, fn(t) { !sfbase::window_has_tab(r.station, r.session, t) })
+  let f = if shown.contains(front) { front } else { collections::arr_get(shown, 0).unwrap_or("") }
+  (shown, f)
 }
 
 ///|
-/// The chat whose panel holds a tab put there only to go over the whole window (side_under), till it is closed or put
-/// beside to stay (side_put_beside): on the tape its panel not brought over as it opens (tape_settle), so nothing of
-/// the tape moves under the whole window nor slides back as it closes.
-// kept across runs: put back by chat_page_reset
-// moved to 00_init_order.pion: side_under_chat
-
-///|
-/// The chat whose panel was opened, from none, only for a tab over the whole window (side_under): drawn closed, its
-/// column none wide and the chat's as wide as with no panel, so nothing under the whole window moves as its layer comes
-/// or goes; let go of once the panel has no tabs (closed with the layer: panel_node's side_panel_node) or the tab is put
-/// beside to stay (side_put_beside: the panel slides in then).
-// kept across runs: put back by chat_page_reset
-// moved to 00_init_order.pion: side_unseen
-
-///|
-/// Whether chat `key`'s panel is open as it is drawn: some tabs in it, not opened only for one over the whole window
-/// (side_unseen).
-fn side_drawn_open(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Bool {
-  side_now(src, r).0.length() > 0 && side_unseen.get() != key
+/// What chat `r`'s marks of tabs closing (tab_closing) are kept by (tab_closing_prune): the core's tabs whole, those a
+/// window of its own holds too, else those its panel shows as it slides out (side_leaving).
+fn side_prune_tabs(src : sfbase::Source, r : sfbase::ChatRef) -> Array[String] {
+  let (tabs, _) = side_now(src, r)
+  if tabs.length() > 0 {
+    tabs
+  } else {
+    match side_leaving(sfpages::chat_key(r)) {
+      Some((l, _)) => l
+      None => []
+    }
+  }
 }
 
 ///|
-/// The tab over the whole window put in its chat's panel to stay (its 移到侧边: sfbase's tab_full_beside), the panel
-/// brought over on the tape.
-fn side_put_beside(r : sfbase::ChatRef) -> Unit {
-  sfbase::tab_full_beside()
-  if side_under_chat.v == sfpages::chat_key(r) {
-    side_under_chat.v = ""
+/// Chat `r`'s tabs as its panel shows them now (side_visible_of of side_now's).
+fn side_visible_now(src : sfbase::Source, r : sfbase::ChatRef) -> (Array[String], String) {
+  side_visible_of(r, side_now(src, r))
+}
+
+///|
+/// Whether chat `r`'s panel is open as it is drawn: some tabs shown in it (a tab over the whole window alone, `lone`,
+/// is never one of them, nor one a window of its own holds).
+fn side_drawn_open(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
+  side_visible_now(src, r).0.length() > 0
+}
+
+///|
+/// Tab `tab` over the whole window alone (`lone`) opened in chat `r`'s panel by its 移到侧边 (tab_full_node's
+/// move_beside), the layer left over it till the panel has it: the panel told it comes (side_changing), what it holds
+/// kept (tab_kept), and `on_done` told whether the core took it: at once for one held here (a page of the open web, a
+/// side chat: web_side_change), else as the core answers its `chat.tabs.open`. Nothing else of the panel is changed
+/// till it is handed over (finish_beside: the tape, the pages of the open web's front).
+fn side_open_for_beside(src : sfbase::Source, r : sfbase::ChatRef, tab : String, on_done : (Bool) -> Unit) -> Unit {
+  let now = side_now(src, r)
+  side_changing(sfpages::chat_key(r), now.0, now.1, true)
+  if now.0.is_empty() {
+    side_front_web_set(r, web_tab(tab) is Some(_))
   }
-  // (opened only for it: slid in now, as a change asked here)
-  if side_unseen.untracked() == sfpages::chat_key(r) {
-    panel_own.asked.set(sfpages::chat_key(r))
-    side_unseen.set("")
+  tab_kept(r, tab)
+  if side_held(tab) {
+    web_side_change(src, r, "open", Some(tab), now.0)
+    on_done(true)
+    return
   }
-  tape_bring_side(r)
+  // (put in front over its pages of the open web only as it is handed over: tab_full_node's finish_beside)
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("chat", codec::Json::String(tabs_key(r))), ("tab", codec::Json::String(tab))])
+  (src.call)("chat.tabs.open", codec::Json::Object(params), fn(res) { on_done(res is Ok(_)) })
 }
 
 ///|
@@ -434,7 +436,11 @@ fn side_put_beside(r : sfbase::ChatRef) -> Unit {
 /// when already in front and visible, closed; on the tape with the panel off screen, brought into view; else opened
 /// in front, whole (side_tab_open).
 pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
-  let (tabs, front) = side_now(src, r)
+  // (the chat in a window of its own: that window's panel, window_side.pion)
+  if window_side_toggle(src, r, tab) {
+    return
+  }
+  let (tabs, front) = side_visible_now(src, r)
   if tabs.contains(tab) && front == tab {
     if !tape_bring_side_if_hidden(r) {
       side_change(src, r, "close", Some(tab))
@@ -447,12 +453,20 @@ pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 ///|
 /// Tab `tab` beside chat `r` opened in front by a press (its mark in the bar, the chat's info, its jobs' mark): once
 /// what it first shows is answered, the panel as it was meanwhile, so it slides in whole: an agent's history its
-/// transcript's place (history_side_open); where what opens waits for what it shows (gates_opens, MBUI_OPEN_WHOLE) the
+/// transcript's place (history_side_open); where what opens waits for what it shows (gates_opens, STILLFAIL_OPEN_WHOLE) the
 /// others what they read as they are first drawn (side_tab_asks), through press_wait (sfbase's open_answered:
 /// open_hold_ms at most, given up as the chat is left); one there already, brought to the front at once.
 pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  // (never 后台任务 where the workspace's org hid it from the person, whatever asked it)
+  if tab == "jobs" && !sfbase::jobs_allowed_at(r.station) {
+    return
+  }
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
+    return
+  }
+  // (the chat in a window of its own: that window's panel, window_side.pion)
+  if window_side_open(src, r, tab) {
     return
   }
   // (asked from a chat's window of its own: the panel is the first window's, that window to the front)
@@ -525,7 +539,7 @@ pub fn side_width(pane : Double) -> Double {
 /// Its bar (sideBar): 45 high, the tabs from 8 in, the panel's switch at its right 12 in (at the window's top right
 /// corner, following it where the bar's buttons do: @sf.window_end_in).
 pub fn side_bar() -> ui::Style {
-  side_bar_look().then(ui::style(pr=sf::room_of(sf::window_end_in(side_bar_end))))
+  side_bar_look().then(ui::style(pr=sf::room_of(sf::window_end_in(side_bar_end, bare=true))))
 }
 
 ///|
@@ -553,7 +567,9 @@ fn side_bar_tape_in(corners : FixedArray[paint::CornerOf], roots : paint::Corner
   let left = corners[0].radius(roots)
   // (the switch the tallest in it, the row's top its, the tab's middle on its)
   let side = bar_button_side()
-  ui::style(row=true, w=.Full, pt=sf::room_of(paint::capsule_in(sf::tape_corner, side)), pb=.S1_5, pl=sf::room_of(sf::line_end_in(left, side_bar_start, side=sf::side_tab_side)), pr=sf::room_of(sf::tape_bar_end_of(corners, roots, side_bar_end, side=side)), gap=.S2, align=.ACenter)
+  // (its keys on the tape's line; in Comma's look on the panels' bars' keys' line, as the page's bar beside it has them)
+  let top = if sf::comma_look_now() { sf::tape_bar_over() + sf::bar_keys_top() + (sf::bar_key_side() - side) / 2.0 } else { paint::capsule_in(sf::tape_corner, side) }
+  ui::style(row=true, w=.Full, pt=sf::room_of(top), pb=.S1_5, pl=sf::room_of(sf::line_end_in(left, side_bar_start, side=sf::side_tab_side)), pr=sf::room_of(sf::tape_bar_end_of(corners, roots, side_bar_end, side=side)), gap=.S2, align=.ACenter)
 }
 
 ///|
@@ -704,7 +720,7 @@ pub fn SideOf::key(self : SideOf) -> String {
 /// chat's), as its view has it; the new chat's, its 文件 open where the stations lend their files; None with none open.
 pub fn side_open_for(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> Option[SideOf] {
   match p {
-    .Chat(r) | .History(r, _, _) => if side_now(src, r).0.length() > 0 { Some(.ChatSide(r)) } else { Option::None }
+    .Chat(r) | .History(r, _, _) => if side_visible_now(src, r).0.length() > 0 { Some(.ChatSide(r)) } else { Option::None }
     .NewChat => if new_files_open(src, w.id) && new_drive_station(src, w) is Some(_) { Some(.NewSide(w.id)) } else { Option::None }
     _ => Option::None
   }
@@ -731,8 +747,8 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
   // a file in the viewer: a `.mbui` / `.wasm` mini-program by its resolved app title, else by its file's name
   match sfbase::view_tab_file(tab) {
     Some(f) => {
-      let label = if sfbase::is_mbui_viz(f.file.name) {
-        sfbase::tab_mbui_meta(src, tabs_key(r), tab, f, r.station).0
+      let label = if sfbase::is_widget_viz(f.file.name) {
+        sfbase::tab_widget_meta(src, tabs_key(r), tab, f, r.station).0
       } else {
         f.file.name
       }
@@ -767,8 +783,11 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
       sf::t("web-main.things.title")
     } else if tab == "subchats" {
       sf::t("web-pages.chat.subchats")
-    } else {
+    } else if tab == "letters" {
       sf::t("web-main.letters.title")
+    } else {
+      // (a tab of no kind known here, or none: unnamed, never taken for agent 往来)
+      ""
     }
   }
   let closing = match (agent, service, file) {
@@ -782,8 +801,10 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
       sf::t("web-main.things.close")
     } else if tab == "subchats" {
       sf::t("web-pages.chat.close", args=[("name", label)])
-    } else {
+    } else if tab == "letters" {
       sf::t("web-main.letters.close")
+    } else {
+      sf::t("common.close")
     }
   }
   (label, closing)
@@ -800,8 +821,8 @@ fn side_tab_names(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::
 // moved to 00_init_order.pion: side_title_words
 
 ///|
-/// A bar's icon button's side (@sf.icon_button, round: 32 on either hand, @sf.bar_key_side): a circle, so in a panel's
+/// A bar's icon button's side (@sf.icon_button, round: 32 on either hand, @sf.bar_key_side()): a circle, so in a panel's
 /// corner it stands where it is concentric.
 fn bar_button_side() -> Double {
-  sf::bar_key_side
+  sf::bar_key_side()
 }

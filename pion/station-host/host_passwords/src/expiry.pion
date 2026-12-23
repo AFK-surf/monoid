@@ -33,6 +33,7 @@ pub fn PasswordsService::expire_due(self : PasswordsService, id : String, now_ms
     Ok(d) => d
     Err(_) => { self.decision_mu.unlock(); return false }
   }
+  let _ = db.set_writer_wal_pragmas()
   let done = match load_request_row(db, id) {
     Some(req) if ensure_passwords_schema(db).is_ok() && password_expired(req, now_ms / 1000L) => self.expire_in(db, req, now_ms, quiet=quiet).unwrap_or(false)
     _ => false

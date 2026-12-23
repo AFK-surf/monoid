@@ -1,5 +1,5 @@
-// Real C host end-to-end test simulating `apps/mbui` driving the Pion `ClientCore`
-// through `apps/mbui/src/host/core_api.h` (`mb_core_start` -> `mb_core_send` ->
+// Real C host end-to-end test simulating the app driving the Pion `ClientCore`
+// through `host/core_api.h` (`mb_core_start` -> `mb_core_send` ->
 // `on_message` -> `mb_core_stop`) linked against real Rust `libstillfail_shell.so`.
 
 #include <assert.h>
@@ -36,71 +36,16 @@ extern int mb_core_deliver_media(
     const uint8_t *bytes,
     size_t len);
 
-// The Rust shell's own C ABI (`client/shell/src/ffi.rs`, as `pion/base/packages/shell/native/shell_pion.c` binds it):
-// a shell of the e2e's own puts on the account database, through the shell's `sql.*` calls, what a station would
-// have listed (the e2e runs no station).
-typedef void (*e2e_sf_complete)(
-    void *ctx,
-    uint64_t id,
-    const uint8_t *json,
-    size_t json_len,
-    const uint8_t *error,
-    size_t error_len,
-    const uint8_t *bytes,
-    size_t bytes_len,
-    uint8_t has_bytes);
-extern void *sf_shell_start(const char *data_dir, e2e_sf_complete complete, void *ctx);
-extern void sf_shell_stop(void *shell);
-extern uint8_t *sf_shell_call_sync(const void *shell, const char *op, const uint8_t *json, size_t json_len, size_t *out_len);
-extern void sf_free(uint8_t *ptr, size_t len);
-
-// (only `sf_shell_call_sync` is used: nothing completes)
-static void e2e_shell_done(
-    void *ctx,
-    uint64_t id,
-    const uint8_t *json,
-    size_t json_len,
-    const uint8_t *error,
-    size_t error_len,
-    const uint8_t *bytes,
-    size_t bytes_len,
-    uint8_t has_bytes) {
-    (void)ctx;
-    (void)id;
-    (void)json;
-    (void)json_len;
-    (void)error;
-    (void)error_len;
-    (void)bytes;
-    (void)bytes_len;
-    (void)has_bytes;
-}
-
-// `op` on `shell`, which answers `{"value":…}` (or `{"error":…}`, failing the e2e); the answer is copied to `out`.
-static void e2e_shell_ask(void *shell, const char *op, const char *json, char *out, size_t out_cap) {
-    size_t n = 0;
-    uint8_t *ans = sf_shell_call_sync(shell, op, (const uint8_t *)json, strlen(json), &n);
-    assert(ans != NULL && n > 0 && n < out_cap);
-    memcpy(out, ans, n);
-    out[n] = '\0';
-    sf_free(ans, n);
-    printf("[core_runtime_e2e] shell %s -> %s\n", op, out);
-    assert(strncmp(out, "{\"value\":", 9) == 0);
-}
-
-// `src` as a JSON string's insides (only `"` and `\` occur in what the e2e writes).
-static void e2e_json_escape(const char *src, char *out, size_t out_cap) {
-    size_t o = 0;
-    for (const char *c = src; *c != '\0'; c++) {
-        if (*c == '"' || *c == '\\') {
-            assert(o + 1 < out_cap);
-            out[o++] = '\\';
-        }
-        assert(o + 1 < out_cap);
-        out[o++] = *c;
-    }
-    out[o] = '\0';
-}
+// Seed the stopped core's database through the same bundled SQLite as sql_native.
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+extern int sf_sqlite3_open_v2(const char *, sqlite3 **, int, const char *);
+extern int sf_sqlite3_busy_timeout(sqlite3 *, int);
+extern int sf_sqlite3_prepare_v2(sqlite3 *, const char *, int, sqlite3_stmt **, const char **);
+extern int sf_sqlite3_bind_text(sqlite3_stmt *, int, const char *, int, void (*)(void *));
+extern int sf_sqlite3_step(sqlite3_stmt *);
+extern int sf_sqlite3_finalize(sqlite3_stmt *);
+extern int sf_sqlite3_close_v2(sqlite3 *);
 
 // The object in `json` that starts at `at` (a `{`), to its matching `}`, copied to `out`.
 static void e2e_object_at(const char *at, char *out, size_t out_cap) {
@@ -505,14 +450,15 @@ int main(int argc, char **argv) {
     send_json("{\"id\":10,\"call\":\"chat.rename\",\"params\":{\"thread\":42,\"title\":\"Renamed from C host\"}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #10 chat.rename -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":10") != NULL && strstr(m->json, "\"opId\"") != NULL);
+    // No station is connected. A rename rolls its optimistic overlay back and reports the station error.
+    assert(strstr(m->json, "\"id\":10,") != NULL && strstr(m->json, "\"error\":{\"code\":\"offline\"") != NULL);
 
     send_json("{\"id\":12,\"call\":\"chat.read\",\"params\":{\"thread\":42,\"read\":5,\"unread\":0}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #12 chat.read -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":12") != NULL && strstr(m->json, "\"read\":5") != NULL);
+    assert(strstr(m->json, "\"id\":12,") != NULL && strstr(m->json, "\"error\":{\"code\":\"offline\"") != NULL);
 
-    // 5. Subscription keyed delta + keep/have token (`v` -> `same: true` -> `delta + kept: true`)
+    // 5. Live preferences publish deltas but never issue a keep token.
     // Verify `WireOutGen` on device-global topic `prefs`: MUST carry `conn:<conn1>` and MUST NOT carry `authGen` or `vaultGen`.
     send_json("{\"id\":20,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
@@ -520,32 +466,27 @@ int main(int argc, char **argv) {
     assert(strstr(m->json, "\"id\":20") != NULL && strstr(m->json, "\"value\"") != NULL);
     assert(strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL && strstr(m->json, "\"vaultGen\"") == NULL);
 
-    // Mutate while subscribed -> expect Call OK + live pushed Delta on sub 20!
+    // prefs.set publishes the delta on sub 20 before replying.
     send_json("{\"id\":21,\"call\":\"prefs.set\",\"params\":{\"reader\":{\"size\":18}}}");
-    m = wait_for_msg_index(&g_ctx, next_idx++);
-    assert(strstr(m->json, "\"id\":21") != NULL && strstr(m->json, "\"error\"") == NULL);
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #20 live delta -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":20") != NULL && strstr(m->json, "\"delta\"") != NULL && strstr(m->json, "18") != NULL);
     assert(strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL);
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    assert(strstr(m->json, "\"id\":21,") != NULL && strstr(m->json, "\"ok\":null") != NULL);
 
-    // Unsubscribe with keep: true -> receive `v` token (stamped with `conn:<conn1>`)
+    // The live topic policy refuses retention even when requested.
     send_json("{\"id\":20,\"unsubscribe\":true,\"keep\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #20 unsubscribe keep -> %s\n", m->json);
     assert(strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL);
-    char token[128];
-    assert(extract_v_token(m->json, token, sizeof(token)));
-
-    // Re-subscribe with `have: token` when unchanged -> expect `same: true` + `conn:<conn1>`
-    char resub_same[256];
-    snprintf(resub_same, sizeof(resub_same), "{\"id\":22,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true,\"have\":\"%s\"}", token);
-    send_json(resub_same);
+    assert(strstr(m->json, "\"v\":null") != NULL);
+    send_json("{\"id\":22,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
-    printf("[core_runtime_e2e] #22 resubscribe have (unchanged) -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":22") != NULL && strstr(m->json, "\"same\":true") != NULL && strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL);
+    printf("[core_runtime_e2e] #22 resubscribe (unchanged) -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":22") != NULL && strstr(m->json, "\"value\":") != NULL && strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\"") == NULL);
 
-    // Unsubscribe 22 without keep, mutate, then re-subscribe with old `have: token` -> expect `delta` + `kept: true`
+    // A new subscription gets the complete updated value.
     send_json("{\"id\":22,\"unsubscribe\":true}");
     send_json("{\"id\":23,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\"}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
@@ -555,15 +496,13 @@ int main(int argc, char **argv) {
     m = wait_for_msg_index(&g_ctx, next_idx++);
     assert(strstr(m->json, "\"id\":231") != NULL && strstr(m->json, "\"saved\":true") != NULL);
 
-    char resub_diff[256];
-    snprintf(resub_diff, sizeof(resub_diff), "{\"id\":24,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true,\"have\":\"%s\"}", token);
-    send_json(resub_diff);
+    send_json("{\"id\":24,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
-    printf("[core_runtime_e2e] #24 resubscribe have (changed) -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":24") != NULL && strstr(m->json, "\"delta\"") != NULL && strstr(m->json, "\"kept\":true") != NULL && strstr(m->json, "light") != NULL);
+    printf("[core_runtime_e2e] #24 resubscribe (changed) -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":24") != NULL && strstr(m->json, "\"value\":") != NULL && strstr(m->json, "\"appearance\":\"light\"") != NULL);
     send_json("{\"id\":24,\"unsubscribe\":true}");
 
-    // 5b. Runtime-evaluated topic (`workspaceMarks`) live subscription + keep/have -> same + live delta on prefs.set
+    // 5b. workspaceMarks also publishes live updates without keeping a value.
     // Verify `WireOutGen`: aggregate `workspaceMarks` carries `conn:<conn1>` + `authGen:1` (no `vaultGen`).
     send_json("{\"id\":25,\"subscribe\":{\"topic\":\"workspaceMarks\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
@@ -575,24 +514,20 @@ int main(int argc, char **argv) {
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #25 unsubscribe workspaceMarks keep -> %s\n", m->json);
     assert(strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\":1") != NULL);
-    char wm_token[128];
-    assert(extract_v_token(m->json, wm_token, sizeof(wm_token)));
-
-    char wm_resub[256];
-    snprintf(wm_resub, sizeof(wm_resub), "{\"id\":26,\"subscribe\":{\"topic\":\"workspaceMarks\"},\"keyed\":true,\"have\":\"%s\"}", wm_token);
-    send_json(wm_resub);
+    assert(strstr(m->json, "\"v\":null") != NULL);
+    send_json("{\"id\":26,\"subscribe\":{\"topic\":\"workspaceMarks\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
-    printf("[core_runtime_e2e] #26 resubscribe workspaceMarks have (unchanged) -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":26") != NULL && strstr(m->json, "\"same\":true") != NULL && strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\":1") != NULL);
+    printf("[core_runtime_e2e] #26 resubscribe workspaceMarks (unchanged) -> %s\n", m->json);
+    assert(strstr(m->json, "\"id\":26") != NULL && strstr(m->json, "\"value\":") != NULL && strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\":1") != NULL);
 
-    // Mutate prefs (`badgeKinds.on = false`) while subscribed to workspaceMarks -> expect Call OK + live delta on id 26!
+    // The badgeKinds change also reaches workspaceMarks before the reply.
     send_json("{\"id\":27,\"call\":\"prefs.set\",\"params\":{\"badgeKinds\":{\"on\":false}}}");
-    m = wait_for_msg_index(&g_ctx, next_idx++);
-    assert(strstr(m->json, "\"id\":27") != NULL && strstr(m->json, "\"error\"") == NULL);
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #26 workspaceMarks live delta -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":26") != NULL && strstr(m->json, "\"delta\"") != NULL && strstr(m->json, "\"badgeKinds\"") != NULL && strstr(m->json, "\"set\":false") != NULL);
     assert(strstr(m->json, conn1_kv) != NULL && strstr(m->json, "\"authGen\":1") != NULL);
+    m = wait_for_msg_index(&g_ctx, next_idx++);
+    assert(strstr(m->json, "\"id\":27,") != NULL && strstr(m->json, "\"ok\":null") != NULL);
     send_json("{\"id\":26,\"unsubscribe\":true}");
 
     // 5b2. Vault topic `vaults` MUST carry `conn:<conn1>` + `authGen:1` + `vaultGen:1`!
@@ -612,7 +547,7 @@ int main(int argc, char **argv) {
     send_json("{\"id\":29,\"unsubscribe\":true}");
 
     // Cross-workspace identical-payload `kept` cache isolation in `core_runtime`:
-    // `chats` for `ws-keep-a` and `ws-keep-b` produce identical empty payloads & identical `v` tokens.
+    // `chats` for `ws-keep-a` and `ws-keep-b` produce identical empty payloads.
     // Keeping `ws-keep-b` MUST NOT allow `ws-keep-a` to hit `same:true` with `ws-keep-b`'s token!
     send_json("{\"id\":291,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws-keep-b\",\"mine\":false},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
@@ -668,7 +603,7 @@ int main(int argc, char **argv) {
     send_json("{\"id\":53,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #53 subscribe doing -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":53") != NULL && strstr(m->json, "\"doing\":[]") != NULL);
+    assert(strstr(m->json, "\"id\":53,") != NULL && strstr(m->json, "\"call\":\"chat.rename\"") != NULL && strstr(m->json, "\"stage\":\"failed\"") != NULL);
     send_json("{\"id\":53,\"unsubscribe\":true}");
 
     send_json("{\"id\":54,\"subscribe\":{\"topic\":\"notify\"},\"keyed\":true}");
@@ -714,30 +649,25 @@ int main(int argc, char **argv) {
     // `decision.answer` answers only the card the chat's row asks (`views/calls.ts` `#pendingCard`): while the core is
     // stopped (it holds its database), list thread 42 asking an options card at seq 2, as a station would.
     {
-        void *seed_shell = sf_shell_start(data_dir, e2e_shell_done, NULL);
-        assert(seed_shell != NULL);
-        char ans[512];
-        e2e_shell_ask(seed_shell, "sql.open", "{\"name\":\"account-u-e2e\"}", ans, sizeof(ans));
-        const char *id_at = strstr(ans, "\"id\":");
-        assert(id_at != NULL);
-        long long seed_db = strtoll(id_at + 5, NULL, 10);
+        char path[256];
+        int n = snprintf(path, sizeof(path), "%s/databases/account-u-e2e.db", data_dir);
+        assert(n > 0 && (size_t)n < sizeof(path));
+        // Open only the existing WAL database. SQLite retains its journal mode across opens.
+        sqlite3 *db = NULL;
+        assert(sf_sqlite3_open_v2(path, &db, 2 /* SQLITE_OPEN_READWRITE */, NULL) == 0);
+        assert(sf_sqlite3_busy_timeout(db, 5000) == 0);
         const char *row =
             "{\"id\":\"e2e-card-42\",\"station\":\"st-local\",\"thread\":42,\"title\":\"Card chat\","
             "\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},"
             "\"message\":{\"seq\":2,\"ts\":\"1700000000.000200\",\"text\":\"Ship it?\",\"authorName\":\"Builder\"}}}";
-        char row_str[1024];
-        e2e_json_escape(row, row_str, sizeof(row_str));
-        char run[2048];
-        snprintf(run, sizeof(run),
-                 "{\"id\":%lld,\"sql\":\"INSERT INTO chat (station, id, archived, ord, thread, last_active, asks, json) "
-                 "VALUES (?, ?, 0, -1, ?, 0, 1, ?)\",\"params\":[\"st-local\",\"e2e-card-42\",42,\"%s\"]}",
-                 seed_db, row_str);
-        e2e_shell_ask(seed_shell, "sql.run", run, ans, sizeof(ans));
-        assert(strcmp(ans, "{\"value\":1}") == 0);
-        char close_db[64];
-        snprintf(close_db, sizeof(close_db), "{\"id\":%lld}", seed_db);
-        e2e_shell_ask(seed_shell, "sql.close", close_db, ans, sizeof(ans));
-        sf_shell_stop(seed_shell);
+        const char *insert = "INSERT INTO chat (station, id, archived, ord, thread, last_active, asks, json) "
+                             "VALUES ('st-local', 'e2e-card-42', 0, -1, 42, 0, 1, ?)";
+        sqlite3_stmt *stmt = NULL;
+        assert(sf_sqlite3_prepare_v2(db, insert, -1, &stmt, NULL) == 0);
+        assert(sf_sqlite3_bind_text(stmt, 1, row, -1, NULL) == 0);
+        assert(sf_sqlite3_step(stmt) == 101 /* SQLITE_DONE */);
+        assert(sf_sqlite3_finalize(stmt) == 0);
+        assert(sf_sqlite3_close_v2(db) == 0);
     }
 
     // Inject a sibling TS field (`capRev:ws-1`) into `device/auth` before restart and prove
@@ -819,15 +749,20 @@ int main(int argc, char **argv) {
     char reply[4096];
     e2e_object_at(reply_at, reply, sizeof(reply));
     assert(strstr(reply, "\"text\":\"Approve\"") != NULL);
-    assert(strstr(reply, "\"quotes\":[{\"author\":\"Builder\",\"text\":\"Ship it?\",\"comment\":\"\",\"role\":\"agent\","
-                         "\"ts\":\"1700000000.000200\"}]") != NULL);
+    const char *quotes = strstr(reply, "\"quotes\":[{");
+    assert(quotes != NULL);
+    char quote[1024];
+    e2e_object_at(strchr(quotes, '{'), quote, sizeof(quote));
+    assert(strstr(quote, "\"author\":\"Builder\"") && strstr(quote, "\"text\":\"Ship it?\""));
+    assert(strstr(quote, "\"comment\":\"\"") && strstr(quote, "\"role\":\"agent\""));
+    assert(strstr(quote, "\"ts\":\"1700000000.000200\""));
     send_json("{\"id\":113,\"unsubscribe\":true}");
 
     // Offline OAuth begin / direct-param bypass rejection / error-query non-leakage checks:
     // Production native ABI ALWAYS requires real Cloud `/v1/auth/token` exchange and MUST reject
     // caller-supplied `sub`/`email`/`access` when Cloud is unreachable without leaking code/verifier
     // or opening an account DB! (Real `/v1/auth/token` exchange is exercised in `core_runtime_live_net_e2e.c`.)
-    send_json("{\"id\":57,\"call\":\"auth.begin\",\"params\":{}}");
+    send_json("{\"id\":57,\"call\":\"auth.begin\",\"params\":{\"redirect_uri\":\"stillfail://auth/callback\",\"return_to\":\"/\"}}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #57 auth.begin -> %s\n", m->json);
     assert(strstr(m->json, "\"id\":57") != NULL && strstr(m->json, "\"verifier\"") == NULL);

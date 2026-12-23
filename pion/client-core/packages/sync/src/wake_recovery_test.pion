@@ -1,0 +1,189 @@
+// Wake recovery latency tests in client-core sync:
+// (e)-(g) MeshStationTransport::events_replaced_k immediate fire on dropped/superseded link and standby link close.
+// (h) station.back records accurate stillfail.back.end_state, and client_mesh_trace preserves stillfail.links_restarted.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn wrs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wake recovery sync: " + msg)
+  }
+}
+
+test "wake recovery (e): events_replaced_k fires immediately when stream link was already dropped" {
+  let (net, ctrl, m, _) = hd_fixture(["https://only.example.test/"])
+  let (ev, _) = hd_events(net, ctrl)
+  let asks = hd_asked(net, HD_EVENTS)
+  wrs_must(asks.length() == 1, "events asked")
+  net.answer(asks[0], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  wrs_must(ev.heads.length() == 1 && ev.ends.length() == 0, "events stream open")
+
+  // Drop link synchronously before subscribing to events_replaced_k.
+  m.drop_link(LF_B, link_scope=LF_WS)
+  wrs_must(m.current(LF_B, link_scope=LF_WS).is_none(), "current link is None")
+
+  let fired : Array[Bool] = [false]
+  ctrl.events_replaced_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    if ex is effect::Exit::Succeeded(_) {
+      fired[0] = true
+    }
+  })
+  wrs_must(fired[0], "events_replaced_k fired immediately for already-dropped link")
+  hd_close(net, ctrl)
+}
+
+test "wake recovery (f): events_replaced_k fires immediately when mesh already switched to a newer link" {
+  let (net, ctrl, m, first) = hd_fixture(["https://only.example.test/"])
+  let (ev, _) = hd_events(net, ctrl)
+  let asks = hd_asked(net, HD_EVENTS)
+  wrs_must(asks.length() == 1, "events asked")
+  net.answer(asks[0], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  wrs_must(ev.heads.length() == 1 && ev.ends.length() == 0, "events stream open on first link")
+
+  // Mute first connection and trigger a network wake so mesh switches to a newer link while first is retiring.
+  for cid in net.conns.keys() {
+    net.muted.set(cid, true)
+  }
+  m.wake(network=true)
+  let mut waited = 0
+  while waited < 15000 {
+    match m.current(LF_B, link_scope=LF_WS) {
+      Some(cur) if cur.uid != first.uid => break
+      _ => ()
+    }
+    net.settle(ms=20)
+    waited += 20
+  }
+  match m.current(LF_B, link_scope=LF_WS) {
+    Some(cur) => wrs_must(cur.uid != first.uid, "mesh switched to newer link")
+    None => panic("wake recovery sync: expected newer current link")
+  }
+  wrs_must(ev.ends.length() == 0, "old stream still open during retire window")
+
+  // Subscribe to events_replaced_k AFTER m.current already switched: must fire immediately.
+  let fired : Array[Bool] = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.events_replaced_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        fired[0] = true
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.run_ready()
+  wrs_must(fired[0], "events_replaced_k fired immediately for already-superseded link")
+  hd_close(net, ctrl)
+}
+
+test "wake recovery (g): events_replaced_k fires when standby stream link closes while primary remains current" {
+  let a = "https://fast.example.test/"
+  let b = "https://standby.example.test/"
+  let (net, ctrl, m, primary) = hd_fixture([a, b])
+  m.note_speed(LF_B, a, 1048576, 500)
+  m.note_speed(LF_B, b, 1048576, 800)
+  let hedge = m.hedge_after(primary)
+  let (ev, _) = hd_events(net, ctrl)
+  net.settle(ms=hedge + 300)
+  let asks = hd_asked(net, HD_EVENTS)
+  wrs_must(asks.length() == 2 && hd_conn(net, asks[0]) != hd_conn(net, asks[1]), "hedged onto standby way")
+  net.answer(asks[1], 200, "id: a.1\nevent: overview\ndata: {}\n\n", hold=true)
+  net.settle()
+  wrs_must(ev.heads.length() == 1 && ev.ends.length() == 0, "stream opened on standby link")
+
+  let standby = match ctrl.events_on {
+    Some((_, Some(l))) => l
+    _ => panic("wake recovery sync: expected standby link in events_on")
+  }
+  wrs_must(standby.uid != primary.uid, "stream link is distinct standby link")
+  wrs_must(m.is_current(primary), "primary link remains current")
+
+  let fired : Array[Bool] = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.events_replaced_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        fired[0] = true
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.run_ready()
+  wrs_must(!fired[0], "events_replaced_k waits while standby link is open")
+
+  // Close the standby link while primary remains current.
+  standby.close()
+  net.settle()
+  wrs_must(m.is_current(primary), "primary link is still current")
+  wrs_must(fired[0], "events_replaced_k fired when standby link closed")
+  hd_close(net, ctrl)
+}
+
+test "wake recovery (h): station.back records accurate stillfail.back.end_state and client_mesh_trace preserves links_restarted" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+
+  // Verify client_mesh_trace allows links_restarted on mesh.wake.
+  let trace = core.client_mesh_trace()
+  let sp = (trace.start_fn)("mesh.wake", None)
+  (sp.own_fn)("links_restarted", mesh::SpanValue::Int(1L))
+  (sp.end_fn)()
+  let mut saw_restarted = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("\"mesh.wake\"") && text.contains("\"stillfail.links_restarted\":1") {
+      saw_restarted = true
+    }
+  }
+  wrs_must(saw_restarted, "client_mesh_trace preserves stillfail.links_restarted")
+
+  // Create a StationEvents instance and test station.back end_state transitions.
+  let st = "ws/st-back"
+  let ev = StationEvents::new(
+    "ws",
+    st,
+    core.db,
+    core.outbox,
+    ChStation::new().transport(),
+  )
+
+  // Case 1: starts reconnecting, transitions to online, ends via event -> end_state == "online".
+  ev.link.begun()
+  ev.link.opened()
+  ev.link.ended(true, false, false, None)
+  ev.set_state(ConnectionState::Reconnecting(1000))
+  wrs_must(ev.link.state == "reconnecting", "initial link state is reconnecting")
+
+  core.start_station_back(st, ev, 60000L, false, false)
+  ev.restore_connected()
+  ev.back_opened(rt.now(), true, false)
+  ev.back_event(rt.now())
+
+  let mut saw_online_end = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("\"station.back\"") && text.contains("\"stillfail.back.end\":\"event\"") && text.contains("\"stillfail.back.end_state\":\"online\"") {
+      saw_online_end = true
+    }
+  }
+  wrs_must(saw_online_end, "station.back recorded end_state=online on event recovery")
+
+  // Case 2: starts online, drops to reconnecting, expires quiet -> end_state == "reconnecting".
+  core.start_station_back(st, ev, 60000L, true, false)
+  ev.link.ended(true, true, false, None)
+  ev.set_state(ConnectionState::Reconnecting(1000))
+  rt.advance(BACK_WATCH_MS + 100)
+
+  let mut saw_quiet_reconnecting = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("\"station.back\"") && text.contains("\"stillfail.back.end\":\"quiet\"") && text.contains("\"stillfail.back.end_state\":\"reconnecting\"") {
+      saw_quiet_reconnecting = true
+    }
+  }
+  wrs_must(saw_quiet_reconnecting, "station.back recorded end_state=reconnecting on quiet expiry")
+}

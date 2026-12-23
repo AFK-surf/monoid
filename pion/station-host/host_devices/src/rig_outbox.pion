@@ -2,6 +2,7 @@
 // and whole-station `heard` cache populated by `rig.hello` / `rig.changed` and on-demand `rig.describe`.
 import "base_codec"
 import "sqlite_ffi"
+import "station_common"
 import "station_rig"
 
 let RIG_OUTBOX_DDL : String =
@@ -29,20 +30,27 @@ struct RigHeardEntry {
 struct RigSnapshotOrderEntry {
   mut boot : String
   mut rev : Int64
-  retired : Array[String]
+  // The boots it ran before, the last `RIG_BOOTS_RETIRED`: one coming back is stale.
+  retired : station_common::BoundedFifoMap[Bool]
 }
 
+let RIG_BOOTS_RETIRED : Int = 16
+
 struct RigOutboxState {
+  mut async_flush : Option[(String, String) -> Unit]
+  mut async_delegate_release : Option[(String, String, String, String, String) -> Unit]
   carry : Map[String, RigCarryEntry]
   heard : Map[String, RigHeardEntry]
   order : Map[String, RigSnapshotOrderEntry]
+  describe_in_flight : Map[String, Bool]
+  flush_waiters : Map[String, Array[Channel[Result[Bool, String]]]]
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
   proof_healed : Map[String, Bool]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ carry: Map::new(), heard: Map::new(), order: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
+  RigOutboxState::{ async_flush: None, async_delegate_release: None, carry: Map::new(), heard: Map::new(), order: Map::new(), describe_in_flight: Map::new(), flush_waiters: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -61,7 +69,7 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
   let k = rig_pair_key(ws, rig_id)
   match outbox.order.get(k) {
     None => {
-      outbox.order.set(k, RigSnapshotOrderEntry::{ boot: boot, rev: rev, retired: [] })
+      outbox.order.set(k, RigSnapshotOrderEntry::{ boot: boot, rev: rev, retired: station_common::BoundedFifoMap::new(RIG_BOOTS_RETIRED) })
       true
     }
     Some(cur) => {
@@ -70,16 +78,8 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
         cur.rev = rev
         return true
       }
-      for r in cur.retired {
-        if r == boot { return false }
-      }
-      cur.retired.push(cur.boot)
-      if cur.retired.length() > 16 {
-        let next : Array[String] = []
-        for i in 1..<cur.retired.length() { next.push(cur.retired[i]) }
-        cur.retired.clear()
-        for x in next { cur.retired.push(x) }
-      }
+      if cur.retired.contains(boot) { return false }
+      let _ = cur.retired.put(cur.boot, true)
       cur.boot = boot
       cur.rev = rev
       true
@@ -148,7 +148,8 @@ fn rig_carry_schedule_later(outbox : RigOutboxState, ws : String, rig : String, 
   let k = rig_pair_key(ws, rig)
   match outbox.carry.get(k) {
     Some(e) => {
-      if e.over { return }
+      // The grant and its batch can report the same failure. Keep the timer until it comes due.
+      if e.over || e.due_ms > now_ms { return }
       if now_ms - e.since_ms >= CARRY_FOR_MS {
         e.over = true
         return
@@ -311,10 +312,7 @@ fn spawn_rig_outbox_dispatch(
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
 ) -> (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit {
   fn(ws_copy : String, rig_copy : String, rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], bridge : Channel[RigHostOp]) -> Unit {
-    spawn(s, fn() -> Unit {
-      let (deleted, grant_outcomes, had_transient) = run_rig_outbox_worker_batch(bridge, ws_copy, rig_copy, rows, grants)
-      let _ = actor_mailbox.send(DeviceCommand::RigOutboxAsyncDone(ws_copy, rig_copy, deleted, grant_outcomes, had_transient))
-    })
+    spawn_rig_work(s, actor_mailbox, bridge, ws_copy, rig_copy, RigWork::Flush(rows, grants))
   }
 }
 
@@ -371,6 +369,7 @@ fn handle_rig_heard_async_with(
   describe_json : String,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  event_subs~ : Array[DeviceEventsQueue] = [],
 ) -> Unit {
   let outbox = rig_reqs.outbox
   if describe_json != "" {
@@ -380,8 +379,12 @@ fn handle_rig_heard_async_with(
         record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
         maybe_heal_missing_proof_on_heard(store, outbox, ws, rig_id, snap)
+        push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
       }
-      Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+      Err(_) => {
+        record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        push_rig_device_event(event_subs, ws, "rig.changed", now_ms)
+      }
     }
   }
   let k = rig_pair_key(ws, rig_id)
@@ -451,6 +454,10 @@ fn handle_rig_outbox_async_done_with(
       rig_carry_clear(rig_reqs.outbox, ws, rig_id)
     }
   }
+  // A rescan can pick up rows queued after this batch took its snapshot.
+  if !rig_reqs.outbox.in_flight.contains(k) {
+    finish_rig_flush(rig_reqs.outbox, k, Ok(!had_transient))
+  }
 }
 
 fn rig_outbox_drain_rows(
@@ -501,19 +508,6 @@ fn rig_outbox_drain_rows_with(
     }
   }
   true
-}
-
-fn rig_outbox_flush_one(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_id : String,
-  now_ms : Int64,
-) -> Bool {
-  rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rig_id, now_ms, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
 }
 
 fn rig_outbox_flush_one_with(
@@ -652,39 +646,6 @@ fn handle_rig_heard_and_flush_with(
   let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rig_id, now_ms, rpc_fn)
 }
 
-fn handle_rig_outbox_enqueue_and_flush(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_id : String,
-  kind : String,
-  body_json : String,
-  now_ms : Int64,
-  reply : Channel[Result[Bool, String]],
-) -> Unit {
-  if !rig_outbox_queue(store.db, ws, rig_id, kind, body_json) {
-    let _ = reply.send(Err("failed to persist rig_outbox item"))
-    return
-  }
-  let delivered = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rig_id, now_ms)
-  let _ = reply.send(Ok(delivered))
-}
-
-fn handle_rig_workspace_snapshot(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_ids_csv : String,
-  now_ms : Int64,
-  reply : Channel[Result[String, String]],
-) -> Unit {
-  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, ws, rig_ids_csv, now_ms, reply, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
-}
-
 fn handle_rig_workspace_snapshot_with(
   store : DevicesStore,
   rig_reqs : RigReqHostState,
@@ -723,55 +684,60 @@ fn handle_rig_workspace_snapshot_with(
       }
       let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
     }
-    let h_opt = outbox.heard.get(k)
-    let req_arr : Array[base_codec::Json] = []
-    let open_reqs = rig_reqs.reqs.of_rig(ws, rid)
-    for r in open_reqs {
-      let is_pending = match r.status { station_rig::RequestStatus::Pending => true; _ => false }
-      if is_pending || !r.delivered {
-        let eff_to = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
-        let rf : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(r.id)),
-          ("station", base_codec::json_str(store.station_id)),
-          ("session", base_codec::json_str(r.session)),
-          ("chat", base_codec::json_str(r.chat)),
-          ("title", base_codec::json_str(r.title)),
-          ("by", base_codec::json_str(r.by)),
-          ("reason", base_codec::json_str(r.reason)),
-          ("timeout", host_form_to_base(station_rig::timeout_to_json(eff_to))),
-          ("at", base_codec::json_int64(r.at)),
-          ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
-        ]
-        match r.device {
-          Some(d) => {
-            rf.push(("device", base_codec::json_str(d)))
-            rf.push(("deviceName", base_codec::json_str(r.device_name.unwrap_or(""))))
-          }
-          None => ()
-        }
-        req_arr.push(base_codec::json_obj(rf))
-      }
-    }
-    let item_fields : Array[(String, base_codec::Json)] = [
-      ("requests", base_codec::json_arr(req_arr)),
-    ]
-    match h_opt {
-      Some(h) => {
-        item_fields.push(("reached", base_codec::json_bool(h.reached)))
-        if h.at_ms > 0L { item_fields.push(("at", base_codec::json_int64(h.at_ms))) } else { item_fields.push(("at", base_codec::json_null())) }
-        if h.describe_json != "" {
-          match base_codec::json_parse(h.describe_json) {
-            Ok(dj) => item_fields.push(("describe", dj))
-            Err(_) => ()
-          }
-        }
-      }
-      None => {
-        item_fields.push(("reached", base_codec::json_null()))
-        item_fields.push(("at", base_codec::json_null()))
-      }
-    }
-    out.push((rid, base_codec::json_obj(item_fields)))
+    out.push((rid, rig_snapshot_item(store, rig_reqs, outbox, ws, rid)))
   }
   let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
+}
+
+fn rig_snapshot_item(store : DevicesStore, rig_reqs : RigReqHostState, outbox : RigOutboxState, ws : String, rid : String) -> base_codec::Json {
+  let k = rig_pair_key(ws, rid)
+  let h_opt = outbox.heard.get(k)
+  let req_arr : Array[base_codec::Json] = []
+  let open_reqs = rig_reqs.reqs.of_rig(ws, rid)
+  for r in open_reqs {
+    let is_pending = match r.status { station_rig::RequestStatus::Pending => true; _ => false }
+    if is_pending || !r.delivered {
+      let eff_to = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
+      let rf : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(r.id)),
+        ("station", base_codec::json_str(store.station_id)),
+        ("session", base_codec::json_str(r.session)),
+        ("chat", base_codec::json_str(r.chat)),
+        ("title", base_codec::json_str(r.title)),
+        ("by", base_codec::json_str(r.by)),
+        ("reason", base_codec::json_str(r.reason)),
+        ("timeout", host_form_to_base(station_rig::timeout_to_json(eff_to))),
+        ("at", base_codec::json_int64(r.at)),
+        ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
+      ]
+      match r.device {
+        Some(d) => {
+          rf.push(("device", base_codec::json_str(d)))
+          rf.push(("deviceName", base_codec::json_str(r.device_name.unwrap_or(""))))
+        }
+        None => ()
+      }
+      req_arr.push(base_codec::json_obj(rf))
+    }
+  }
+  let item_fields : Array[(String, base_codec::Json)] = [
+    ("requests", base_codec::json_arr(req_arr)),
+  ]
+  match h_opt {
+    Some(h) => {
+      item_fields.push(("reached", base_codec::json_bool(h.reached)))
+      if h.at_ms > 0L { item_fields.push(("at", base_codec::json_int64(h.at_ms))) } else { item_fields.push(("at", base_codec::json_null())) }
+      if h.describe_json != "" {
+        match base_codec::json_parse(h.describe_json) {
+          Ok(dj) => item_fields.push(("describe", dj))
+          Err(_) => ()
+        }
+      }
+    }
+    None => {
+      item_fields.push(("reached", base_codec::json_null()))
+      item_fields.push(("at", base_codec::json_null()))
+    }
+  }
+  base_codec::json_obj(item_fields)
 }

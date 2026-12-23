@@ -12,10 +12,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the open jobs as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the open jobs as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-open-jobs-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "c:T1:C1": { channel: "general" } }));
@@ -111,7 +112,7 @@ test("the reader reads the open jobs as the worker does", { skip: binary === nul
 // Another station's task (`remote:<workspace>:<station>:<session>`, no session here) is its workspace's, whichever is
 // this station's home: listed to a joined workspace's viewer, not to the home one's, and a key of no such form the
 // home one's; one waiting in the queue says so. By the workspace's up jobs' index and by the jobs themselves.
-for (const ready of [true, false]) test(`the reader lists another station's tasks to their workspace as the worker does (prepared ${ready})`, { skip: binary === null ? "the reader is not built here" : false }, async () => {
+for (const ready of [true, false]) test(`the reader lists another station's tasks to their workspace as the worker does (prepared ${ready})`, { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-open-jobs-remote-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

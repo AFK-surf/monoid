@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 import { platform } from "../platform/index.ts";
 
 export const REPO_RULES_HOOK = fileURLToPath(import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/repo-rules-hook.mjs", import.meta.url) : new URL("./repo-rules-hook.mjs", import.meta.url));
-const quoted = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-const cmdQuoted = (s: string) => `"${s.replaceAll('"', "")}"`;
+export const quoted = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+export const cmdQuoted = (s: string) => `"${s.replaceAll('"', "")}"`;
+export const shellQuote = (s: string, os: string = platform.os) => (os === "windows" ? cmdQuoted(s) : quoted(s));
 
 /// The Node a hook's command names, which must be there for as long as the agent's process given the command runs, an
 /// update of the station later too: the release's own, beside the hook's file where the release is (<app>/station/ the

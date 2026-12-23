@@ -557,8 +557,8 @@ fn list_of(data : proto::Json, key : String, n : Int) -> Option[Array[proto::Jso
   }
 }
 
-fn printable_reason(s : String) -> Bool {
-  if s.length() > MAX_REASON_BYTES {
+fn printable_reason(s : String, limit~ : Int = MAX_REASON_BYTES) -> Bool {
+  if s.length() > limit {
     return false
   }
   let mut i = 0
@@ -592,7 +592,7 @@ pub fn SchedPluginRuntime::filter(self : SchedPluginRuntime, b : sched_core::Hoo
   let mut i = 0
   while i < self.plugins.length() {
     let p = self.plugins[i]
-    if p.plugin.filter && !p.out {
+    if p.plugin.filter && !p.out && allowed(b, p.plugin.id) {
       let w = match wire {
         Some(w) => w
         None => {
@@ -682,7 +682,7 @@ pub fn SchedPluginRuntime::score(self : SchedPluginRuntime, b : sched_core::Hook
   let mut i = 0
   while i < self.plugins.length() {
     let p = self.plugins[i]
-    if p.plugin.score && !p.out {
+    if p.plugin.score && !p.out && allowed(b, p.plugin.id) {
       let w = match wire {
         Some(w) => w
         None => {
@@ -743,9 +743,10 @@ pub fn SchedPluginRuntime::hooks(self : SchedPluginRuntime) -> sched_core::Plugi
     }
     i = i + 1
   }
-  sched_core::plugin_hooks(
+  sched_core::plugin_hooks_v2(
     if any_filter { Some(fn(b : sched_core::HookBatch) -> Array[Option[String]] { self.filter(b) }) } else { None },
     if any_score { Some(fn(b : sched_core::HookBatch) -> Array[Array[(String, Double)]] { self.score(b) }) } else { None },
+    Some(fn(a : sched_core::DecideAsk) -> sched_core::DecideVerdict { self.decide(a) }),
   )
 }
 
@@ -760,13 +761,11 @@ pub fn SchedPluginRuntime::faults_json(self : SchedPluginRuntime) -> form::Json 
 }
 
 ///| `sched_core::decide_json` with the runtime's plugins as hooks. With any plugin, the answer also says
-///| `pluginFaults` (and `pluginFaultsDropped` past `MAX_FAULTS`); with none it is `decide_json`'s, byte for byte.
+///| `pluginFaults` (and `pluginFaultsDropped` past `MAX_FAULTS`); with no plugins and no binding it is `decide_json`'s, byte for byte.
 pub fn decide_json_with_plugins(input : form::Json, rt : SchedPluginRuntime) -> form::Json {
-  if rt.plugins.length() == 0 {
-    return sched_core::decide_json(input)
-  }
   rt.begin()
   let out = sched_core::decide_json_with_hooks(input, rt.hooks())
+  if rt.plugins.length() == 0 && rt.faults.length() == 0 { return out }
   match out {
     form::Json::Obj(e) => {
       let copy : Array[(String, form::Json)] = []

@@ -1,8 +1,8 @@
 import "collections"
 import "utf16"
 
-// The files the end-to-end runs share, send and upload (scripts/rerecord.sh, trace.mjs files: e2e-photo.jpg, the first JPEG of mbui's
-// test/images; e2e-doc.pdf, made by mbui's test/apple_views/make_pdf.py; e2e-data.bin, by a rule), byte for byte: what
+// The files the end-to-end runs share, send and upload (scripts/rerecord.sh, trace.mjs files: e2e-photo.jpg, the first JPEG of Invar's
+// test/images; e2e-doc.pdf, made by the MoonBit app's test/apple_views/make_pdf.py; e2e-data.bin, by a rule), byte for byte: what
 // an upload's id is made from (its bytes' hash: sfapp's upload_id), so a replay sends what the run did (the flows'
 // tests: Tester::share_in, Tester::picks).
 

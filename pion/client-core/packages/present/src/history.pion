@@ -7,6 +7,7 @@
 import "base_codec"
 import "i18n"
 import "regex"
+import "session_state"
 import "views"
 
 /// What a history is read with besides its transcript (`history.ts` `Context`).
@@ -54,8 +55,8 @@ fn hi_cap(c : regex::Captures, i : Int) -> Option[String] {
   }
 }
 
-fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+fn agents_of_threads(threads : Array[base_codec::Json]) -> HistNames {
+  let out = HistNames::new()
   for th in threads {
     let title = match hw_str(th, "title") {
       Some(t) => js_first_line(t)
@@ -68,8 +69,8 @@ fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String
       match hw_str(th, k) {
         Some(v) =>
         if js_trim(v).length() > 0 {
-          hw_map_set(out, js_trim(v), title)
-          hw_map_set(out, g_hi_chat_prefix.replace(js_trim(v), ""), title)
+          out.set(js_trim(v), title)
+          out.set(g_hi_chat_prefix.replace(js_trim(v), ""), title)
         }
         None => ()
       }
@@ -80,9 +81,9 @@ fn agents_of_threads(threads : Array[base_codec::Json]) -> Array[(String, String
 
 fn agents_of_entry(
   e : base_codec::Json,
-  by_call : Array[(String, String)],
+  by_call : Map[String, String],
   last_label : String,
-  out : Array[(String, String)],
+  out : HistNames,
 ) -> String {
   let mut next_label = last_label
   let kind = hw_s(e, "kind")
@@ -95,7 +96,11 @@ fn agents_of_entry(
     if !is_agent_tool(tool_name(raw_tool)) && !raw_tool.starts_with("MCP Tool ") {
       return next_label
     }
-    let (name, parsed) = call_args(raw_tool, hw_s(e, "text"))
+    let raw_text = hw_s(e, "text")
+    if raw_tool.starts_with("MCP Tool ") && !is_agent_tool(tool_name(raw_tool.slice(9, raw_tool.length()))) && !hf_may_contain_agent_tool(raw_text) {
+      return next_label
+    }
+    let (name, parsed) = call_args(raw_tool, raw_text)
     if !is_agent_tool(name) {
       return next_label
     }
@@ -116,12 +121,12 @@ fn agents_of_entry(
         let label = js_first_line(c)
         next_label = label
         match hw_str(e, "callId") {
-          Some(cid) => if cid.length() > 0 { hw_map_set(by_call, cid, label) }
+          Some(cid) => if cid.length() > 0 { by_call.set(cid, label) }
           None => ()
         }
         for k in ["agent_id", "id", "chat"] {
           match hs_arg(a, k) {
-            Some(base_codec::Json::Str(v)) => if js_trim(v).length() > 0 { hw_map_set(out, js_trim(v), label) }
+            Some(base_codec::Json::Str(v)) => if js_trim(v).length() > 0 { out.set(js_trim(v), label) }
             _ => ()
           }
         }
@@ -130,7 +135,7 @@ fn agents_of_entry(
     }
   } else if kind == "tool_result" && hw_str(e, "text").is_some() {
     let label = match hw_str(e, "callId") {
-      Some(cid) => match hw_lookup(by_call, cid) { Some(l) => l; None => next_label }
+      Some(cid) => by_call.get(cid).unwrap_or(next_label)
       None => next_label
     }
     if label.length() == 0 {
@@ -138,11 +143,11 @@ fn agents_of_entry(
     }
     let text = hw_s(e, "text")
     match g_hi_aid.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(aid) => hw_map_set(out, aid, label); None => () }
+      Some(c) => match hi_cap(c, 1) { Some(aid) => out.set(aid, label); None => () }
       None => ()
     }
     match g_hi_chat_key.captures(text) {
-      Some(c) => match hi_cap(c, 1) { Some(k) => hw_map_set(out, k, label); None => () }
+      Some(c) => match hi_cap(c, 1) { Some(k) => out.set(k, label); None => () }
       None => ()
     }
   } else if kind == "user" && hw_s(e, "text").contains("<task-notification>") {
@@ -152,7 +157,7 @@ fn agents_of_entry(
       let sum = match g_hi_summary.captures(block) { Some(c) => js_trim(hi_cap(c, 1).unwrap_or("")); None => "" }
       let said = match g_hi_agent_said.captures(sum) { Some(c) => match hi_cap(c, 1) { Some(s) => Some(js_trim(s)); None => None }; None => None }
       match (tid, said) {
-        (Some(t), Some(s)) => if t.length() > 0 && s.length() > 0 && !is_opaque_id(s) { hw_map_set(out, t, js_first_line(s)) }
+        (Some(t), Some(s)) => if t.length() > 0 && s.length() > 0 && !is_opaque_id(s) { out.set(t, js_first_line(s)) }
         _ => ()
       }
     }
@@ -162,8 +167,12 @@ fn agents_of_entry(
 
 /// `activity.ts` `agentsOf`: the sub-agents and chats a transcript or workspace knows by id, by their names.
 pub fn agents_of(timeline : Array[base_codec::Json], threads : Array[base_codec::Json]) -> Array[(String, String)] {
+  agent_names(timeline, threads).rows
+}
+
+fn agent_names(timeline : Array[base_codec::Json], threads : Array[base_codec::Json]) -> HistNames {
   let out = agents_of_threads(threads)
-  let by_call : Array[(String, String)] = []
+  let by_call : Map[String, String] = Map::new()
   let mut last_label = ""
   for e in timeline {
     last_label = agents_of_entry(e, by_call, last_label, out)
@@ -173,15 +182,7 @@ pub fn agents_of(timeline : Array[base_codec::Json], threads : Array[base_codec:
 
 /// `activity.ts` `importantCall`: a call that changes things (an edit, a sub-agent, a chat opened, a job started).
 pub fn important_call(tool : String, input : String) -> Bool {
-  let (name, a) = call_args(tool, input)
-  let kind = kind_of(tool, act_args(input))
-  if kind == "edit" || kind == "agent" {
-    return true
-  }
-  if name == "station_task" {
-    return hs_arg_str(a, "action") == Some("start")
-  }
-  name == "request_user_input" || name == "request_user_input_async" || name == "chat_create" || name == "session_send" || name == "job_start"
+  activity_call(tool, input).1
 }
 
 // ── items ──
@@ -200,129 +201,28 @@ struct ItemAt {
   mut last : Int
 }
 
-let g_hi_read_only : regex::Regex = ts_re("^(?:rg|grep|egrep|fgrep|find|ls|cat|head|tail|wc|sed" + TS_S + "+-n|awk|stat|file|which|type|pwd|echo|ps|lsof)(?-u:\\b)")
-
-let g_hi_git_read : regex::Regex = ts_re("^git" + TS_S + "+(?:status|log|diff|show|grep|ls-files|ls-tree|branch|rev-parse|remote|tag|blame)(?-u:\\b)")
-
-let g_hi_gh_read : regex::Regex = ts_re(
-  "^gh" + TS_S + "+(?:pr" + TS_S + "+(?:view|checks|list|diff|status)|issue" + TS_S + "+(?:view|list)|run" + TS_S +
-  "+(?:view|list))(?-u:\\b)",
-)
-
-let g_hi_script_read : regex::Regex = ts_re("^(?:node|python3?)" + TS_S + "+" + TS_DOT + "*(?:-[ec])(?-u:\\b)")
-
-let g_hi_script_write : regex::Regex = ts_re("(?:writeFileSync|appendFileSync|rmSync|unlinkSync|\\.write\\()")
-
-let g_hi_not_posted : regex::Regex = ts_re("(?-u:\\b)Not posted: (?s:.)*?(?-u:\\b)Held as (held-[0-9]+)(?-u:\\b)")
-
-let g_hi_not_posted_any : regex::Regex = ts_re("(?-u:\\b)Not posted: ")
-
-let g_hi_spaces : regex::Regex = ts_re(TS_S + "+")
-
-let g_hi_at_lead : regex::Regex = ts_re("^@")
-
-fn hi_join_strings(xs : Array[base_codec::Json]) -> String {
-  let parts : Array[String] = []
-  for p in xs {
-    match p {
-      base_codec::Json::Str(s) => parts.push(s)
-      _ => ()
-    }
+/// The key of the remote task (`station_task` `start`) whose call ends item `it`, a group of calls: what a notice of
+/// that task ending right after it need not say again.
+fn hi_task_started(it : ItemAt, steps : Array[HistStep], read : HistoryRead) -> Option[String] {
+  let rows = match it.item {
+    HistItem::Group(rows) => rows
+    _ => return None
   }
-  hw_join(parts, " ")
-}
-
-/// `itemsOf`'s `isReadOnlyCommand`: a command that only looks.
-fn hi_read_only_command(tool : String, text : String) -> Bool {
-  let (name, a) = call_args(tool, text)
-  if name == "manage_task" || name == "sleep" || name == "get_output" || name == "command_status" || name == "wait" || name == "job_output" {
-    return true
+  if rows.length() == 0 {
+    return None
   }
-  if name == "write_stdin" {
-    return match hs_arg_str(a, "chars") { Some(c) => c.length() == 0; None => true }
+  let s = match rows[rows.length() - 1] {
+    HistRow::Step(s) => s
+    _ => return None
   }
-  let raw = match hs_arg_str(a, "command") {
-    Some(c) => c
-    None =>
-    match hs_arg_str(a, "cmd") {
-      Some(c) => c
-      None =>
-      match hs_arg_str(a, "CommandLine") {
-        Some(c) => c
-        None => {
-          let arr_of = fn(k : String) -> Option[Array[base_codec::Json]] {
-            match a {
-              Some(o) => match hs_arg(o, k) { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
-              None => None
-            }
-          }
-          match arr_of("command") {
-            Some(xs) => hi_join_strings(xs)
-            None => match arr_of("cmd") { Some(xs) => hi_join_strings(xs); None => name }
-          }
-        }
-      }
-    }
+  let call = read.call(steps[s].call)
+  if call.name != "station_task" || hs_arg_str(call.pair.1, "action") != Some("start") {
+    return None
   }
-  let cmd = summary_command(raw)
-  if cmd.length() == 0 {
-    return false
+  match hs_arg_str(call.pair.1, "key") {
+    Some(k) => if k.length() > 0 { Some(k) } else { None }
+    None => None
   }
-  if g_hi_read_only.is_match(cmd) || g_hi_git_read.is_match(cmd) || g_hi_gh_read.is_match(cmd) {
-    return true
-  }
-  g_hi_script_read.is_match(cmd) && !g_hi_script_write.is_match(raw)
-}
-
-/// `itemsOf`'s `phaseOf`: whether a call explores or acts.
-fn hi_phase_of(tool : String, text : String) -> Option[String] {
-  let (unwrapped_tool, a) = unwrap_mcp_call(tool, act_args(text))
-  let name = tool_name(unwrapped_tool)
-  if name == "station_task" {
-    let act = hs_arg_str(a, "action")
-    return Some(if act == Some("prepare") || act == Some("start") { "act" } else { "explore" })
-  }
-  if name == "job_start" {
-    return Some("act")
-  }
-  if name == "job_list" || name == "job_log" || name == "station_list" || name == "device_list" || name == "adb_devices" || name == "screen" {
-    return Some("explore")
-  }
-  let k = kind_of(unwrapped_tool, a)
-  if k == "read" || k == "search" || k == "web" || k == "thread" {
-    return Some("explore")
-  }
-  if k == "command" {
-    return Some(if hi_read_only_command(tool, text) { "explore" } else { "act" })
-  }
-  if k == "edit" || k == "agent" {
-    return Some("act")
-  }
-  None
-}
-
-/// `waitEnd`: where a waiting mark's wait is over, -1 while nothing has.
-fn hi_wait_end(timeline : Array[base_codec::Json], mark : Int) -> Int {
-  let mut j = mark + 1
-  while j < timeline.length() {
-    let e = timeline[j]
-    if hw_is(e, "subagent", true) {
-      j += 1
-      continue
-    }
-    let kind = hw_s(e, "kind")
-    let posting = if kind == "tool_call" {
-      let (cn, ca) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
-      cn == "chat_post" && hs_arg_str(ca, "kind").is_none()
-    } else {
-      false
-    }
-    if kind == "user" || (kind == "tool_call" && !posting) {
-      return j
-    }
-    j += 1
-  }
-  -1
 }
 
 /// `endsOf`: the state a post or a mark ended its turn in.
@@ -362,15 +262,6 @@ fn hi_opt(v : Option[String]) -> base_codec::Json {
   }
 }
 
-fn hi_remove(items : Array[ItemAt], at : Int) -> Unit {
-  let mut j = at
-  while j + 1 < items.length() {
-    items[j] = items[j + 1]
-    j += 1
-  }
-  let _ = items.pop()
-}
-
 /// What a page shows: its items, and the transcript entry its timeline starts at.
 pub struct HistoryPage {
   shown : Array[base_codec::Json]
@@ -379,30 +270,29 @@ pub struct HistoryPage {
 
 /// `itemsOf`: a page's items.
 pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> HistoryPage {
+  project_history(held, from, cx, memo, None, None)
+}
+
+fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> HistoryPage {
   let lang = cx.lang
-  match memo { Some(m) => match m.take_page(held, from, cx) { Some(page) => return page; None => () }; None => () }
-  let carried = if from > 0 { carried_over(held) } else { 0 }
-  let timeline : Array[base_codec::Json] = []
-  for i in carried..<held.length() {
-    timeline.push(hi_worded(held[i], lang))
+  match memo {
+    Some(m) => {
+      hf_prefetch_memo_deps(m, cx, md_preload, prefetch_chat_titles)
+      match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }
+    }
+    None => ()
   }
+  let (carried, timeline, known) = history_projection(held, from, cx, memo, log)
   let base = from + carried
   let items : Array[ItemAt] = []
-  let (steps, step_at) = hist_pair(timeline)
-  let (tasks, agents) = match memo {
-    Some(m) => {
-      m.scan.advance(timeline)
-      (m.scan.tasks(), m.scan.agents(cx.threads))
-    }
-    None => (tasks_of(timeline), agents_of(timeline, cx.threads))
-  }
-  let known = ActKnown::{
-    stations: cx.stations,
-    tasks,
-    agents,
-    agents_known: true, name_reads: None,
-    chat_title: cx.chat_title,
-  }
+  let read = HistoryRead::new(timeline)
+  let prefix = history_prefix(memo, log, base, timeline, cx, known)
+  let start = match prefix { Some(p) => p.start; None => 0 }
+  let mut cut = start
+  let (steps, step_at) = pair_from(timeline, start, read)
+  let mut held_posts : Option[HeldPosts] = None
+  let sends : Array[(Int, String)] = []
+  let station_name = fn(id : String) -> Option[String] { known.stations.get(id) }
   let mut grouping = false
   let mut group_steps = 0
   let mut group_phase : Option[String] = None
@@ -418,21 +308,47 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       _ => []
     }
   }
-  for i in 0..<timeline.length() {
+  for i in start..<timeline.length() {
     let e = timeline[i]
     let kind = hw_s(e, "kind")
     if kind == "tool_result" {
       cover(i)
     } else if kind == "tool_call" {
-      let step = step_at[i]
+      let step = step_at[i - start]
       if steps[step].unwrapped {
         cover(i)
         continue
       }
-      let (name, a) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
+      let call = read.call(i)
+      let name = call.name
+      let a = call.pair.1
       let sub = hw_flag(e, "subagent")
+      // Keep sends even before the first post, including sends that also have text.
+      if !sub && name == "chat_post" {
+        match hs_arg_str(a, "send") {
+          Some(id) => sends.push((i, id))
+          None => ()
+        }
+      }
       if name == "chat_post" && hs_arg_str(a, "text").is_some() && !sub {
         items.push(ItemAt::{ item: HistItem::Post(step), first: i, last: i })
+        match steps[step].result {
+          Some(r) if !hist_failed(timeline, steps[step]) => match g_hi_not_posted.captures(hw_s(timeline[r], "text")) {
+            Some(c) => {
+              let posts = match held_posts {
+                Some(h) => h
+                None => HeldPosts::{ first: r, ids: Map::new(), sent: Map::new() }
+              }
+              let id = hi_cap(c, 1).unwrap_or("")
+              posts.ids.set(r, id)
+              posts.sent.set(id, false)
+              if r < posts.first { posts.first = r }
+              held_posts = Some(posts)
+            }
+            None => ()
+          }
+          _ => ()
+        }
         grouping = false
         group_steps = 0
         group_phase = None
@@ -448,7 +364,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         let what = trimmed(hs_arg_str(a, "for"))
         let why = trimmed(match hs_arg_str(a, "done") { Some(d) => Some(d); None => hs_arg_str(a, "need") })
         let mark = hs_arg_str(a, "kind").unwrap_or("")
-        let end = if mark == "waiting" { hi_wait_end(timeline, i) } else { -1 }
+        let end = if mark == "waiting" { hi_wait_end(read, i) } else { -1 }
         if end >= 0 && hw_s(timeline[end], "kind") == "tool_call" {
           cover(i)
         } else {
@@ -460,7 +376,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         group_phase = None
         group_has_act = false
       } else {
-        let next_phase = hi_phase_of(hw_s(e, "tool"), hw_s(e, "text"))
+        let next_phase = hi_phase_of(call)
         if grouping && group_steps >= 8 {
           let last = items[items.length() - 1]
           let prev_rows = rows_of(last)
@@ -519,7 +435,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         }
       }
     } else if kind == "thinking" {
-      let c = clean_thought_text(hw_s(e, "text"))
+      let c = read.thought(i)
       if c.length() == 0 {
         cover(i)
         continue
@@ -544,50 +460,28 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       group_steps = 0
       group_phase = None
       group_has_act = false
+      if kind == "user" && !hw_flag(e, "subagent") { cut = i }
       items.push(ItemAt::{ item: if kind == "user" { HistItem::Received(i) } else { HistItem::Text(i) }, first: i, last: i })
     }
   }
-  let failed_result = fn(r : Option[Int]) -> Bool {
-    match r {
-      Some(x) => hw_is(timeline[x], "ok", false) || g_hs_failed_call.is_match(hw_s(timeline[x], "text"))
-      None => false
-    }
+  let failed_of = fn(st : HistStep) -> Bool { hist_failed(timeline, st) }
+  match held_posts {
+    Some(posts) => posts.find_resends(timeline, steps, step_at, sends, start)
+    None => ()
   }
-  let failed_of = fn(st : HistStep) -> Bool { failed_result(st.result) }
-  // (a post the station held back went out only if a later chat_post sent it by its id: `NOT_POSTED`)
   let unsent_of = fn(st : HistStep) -> Bool {
-    let r = match st.result {
-      Some(r) => r
-      None => return false
+    match (held_posts, st.result) {
+      (Some(posts), Some(r)) => posts.ids.get(r).is_some()
+      _ => false
     }
-    if failed_of(st) {
-      return false
-    }
-    let held_id = match g_hi_not_posted.captures(hw_s(timeline[r], "text")) {
-      Some(c) => hi_cap(c, 1).unwrap_or("")
-      None => return false
-    }
-    let mut j = r + 1
-    while j < timeline.length() {
-      let e = timeline[j]
-      if hw_s(e, "kind") == "tool_call" && !hw_flag(e, "subagent") {
-        let (cn, ca) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
-        if cn == "chat_post" && hs_arg_str(ca, "send") == Some(held_id) {
-          let sent = step_at[j]
-          let sr = if sent >= 0 { steps[sent].result } else { None }
-          match sr {
-            None => return false
-            Some(x) => if !failed_result(Some(x)) && !g_hi_not_posted_any.is_match(hw_s(timeline[x], "text")) { return false }
-          }
-        }
-      }
-      j += 1
-    }
-    true
   }
-  let mut idx = items.length() - 1
+  // The retained suffix is write..<tail; an echo folded left before anything is kept shrinks tail. Prefer write's post.
+  let mut tail = items.length()
+  let mut write = tail
+  let mut idx = tail - 1
   while idx >= 0 {
     let cur = items[idx]
+    let mut merged = false
     match cur.item {
       HistItem::Text(ti) =>
       if !hw_flag(timeline[ti], "subagent") {
@@ -603,7 +497,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
                 if failed_of(st) {
                   return false
                 }
-                let (_, ca) = call_args(hw_s(timeline[st.call], "tool"), hw_s(timeline[st.call], "text"))
+                let ca = read.call(st.call).pair.1
                 match hs_arg_str(ca, "text") {
                   Some(t) => js_trim(t) == said
                   None => false
@@ -612,47 +506,55 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
               _ => false
             }
           }
-          if match_post(idx + 1) {
-            let nx = items[idx + 1]
+          if write < tail && match_post(write) {
+            let nx = items[write]
             if cur.first < nx.first {
               nx.first = cur.first
             }
-            hi_remove(items, idx)
+            merged = true
           } else if match_post(idx - 1) {
             let pv = items[idx - 1]
             if cur.last > pv.last {
               pv.last = cur.last
             }
-            hi_remove(items, idx)
+            if write == tail { tail -= 1; write -= 1 }
+            merged = true
           }
         }
       }
       _ => ()
     }
+    if !merged {
+      write -= 1
+      if idx != write { items[write] = cur }
+    }
     idx -= 1
   }
-  let mentions_of = fn(text : String) -> String {
-    let named : Array[(String, String)] = []
-    match cx.bot_user_id {
-      Some(b) => named.push((b, cx.bot_name))
-      None => ()
-    }
-    for p in cx.slack_names {
-      named.push(p)
-    }
-    mentions(text, named, cx.members)
+  if write > 0 {
+    for i in write..<tail { items[i - write] = items[i] }
   }
-  let place = fn(address : Option[String], message : Option[String]) -> base_codec::Json {
-    match address {
-      Some(a) => hist_place(cx.threads, a, cx.workspaces, message, lang)
-      None => base_codec::Json::Null
-    }
+  let keep = tail - write
+  while items.length() > keep { let _ = items.pop() }
+  let named : Array[(String, String)] = []
+  match cx.bot_user_id {
+    Some(b) => named.push((b, cx.bot_name))
+    None => ()
   }
-  let render = fn(it : ItemAt, inputs : HistoryInputs) -> base_codec::Json {
+  for p in cx.slack_names { named.push(p) }
+  let mentions_of = fn(text : String) -> String { mentions(text, named, cx.members) }
+  let prep = hf_prepare_render(items, base, read, steps, unsent_of, cx, known, memo, station_name, mentions_of, md_preload, prefetch_chat_titles)
+  let place = history_places(cx, workspaces, items.length() + (match prefix { Some(p) => p.keys.length(); None => 0 }))
+  let render = fn(it : ItemAt, idx : Int, inputs : HistoryInputs, after : Option[String]) -> base_codec::Json {
     let md_of = fn(text : String) -> (base_codec::Json, String) {
       let value = (cx.md_of)(text)
       match memo { Some(m) if !m.fixed_markdown => inputs.markdown.push((text, value.0, value.1)); _ => () }
       value
+    }
+    let md_only_of = fn(text : String) -> base_codec::Json {
+      match (md_only, memo) {
+        (Some(f), Some(m)) if m.fixed_markdown => f(text)
+        _ => md_of(text).0
+      }
     }
     let first = it.first
     let last = it.last
@@ -661,11 +563,16 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
     match it.item {
       HistItem::Received(ri) => {
         kind = "received"
-        let (messages, said0) = parse_prompt(hw_s(timeline[ri], "text"))
-        let (tasks, note) = parse_tasks(said0)
-        let notices : Array[Option[HistNotice]] = []
-        for m in messages {
-          notices.push(if m.station { read_notice(m.text, cx.stations, lang) } else { None })
+        let pre = prep.received.get(idx)
+        let (messages, tasks, note, notices) = match pre {
+          Some(p) => (p.messages, p.tasks, p.note, p.notices)
+          None => {
+            let (ms, s0) = parse_prompt(hw_s(timeline[ri], "text"))
+            let (ts, nt) = parse_tasks(s0)
+            let ns : Array[Option[HistNotice]] = []
+            for m in ms { ns.push(if m.station { hw_notice(m.text, station_name, lang) } else { None }) }
+            (ms, ts, nt, ns)
+          }
         }
         let task_rows : Array[base_codec::Json] = []
         for task in tasks {
@@ -689,7 +596,13 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         }
         for n in notices {
           match n {
-            Some(HistNotice::Event(line, failed, chat, more, output)) => {
+            Some(HistNotice::Event(said, failed, chat, more, output, done)) => {
+              // (a remote task that ended well, right after the call that started it: that call already says which
+              // task on which station, so the line says only that its output follows)
+              let line = match (done, after, more) {
+                (Some(k), Some(a), Some(_)) if k == a => i18n::tr(lang, "core-logic.history.notice.remoteOutput")
+                _ => said
+              }
               let (md, l) = match more {
                 None => (base_codec::Json::Null, base_codec::Json::Null)
                 Some(m) =>
@@ -728,8 +641,18 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
           let from_of = fn(name : String, slack_user : Option[String], bound : Bool) -> base_codec::Json {
             base_codec::json_obj([("name", base_codec::json_str(name)), ("slackUser", hi_opt(slack_user)), ("bound", base_codec::json_bool(bound))])
           }
+          match pre {
+            Some(p) => {
+              match hf_render_prepped_msg(p.prepped[k], m, k, messages.length(), cx, inputs, from_of, place, md_only_of) {
+                Some(row) => shown_messages.push(row)
+                None => ()
+              }
+              continue
+            }
+            None => ()
+          }
           match notices[k] {
-            Some(HistNotice::Event(_, _, _, _, _)) => continue
+            Some(HistNotice::Event(_, _, _, _, _, _)) => continue
             Some(HistNotice::Said(name, said)) => {
               shown_messages.push(
                 base_codec::json_obj([
@@ -762,13 +685,13 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
               let said = mentions_of(body)
               let t1 = js_trim(g_hi_spaces.replace_all(without_mentions(title0), " "))
               let title = if t1.length() > 0 { t1 } else { g_hi_at_lead.replace(mentions_of(title0), "") }
-              let (md, _) = md_of(said)
+              let md = md_only_of(said)
               shown_messages.push(
                 base_codec::json_obj([
                   ("key", base_codec::json_str(m.ts)),
                   ("from", from_of(title, None, false)),
                   ("text", base_codec::json_str(said)),
-                  ("place", place(m.thread, if m.slack { Some(m.ts) } else { None })),
+                  ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
                   ("md", md),
                 ]),
               )
@@ -806,10 +729,10 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
             ("key", base_codec::json_str(m.ts)),
             ("from", from),
             ("text", base_codec::json_str(said)),
-            ("place", place(m.thread, if m.slack { Some(m.ts) } else { None })),
+            ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, messages.length())),
           ]
           if m.agent {
-            let (md, _) = md_of(said)
+            let md = md_only_of(said)
             mfields.push(("md", md))
           }
           shown_messages.push(base_codec::json_obj(mfields))
@@ -833,16 +756,19 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       }
       HistItem::Post(s) => {
         kind = "post"
-        let (_, a) = call_args(hw_s(timeline[steps[s].call], "tool"), hw_s(timeline[steps[s].call], "text"))
+        let a = read.call(steps[s].call).pair.1
         let pk = hs_arg_str(a, "kind")
-        let said = mentions_of(hs_arg_str(a, "text").unwrap_or(""))
+        let said = match prep.post_texts.get(idx) {
+          Some(s) => s
+          None => mentions_of(hs_arg_str(a, "text").unwrap_or(""))
+        }
         let is_failed = failed_of(steps[s])
         let unsent = unsent_of(steps[s])
-        let (md, _) = md_of(said)
+        let md = md_only_of(said)
         fields = [
           ("text", base_codec::json_str(said)),
           ("md", md),
-          ("place", place(hs_arg_str(a, "to"), None)),
+          ("place", place(hs_arg_str(a, "to"), None, 1)),
           ("block", base_codec::json_bool(pk == Some("block") || pk == Some("need_help") || pk == Some("need_decision"))),
           ("failed", base_codec::json_bool(is_failed)),
           ("unsent", base_codec::json_bool(unsent)),
@@ -867,7 +793,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
           let mut until : Option[Double] = None
           match since {
             Some(sv) => {
-              let end = hi_wait_end(timeline, first)
+              let end = hi_wait_end(read, first)
               if end >= 0 {
                 until = Some(match at(end) { Some(u) => u; None => sv })
               }
@@ -929,7 +855,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
           inputs.names.push((true, key, result))
           result
         }) }
-        match hist_group(timeline, steps, rows, base, tracked, md_of, lang) {
+        match group_read(timeline, steps, rows, base, tracked, md_of, lang, read) {
           base_codec::Json::Obj(fs) => {
             for f in fs {
               if f.0 != "kind" {
@@ -955,19 +881,52 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
   let mut last_turn_at : Option[Double] = None
   let shown : Array[base_codec::Json] = []
   let next : Map[Int, HistoryShown] = Map::new()
-  for it in items {
+  match (memo, prefix) {
+    (Some(m), Some(p)) => {
+      last_turn_at = p.last_turn
+      for key in p.keys {
+        match m.items.get(key) {
+          Some(item) => { shown.push(item.final); next.set(key, item) }
+          None => panic("missing checked history item")
+        }
+      }
+    }
+    _ => ()
+  }
+  match memo { Some(m) => m.prefix = prefix; None => () }
+  for i, it in items {
+    if cut > start && it.first == cut && held_posts.is_none() {
+      match (memo, log) {
+        (Some(m), Some(source)) => m.prefix = history_checkpoint(prefix, source.segment, lang, base, cut, timeline, items, last_turn_at)
+        _ => ()
+      }
+    }
     let inputs = HistoryInputs::{ markdown: [], names: [], local_names: [] }
+    let after = if i > 0 { hi_task_started(items[i - 1], steps, read) } else { None }
     let out = match memo {
-      None => render(it, inputs)
+      None => render(it, i, inputs, after)
       Some(m) => {
         let key = base + it.first
-        let deps = history_deps(it, base, timeline, steps, unsent_of)
-        let item = match m.items.get(key) {
-          Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
-          _ => {
-            m.made += 1
-            let out = render(it, inputs)
-            HistoryShown::{ deps, inputs, out, final: out, turn: None }
+        let deps = if prep.active { prep.deps_cache[i] } else {
+          let d = history_deps(it, base, read, steps, unsent_of)
+          match after {
+            Some(k) => d.push(base_codec::json_str("after\n" + k))
+            None => ()
+          }
+          d
+        }
+        let item = if prep.active {
+          match prep.reused[i] {
+            Some(old) => old
+            None => match m.items.get(key) {
+              Some(old) if !prep.miss_checked[i] && hi_inputs_equal(deps, old.deps) && hf_inputs_rest_current(old.inputs, cx) => old
+              _ => { m.made += 1; let o = render(it, i, inputs, after); HistoryShown::{ deps, inputs, out: o, final: o, turn: None } }
+            }
+          }
+        } else {
+          match m.items.get(key) {
+            Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
+            _ => { m.made += 1; let o = render(it, i, inputs, after); HistoryShown::{ deps, inputs, out: o, final: o, turn: None } }
           }
         }
         next.set(key, item)
@@ -1103,7 +1062,12 @@ pub fn usage_of(u : base_codec::Json, lang : String) -> (base_codec::Json, base_
 /// `pushed`: the steps in flight (thinking, writing) and where the turn stands with the model.
 pub fn history_pushed(live : base_codec::Json, runtime : String, lang : String) -> (Array[(String, String, String)], base_codec::Json) {
   let steps : Array[(String, String, String)] = []
-  for st in hw_arr(live, "steps") {
+  // Older stations can send several unfinished steps. Only the last one is current.
+  let all = hw_arr(live, "steps")
+  let mut i = all.length()
+  while i > 0 {
+    i -= 1
+    let st = all[i]
     if hw_flag(st, "subagent") || hw_s(st, "step") == "tool" {
       continue
     }
@@ -1115,6 +1079,7 @@ pub fn history_pushed(live : base_codec::Json, runtime : String, lang : String) 
         if step == "text" { i18n::tr(lang, "core-logic.history.live.writing") } else { i18n::tr(lang, "core-logic.history.live.thinking") },
       ),
     )
+    break
   }
   let p = hw_at(live, "phase")
   let phase = match p {
@@ -1154,11 +1119,18 @@ fn hi_is_open_wait(item : base_codec::Json) -> Bool {
 }
 
 /// `presentHistoryUncached`: an agent's history as the clients show it, of its `live` topic's value.
-pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None) -> base_codec::Json {
+pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo] = None, log : Option[TimelineLog] = None) -> base_codec::Json {
+  hi_present(live, cx, memo, log, None)
+}
+
+fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> base_codec::Json {
   let lang = cx.lang
-  let held = hw_arr(live, "timeline")
-  let from = match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
-  let page = history_items(held, from, cx, memo=memo)
+  let held = match log { Some(source) => source.entries; None => hw_arr(live, "timeline") }
+  let from = match log {
+    Some(source) => source.segment.from
+    None => match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
+  }
+  let page = project_history(held, from, cx, memo, log, workspaces, md_only=md_only, md_preload=md_preload, prefetch_chat_titles=prefetch_chat_titles)
   let base = page.base
   let mut shown = page.shown
   if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
@@ -1260,11 +1232,24 @@ pub fn history_activity_timeline(
     }
     i = i - 1
   }
-  let mut call : Option[(String, String, Bool, Option[Double])] = None
-  let mut replying = false
+  let selected = select_activity(timeline, turn, has_turn_call)
   let last_at = if timeline.length() > 0 { hw_epoch(timeline[timeline.length() - 1]) } else { None }
+  let call = match selected.chosen {
+    Some(_) => selected.describe(history_known(timeline, stations, [], None, scan), lang)
+    None => None
+  }
+  ActivityTimeline::{ call, replying: selected.replying, last_at }
+}
+
+struct ActivitySelection {
+  chosen : Option[(String, base_codec::Json, Bool)]
+  replying : Bool
+}
+
+fn select_activity(timeline : Array[base_codec::Json], turn : Int, has_turn_call : Bool) -> ActivitySelection {
+  let mut replying = false
+  let mut chosen : Option[(String, base_codec::Json, Bool)] = None
   if has_turn_call {
-    let mut chosen : Option[(String, base_codec::Json, Bool)] = None
     let mut loading = false
     let (steps, _) = hist_pair(timeline)
     for st in steps {
@@ -1272,11 +1257,10 @@ pub fn history_activity_timeline(
       if st.unwrapped || st.call < turn || st.result.is_some() || hw_is(e, "subagent", true) {
         continue
       }
-      let (name, _) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
+      let (name, important) = activity_call(hw_s(e, "tool"), hw_s(e, "text"), selecting=true)
       if name == "chat_post" {
         replying = true
       } else if name != "chat_state" {
-        let important = important_call(hw_s(e, "tool"), hw_s(e, "text"))
         let load = name == "ToolSearch" || name == "search_tool"
         if load && chosen.is_some() {
           continue
@@ -1289,22 +1273,19 @@ pub fn history_activity_timeline(
         }
       }
     }
-    match chosen {
-      Some((key, e, important)) if !replying || important => {
-        let (tasks, agents) = match scan {
-          Some(s) => {
-            s.advance(timeline)
-            (s.tasks(), s.agents([]))
-          }
-          None => (tasks_of(timeline), agents_of(timeline, []))
-        }
-        let known = ActKnown::{ stations, tasks, agents, agents_known: true, name_reads: None, chat_title: None }
-        call = Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important, hw_epoch(e)))
-      }
-      _ => ()
-    }
   }
-  ActivityTimeline::{ call, replying, last_at }
+  match chosen {
+    Some((_, _, important)) if replying && !important => chosen = None
+    _ => ()
+  }
+  ActivitySelection::{ chosen, replying }
+}
+
+fn ActivitySelection::describe(self : ActivitySelection, known : ActKnown, lang : String) -> Option[(String, String, Bool, Option[Double])] {
+  match self.chosen {
+    Some((key, e, important)) => Some((key, doing(hw_s(e, "tool"), hw_s(e, "text"), known, lang), important, hw_epoch(e)))
+    None => None
+  }
 }
 
 pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
@@ -1322,8 +1303,7 @@ pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, l
       moved = act_later(moved, started)
     }
     if !hw_is(st, "subagent", true) && !hw_is(st, "ended", true) && hw_s(st, "step") == "tool" {
-      let (st_name, _) = call_args(hw_s(st, "tool"), hw_s(st, "input"))
-      if st_name == "chat_post" {
+      if is_chat_post_call(hw_s(st, "tool"), hw_s(st, "input")) {
         replying = true
         reply_since = started
       }
@@ -1436,8 +1416,12 @@ pub fn history_topic_value(
   chat_title : (String) -> Option[String],
   agy_text : (String) -> Option[String],
   md_of : (String) -> (base_codec::Json, String),
+  md_only : Option[(String) -> base_codec::Json] = None,
   slack_names : Array[(String, String)] = [],
   memo : Option[HistoryMemo] = None,
+  log : Option[TimelineLog] = None,
+  md_preload : Option[(Array[String]) -> Unit] = None,
+  prefetch_chat_titles : Option[(Array[String]) -> Unit] = None,
 ) -> base_codec::Json {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
@@ -1460,6 +1444,7 @@ pub fn history_topic_value(
     }
   }
   let last_turn = hw_at(session, "lastTurn")
+  let workspaces = place_workspaces(overview)
   let cx = HistoryContext::{
     threads,
     members,
@@ -1470,7 +1455,7 @@ pub fn history_topic_value(
     runtime: hw_str(session, "runtime").unwrap_or("claude"),
     started: hw_str(session, "runtimeSessionId").is_some(),
     offset_min,
-    workspaces: slack_workspaces(overview),
+    workspaces: workspaces.rows,
     now: Some(now),
     stations,
     chat_title: Some(chat_title),
@@ -1480,5 +1465,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  present_history(cj_with(live, "usage", usage_now(session, live)), cx, memo=memo)
+  hi_present(cj_with(live, "usage", usage_now(session_state::raw_session(session), live)), cx, memo, log, Some(workspaces), md_only=md_only, md_preload=md_preload, prefetch_chat_titles=prefetch_chat_titles)
 }

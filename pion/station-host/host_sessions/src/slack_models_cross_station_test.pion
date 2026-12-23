@@ -1,0 +1,69 @@
+import "host_mesh"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+test "Slack models: bind first, same workspace, only authorized live peers, bounded shortlist and fallback" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("slack-models")
+  let cfg = "{\"profiles\":[{\"id\":\"a\",\"runtime\":\"claude\",\"models\":[\"local\"]}],\"connects\":[{\"id\":\"sl\",\"kind\":\"slack\",\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"bound\"},\"stations\":[\"st2\",\"offline\",\"worker\"]},{\"id\":\"private\",\"mode\":\"single-session\",\"autoStation\":true},{\"id\":\"pinned\"}]}"
+  tc_must(station_sys::write_file_mode(dir + "/config.json",cfg.to_bytes(),384,false),"config")
+  let store = hs_store(dir)
+  let stop = host_runtime::CancelToken::new()
+  let local = slack_models_hook_in_dir(dir,"sl","u",false,0L)
+  tc_must(local.length() >= 2 && local[0] == ("claude",Some("bound")) && local[1] == ("claude",Some("local")),"local order")
+  let idle = host_mesh::PlaneInbox::new()
+  tc_must(slack_models_hook_in_dir(dir,"sl","u",false,0L,Some(idle),stop,0L) == local,"expired")
+  for id in ["private","pinned"] {
+    let _ = slack_models_hook_in_dir(dir,id,"u",false,0L,Some(idle),stop,clock_monotonic_us() / 1000L + 1200L)
+  }
+  tc_must(idle.input.try_recv() is Err(_),"single session, pinned and expired send nothing")
+  for first in [false,true] {
+    let plane = host_mesh::PlaneInbox::new()
+    scope(w,fn(s : Scope) -> Unit {
+      spawn(s,fn() -> Unit {
+        let roster = sched_j("{\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"outside\",\"online\":true},{\"id\":\"worker\",\"mode\":\"tasks\",\"online\":true},{\"id\":\"offline\",\"online\":false}]}")
+        let desc = sched_j("{\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"models\":[\"local\",\"bound\"]},{\"runtime\":\"acp\",\"models\":[\"bad\"]},{\"runtime\":\"codex\",\"models\":[\"bad\",\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\",\"k\",\"l\",\"a\"],\"disabledModels\":[\"bad\"]}]}}")
+        while true {
+          match plane.input.recv() {
+            Some(Roster(Some("ws1"),r)) => r.tell(Ok(host_mesh::PeerAnswer::of(roster,None)))
+            Some(Ask(Some("ws1"),"st2",raw,_,_,r)) => {
+              tc_must(field(sched_j(raw),"method") == "describe","describe")
+              r.tell(Ok(host_mesh::PeerAnswer::of(desc,None)))
+            }
+            None => break
+            _ => panic("unauthorized probe")
+          }
+        }
+      })
+      let all = slack_models_hook_in_dir(dir,"sl","u",first,0L,Some(plane),stop,clock_monotonic_us() / 1000L + 1200L)
+      plane.input.close()
+      tc_must(all.length() == (if first { MODEL_CHOICE_FEW_MOST } else { local.length() + 12 }),"merged count " + all.length().to_string())
+      for i in 0..<local.length() { tc_must(all[i] == local[i],"local order preserved") }
+      tc_must(all[local.length()] == ("codex",Some("a")) && !all.contains(("codex",Some("bad"))),"filtered")
+    })
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "Slack models: keep local ACP bind and profile, skip non-routable and local-only connections" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("slack-acp")
+  let cfg = "{\"profiles\":[{\"id\":\"a\",\"runtime\":\"acp\",\"home\":\"homes/acp-a\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"fixture\"},\"models\":[\"local\"]}],\"connects\":[{\"id\":\"sl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"acp\",\"model\":\"bound\"},\"stations\":[\"st1\"]},{\"id\":\"tg\",\"kind\":\"telegram\",\"autoStation\":true}]}"
+  tc_must(station_sys::write_file_mode(dir + "/config.json",cfg.to_bytes(),384,false),"config")
+  let store = hs_store(dir)
+  let cloud = read_cloud_doc(w,dir)
+  tc_must(sched_policy_merge(store.db,"ws1",sched_kept(HANDOFF_ROUTER_POLICY)).is_ok(),"policy")
+  for id in ["sl","tg"] { tc_must(model_peers(store.db,dir,cloud,id,"","").is_none(),id) }
+  tc_must(remote_connect_learn(dir,"remote","st2",sched_j("{\"kind\":\"telegram\",\"autoStation\":true}")).is_ok(),"remote")
+  tc_must(model_peers(store.db,dir,cloud,"remote","s","ws1").is_none(),"remote non-routable")
+  for first in [false,true] {
+    let models = slack_models_hook_in_dir(dir,"sl","u",first,0L)
+    tc_must(models.length() >= 2 && models[0] == ("acp",Some("bound")) && models.contains(("acp",Some("local"))),"local ACP")
+  }
+  let acp = [ModelCandidate::{runtime:"acp",model:Some("m")}]
+  tc_must(merge_models([],acp,false).length() == 0 && merge_models(acp,[],false,allow_local_acp=false).length() == 0,"no remote or thread ACP")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -9,10 +9,6 @@ import "present"
 import "protocol"
 import "views"
 
-pub fn is_steps_call(name : String) -> Bool {
-  name == "history.tool" || name == "chat.publishPreview"
-}
-
 fn ClientCore::call_steps(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let r = match name {
     "history.tool" => self.history_tool(params)
@@ -88,7 +84,7 @@ fn ClientCore::steps_with_md(self : ClientCore, parts : Array[base_codec::Json],
         let kind = match base_codec::json_obj_get(fs, "kind") { Some(base_codec::Json::Str(k)) => k; _ => "" }
         if kind == "markdown" {
           let text = match base_codec::json_obj_get(fs, "text") { Some(base_codec::Json::Str(t)) => t; _ => "" }
-          out.push(base_codec::json_obj(st_set(fs, "md", views::parse_md_ast(text))))
+          out.push(base_codec::json_obj(st_set(fs, "md", views::md_for_origin(views::parse_md_ast(text), self.cloud_origin))))
         } else if kind == "fields" {
           let rows : Array[base_codec::Json] = []
           let given_rows = match base_codec::json_obj_get(fs, "rows") {
@@ -102,7 +98,7 @@ fn ClientCore::steps_with_md(self : ClientCore, parts : Array[base_codec::Json],
               base_codec::Json::Obj(rf) =>
               if long {
                 let text = match base_codec::json_obj_get(rf, "value") { Some(base_codec::Json::Str(t)) => t; _ => "" }
-                rows.push(base_codec::json_obj(st_set(rf, "md", views::parse_md_ast(text))))
+                rows.push(base_codec::json_obj(st_set(rf, "md", views::md_for_origin(views::parse_md_ast(text), self.cloud_origin))))
               } else {
                 rows.push(row)
               }

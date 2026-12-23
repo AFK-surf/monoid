@@ -1,0 +1,132 @@
+// The accounts' place opened cold on real SQLite where the stations' split pace holds the smallest doubles
+// `pace_round6` keeps, written with an exponent (`5e-6`): every page is still made of what is kept as it is kept
+// (no station's pace decoded, no part read again by key), byte for byte what the same paces say decoded; and a
+// station whose cache part the raw reader refuses is read whole alone.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let PEC_N : Int = 8
+let PEC_PER : Int = 4
+
+/// A millionth times `k`, as `pace_round6` leaves it.
+fn pec_tiny(k : Int) -> base_codec::Json {
+  base_codec::json_num(k.to_double() / 1000000.0)
+}
+
+/// `rows` with every third's `key` a few millionths.
+fn pec_tinier(rows : Array[base_codec::Json], key : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    out.push(if i % 3 == 0 { present::cj_with(rows[i], key, pec_tiny(1 + i % 9)) } else { rows[i] })
+  }
+  base_codec::json_arr(out)
+}
+
+/// Station `i`'s pace (`ppb_pace`) with tiny spend weights and penalties.
+fn pec_pace(i : Int) -> base_codec::Json {
+  let p = ppb_pace(i, PEC_PER)
+  let profiles : Array[(String, base_codec::Json)] = []
+  match present::cj_at(p, "profiles") {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        profiles.push((f.0, present::cj_with(f.1, "spend", pec_tinier(present::cj_arr(f.1, "spend"), "weight"))))
+      }
+    }
+    _ => panic("pace exponent cold: profiles")
+  }
+  let p1 = present::cj_with(p, "profiles", base_codec::json_obj(profiles))
+  let p2 = present::cj_with(p1, "cacheHours", pec_tinier(present::cj_arr(p, "cacheHours"), "penaltyUsd"))
+  present::cj_with(p2, "cacheQuarters", pec_tinier(present::cj_arr(p, "cacheQuarters"), "penaltyUsd"))
+}
+
+/// Every station's pace kept split, as a station's answer writes it.
+fn pec_keep(core : ClientCore) -> Unit {
+  for i in 1..<(PEC_N + 1) {
+    let c = encode_pace_compact(pec_pace(i))
+    let (fh, mh, mq) = pace_bounds(c)
+    let (body, cache, speed) = pace_documents(c, pace_empty_slices())
+    ppc_must(body.contains("e-6") && cache.unwrap_or("").contains("e-6"), "written with exponents")
+    ppc_must(present::pace_raw(body).is_some(), "raw body " + i.to_string())
+    ppc_must(store::put_profile_pace_split(core.db, pow_address(i), "e", "r", fh, mh, mq, body, 1L, cache, speed) is sql::SqlResult::Ok(_), "write")
+  }
+}
+
+/// How many statements since `from` read a station's pace parts by key.
+fn pec_parts_read(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i] == store::PROFILE_PACE_PARTS { n += 1 }
+  }
+  n
+}
+
+/// Whether `st`'s pace is held as it is kept, never decoded (looked at without reading anything).
+fn pec_lazy(core : ClientCore, st : String) -> Bool {
+  match core.pace_held_now(st) { Some(h) => h.compact.is_none(); None => true }
+}
+
+/// The same pages of every station's pace decoded.
+fn pec_whole(core : ClientCore) -> Array[String] {
+  ppc_forget(core)
+  for i in 1..<(PEC_N + 1) {
+    let a = pow_address(i)
+    core.profile_pace.set(a, pace_held_of(pec_pace(i), core.station_gen(a)))
+  }
+  ppc_said(core)
+}
+
+test "split pace with exponents: every page is made of what is kept, as it says it decoded" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, PEC_N, PEC_PER)
+  pec_keep(core)
+  ppc_forget(core)
+  let from = s.ran.length()
+  let raw = ppc_said(core)
+  ppc_must(pec_parts_read(s, from) == 0, "parts read again by key: " + pec_parts_read(s, from).to_string())
+  for i in 1..<(PEC_N + 1) {
+    ppc_must(pec_lazy(core, pow_address(i)), "station " + i.to_string() + " decoded")
+  }
+  let whole = pec_whole(core)
+  for k in 0..<raw.length() {
+    ppc_must(raw[k] == whole[k], "said " + k.to_string() + ":\n" + raw[k] + "\n" + whole[k])
+  }
+  ppc_must(raw[0].contains("\"pools\":[{") && raw[2].contains("claude-opus-4"), "said something")
+  core.stop()
+}
+
+test "split pace with exponents: a cache part the raw reader refuses is read whole for its station alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, PEC_N, PEC_PER)
+  pec_keep(core)
+  let bad = pow_address(5)
+  let _ = core.db.run("UPDATE profile_pace_part SET body = replace(body, '\"gpt-5-codex\"', '\"gpt\\u002d5-codex\"') WHERE kind = 'cache' AND address = ?", params=[base_codec::json_str(bad)])
+  let kept = match core.db.all("SELECT body FROM profile_pace_part WHERE kind = 'cache' AND address = ?", params=[base_codec::json_str(bad)]) {
+    sql::SqlResult::Ok(rows) => {
+      let mut t = ""
+      for r in rows { t = t + base_codec::json_stringify(base_codec::json_arr(r)) }
+      t
+    }
+    _ => ""
+  }
+  ppc_must(kept.contains("u002d"), "escaped")
+  ppc_forget(core)
+  let from = s.ran.length()
+  let raw = ppc_said(core)
+  ppc_must(pec_parts_read(s, from) == 1, "parts read by key: " + pec_parts_read(s, from).to_string())
+  for i in 1..<(PEC_N + 1) {
+    let a = pow_address(i)
+    ppc_must(pec_lazy(core, a) == (a != bad), "station " + i.to_string() + " decoded")
+  }
+  let whole = pec_whole(core)
+  for k in 0..<raw.length() {
+    ppc_must(raw[k] == whole[k], "said " + k.to_string() + ":\n" + raw[k] + "\n" + whole[k])
+  }
+  core.stop()
+}

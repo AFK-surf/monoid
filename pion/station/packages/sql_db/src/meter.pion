@@ -1,5 +1,5 @@
 // The budgets a statement or a step runs under on a station's connection (`Db::*_within`): the station's host of the
-// contract the shell keeps too (client/shell/src/sql.rs). Every statement is measured into `sqlite_ffi`'s meter.
+// contract the shell keeps too (pion/client-core/packages/sql_native/src/sql_native.pion). Every statement is measured into `sqlite_ffi`'s meter.
 
 import "base_codec"
 import "sqlite_ffi"
@@ -156,7 +156,7 @@ fn Db::begin_failed[T](self : Db, e : SqlError, t0 : Int64) -> Within[T] {
 
 /// Why a step's budget is spent as it begins (`sqlite_ffi::BY_*`), or 0: no steps left, its time already out, or
 /// giving way with the app's messages already waiting. Such a step runs no BEGIN and is out at once, as on every host
-/// (client/shell `sql.rs` `begin`, client/core-ts `WasmSql.step`).
+/// (sql_native, web `WasmSql.step`).
 fn spent_at_start(b : Budget) -> Int {
   if b.steps == 0L {
     sqlite_ffi::BY_STEPS
@@ -241,9 +241,169 @@ pub fn take_meter_top(most : Int = 8) -> Array[String] {
   meter_lines(sqlite_ffi::take_meter_json(), "entries", most)
 }
 
+/// One `take_meter_json()` drain projected into both legacy step ordering and latency ordering with cache misses.
+pub struct MeterTopSnapshot {
+  pub top_by_steps : Array[String]
+  pub top_by_steps_misses : Array[Int64]
+  pub top_by_ms : Array[String]
+}
+
+struct MeterEntry {
+  fp : String
+  steps : Int64
+  calls : Int64
+  us : Int64
+  misses : Int64
+  text : String
+}
+
+fn meter_json_i64(e : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(e, k) {
+    Some(base_codec::Json::Num(n, repr)) => match parse_int64_strict(repr) {
+      Some(v) => v
+      None => n.to_int64()
+    }
+    _ => 0L
+  }
+}
+
+fn meter_json_str(e : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(e, k) {
+    Some(base_codec::Json::Str(t)) => t
+    _ => ""
+  }
+}
+
+fn meter_entry_of_json(e : base_codec::Json) -> MeterEntry {
+  MeterEntry::{
+    fp: meter_json_str(e, "fp"),
+    steps: meter_json_i64(e, "steps"),
+    calls: meter_json_i64(e, "calls"),
+    us: meter_json_i64(e, "us"),
+    misses: meter_json_i64(e, "misses"),
+    text: meter_json_str(e, "text"),
+  }
+}
+
+fn format_meter_line(e : MeterEntry) -> String {
+  e.fp + " " + e.steps.to_string() + "st×" + e.calls.to_string() + " " + (e.us / 1000L).to_string() + "ms " + e.text
+}
+
+fn format_meter_ms_line(e : MeterEntry) -> String {
+  e.fp + " " + e.steps.to_string() + "st×" + e.calls.to_string() + " " + (e.us / 1000L).to_string() + "ms " + e.misses.to_string() + "miss " + e.text
+}
+
+fn meter_by_ms_before(a : MeterEntry, b : MeterEntry) -> Bool {
+  if a.us != b.us {
+    return a.us > b.us
+  }
+  if a.steps != b.steps {
+    return a.steps > b.steps
+  }
+  a.fp < b.fp
+}
+
+/// Pure parser from `stq_meter_take` JSON into `MeterTopSnapshot`: keeps `entries` order for `top_by_steps`
+/// and ranks all entries by `us` descending (tie-break: `steps` descending, `fp` ascending) for `top_by_ms`.
+pub fn meter_snapshot_from_json(json : String, most : Int = 8) -> MeterTopSnapshot {
+  if most <= 0 {
+    return MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [] }
+  }
+  let list = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "entries") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => []
+    }
+    base_codec::JsonParseResult::Err(_) => []
+  }
+  let top_by_steps : Array[String] = []
+  let top_by_steps_misses : Array[Int64] = []
+  let ms_entries : Array[MeterEntry] = []
+  for raw in list {
+    let e = meter_entry_of_json(raw)
+    if top_by_steps.length() < most {
+      top_by_steps.push(format_meter_line(e))
+      top_by_steps_misses.push(e.misses)
+    }
+    if ms_entries.length() == most && !meter_by_ms_before(e, ms_entries[most - 1]) {
+      continue
+    }
+    ms_entries.push(e)
+    let mut j = ms_entries.length() - 1
+    while j > 0 && meter_by_ms_before(ms_entries[j], ms_entries[j - 1]) {
+      let tmp = ms_entries[j - 1]
+      ms_entries[j - 1] = ms_entries[j]
+      ms_entries[j] = tmp
+      j -= 1
+    }
+    if ms_entries.length() > most {
+      let _ = ms_entries.pop()
+    }
+  }
+  let top_by_ms : Array[String] = []
+  for e in ms_entries {
+    top_by_ms.push(format_meter_ms_line(e))
+  }
+  MeterTopSnapshot::{ top_by_steps, top_by_steps_misses, top_by_ms }
+}
+
+/// Drains `sqlite_ffi::take_meter_json()` once and returns both step-ranked and latency-ranked top entries with misses.
+pub fn take_meter_snapshot(most : Int = 8) -> MeterTopSnapshot {
+  meter_snapshot_from_json(sqlite_ffi::take_meter_json(), most)
+}
+
 /// The calling thread's CPU time (ns): a read's is what it adds (reader_serve's slow line).
 pub fn thread_cpu_ns() -> Int64 {
   sqlite_ffi::thread_cpu_ns()
+}
+
+/// What the calling thread spent since `cpu0` (a `thread_cpu_ns()`), in ms to 0.1 ms, never below 0: the `cpuMs` a
+/// builder's answer carries for the station's `engine summary`, so a 0.3 ms ask is not read as none.
+pub fn thread_cpu_ms_since(cpu0 : Int64) -> Double {
+  cpu_ms_of_ns(thread_cpu_ns() - cpu0)
+}
+
+/// A builder's answer with the thread CPU it took (`cpuMs`) last among its fields; one that is no object is left as it
+/// is.
+pub fn with_cpu_ms(answer : base_codec::Json, cpu_ms : Double) -> base_codec::Json {
+  match answer {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        out.push(fields[i])
+      }
+      out.push(("cpuMs", double_to_json(cpu_ms)))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+/// `ns` in ms to 0.1 ms, a negative span (a clock that went back) as 0.
+pub fn cpu_ms_of_ns(ns : Int64) -> Double {
+  cpu_tenths_of_ns(ns).to_double() / 10.0
+}
+
+/// `cpu_ms_of_ns` as JSON writes it (`0`, `0.3`, `12.3`), made here rather than by the C number formatter: a tenth
+/// is exact, so this is JavaScript's text for it too.
+pub fn cpu_ms_text_of_ns(ns : Int64) -> String {
+  let tenths = cpu_tenths_of_ns(ns)
+  let whole = (tenths / 10L).to_string()
+  let frac = tenths % 10L
+  if frac == 0L {
+    whole
+  } else {
+    whole + "." + frac.to_string()
+  }
+}
+
+fn cpu_tenths_of_ns(ns : Int64) -> Int64 {
+  if ns < 0L {
+    0L
+  } else {
+    ns / 100000L
+  }
 }
 
 /// This connection's statements of the most steps among those that ended in the last `within_us`, by fingerprint, as

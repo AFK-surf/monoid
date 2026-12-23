@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-//! runner.rs's cases on Windows: small `cmd` agents (PowerShell where one must say a pid), the runner talked to over its
+//! runner.rs's cases on Windows: small `cmd` and native agents, the runner talked to over its
 //! named pipe as a station would. As there, these wait for what the processes do, with no limit of time.
 
 use std::fs::{self, File, OpenOptions};
@@ -20,11 +20,13 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_stillfail-runner");
+fn bin() -> String {
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+}
 
 /// The runner as a command, Windows on ARM64's ghostty-vt.dll found on its PATH (runner/build.rs GHOSTTY_VT_BIN_DIR).
 fn runner_command() -> Command {
-    let mut command = Command::new(BIN);
+    let mut command = Command::new(bin());
     command.env("PATH", runner_path(None));
     command
 }
@@ -330,10 +332,67 @@ fn stdin_is_written_and_closed() {
     assert_eq!(exit["code"], 0);
 }
 
+// Compile once for the host. Starting PowerShell for each process is slow on Windows on ARM.
+fn helper_exe() -> &'static Path {
+    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let dir = option_env!("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let exe = dir.join(format!("runner_helper_{}.exe", std::process::id()));
+        let src = exe.with_extension("rs");
+        fs::write(&src, r#"
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualAlloc(address: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+}
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap();
+    match mode.as_str() {
+        "grandchild-wait" | "grandchild-orphan" => {
+            let mut child = Command::new("ping.exe")
+                .args(["-n", "600", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn().unwrap();
+            println!("{}", child.id());
+            std::io::stdout().flush().unwrap();
+            if mode == "grandchild-wait" {
+                let _ = child.wait();
+            }
+        }
+        "alloc-512m" => {
+            // The job limits committed memory. Reserve and commit it in one call.
+            let p = unsafe { VirtualAlloc(std::ptr::null_mut(), 512 * 1024 * 1024, 0x3000, 0x04) };
+            if p.is_null() {
+                println!("refused");
+            } else {
+                unsafe { *p = 1 };
+                println!("given");
+            }
+        }
+        _ => panic!("unknown mode {mode}"),
+    }
+}
+"#).unwrap();
+        let output = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args(["--edition", "2021", "-C", "debuginfo=0", "-C", "opt-level=0", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output();
+        fs::remove_file(src).unwrap();
+        let output = output.unwrap();
+        assert!(output.status.success(), "rustc: {}", String::from_utf8_lossy(&output.stderr));
+        exe
+    })
+}
+
 /// The agent starts a ping and says its pid.
 fn agent_with_grandchild(name: &str) -> (Runner, Client, i64) {
-    let script = "$p = Start-Process ping.exe -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput NUL; $p.Id; Wait-Process -Id $p.Id";
-    let agent = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+    let agent = [helper_exe().to_str().unwrap().to_owned(), "grandchild-wait".into()];
     let runner = Runner::start_with(name, &[], &agent);
     let mut client = runner.connect();
     client.send(json!({"op": "attach"}));
@@ -430,7 +489,7 @@ fn the_runner_and_its_agent_outlive_the_process_that_started_it() {
     let mut starter = Command::new("cmd")
         .args(["/d", "/c"])
         // Quoted whole: cmd takes the outer quotes off (more than two quotes in all).
-        .raw_arg(format!("\"\"{BIN}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"& ping -n 600 127.0.0.1 >nul\"", dir.display()))
+        .raw_arg(format!("\"\"{}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"& ping -n 600 127.0.0.1 >nul\"", bin(), dir.display()))
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -620,10 +679,11 @@ fn a_job_ends_once_what_its_command_left_behind_has_ended_too() {
 
 #[test]
 fn ending_a_job_ends_what_its_command_left_behind_whose_parent_is_gone() {
-    // PowerShell starts a ping, says its pid and exits: the ping's parent is gone, so no process tree has it.
-    let script = "$p = Start-Process ping.exe -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput NUL; $p.Id";
+    // The helper exits after it reports the ping's pid. The job still holds the ping.
     let mut runner = runner_command()
-        .args(["--job", "--", "powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+        .args(["--job", "--"])
+        .arg(helper_exe())
+        .arg("grandchild-orphan")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -642,7 +702,7 @@ fn a_pty_runs_a_program_in_conpty_and_answers_its_screen_and_resize() {
     let runner = Runner::start_with(
         "conpty",
         &["--pty", "60x18"],
-        &cmd("echo CONPTY_READY& set /p line=& echo GOT:%line%"),
+        &cmd("echo CONPTY_READY& set /p line=& call echo GOT:%line%"),
     );
     assert_eq!(runner.info["pty"], json!(true));
     assert_eq!(runner.info["cols"], json!(60));
@@ -684,7 +744,7 @@ fn relay_pty_runs_a_program_on_a_conpty_of_the_size_asked_on_the_runners_pipes()
     // runner's stdout, the runner's stdin typed into it.
     let mut child = runner_command()
         .args(["--relay-pty", "--size", "1000x40"])
-        .args(cmd("mode con & set /p line=code: & echo GOT:%line%"))
+        .args(cmd("mode con & set /p line=code: & call echo GOT:%line%"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -708,10 +768,9 @@ fn relay_pty_runs_a_program_on_a_conpty_of_the_size_asked_on_the_runners_pipes()
 /// the variable (the default fence, most of the machine) it is given it.
 #[test]
 fn a_job_is_refused_memory_over_its_fence() {
-    let script = "try { $a = New-Object byte[] (512MB); $a[0] = 1; 'given' } catch { 'refused' }";
     let run = |limit: Option<&str>| {
         let mut command = runner_command();
-        command.args(["--job", "--", "powershell", "-NoProfile", "-NonInteractive", "-Command", script]);
+        command.args(["--job", "--"]).arg(helper_exe()).arg("alloc-512m");
         match limit {
             Some(bytes) => command.env("STILLFAIL_JOB_MEMORY_LIMIT_BYTES", bytes),
             None => command.env_remove("STILLFAIL_JOB_MEMORY_LIMIT_BYTES"),
@@ -774,8 +833,26 @@ fn suspended(pid: u32) -> Vec<u32> {
 /// processes of a unit in one call.
 #[test]
 fn suspend_holds_every_thread_and_resume_lets_them_go() {
-    let start = || Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
-    let (mut a, mut b) = (start(), start());
+    let start = || {
+        let mut child = Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::piped()).spawn().unwrap();
+        // Wait until ping finishes loader/Winsock/thread-pool startup and prints its first reply
+        // so NtSuspendProcess does not race with concurrent startup thread insertion.
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let mut seen = 0;
+        while out.read_line(&mut line).unwrap() > 0 {
+            if line.contains("127.0.0.1") {
+                seen += 1;
+                if seen == 2 {
+                    break;
+                }
+            }
+            line.clear();
+        }
+        assert_eq!(seen, 2, "ping exited before its first reply");
+        (child, out)
+    };
+    let ((mut a, _a_out), (mut b, _b_out)) = (start(), start());
     let pids = [a.id().to_string(), b.id().to_string()];
     let status = |flag: &str, pids: &[String]| runner_command().arg(flag).args(pids).status().unwrap().code();
     assert_eq!(status("--suspend", &pids), Some(0));

@@ -1,3 +1,4 @@
+import "station_sys"
 // Production wiring parity test for `station/test/replica-pace.test.ts`:
 // Verifies S3Backup peer RTT recording/sampling feeds real RttSamples into Pace LEDBAT backoff
 // and unreached peers clear stale RTT samples.
@@ -5,11 +6,15 @@
 import "base_codec"
 import "host_mesh"
 import "station_replica"
+import "host_runtime"
 
-test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys and drive real Pace LEDBAT backoff" {
-  let history = CopyHistory::load("/tmp/rp-pace-test")
+test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys and drive real Pace LEDBAT backoff" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rp-pace-test-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let history = CopyHistory::load(dir)
   let plane = host_mesh::PlaneInbox::new()
   let s3 = S3Backup::{
+    drained: Channel::new(1),
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
@@ -19,6 +24,7 @@ test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(dir, 0L),
   }
   debug_assert(s3.sample_rtts().length() == 0, "initially no peer RTTs")
 
@@ -72,13 +78,15 @@ test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys
   debug_assert(r_clear == ceiling, "with no peer RTT samples, rate returns to ceiling")
 }
 
-test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() into s3_pace during real upload" {
+test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() into s3_pace during real upload" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/rp-sync-pace-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir rp-sync-pace")
   let history = CopyHistory::load(dir)
   let plane = host_mesh::PlaneInbox::new()
   plane.record_peer_rtt("peer-conn", 18.0)
   let s3 = S3Backup::{
+    drained: Channel::new(1),
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
@@ -88,11 +96,13 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(dir, 0L),
   }
   s3.record_peer_rtt("peer-live", 25.0)
   let stop = host_runtime::CancelToken::new()
-  let exports : Channel[ExportAsk] = Channel::new(1)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
   let head = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: "st-a",
     workspace: "ws1",
@@ -112,10 +122,14 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     runs: [],
   }
   let target = station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: "t1",
     name: "test-s3",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     region: "us-east-1",
     prefix: "pfx",
     access_key_id: "ak",
@@ -124,7 +138,7 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     force_path_style: true,
     include_transcripts: false,
   }
-  let state = S3Keeping::{ identity: "id1", known: None, done: "", tries: 0, again: -1L, to: 0L, at: None, reason: "" }
+  let state = S3Keeping::{ live: None, identity: "id1", known: None, done: "", tries: 0, again: -1L, to: 0L, at: None, reason: "" }
   let pace = station_replica::Pace::new()
   let stub_send = fn(method : String, url : String, _headers : Map[String, String], _body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     if method == "GET" && url.contains("list-type=2") {
@@ -142,7 +156,8 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
 }
 
-test "parity(replica-chat-builder): ChatReads::emit_telemetry_if_due throttles by STILLFAIL_TELEMETRY_MS and emits readers engine summary" {
+test "parity(replica-chat-builder): ChatReads::emit_telemetry_if_due throttles by STILLFAIL_TELEMETRY_MS and emits readers engine summary" (w : World) {
+  station_sys::set_world(w)
   debug_assert(parse_telemetry_window_ms(None) == 600000L, "default STILLFAIL_TELEMETRY_MS is 600_000ms")
   debug_assert(parse_telemetry_window_ms(Some("200")) == 1000L, "STILLFAIL_TELEMETRY_MS clamps to >= 1000ms")
   debug_assert(parse_telemetry_window_ms(Some("15000")) == 15000L, "STILLFAIL_TELEMETRY_MS parses valid ms")
@@ -188,4 +203,25 @@ test "parity(replica-chat-builder): ChatReads::emit_telemetry_if_due throttles b
   debug_assert(joined.contains("maxMs"), "OTel log batch contains maxMs")
   debug_assert(joined.contains("avgMs"), "OTel log batch contains avgMs")
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
+}
+
+test "S3 coalesces until the first deadline and drains on shutdown" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(s3_due(-1L, 1000L, false) == -1L, "first sync")
+  debug_assert(s3_due(1000L, 1001L, false) == 61000L, "first change")
+  debug_assert(s3_due(1000L, 60999L, false) == 61000L, "burst cannot extend deadline")
+  debug_assert(s3_due(1000L, 61000L, false) == -1L, "due")
+  debug_assert(s3_due(1000L, 1001L, true) == -1L, "close")
+  let (_,dir) = rw3_tmp("s3-coalesce")
+  let worker = rw3_make_handle(dir).s3
+  for to in [11L,12L,13L] {
+    let h = station_replica::head_to_json(test_head(to,[S3_BATCH],Map::new()))
+    worker.heads(base_codec::json_obj([("w1",h)]))
+  }
+  let newest = worker.pending.with_lock(fn(pending) {
+    debug_assert(pending.length() == 1,"only one pending export")
+    jget(jget(json_of(pending[0]),"heads"),"w1")
+  })
+  debug_assert(match station_replica::as_head(newest) { Some(h) => h.to == 13L; None => false },"keep the latest head")
+  brd_rm_rf(dir)
 }

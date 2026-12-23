@@ -13,10 +13,13 @@ import { log } from "../ops/log.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender } from "../sessions/messages.ts";
 import { sees } from "../store/rows.ts";
-import { ControlPlane, Events, Parts, Paths, Peers, Readers, ScreenRegistry, Store } from "../services.ts";
+import { ControlPlane, Events, Parts, Paths, Peers, Readers, ScreenRegistry, StationConfig, Store } from "../services.ts";
 import { act, againNotice, endedNotice, loginTools, promptNotice, type Where } from "./tool.ts";
 import { Logins, slackPage, type Starter } from "./index.ts";
 import { LoginPages } from "./pages.ts";
+import { AccountBrowsers } from "../browser/account-browsers.ts";
+import { resolveBrowserSettings } from "../browser/chrome.ts";
+import { join } from "node:path";
 import { wireLoginCards } from "./card-sync.ts";
 import { Fibers } from "../ops/fibers.ts";
 
@@ -33,7 +36,25 @@ export const LoginsLive = Layer.effectDiscard(
     const { hub, place, pages: pageBase, accounts } = yield* Agents;
     const browser = yield* Browser;
     const screens = yield* ScreenRegistry;
-    const pages = new LoginPages(browser.station, (changed) => screens.watch(() => changed()));
+    const config = yield* StationConfig;
+    // (each local account's sign-ins in its own Chrome, on a profile in its home: browser/account-browsers.ts)
+    const accountBrowsers = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const made = new AccountBrowsers({
+          dir: join(data, "browser", "accounts"),
+          screens,
+          browser: () => resolveBrowserSettings(config.raw(), process.env),
+        });
+        screens.setAccountBrowsers(made);
+        return made;
+      }),
+      (made) =>
+        Effect.promise(async () => {
+          screens.setAccountBrowsers(null);
+          await made.closeAll();
+        }),
+    );
+    const pages = new LoginPages(browser.station, (changed) => screens.watch(() => changed()), accountBrowsers);
     const logins = yield* Effect.acquireRelease(
       // (its history read before the station serves)
       Effect.promise(async () => {

@@ -149,3 +149,13 @@ export function onLan(paths: readonly { selected: boolean; relay?: string | null
   if (typeof p.ip === "string" && p.ip !== "") return isLanAddress(p.ip);
   return paths.some((x) => !x.relay && typeof x.ip === "string" && x.ip !== "" && isLanAddress(x.ip));
 }
+
+/// A scope alone gives no evidence of a direct route. Check the selected path at
+/// stream open. QUIC can still migrate the connection after this observation.
+export function pathTier(paths: Parameters<typeof onLan>[0]): "lan" | "direct" | "relay" | "unknown" {
+  const p = paths.find((x) => x.selected);
+  if (!p) return "unknown";
+  if (p.relay) return "relay";
+  if (onLan(paths)) return "lan";
+  return p.ip ? "direct" : "unknown";
+}

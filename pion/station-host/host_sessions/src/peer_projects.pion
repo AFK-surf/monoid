@@ -4,6 +4,7 @@ import "sql_db"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 let OWNED_PROJECT_THREAD : String = "t.hidden_at IS NULL AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.left_at IS NULL AND s.archived_at IS NULL AND COALESCE(s.ws,?1)=?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key))"
 
@@ -26,7 +27,7 @@ fn public_project_names(w : World, data : String, home : String, ws : String) ->
     }
     match project_time(row,"deletedAt") { Some(t) if t > removed.get(name).unwrap_or(-1L) => removed.set(name,t); _ => () }
     let mut updated = at
-    for key in ["noteAt","refsAt","noteClearedAt","refsClearedAt"] {
+    for key in ["noteAt","refsAt","noteClearedAt","refsClearedAt","iconAt","iconClearedAt"] {
       match project_time(row,key) { Some(t) if t > updated => updated = t; _ => () }
     }
     if updated >= live.get(name).unwrap_or(-1L) { live.set(name,updated) }
@@ -48,17 +49,91 @@ fn local_project_exists(db : sql_db::Db, home : String, ws : String, project : S
 }
 
 fn workspace_project_names_db(db : sql_db::Db, home : String, ws : String, known : Array[String]) -> Result[base_codec::Json,sql_db::SqlError] {
-  let args = [base_codec::json_str(home),base_codec::json_str(ws)]
+  let (owned_projects,owned_tags) = owned_live_project_and_tag_counts(db,home,ws)?
   let projects : Map[String,Int] = Map::new()
   for name in known { projects.set(name,0) }
-  for row in db.all("SELECT t.project AS name,COUNT(*) AS n FROM threads t INDEXED BY threads_project WHERE t.project IS NOT NULL AND t.project != '' AND "+OWNED_PROJECT_THREAD+" GROUP BY t.project ORDER BY t.project LIMIT 200",args)? {
-    projects.set(text_column(row,"name"),row_id(row,"n")?.to_int())
+  for i in 0..<owned_projects.length() {
+    if i >= 200 { break }
+    projects.set(owned_projects[i].0,owned_projects[i].1)
   }
   let tags : Map[String,Int] = Map::new()
-  for row in db.all("SELECT j.value AS name,COUNT(DISTINCT t.id) AS n FROM threads t JOIN json_each(CASE WHEN json_valid(t.tags) THEN t.tags ELSE '[]' END) j WHERE t.tags IS NOT NULL AND j.type='text' AND "+OWNED_PROJECT_THREAD+" GROUP BY j.value ORDER BY j.value LIMIT 200",args)? {
-    tags.set(text_column(row,"name"),row_id(row,"n")?.to_int())
+  for i in 0..<owned_tags.length() {
+    if i >= 200 { break }
+    tags.set(owned_tags[i].0,owned_tags[i].1)
   }
   Ok(base_codec::json_obj([("projects",project_counts(projects)),("tags",project_counts(tags))]))
+}
+
+/// The threads `OWNED_PROJECT_THREAD` names that carry a project or tags, read once from the live sessions
+/// (`sessions_live`, `thread_sessions_session`, the threads' and `handed_over`'s keys): never a scan of `threads`,
+/// whose archived rows outgrow the live ones by thousands. A thread with several live members comes once a member,
+/// told apart by its id as it is read, never by a `DISTINCT` SQLite would sort in a temporary B-tree.
+let OWNED_LIVE_PROJECT_THREADS_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+
+/// `OWNED_LIVE_PROJECT_THREADS_SQL` with each row's member, what the kept answer is patched by
+/// (projects_live_cache.pion): the same plan, one column more.
+let OWNED_LIVE_PROJECT_MEMBER_THREADS_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags, s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN thread_sessions m INDEXED BY thread_sessions_session ON m.session = s.key AND m.left_at IS NULL JOIN threads t ON t.id = m.thread WHERE s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+
+/// One thread's live members in the workspace as `OWNED_LIVE_PROJECT_THREADS_SQL` reads them, with its project and tags
+/// (none while it is hidden, archived or carries neither): the thread by its key, its members by theirs.
+let OWNED_LIVE_PROJECT_ONE_THREAD_SQL : String = "SELECT s.key AS session_key, t.project AS project, t.tags AS tags FROM threads t CROSS JOIN thread_sessions tm ON tm.thread = t.id AND tm.left_at IS NULL CROSS JOIN sessions s ON s.key = tm.session WHERE t.id = ?3 AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL) AND s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key)"
+
+/// The threads one session is a live member of in the workspace as `OWNED_LIVE_PROJECT_THREADS_SQL` reads them, with
+/// their projects and tags (none while it is archived, handed over or of another workspace): the session by its key,
+/// its members by `thread_sessions_session`, the threads by theirs.
+let OWNED_LIVE_PROJECT_ONE_SESSION_SQL : String = "SELECT t.id AS id, t.project AS project, t.tags AS tags FROM sessions s CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session ON ts.session = s.key AND ts.left_at IS NULL CROSS JOIN threads t ON t.id = ts.thread WHERE s.key = ?3 AND s.archived_at IS NULL AND COALESCE(s.ws, ?1) = ?2 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session = s.key) AND t.hidden_at IS NULL AND t.archived_at IS NULL AND ((t.project IS NOT NULL AND t.project <> '') OR t.tags IS NOT NULL)"
+
+/// The workspace's projects and tags with how many of its live threads carry each, both by name in SQLite's
+/// `BINARY` order: what `GROUP BY ... ORDER BY name` over `OWNED_PROJECT_THREAD` gave, a tag counted once a thread as
+/// `COUNT(DISTINCT t.id)` over `json_each` did, text values alone, of tags `json_valid` keeps (`base_codec::json_parse`).
+/// Asked as every turn is given (`projects_header.pion`) and by every peer and tool, and kept (`projects_live_kept`).
+fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
+  owned_live_project_and_tag_counts_at(db,home,ws,host_shim::now_ms())
+}
+
+fn owned_live_project_and_tag_counts_uncached(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
+  let read = owned_live_projects_read(db,home,ws,false)?
+  Ok((read.projects,read.tags))
+}
+
+/// Counts a live thread's project (none for no project or an empty one) and each text value of its tags once (an
+/// array's items, an object's values, a string itself; none of tags `json_valid` would not keep).
+fn count_live_thread(proj_map : Map[String,Int], tag_map : Map[String,Int], project : Option[String], tags : Option[String]) -> Unit {
+  match project {
+    Some(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
+    _ => ()
+  }
+  let raw = match tags { Some(s) => s; None => return }
+  let values : Array[base_codec::Json] = match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => items
+    Ok(Obj(fields)) => {
+      let vs : Array[base_codec::Json] = []
+      for f in fields { vs.push(f.1) }
+      vs
+    }
+    Ok(Str(v)) => [base_codec::json_str(v)]
+    _ => return
+  }
+  let seen_in_thread : Map[String,Bool] = Map::new()
+  for v in values {
+    match v {
+      Str(tag) if !seen_in_thread.contains(tag) => {
+        seen_in_thread.set(tag,true)
+        tag_map.set(tag,tag_map.get(tag).unwrap_or(0) + 1)
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Names in SQLite's `BINARY` order: a Pion `String` is its UTF-8 bytes, compared as `memcmp` compares them.
+fn counts_by_name(items : Map[String,Int]) -> Array[(String,Int)] {
+  let names : Array[String] = []
+  for name in items.keys() { names.push(name) }
+  names.sort()
+  let out : Array[(String,Int)] = []
+  for name in names { out.push((name,items[name])) }
+  out
 }
 
 fn peer_project_names(w : World, db : sql_db::Db, data : String, home : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
@@ -110,17 +185,33 @@ fn classify_peer(w : World, remote : Remoting, cloud : base_codec::Json, ws : St
     Arr(items) => {
       if items.length() > 500 { return Err(reject("batch supports at most 500 chats per call")) }
       let results : Array[base_codec::Json] = []
+      let rows : Array[base_codec::Json] = []
       for item in items {
         let chat = base_codec::json_str(field(item,"chat").trim())
         match classify_one(remote.db,cloud,ws,item,known) {
-          Ok(v) => results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(true)),("result",v)]))
+          Ok(v) => {
+            classified_rows(v,rows)
+            results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(true)),("result",v)]))
+          }
           Err(e) => results.push(base_codec::json_obj([("chat",chat),("ok",base_codec::json_bool(false)),("error",base_codec::json_str(e.message))]))
         }
       }
+      if rows.length() > 0 { remote.events.changed(rows) }
       Ok(base_codec::json_obj([("results",base_codec::json_arr(results))]))
     }
-    _ => classify_one(remote.db,cloud,ws,request,known)
+    _ => {
+      let v = classify_one(remote.db,cloud,ws,request,known)?
+      let rows : Array[base_codec::Json] = []
+      classified_rows(v,rows)
+      if rows.length() > 0 { remote.events.changed(rows) }
+      Ok(v)
+    }
   }
+}
+
+// A chat whose project or tags another station changed, told as store.ts `classifyThread` tells it (its thread).
+fn classified_rows(result : base_codec::Json, rows : Array[base_codec::Json]) -> Unit {
+  if prop(result,"updated") is Bool(true) { rows.push(comma_thread_row(prop(result,"thread"))) }
 }
 
 fn project_change_tags(args : base_codec::Json, key : String, strict : Bool) -> Result[Option[Array[String]],sql_db::SqlError] {
@@ -161,7 +252,16 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   if name != "" && !known.contains(name) && !local_project_exists(db,field(cloud,"workspace"),ws,name)? {
     return Err(reject("unknown project "+name))
   }
-  let thread = peer_thread(db,cloud,ws,chat)?
+  let thread = match peer_thread(db,cloud,ws,chat) {
+    Ok(t) => t
+    Err(e) if e.message == "unknown chat in this workspace" => {
+      match resolve_handed_chat(db, cloud, ws, chat)? {
+        Some(info) => return Err(reject(handed_configure_refusal(info)))
+        None => return Err(e)
+      }
+    }
+    Err(e) => return Err(e)
+  }
   let id = sql_db::row_val(thread,"id")
   let before_project = sql_db::row_val(thread,"project")
   let project = match new_project { Some(v) => base_codec::json_str(v); None => before_project }
@@ -181,24 +281,35 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
     }
   }
   let old = before_tags.join("\x00")
-  let changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project) || after_tags.join("\x00") != old
+  let project_changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project)
+  let changed = project_changed || after_tags.join("\x00") != old
   let locked = sql_db::row_val(thread,"project_locked") is Num(n,_) && n == 1.0
-  if changed && locked { return Err(reject("this chat's classification is locked by a member")) }
+  if project_changed && locked { return Err(reject("this chat's classification is locked by a member")) }
   let tag_json : Array[base_codec::Json] = []
   for tag in after_tags { tag_json.push(base_codec::json_str(tag)) }
   let tag_array = base_codec::json_arr(tag_json)
   if changed {
     let stored = if after_tags.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(tag_array)) }
-    let _ = db.run("UPDATE threads SET project=?1,tags=?2 WHERE id=?3",[project,stored,id])?
+    let classify = "UPDATE threads SET project_rev = project_rev + 1, project = ?1,tags=?2 WHERE id=?3"
+    let _ = match id {
+      Num(d,r) if r == "" && sql_db::double_is_i64_integer(d) => db.run_projects_live_thread(classify,[project,stored,id],d.to_int64())?
+      _ => db.run(classify,[project,stored,id])?
+    }
   }
   Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
 }
 
-let CLASSIFICATION_FIELDS : Array[String] = ["project","tags","tags_add","tags_remove"]
-let CHAT_SETTING_FIELDS : Array[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
+let TAG_FIELDS : ImmArray[String] = ["tags","tags_add","tags_remove"]
+
+fn tag_result(v : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("updated",prop(v,"updated")),("thread",prop(v,"thread")),("tags",prop(v,"tags"))])
+}
+
+let CLASSIFICATION_FIELDS : ImmArray[String] = ["project","tags","tags_add","tags_remove"]
+let CHAT_SETTING_FIELDS : ImmArray[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
 
 fn has_classification(args : base_codec::Json) -> Bool {
-  for key in CLASSIFICATION_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
+  for key in TAG_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
   false
 }
 
@@ -208,9 +319,10 @@ fn has_chat_settings(args : base_codec::Json) -> Bool {
   false
 }
 
-fn classified_request(caller : String, chat : String, args : base_codec::Json) -> base_codec::Json {
+fn classified_request(caller : String, chat : String, args : base_codec::Json, tags_only : Bool = false) -> base_codec::Json {
   let fields = [("method",base_codec::json_str("thread.classify")),("session",base_codec::json_str(caller)),("chat",base_codec::json_str(chat))]
-  for key in CLASSIFICATION_FIELDS {
+  let keys = if tags_only { TAG_FIELDS } else { CLASSIFICATION_FIELDS }
+  for key in keys {
     match base_codec::json_get(args,key) { Some(v) => fields.push((key,v)); None => () }
   }
   base_codec::json_obj(fields)
@@ -222,7 +334,11 @@ fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_c
   if ws=="*" { return Err(reject("workspace required")) }
   let name = field(args,"chat").trim()
   let reference = if name=="" || station_common::ascii_lower(name)=="self" { caller } else { name }
-  let request = classified_request(caller,reference,args)
-  let known = public_project_names(w,owner.data,home,ws)
-  classify_one(db,cloud,ws,request,known)
+  let request = classified_request(caller,reference,args,tags_only=true)
+  let known : Array[String] = []
+  let v = classify_one(db,cloud,ws,request,known)?
+  let rows : Array[base_codec::Json] = []
+  classified_rows(v,rows)
+  told_rows(owner,rows)
+  Ok(tag_result(v))
 }

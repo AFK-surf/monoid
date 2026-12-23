@@ -1,0 +1,65 @@
+// A folder's chats in their manual order (`project.reorder`'s, the workspace's `choice:folderOrder`), 1:1 with the folder-order tests of
+// `client/core-ts/test/chats-group-paging.test.ts`: those put by hand first as put, those put in none after by thread,
+// never moved by what happens in them; a folder cut short reads what was put first by its key (`sql_chat_manual_rows`);
+// a chat asked under a client key keeps its place; the list is made again as its own workspace's order changes alone.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+import "views"
+import "store"
+
+fn fo_ids(v : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(v, "groups") {
+    if present::cj_string(g, "key") == Some(key) {
+      for r in present::cj_arr(g, "items") { out.push(present::cj_string(r, "id").unwrap_or("?")) }
+    }
+  }
+  out
+}
+
+/// Workspace `ws`'s chats put in order by hand, as `project.reorder` keeps them (`keep_folder_order`): `folder` -> its
+/// chats' ids (on `DL_ST`).
+fn fo_order(core : ClientCore, id : Int, ws : String, folder : String, chats : Array[String]) -> Unit {
+  let _ = id
+  let keys : Array[String] = []
+  for c in chats { keys.push(DL_ST + "/" + c) }
+  gp_must(core.keep_folder_order(ws, Some(views::FolderOrders::{ pairs: [(folder, keys)] })), "kept")
+}
+
+fn fo_list(core : ClientCore, rows : Int) -> Unit {
+  let _ = gp_window(core, 1, "", rows)
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
+}
+
+fn fo_with(chats : Array[base_codec::Json], id : String, row : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for c in chats {
+    if present::cj_string(c, "id") == Some(id) { out.push(row) } else { out.push(c) }
+  }
+  out
+}
+
+/// A folder of `n` stopped chats `<p>0..` (the last the newest, by thread and activity alike).
+fn fo_folder(p : String, project : String, n : Int) -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  let out : Array[base_codec::Json] = []
+  for i in 0..<n { out.push(gp_chat(p + i.to_string(), 100 + i, project, now - 100000L + i.to_int64() * 1000L)) }
+  out
+}
+
+test "a list of one folder, not paged, shows its chats in their manual order too" {
+  let rt = effect::Runtime::new()
+  let (core, _) = ok_core(rt, fo_folder("d", "delta", 5))
+  fo_order(core, 50, OPS_WS, "delta", ["d1", "d3"])
+  let extra = ",\"project\":\"delta\""
+  let _ = gp_window(core, 1, extra, 30)
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"" + extra + "}}")
+  let ids = fo_ids(gp_value(core, 4, extra), "project:delta").join(",")
+  gp_must(ids == "d1,d3,d4,d2,d0", "as put: " + ids)
+  fo_order(core, 51, OPS_WS, "delta", ["d3", "d1"])
+  let ids2 = fo_ids(gp_value(core, 5, extra), "project:delta").join(",")
+  gp_must(ids2 == "d3,d1,d4,d2,d0", "made again as its order changes: " + ids2)
+}

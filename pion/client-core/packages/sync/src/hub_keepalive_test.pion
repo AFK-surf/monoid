@@ -473,3 +473,116 @@ test "hub keepalive: a wake while a burst holds a probe under suspicion holds it
     l.h.stop()
   }
 }
+
+/// A check wake (`note_wake(false, true)`) on a socket that is not under suspicion: its probe sent, the keepalive
+/// brought forward to judge it after its grace.
+fn LateHub::woken(self : LateHub) -> Unit {
+  self.h.pool.note_wake(false, true)
+  self.h.drain()
+}
+
+test "hub keepalive: a check wake on a socket dead while away gives it up two graces after, not a keepalive wake later" {
+  // (just connected, or a probe's round trip 1s or 0 ms before: the keepalive's own wake still up to HUB_PING_MS
+  // away, and a probe begun in the millisecond its last one was answered judged all the same)
+  for after_pong in [-1, 1000, 0] {
+    let l = LateHub::new()
+    l.connected_answered()
+    if after_pong >= 0 {
+      l.pass(HUB_PING_MS)
+      l.pong_last()
+      l.pass(after_pong)
+    } else {
+      l.pass(10000)
+    }
+    let before = l.pings()
+    l.woken()
+    hub_must(l.pings() == before + 1 && l.h.station.hub_alive(), "the wake sends its probe")
+    l.pass(HUB_PROBE_GRACE_MS - 1)
+    hub_must(l.h.station.hub_alive() && l.pings() == before + 1, "within the probe's grace")
+    l.pass(1)
+    hub_must(l.h.closed == 0 && !l.h.station.hub_alive(), "unanswered after its grace: under suspicion")
+    hub_must(l.pings() == before + 2, "the second probe sent")
+    l.pass(HUB_PROBE_GRACE_MS - 1)
+    hub_must(l.h.closed == 0, "within the second grace")
+    l.pass(1)
+    hub_must(l.h.closed == 1, "nothing heard two graces after the wake: closed")
+    l.pass(0)
+    hub_must(l.h.opened == 2, "dialled again at once")
+    l.h.stop()
+  }
+}
+
+test "hub keepalive: a check wake's probe answered keeps the socket with no probe more till a whole interval after" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(10000)
+  l.woken()
+  hub_must(l.pings() == 1, "the wake sends its probe")
+  l.pass(50)
+  l.pong_last()
+  hub_must(l.h.station.hub_alive(), "the round trip")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.pings() == 1 && l.h.closed == 0, "no probe more at the wake probe's grace")
+  l.pass(HUB_PING_MS - HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.pings() == 1, "none before the whole interval from the round trip")
+  l.pass(1)
+  hub_must(l.pings() == 2 && l.h.closed == 0 && l.h.station.hub_alive(), "the keepalive's own probe, HUB_PING_MS after")
+  l.h.stop()
+}
+
+test "hub keepalive: a check wake while a probe not under suspicion waits never lengthens its grace" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1 && l.h.station.hub_alive(), "the keepalive's probe out")
+  l.pass(2000)
+  l.woken()
+  l.pass(HUB_PROBE_GRACE_MS - 2000 - 1)
+  hub_must(l.h.station.hub_alive() && l.h.closed == 0, "within the first probe's grace")
+  l.pass(1)
+  hub_must(l.h.closed == 0 && !l.h.station.hub_alive(), "under suspicion at the first probe's grace, not the wake's")
+  l.pass(HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.h.closed == 0, "within the second grace")
+  l.pass(1)
+  hub_must(l.h.closed == 1, "closed one grace after")
+  l.h.stop()
+}
+
+test "hub keepalive: a check wake after a probe not under suspicion outlived its grace judges it at once" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(HUB_PING_MS)
+  hub_must(l.pings() == 1, "the keepalive's probe out")
+  l.pass(HUB_PROBE_GRACE_MS + 1000)
+  hub_must(l.h.station.hub_alive(), "not judged till the keepalive's next wake")
+  l.woken()
+  hub_must(l.pings() == 2, "the wake sends the probe again")
+  l.pass(1)
+  hub_must(l.h.closed == 0 && !l.h.station.hub_alive(), "under suspicion 1 ms after the wake")
+  hub_must(l.pings() == 3, "a new probe sent under suspicion")
+  l.pass(HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.h.closed == 0, "within its grace")
+  l.pass(1)
+  hub_must(l.h.closed == 1, "closed one grace after")
+  l.h.stop()
+}
+
+test "hub keepalive: a check wake's probe proven by a post-probe HUB_RES puts the keepalive back to its whole interval" {
+  let l = LateHub::new()
+  l.connected_answered()
+  l.pass(10000)
+  l.woken()
+  hub_must(l.pings() == 1, "the wake sends its probe")
+  l.pass(50)
+  let out : Array[effect::Exit[HttpReply]] = []
+  l.h.get("/fresh", out)
+  l.h.frame(hub_test_res(l.h.sent[l.h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+  hub_must(l.h.station.hub_alive() && out.length() == 1, "the head after the probe is a round trip")
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.pings() == 1 && l.h.closed == 0, "no probe more at the wake probe's grace")
+  l.pass(HUB_PING_MS - HUB_PROBE_GRACE_MS - 1)
+  hub_must(l.pings() == 1, "none before the whole interval from the round trip")
+  l.pass(1)
+  hub_must(l.pings() == 2 && l.h.closed == 0 && l.h.station.hub_alive(), "the keepalive's own probe, HUB_PING_MS after")
+  l.h.stop()
+}

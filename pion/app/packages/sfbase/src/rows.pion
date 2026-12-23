@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -8,7 +9,7 @@ import "view"
 
 // The chats' list as both frames read it (the phone's Home, the desktop's sidebar): the core's `chats` view of a
 // workspace by its filter, the filter chosen, a row's name and tone, its agents by their mark, the days as last shown
-// and held while a finger is on the list; a chat to open once it is listed (MBUI_OPEN_CHAT).
+// and held while a finger is on the list; a chat to open once it is listed (STILLFAIL_OPEN_CHAT).
 
 ///|
 /// The chats of workspace `scope` in list `filter` (all, mine, watching) as the core's view says them, worked out once
@@ -18,7 +19,7 @@ pub fn chats_of(src : Source, scope_ : String, filter : String) -> (Option[Chats
 }
 
 ///|
-/// The chats of workspace `scope` matching `q` (filter + optional groupBy="project" + optional project/tag filter).
+/// The chats of workspace `scope` matching `q` (filter + optional Arc grouping + unread filter).
 pub fn chats_of_query(src : Source, scope_ : String, q : ListQuery) -> (Option[ChatsView], Option[String]) {
   let (params, said) = chats_asked_said_query(scope_, q)
   let (read, topic) = chats_read.read_said(src, params, said)
@@ -58,7 +59,7 @@ pub fn chats_asked(scope_ : String, filter : String) -> collections::OrderedMap[
 /// scrolled near its foot (chats_grow), so that more of its rows come as the rows added, never the list whole again as
 /// another topic (a `limit` of 50 more each time was, 2026-11-11).
 fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[String, codec::Json] {
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if (filter == "mine") { codec::Json::True } else { codec::Json::False }))])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("mine", (if filter == "mine" || workspace_chats_mine_only(scope_) { codec::Json::True } else { codec::Json::False }))])
   if filter == "watching" {
     params.set("watching", codec::Json::True)
   }
@@ -70,16 +71,11 @@ fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[Str
 
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
-/// `chats_params(scope, filter)` (never emitting `groupBy` unless `group_by == "project"`).
+/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped as the Arc sidebar: `"arc"`).
 pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, codec::Json] {
   let params = chats_params(scope_, q.filter)
-  if q.group_by == "project" {
-    params.set("groupBy", codec::Json::String("project"))
-  }
-  match q.project {
-    ProjectFilter::All => ()
-    .Unclassified => params.set("unclassified", codec::Json::True)
-    .Named(name) => params.set("project", codec::Json::String(name))
+  if query_grouped(q) {
+    params.set("groupBy", codec::Json::String(q.group_by))
   }
   match q.tag {
     Some(t) if t != "" => params.set("tag", codec::Json::String(t))
@@ -94,14 +90,9 @@ pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::Ordere
 ///|
 /// Stable cache key for `chats_asked_kept` (bounded to 64 entries).
 pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
-  let pf = match q.project {
-    ProjectFilter::All => ""
-    .Unclassified => "u"
-    .Named(n) => "p:" + n
-  }
-  let tf = q.tag.unwrap_or("")
   let uf = if q.unread { "\u{1}r" } else { "" }
-  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf
+  let mf = if workspace_chats_mine_only(scope_) { "\u{1}m" } else { "" }
+  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + q.tag.unwrap_or("") + uf + mf
 }
 
 ///|
@@ -235,27 +226,18 @@ pub fn chats_window_asked_query(scope_ : String, q : ListQuery) -> Int {
 }
 
 ///|
-/// A chat list's key among windows_asked: its workspace, filter, groupBy, project, unclassified, and tag as asked.
+/// A chat list's key among windows_asked: its workspace, filter, groupBy, tag and unread as asked.
 fn list_window_key(p : collections::OrderedMap[String, codec::Json]) -> String {
   let on = fn(k : String) { if collections::ordered_map_get_mapkey(p, k) is Some(codec::Json::True) { "1" } else { "0" } }
   let j = Some(codec::Json::Object(p))
-  let proj = match collections::ordered_map_get_mapkey(p, "project") {
-    Some(codec::Json::String(s)) => "p:" + s
-    _ => ""
-  }
   settings::text(j, "scope") +
   "\u{1}" +
   on("mine") +
   on("watching") +
   on("hidden") +
-  on("unclassified") +
   on("unread") +
   "\u{1}" +
-  settings::text(j, "groupBy") +
-  "\u{1}" +
-  proj +
-  "\u{1}" +
-  settings::text(j, "tag")
+  settings::text(j, "groupBy") + "\u{1}" + settings::text(j, "tag")
 }
 
 ///|
@@ -271,13 +253,15 @@ pub fn chats_told_before(name : String, topic : codec::Json) -> Array[(String, c
   }
   guard name == "chats" && topic is codec::Json::Object(t) else { return [] }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "project", "unclassified", "tag"] {
+  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "tag"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
       Option::None => ()
     }
   }
-  windows_asked.remove(list_window_key(params))
+  let lk = list_window_key(params)
+  windows_asked.remove(lk)
+  group_windows_forget(lk)
   let rows = first_window(window_tall.v)
   if rows <= 0 {
     return []
@@ -335,6 +319,68 @@ fn chats_window_at_least_query(src : Source, scope_ : String, q : ListQuery, row
   windows_asked.set(key, rows)
   params.set("rows", codec::Json::Number(rows.to_double(), Option::None))
   (src.call)("chats.window", codec::Json::Object(params), answer_unread)
+}
+
+///|
+/// How many rows a project group's 还有 N 个对话 shows more of as it is pressed.
+pub let GROUP_EXPAND_STEP : Int = 20
+
+///|
+/// Group `gkey` of list `q` (grouped by project) of workspace `scope`, showing `group_loaded` of its rows with `more` of
+/// them not shown, pressed to show more: the group told it shows a step more (GROUP_EXPAND_STEP) and the list's window as
+/// many more than all it holds (`total_held`), or what it was told already, so that the groups after it keep the rows
+/// they show (the core pages the window group by group, `views.ts` `GroupPaging`). Asked once for each step.
+pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int, retry? : Bool) -> Unit {
+  if more <= 0 || gkey == "" {
+    return
+  }
+  let params = chats_params_query(scope_, q)
+  let key = list_window_key(params)
+  let gk = key + "\u{2}" + gkey
+  let group_rows = group_loaded + GROUP_EXPAND_STEP
+  if !retry.unwrap_or(false) && group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
+    return
+  }
+  group_windows_asked.set(gk, group_rows)
+  let asked = collections::ordered_map_get_mapkey(windows_asked, key).unwrap_or(0)
+  let rows = collections::int_max(total_held + GROUP_EXPAND_STEP, asked)
+  windows_asked.set(key, rows)
+  group_expand_pressed.set(key, (gkey, group_loaded))
+  params.set("rows", codec::Json::Number(rows.to_double(), Option::None))
+  params.set("group", codec::Json::String(gkey))
+  params.set("groupRows", codec::Json::Number(group_rows.to_double(), Option::None))
+  (src.call)("chats.window", codec::Json::Object(params), answer_unread)
+}
+
+///|
+/// Whether a group of list `q` of workspace `scope` was pressed to show more of and `days` carries that expansion
+/// (`d.items.length() > prev_loaded` or `d.items.length() >= d.chat_count`): unrelated SSE updates leave the pending
+/// mark intact until the expansion arrives (or the query resets via `group_windows_forget`).
+pub fn take_group_expanded(scope_ : String, q : ListQuery, days : Array[ChatDay]) -> Bool {
+  let key = list_window_key(chats_params_query(scope_, q))
+  let (gkey, prev_loaded) = match collections::ordered_map_get_mapkey(group_expand_pressed, key) {
+    Some(pair) => pair
+    Option::None => return false
+  }
+  for d in days {
+    if d.key == gkey && (d.items.length() > prev_loaded || d.items.length() >= d.chat_count) {
+      group_expand_pressed.remove(key)
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The groups' windows of list `key` let go of (the list asked anew).
+fn group_windows_forget(key : String) -> Unit {
+  let prefix = key + "\u{2}"
+  let gone : Array[String] = []
+  { let iter = collections::ordered_map_iter_lazy(group_windows_asked); while true { match (iter.next)() { Some((k, _)) => if k.starts_with(prefix) { gone.push(k) }, None => break } } }
+  for k in gone {
+    group_windows_asked.remove(k)
+  }
+  group_expand_pressed.remove(key)
 }
 
 ///|
@@ -405,8 +451,11 @@ pub fn chats_all_opens(_src : Source, ws : String, ask : (String, collections::O
 /// As at the start: no list told a window to grow to.
 pub fn chat_windows_reset() -> Unit {
   windows_asked.clear()
+  group_windows_asked.clear()
+  group_expand_pressed.clear()
   window_tall.v = 0.0
   chats_read_last.v = []
+  chats_typed_last.v = []
   chats_scale_seen.v = (0, 0)
 }
 
@@ -415,6 +464,10 @@ pub fn chat_windows_reset() -> Unit {
 struct ChatsRead {
   view : ChatsView
   read : Array[(codec::Json, ChatItem)]
+  /// Its rows as handed typed, each with what was made of it (chats_view_from_typed_memo), where it came so.
+  typed : Array[TypedRowMemo]
+  /// The value it was made of where it came typed (none: of JSON).
+  from_val : Option[codec::Json]
 }
 
 ///|
@@ -422,6 +475,61 @@ struct ChatsRead {
 /// something: its row read).
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: chats_read
+
+///|
+/// What chats_read makes of the `chats` value `v`, from what it made last (`was`).
+fn chats_read_work(v : codec::Json, was : Option[ChatsRead]) -> ChatsRead {
+  // (handed typed, its rows read on the core's thread: made of those, never of JSON)
+  match chats_typed_of(v) {
+    Some(snap) => {
+      let (view, typed) = chats_view_from_typed_memo(snap, match was {
+        Some(w) => w.typed
+        Option::None => chats_typed_last.v
+      })
+      chats_typed_last.v = typed
+      chats_scale_seen.v = (snap.stations, snap.rows + snap.more)
+      return ChatsRead::{ view, read: [], typed, from_val: Some(v) }
+    }
+    Option::None => ()
+  }
+  // (the very value that came with its rows typed, its view no longer kept: what was made of it stands)
+  match was {
+    Some(w) if !chats_holds_rows(v) && w.typed.length() > 0 && w.from_val is Some(prev) && physical_equal(prev, v) => return w
+    _ => ()
+  }
+  let jsons : Array[codec::Json] = []
+  let buckets = if settings::field(Some(v), "groups") is Some(codec::Json::Array(_)) {
+    settings::items(Some(v), "groups")
+  } else {
+    settings::items(Some(v), "days")
+  }
+  for d in buckets {
+    for j in settings::items(Some(d), "items") {
+      jsons.push(j)
+    }
+  }
+  let read = made_again(jsons, match was {
+    Some(w) => w.read
+    // (a list asked anew (another of a workspace's lists, a workspace switched to): its rows as the list read before
+    // had them, the same JSON where the core's delta kept them, taken as they were made)
+    Option::None => chats_read_last.v
+  }, chat_row_key, chat_item)
+  chats_read_last.v = read
+  chats_scale_seen.v = (settings::items(Some(v), "stations").length(), jsons.length() + settings::number(Some(v), "more").to_int())
+  // (each row's JSON to what was made of it, in the order the days hold them; as its station's state makes it)
+  let stations = stations_said(v)
+  let at = signals::ref_new(0)
+  let view = chats_view_by(v, fn(_) {
+    let item = read[at.v].1
+    at.v += 1
+    if stations.is_empty() {
+      item
+    } else {
+      station_on(item, collections::ordered_map_get_mapkey(stations, item.station))
+    }
+  })
+  ChatsRead::{ view: view, read: read, typed: [], from_val: Option::None }
+}
 
 ///|
 // kept across runs: let go of by reset (chat_windows_reset)
@@ -437,7 +545,9 @@ fn chat_row_key(r : codec::Json) -> String {
 ///|
 /// The list's filter in workspace `ws` chosen (`all`, `mine`, `watching`, `hidden`): kept here at once, and in the prefs
 /// (the core's `listFilter`, by workspace).
-pub fn set_filter_of(src : Source, ws : String, f : String) -> Unit {
+pub fn set_filter_of(src : Source, ws : String, f0 : String) -> Unit {
+  // (a workspace whose lists are the person's own alone has no list of every chat: `all` is its `mine`)
+  let f = if f0 == "all" && workspace_chats_mine_only(ws) { "mine" } else { f0 }
   if filter_of(src, ws) == f {
     return
   }
@@ -468,12 +578,19 @@ pub fn filter_of(src : Source, ws : String) -> String {
   if f == "mine" || f == "watching" || f == "hidden" {
     f
   } else {
-    "all"
+    filter_base(ws)
   }
 }
 
 ///|
-/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (MBUI_OPEN_CHAT, for scripted
+/// Where workspace `ws`'s list stands with nothing narrowed: `all`, or `mine` where its operator made its lists the
+/// person's own chats alone (`workspace_chats_mine_only`).
+pub fn filter_base(ws : String) -> String {
+  if workspace_chats_mine_only(ws) { "mine" } else { "all" }
+}
+
+///|
+/// A chat to open once Home lists it, by words in its title, or `#n` the n-th row (STILLFAIL_OPEN_CHAT, for scripted
 /// runs): "" none.
 // moved to 00_init_order.pion: open_titled
 
@@ -545,26 +662,126 @@ pub fn days_new(key : String, days : Array[ChatDay]) -> Bool {
 }
 
 ///|
-/// `days` as shown: while `hold` (a finger on the list, or it moving) rows keep their
-/// places and their days, each with what is new of it, so the row about to be tapped does not move away; ones gone
-/// go, new ones come in where they would be in their day (a day not shown yet comes where it would be). Let go, the
-/// list is as it is.
-pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[ChatDay] {
+/// A date heading can change in place, for example when the only chat is pinned.
+/// A project group can also have subheadings, a collapsed state and a link for more chats.
+fn same_day_rows(shown : Array[ChatDay], days : Array[ChatDay]) -> Bool {
+  if shown.length() != days.length() { return false }
+  for i, d in days {
+    let old = shown[i]
+    if old.group_kind != "" || d.group_kind != "" || !old.day_breaks.is_empty() ||
+    !d.day_breaks.is_empty() || old.items.length() != d.items.length() {
+      return false
+    }
+    for j, item in d.items {
+      if row_name(item) != row_name(old.items[j]) { return false }
+    }
+  }
+  true
+}
+
+///|
+/// A tray keeps a position. The chat's current group can differ from the one just above the tray.
+fn restore_held_chat(out : Array[(ChatDay, Array[ChatItem])], day : ChatDay, item : ChatItem, anchor : String, at : Int) -> Unit {
+  let mut after = 0
+  for i, group in out {
+    if group.0.key == day.key {
+      let items = group.1
+      let slot = if anchor != day.key || at < 0 { 0 } else if at > items.length() { items.length() } else { at }
+      collections::arr_insert(items, slot, item)
+      return
+    }
+    if group.0.key == anchor { after = i + 1 }
+  }
+  // The archived chat was the last one in its group. Restore only that chat.
+  collections::arr_insert(out, after, (day, [item]))
+}
+
+///|
+/// Count only visible rows before the local row in its new group. A deferred row takes no slot.
+/// The other rows keep their relative order, even if a remote update changed their ranks.
+fn place_here(out : Array[(ChatDay, Array[ChatItem])], days : Array[ChatDay], di : Int, i : Int, item : ChatItem, rank : collections::OrderedMap[String, Int], out_at : collections::OrderedMap[String, Int]) -> Unit {
+  let d = days[di]
+  let mut into = collections::ordered_map_get_mapkey(out_at, d.key).unwrap_or(-1)
+  if into < 0 {
+    let mut at = out.length()
+    for k, o in out {
+      if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+        at = k
+        break
+      }
+    }
+    collections::arr_insert(out, at, (d, []))
+    held_groups_at(out, out_at)
+    into = at
+  }
+  let items = out[into].1
+  let visible : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in items {
+    visible.set(row_name(x), true)
+  }
+  let mut slot = 0
+  for j in 0..<i {
+    if collections::ordered_map_contains_mapkey(visible, row_name(d.items[j])) { slot += 1 }
+  }
+  collections::arr_insert(items, slot, item)
+}
+
+///|
+/// Each day's key and its first place among `days`: where a group goes is found by it, never by a walk of the days.
+fn held_day_rank(days : Array[ChatDay]) -> collections::OrderedMap[String, Int] {
+  let rank : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for j, d in days {
+    if !collections::ordered_map_contains_mapkey(rank, d.key) { rank.set(d.key, j) }
+  }
+  rank
+}
+
+///|
+/// Whether every group in `out` comes before the day at `di` among `days`: only then can a deferred group be put at the end.
+fn all_out_before(out : Array[(ChatDay, Array[ChatItem])], rank : collections::OrderedMap[String, Int], di : Int) -> Bool {
+  for o in out {
+    if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) >= di { return false }
+  }
+  true
+}
+
+///|
+/// `out_at` made again the first place of each group's key in `out`, as a group came into it: rows are put in their
+/// group by it, never by a walk of the groups (a group comes far less often than a row).
+fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections::OrderedMap[String, Int]) -> Unit {
+  out_at.clear()
+  for k, o in out {
+    if !collections::ordered_map_contains_mapkey(out_at, o.0.key) { out_at.set(o.0.key, k) }
+  }
+}
+
+///|
+/// Whether a group the core lists may show with no rows: one whose chats it shows none of (all stopped, or past its
+/// share), or a folder with no chat (`kind: "project"`, `chatCount: 0`: the core's `with_folders`).
+fn group_stands_empty(d : ChatDay) -> Bool {
+  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "folder")
+}
+
+///|
+/// Keep the rows under a hand in place, with fresh contents. Remove chats that disappeared.
+/// During mouse hover, defer insertions above any existing row. A page at the end can still appear.
+/// Only the current lane can consume a local change. Other lanes can receive the same update first.
+pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Bool = false, undo? : (String, String, Int), current~ : Bool = true) -> Array[ChatDay] {
   let shown = collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
-  if !hold || shown.is_empty() {
+  if hold && !shown.is_empty() && !days_new(key, days) {
+    return shown
+  }
+  let here = if current { acted_here_rows(key, days) } else { [] }
+  if !hold || shown.is_empty() || (hover && same_day_rows(shown, days)) {
     shown_days.set(key, days)
     held_from.set(key, days)
     return days
-  }
-  // (nothing come since the order shown was made: the very same, not made again each frame the list is held)
-  if !days_new(key, days) {
-    return shown
   }
   let fresh : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
   let meta : collections::OrderedMap[String, ChatDay] = collections::ordered_map_new()
   let row_day : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let index_day_breaks = fn(d : ChatDay, overwrite : Bool) {
-    if !d.day_breaks.is_empty() {
+    if !d.day_breaks.is_empty() || (hover && overwrite && d.group_kind != "") {
       let mut bi = 0
       let mut cur_lbl = ""
       for i, item in d.items {
@@ -572,7 +789,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
           cur_lbl = d.day_breaks[bi].1
           bi += 1
         }
-        if cur_lbl != "" {
+        if cur_lbl != "" || (hover && overwrite) {
           let rk = row_name(item)
           if overwrite || !collections::ordered_map_contains_mapkey(row_day, rk) {
             row_day.set(rk, cur_lbl)
@@ -594,78 +811,211 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
     }
   }
   let held : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let out : Array[(ChatDay, Array[ChatItem])] = collections::arr_map(shown, fn(d) {
+  let out : Array[(ChatDay, Array[ChatItem])] = []
+  let here_set : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for name in here {
+    here_set.set(name, true)
+  }
+  // A group that was, is, or flipped to collapsed is a person's act on the list's shape: the core's rows for it are
+  // taken as they come, never held back nor kept (its heading breaks stay the core's too).
+  let fresh_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut kept_absent = 0
+  // A row a collapsed (or just collapsed or opened) group takes from the core is shown there alone, whichever group
+  // came first or still holds it: no other group keeps it by `fresh`.
+  let fresh_claimed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for d in shown {
+    if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
+      for mi in m.items {
+        fresh_claimed.set(row_name(mi), true)
+      }
+    }
+  }
+  for d in shown {
+    if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
+      fresh_keys.set(d.key, true)
+      let items : Array[ChatItem] = []
+      for mi in m.items {
+        let mk = row_name(mi)
+        if collections::ordered_map_contains_mapkey(held, mk) { continue }
+        items.push(mi)
+        held.set(mk, true)
+      }
+      out.push((m, items))
+      continue
+    }
+    let shown_names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for item in d.items {
+      shown_names.set(row_name(item), true)
+    }
+    let added_in_group = match collections::ordered_map_get_mapkey(meta, d.key) {
+      Some(m) => {
+        let mut added = 0
+        for mi in m.items {
+          if !collections::ordered_map_contains_mapkey(shown_names, row_name(mi)) {
+            added += 1
+          }
+        }
+        added
+      }
+      Option::None => 0
+    }
     let items : Array[ChatItem] = []
     for item in d.items {
       let rk = row_name(item)
+      if collections::ordered_map_contains_mapkey(here_set, rk) ||
+      collections::ordered_map_contains_mapkey(fresh_claimed, rk) ||
+      collections::ordered_map_contains_mapkey(held, rk) {
+        continue
+      }
       match collections::ordered_map_get_mapkey(fresh, rk) {
         Some(now) => {
           items.push(now)
           held.set(rk, true)
         }
-        Option::None => ()
-      }
-    }
-    let head = collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d)
-    (head, items)
-  })
-  for di, d in days {
-    for i, item in d.items {
-      if collections::ordered_map_contains_mapkey(held, row_name(item)) {
-        continue
-      }
-      let mut found_into : Option[Int] = Option::None
-      for k, o in out {
-        if o.0.key == d.key {
-          found_into = Some(k)
-          break
+        Option::None => if hover && d.group_kind != "" {
+          // Hold a row that transitioned from priority to stopped while hovering; if an archive occurred
+          // (even in the same frame as a new row insertion: m.chat_count - added_in_group < d.chat_count), drop it.
+          match collections::ordered_map_get_mapkey(meta, d.key) {
+            Some(m) if m.chat_count - added_in_group >= d.chat_count => {
+              items.push(item)
+              held.set(rk, true)
+              kept_absent += 1
+            }
+            _ => ()
+          }
         }
       }
-      let into = match found_into {
+    }
+    // An empty group cannot block a page at the end of the last surviving group,
+    // while a valid 0-item project group still present in `meta` stays visible.
+    let survive_empty = d.group_kind != "" && match collections::ordered_map_get_mapkey(meta, d.key) {
+      Some(m) => group_stands_empty(m)
+      Option::None => false
+    }
+    if !hover || !items.is_empty() || survive_empty {
+      out.push((collections::ordered_map_get_mapkey(meta, d.key).unwrap_or(d), items))
+    }
+  }
+  let rank = held_day_rank(days)
+  let out_at : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  held_groups_at(out, out_at)
+  if hover && undo is Some((name, anchor, at)) &&
+  !collections::ordered_map_contains_mapkey(held, name) &&
+  collections::ordered_map_get_mapkey(fresh, name) is Some(item) {
+    for d in days {
+      if collections::arr_any(d.items, fn(row) { row_name(row) == name }) {
+        restore_held_chat(out, d, item, anchor, at)
+        held_groups_at(out, out_at)
+        held.set(name, true)
+        break
+      }
+    }
+  }
+  if !here_set.is_empty() {
+    for di, d in days {
+      let mut bi = 0
+      let mut lbl = ""
+      for i, item in d.items {
+        while bi < d.day_breaks.length() && d.day_breaks[bi].0 <= i {
+          lbl = d.day_breaks[bi].1
+          bi += 1
+        }
+        let rk = row_name(item)
+        if !collections::ordered_map_contains_mapkey(here_set, rk) || collections::ordered_map_contains_mapkey(held, rk) {
+          continue
+        }
+        if d.group_kind != "" {
+          row_day.set(rk, lbl)
+        }
+        place_here(out, days, di, i, item, rank, out_at)
+        held.set(rk, true)
+      }
+    }
+  }
+  // (a kept row that `days` no more has is never met below, so it cannot be waited for)
+  let mut left = held.length() - kept_absent
+  for di, d in days {
+    if d.items.is_empty() {
+      if group_stands_empty(d) && !collections::ordered_map_contains_mapkey(out_at, d.key) {
+        if !hover {
+          let mut at = out.length()
+          for k, o in out {
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+              at = k
+              break
+            }
+          }
+          collections::arr_insert(out, at, (d, []))
+          held_groups_at(out, out_at)
+        } else if left == 0 {
+          if all_out_before(out, rank, di) {
+            out.push((d, []))
+            out_at.set(d.key, out.length() - 1)
+          }
+        }
+      }
+      continue
+    }
+    for i, item in d.items {
+      if collections::ordered_map_contains_mapkey(held, row_name(item)) {
+        left -= 1
+        continue
+      }
+      if hover && left > 0 {
+        continue
+      }
+      let into = match collections::ordered_map_get_mapkey(out_at, d.key) {
         Some(k) => k
+        Option::None if hover => {
+          // A group that does not come after every group shown stays deferred, as an empty one does.
+          if !all_out_before(out, rank, di) { continue }
+          out.push((d, []))
+          out_at.set(d.key, out.length() - 1)
+          out.length() - 1
+        }
         Option::None => {
           // before the first day shown that comes after it now
           let mut at = out.length()
           for k, o in out {
-            let mut later : Option[Int] = Option::None
-            for j, x in days {
-              if x.key == o.0.key {
-                later = Some(j)
-                break
-              }
-            }
-            match later {
-              Some(j) if j > di => {
-                at = k
-                break
-              }
-              _ => ()
+            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) > di {
+              at = k
+              break
             }
           }
           collections::arr_insert(out, at, (d, []))
+          held_groups_at(out, out_at)
           at
         }
       }
       let items = out[into].1
-      collections::arr_insert(items, if i < items.length() { i } else { items.length() }, item)
+      if hover {
+        // A group that now comes last can still have other groups below it on screen.
+        if into == out.length() - 1 { items.push(item) }
+      } else {
+        collections::arr_insert(items, if i < items.length() { i } else { items.length() }, item)
+      }
     }
   }
-  let result = collections::arr_map(collections::arr_filter(out, fn(o) { o.1.length() > 0 }), fn(o : (ChatDay, Array[ChatItem])) {
-    let head : ChatDay = o.0
-    if head.group_kind == "" || row_day.is_empty() {
-      ChatDay::{ ..head, items: o.1 }
-    } else {
-      let breaks : Array[(Int, String)] = []
-      let mut last_lbl = ""
-      for i, item in o.1 {
-        let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
-        if lbl != "" && lbl != last_lbl {
-          breaks.push((i, lbl))
-          last_lbl = lbl
+  let result = collections::arr_map(
+    collections::arr_filter(out, fn(o) {
+      o.1.length() > 0 || (group_stands_empty(o.0) && collections::ordered_map_contains_mapkey(meta, o.0.key))
+    }),
+    fn(o : (ChatDay, Array[ChatItem])) {
+      let head : ChatDay = o.0
+      if head.group_kind == "" || row_day.is_empty() || collections::ordered_map_contains_mapkey(fresh_keys, head.key) {
+        ChatDay::{ ..head, items: o.1 }
+      } else {
+        let breaks : Array[(Int, String)] = []
+        let mut last_lbl = ""
+        for i, item in o.1 {
+          let lbl = collections::ordered_map_get_mapkey(row_day, row_name(item)).unwrap_or("")
+          if lbl != "" && lbl != last_lbl {
+            breaks.push((i, lbl))
+            last_lbl = lbl
+          }
         }
+        ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
       }
-      ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
-    }
   })
   shown_days.set(key, result)
   held_from.set(key, days)
@@ -673,11 +1023,115 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
 }
 
 ///|
-/// Whether a row shown in list `key` was moved by the viewer since: pinned or let go, or
-/// written in by them, here or elsewhere (its last message theirs, one not shown before). It goes where it now is at
-/// once, even while the list is held still: the hand on the list keeps rows from moving away under it, not the
-/// viewer's own doing from showing (a pointer left resting on the list while they type is no tap to come). Nothing
-/// come since the order shown was made, none was.
+/// A local request can finish before or after the list shows its result. Track both events.
+struct ActedHere {
+  mut of : (ChatItem) -> Bool
+  mut want : (Array[ChatItem]) -> Bool
+  mut in_flight : Int
+  // Whether the list has shown the result at least once and whether it still shows it.
+  mut seen : Bool
+  mut showing : Bool
+}
+
+///|
+/// Keep rapid clicks on the same control together. Other controls on the same chat have separate keys.
+fn acted_here_start(key : String, of : (ChatItem) -> Bool, want : (Array[ChatItem]) -> Bool) -> Unit {
+  guard key != "" else { return }
+  match collections::ordered_map_get_mapkey(acted_here, key) {
+    Some(e) => {
+      e.of = of
+      e.want = want
+      e.in_flight += 1
+      e.seen = false
+    }
+    Option::None => acted_here.set(key, ActedHere::{ of, want, in_flight: 1, seen: false, showing: false })
+  }
+}
+
+///|
+/// A filter can remove the row when the request succeeds. In that case, absence is the expected result.
+pub fn acted_here_row(kind : String, r : ChatRef, want : (ChatItem) -> Bool, absent~ : Bool = false) -> String {
+  let key = kind + "\u{1}" + r.station + "\u{1}" + r.session
+  acted_here_start(key, fn(item) { row_is(item, r) }, fn(rows) { if rows.is_empty() { absent } else { want(rows[0]) } })
+  key
+}
+
+///|
+/// If the list still shows a failed change, wait for the rollback. Otherwise the request is complete.
+pub fn acted_here_done(key : String, ok : Bool) -> Unit {
+  match collections::ordered_map_get_mapkey(acted_here, key) {
+    Some(e) => {
+      if e.in_flight > 0 {
+        e.in_flight -= 1
+      }
+      if e.in_flight > 0 {
+        return
+      }
+      if ok {
+        if e.seen {
+          acted_here.remove(key)
+        }
+      } else if !e.seen || !e.showing {
+        acted_here.remove(key)
+      } else {
+        let asked = e.want
+        e.want = fn(rows) { !asked(rows) }
+        e.seen = false
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Move only the rows that cross the expected state, including a rollback before the reply.
+fn acted_here_rows(key : String, days : Array[ChatDay]) -> Array[String] {
+  let out : Array[String] = []
+  if acted_here.is_empty() || !days_new(key, days) {
+    return out
+  }
+  let shown = collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
+  let done : Array[String] = []
+  for name in acted_here.keys() {
+    let e = match collections::ordered_map_get_mapkey(acted_here, name) {
+      Some(entry) => entry
+      Option::None => continue
+    }
+    let was : Array[ChatItem] = []
+    for d in shown {
+      for item in d.items {
+        if (e.of)(item) { was.push(item) }
+      }
+    }
+    let now : Array[ChatItem] = []
+    for d in days {
+      for item in d.items {
+        if (e.of)(item) { now.push(item) }
+      }
+    }
+    let was_ok = (e.want)(was)
+    let now_ok = (e.want)(now)
+    if (now_ok && !was_ok) || (e.in_flight > 0 && was_ok && !now_ok) {
+      for item in now {
+        out.push(row_name(item))
+      }
+    }
+    if now_ok {
+      e.seen = true
+    }
+    e.showing = now_ok
+    if now_ok && e.in_flight == 0 {
+      done.push(name)
+    }
+  }
+  for name in done {
+    acted_here.remove(name)
+  }
+  out
+}
+
+///|
+/// A new message from the viewer releases a touch or scroll hold. A local pin moves only its own row.
 pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   if !days_new(key, days) {
     return false
@@ -691,7 +1145,6 @@ pub fn viewer_moved(key : String, days : Array[ChatDay]) -> Bool {
   for d in days {
     for item in d.items {
       match collections::ordered_map_get_mapkey(was, row_name(item)) {
-        Some(w) if (w.pinned == Some(true)) != (item.pinned == Some(true)) => return true
         Some(w) if item.wrote is Some(_) && item.wrote != w.wrote => return true
         _ => ()
       }
@@ -718,7 +1171,7 @@ pub fn row_name(item : ChatItem) -> String {
 ///|
 /// What leads a row's second line (the core's `stateLead`): done and offered to archive (`settled`), the archive box in
 /// the check's place. Its title goes no lighter than the muted grey and still reads, so the mark
-/// says it (mbui ui/contrast.mbt).
+/// says it (Invar's ui/contrast.pion).
 pub fn row_lead(item : ChatItem) -> String {
   if item.settled && item.state_lead == "done" {
     "archive"
@@ -863,6 +1316,14 @@ pub fn seq_key(station : String, thread : Double, seq : Double) -> String {
 /// What is left up long in workspace `ws` as it is asked (the `longJobs` topic): one ask wherever it is read.
 pub fn long_jobs_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
   ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })
+}
+
+///|
+/// The `longJobs` topic of every job of workspace `ws`, however long each has been up, watches and jobs waiting for room
+/// too (`every`): what 后台任务 lists, and what the sidebar foot's 运行中 list shows while it is open, so a chat's
+/// 全部停止 stops all of it and its foot counts what 后台任务 does.
+pub fn long_jobs_every_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
 }
 
 ///|

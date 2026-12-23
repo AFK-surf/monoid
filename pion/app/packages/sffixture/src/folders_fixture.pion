@@ -1,0 +1,678 @@
+import "codec"
+import "collections"
+import "settings"
+
+// Arc's folders in the made-up core (`projects-arc…` modes, on with `fx_arc_on`): each chat a thread of its own (the
+// list's rows otherwise share one), the folders a workspace keeps with no chat in them shown empty where nothing is
+// filtered, a folder with a prompt marked (`hasInfo`), and the one-step tidy: a plan answered a while after it is asked
+// (`projects.organizePlan`), applied as the core does it, the list told only once its answer comes
+// (`projects.organizeApply`: what it shows changes then, not as it is asked), and a folder let go of
+// (`project.delete`). Off, nothing of the other modes changes.
+
+///|
+/// Whether Arc's folders are on (projects-arc…); reset by fx_folders_reset.
+// moved to 00_init_order.pion: fx_arc_on
+
+///|
+/// The folders made (by name: its prompt), in the order made; and those let go of.
+// moved to 00_init_order.pion: fx_arc_folders
+
+///|
+// moved to 00_init_order.pion: fx_arc_gone
+
+///|
+/// Each row's session by its station and thread, as last listed (`station:thread`).
+// moved to 00_init_order.pion: fx_arc_sessions
+
+///|
+/// The rows in no folder as last listed: station, thread and title.
+// moved to 00_init_order.pion: fx_arc_loose
+
+///|
+/// Whether every chat starts in no folder (projects-arc-zero…).
+// moved to 00_init_order.pion: fx_arc_zero
+
+///|
+/// How long the made-up core takes to answer a plan and to apply one (ms).
+// moved to 00_init_order.pion: fx_arc_plan_ms
+
+///|
+// moved to 00_init_order.pion: fx_arc_apply_ms
+
+///|
+/// What a plan answers instead of one ("" a plan; "unreached": no station reached; "none": nothing to sort).
+// moved to 00_init_order.pion: fx_arc_plan_says
+
+///|
+/// Arc's folders let go of (fixture_reset's, through fx_projects_reset).
+pub fn fx_folders_reset() -> Unit {
+  fx_arc_now.clear()
+  fx_arc_versions.clear()
+  fx_arc_keyed.v = ""
+  fx_arc_plan_extra.clear()
+  fx_arc_clock.v = 1000.0
+  fx_arc_unversioned.v = ""
+  fx_arc_delete_as_of.clear()
+  fx_arc_plan_existing.v = false
+  fx_arc_used.clear()
+  fx_arc_last_apply.clear()
+  fx_arc_deletes.clear()
+  fx_arc_on.v = false
+  fx_arc_zero.v = false
+  fx_arc_bare.v = false
+  fx_arc_folders.clear()
+  fx_arc_gone.clear()
+  fx_arc_sessions.clear()
+  fx_arc_loose.clear()
+  fx_arc_plan_says.v = ""
+  fx_arc_top.clear()
+  fx_arc_top_shown.clear()
+  fx_arc_pinned.clear()
+  fx_arc_ids.clear()
+  fx_arc_pin_titles.clear()
+  fx_arc_pins.clear()
+  fx_arc_icons.clear()
+  fx_arc_labels.clear()
+  fx_arc_infos.clear()
+}
+
+///|
+/// A mode's folders (projects_mode's): Arc's on for projects-arc…, its first folders made.
+pub fn fx_folders_mode(mode : String) -> Unit {
+  guard mode.starts_with("projects-arc") else { return }
+  fx_arc_on.v = true
+  if mode == "projects-arc-scroll" { return }
+  fx_arc_zero.v = mode.starts_with("projects-arc-zero")
+  fx_arc_bare.v = mode.starts_with("projects-arc-bare")
+  if !fx_arc_zero.v {
+    let prompt = "设计评审：核对布局对齐、圆角层次与暗色模式细节，提交前附修改前后对比图。"
+    fx_arc_folders.set("design-review", prompt)
+    fx_project_notes.set("design-review", (prompt, ["AFK-surf/monoid", "https://github.com/AFK-surf/monoid"], "rev0000000000001"))
+    fx_arc_folders.set("release-qa", "")
+  }
+  if mode == "projects-arc-unreached" {
+    fx_arc_plan_says.v = "unreached"
+  }
+  // (the Arc sidebar's top: two chats pinned, the first over every folder, the second between board and monoid)
+  if !fx_arc_zero.v {
+    // (two folders with marks of their own: an icon in a colour, an emoji)
+    fx_arc_icons.set("monoid", "glyph:layers:blue")
+    fx_arc_icons.set("design-review", "🎨")
+    fx_arc_pin_titles.push("盯着 CI，绿了告诉我")
+    fx_arc_pin_titles.push("周报的模板")
+    fx_arc_top.set("ws1", ["title:盯着 CI，绿了告诉我", "folder:board", "title:周报的模板", "folder:design-review", "folder:monoid"])
+  }
+  // (its rows a line each, their titles alone: prefs.listDisplay)
+  if mode.starts_with("projects-arc-order") {
+    let n = if mode == "projects-arc-order-long" { 198 } else { 16 }
+    for i in 0..<n { fx_chat_project.set("ws1/st1:s-queue" + i.to_string(), Some("board")) }
+  }
+  if mode == "projects-arc-compact" || mode.starts_with("projects-arc-bare-compact") || mode.starts_with("projects-arc-order") {
+    fx_list_display.v = "compact"
+  }
+  // (no new folder made by the stations: the moves into them never sent)
+  if mode == "projects-arc-zero-foldersfail" {
+    fx_arc_plan_says.v = "foldersfail"
+  }
+  // (every move refused: the folders made all the same)
+  if mode == "projects-arc-zero-movesfail" {
+    fx_arc_plan_says.v = "movesfail"
+  }
+  // (stations from before a folder is made by its own route)
+  if mode == "projects-arc-zero-old" {
+    fx_arc_plan_says.v = "old"
+  }
+}
+
+///|
+/// A row as Arc's folders list it: a thread of its own (`idx` on), its session kept by it, its folder as kept here.
+fn fx_arc_item(item : codec::Json, idx : Int) -> codec::Json {
+  guard fx_arc_on.v && item is codec::Json::Object(m) else { return item }
+  let out = m.copy()
+  // (`fx_arc_keyed`: the chat of that title made here, its clientKey not its id, as a chat made by + is)
+  if fx_arc_keyed.v != "" && settings::text(Some(item), "title") == fx_arc_keyed.v {
+    out.set("clientKey", codec::Json::String("ck-made-here"))
+  }
+  let thread = (700 + idx).to_double()
+  out.set("thread", codec::Json::Number(thread, Option::None))
+  let station = settings::text(Some(item), "station")
+  let key = station + ":" + settings::text(Some(item), "session")
+  if fx_arc_pin_titles.contains(settings::text(Some(item), "title")) && !collections::ordered_map_contains_mapkey(fx_chat_project, key) {
+    fx_chat_project.set(key, Option::None)
+    out.remove("pinFolder")
+  }
+  fx_arc_sessions.set(station + ":" + thread.to_int().to_string(), settings::text(Some(item), "session"))
+  match settings::field(Some(item), "pinFolder") {
+    Some(codec::Json::String(p)) if p != "" && collections::ordered_set_contains_mapkey(fx_arc_gone, p) => out.remove("pinFolder")
+    _ => ()
+  }
+  let folder = settings::text(Some(codec::Json::Object(out)), "pinFolder")
+  fx_arc_now.set(station + ":" + thread.to_int().to_string(), (folder, folder != "" || fx_arc_is_pinned(key, item)))
+  codec::Json::Object(out)
+}
+
+///|
+/// Whether a chat of `key` (`station:session`) starts in no folder (projects-arc-zero), where nothing was asked of it.
+fn fx_arc_starts_loose(key : String) -> Bool {
+  fx_arc_on.v && fx_arc_zero.v && !collections::ordered_map_contains_mapkey(fx_chat_project, key)
+}
+
+///|
+/// The session of the row of `station` and `thread` in the fixture.
+pub fn fx_arc_session(station : String, thread : Int) -> Option[String] {
+  if !fx_arc_on.v {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(fx_arc_sessions, station + ":" + thread.to_string())
+}
+
+///|
+/// The rows in no folder of a list made (`items`, in order), kept for a plan.
+fn fx_arc_note_loose(items : Array[codec::Json]) -> Unit {
+  guard fx_arc_on.v else { return }
+  fx_arc_loose.clear()
+  fx_arc_used.clear()
+  for it in items {
+    let s = Some(it)
+    match settings::field(s, "pinFolder") {
+      Some(codec::Json::String(p)) if p != "" => fx_arc_used.insert(p)
+      _ if settings::flag(s, "pinned") => ()
+      _ => fx_arc_loose.push((settings::text(s, "station"), settings::number(s, "thread"), settings::text(s, "title")))
+    }
+  }
+}
+
+///|
+/// Whether folder `name` is there (made, or of the made-up workspace's own, or a chat is in it).
+pub fn fx_arc_exists(name : String) -> Bool {
+  !collections::ordered_set_contains_mapkey(fx_arc_gone, name) &&
+  (collections::ordered_map_contains_mapkey(fx_arc_folders, name) || collections::ordered_map_contains_mapkey(fx_project_notes, name) || collections::ordered_set_contains_mapkey(fx_arc_used, name) || name == "monoid" || name == "board")
+}
+
+///|
+/// Folder `name` written now: its `updatedAt` moved on (and answered).
+pub fn fx_arc_touch(name : String) -> Double {
+  fx_arc_clock.v += 1.0
+  fx_arc_versions.set(name, fx_arc_clock.v)
+  fx_arc_clock.v
+}
+
+///|
+/// Whether folder `name` was written since `as_of` (a `project.delete`'s `ifUpdatedAt`, none: never).
+fn fx_arc_edited_since(name : String, as_of : Option[codec::Json]) -> Bool {
+  match (as_of, collections::ordered_map_get_mapkey(fx_arc_versions, name)) {
+    (Some(codec::Json::Number(at, _)), Some(now)) => at != now
+    _ => false
+  }
+}
+
+///|
+/// Folder `name`'s prompt as the made-up stations keep it ("" none).
+pub fn fx_arc_prompt_of(name : String) -> String {
+  match collections::ordered_map_get_mapkey(fx_project_notes, name) {
+    Some((note, _, _)) => note
+    Option::None => collections::ordered_map_get_mapkey(fx_arc_folders, name).unwrap_or("")
+  }
+}
+
+///|
+/// A station's refusal as the core passes it on.
+fn fx_arc_refused(status : Int, code : String, message : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::Number(status.to_double(), Option::None)), ("code", codec::Json::String(code)), ("message", codec::Json::String(message))]))
+}
+
+///|
+/// Whether folder `name` has a prompt (a note or refs).
+fn fx_arc_prompted(name : String) -> Bool {
+  match collections::ordered_map_get_mapkey(fx_project_notes, name) {
+    Some((note, refs, _)) => return note != "" || !refs.is_empty()
+    Option::None => ()
+  }
+  match collections::ordered_map_get_mapkey(fx_arc_folders, name) {
+    Some(note) => note != ""
+    Option::None => name == "monoid"
+  }
+}
+
+///|
+/// The folders kept with no group of `groups` (by name), shown empty where nothing filters the list.
+fn fx_arc_empty(have : Array[String], params : collections::OrderedMap[String, codec::Json]) -> Array[String] {
+  guard fx_arc_on.v else { return [] }
+  let p = Some(codec::Json::Object(params))
+  if settings::field(p, "pinFolder") is Some(_) || settings::flag(p, "unclassified") || settings::text(p, "tag") != "" || settings::flag(p, "unread") {
+    return []
+  }
+  let out : Array[String] = []
+  let all : Array[String] = []
+  { let it = collections::ordered_map_iter_lazy(fx_arc_folders); while true { match (it.next)() { Some((k, _)) => all.push(k), None => break } } }
+  { let it = collections::ordered_map_iter_lazy(fx_project_notes); while true { match (it.next)() { Some((k, _)) => all.push(k), None => break } } }
+  for n in all {
+    if n != "" && !have.contains(n) && !out.contains(n) && !collections::ordered_set_contains_mapkey(fx_arc_gone, n) {
+      out.push(n)
+    }
+  }
+  out
+}
+
+///|
+/// The plan the made-up core answers for what is in no folder: a folder for the interface's chats made, the rest sent to
+/// those there are (or made: projects-arc-zero has none).
+fn fx_arc_plan() -> codec::Json {
+  let new_folders : Array[codec::Json] = []
+  let moves : Array[codec::Json] = []
+  let ui_folder = "界面打磨"
+  // (fx_arc_plan_existing: the plan names a folder there is as a new one, as a model may)
+  let ops_folder = if fx_arc_plan_existing.v { "board" } else if fx_arc_zero.v { "发布与运维" } else { "release-qa" }
+  new_folders.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(ui_folder)), ("note", codec::Json::String("界面与交互细节的打磨，出图对照原生 iOS。"))])))
+  if fx_arc_zero.v {
+    new_folders.push(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(ops_folder))])))
+  }
+  for i, l in fx_arc_loose {
+    let (station, thread, title) = l
+    // (every fourth stays where it is: a plan need not sort every chat)
+    if i % 4 == 3 {
+      continue
+    }
+    moves.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("project", codec::Json::String(if i % 2 == 0 { ui_folder } else { ops_folder })), ("title", codec::Json::String(title))])))
+  }
+  // (`fx_arc_plan_extra`: moves a test has the plan make too, of chats in a folder already)
+  for m in fx_arc_plan_extra {
+    moves.push(m)
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("newFolders", codec::Json::Array(new_folders)), ("moves", codec::Json::Array(moves))]))
+}
+
+///|
+/// Arc's calls (fx_projects_call's): a plan, one applied, a folder let go of. Whether it was one of them.
+fn fx_arc_call(f : Fixture, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  let s = Some(params)
+  // (each folder asked to go only as it stood then, noted: `fx_arc_delete_as_of`)
+  if name == "folder.delete" && settings::field(s, "ifUpdatedAt") is Some(codec::Json::Number(_, _)) {
+    fx_arc_delete_as_of.push(settings::text(s, "name"))
+  }
+  match name {
+    "chat.pin" => {
+      let station = settings::text(s, "station")
+      let ws = collections::arr_map(station.split("/"), fn(x) { x.to_string() })[0]
+      let key = station + ":" + settings::text(s, "session")
+      let (id, prior) = collections::ordered_map_get_mapkey(fx_arc_ids, key).unwrap_or((settings::text(s, "session"), ""))
+      let dest = settings::text(s, "folder")
+      let old = fx_folder_order_of(ws, prior).copy()
+      let target = fx_folder_order_of(ws, dest).copy()
+      let live = target.copy()
+      fx_folder_prune(live, dest)
+      if dest != "" && live.length() >= fx_folder_order_most && !live.contains(station + "/" + id) {
+        fx_arc_pins.push(params)
+        done(Err(fx_arc_refused(400, "invalid_params", "place")))
+        return true
+      }
+      fx_arc_pin_call(params)
+      if fx_classify_refuse.v {
+        fx_set_folder_order(ws, prior, old)
+        fix_later(fx_classify_refuse_wait.v, fn() {
+          fx_chat_project.set(key, if prior == "" { None } else { Some(prior) })
+          fx_arc_pinned.set(key, false)
+          fx_set_folder_order(ws, dest, collections::arr_filter(fx_folder_order_of(ws, dest), fn(k) { k != station + "/" + id }))
+          f.changed()
+          done(Err(fx_arc_refused(409, "conflict", "place")))
+        })
+        f.changed()
+        return true
+      }
+      f.changed()
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      true
+    }
+    "folder.reorder" if settings::text(s, "folder") == "" => {
+      let r = fx_arc_top_reorder(params)
+      f.changed()
+      done(r)
+      true
+    }
+    "folders.organizePlan" => {
+      fix_later(fx_arc_plan_ms.v, fn() {
+        match fx_arc_plan_says.v {
+          "unreached" => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("offline"))]))))
+          "none" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("newFolders", codec::Json::Array([])), ("moves", codec::Json::Array([]))]))))
+          _ => done(Ok(fx_arc_plan()))
+        }
+      })
+      true
+    }
+    "folders.organizeApply" | "folders.organizeUndo" => {
+      let undo = name == "folders.organizeUndo"
+      let folders = settings::items(s, "newFolders")
+      let moves = settings::items(s, if undo { "undo" } else { "moves" })
+      // (what it shows changes as the core's answer comes, a while after it is asked, never at once; each folder made
+      // only where none is (one there kept as it is), none made where the made-up stations refuse (fx_arc_plan_says
+      // "foldersfail"), a move into one not made never sent)
+      fix_later(fx_arc_apply_ms.v, fn() {
+        let created : Array[codec::Json] = []
+        let versions : Array[(String, codec::Json)] = []
+        let failed_folders : Array[String] = []
+        let errors : Array[codec::Json] = []
+        for fo in folders {
+          let n = settings::text(Some(fo), "name")
+          if n == "" || fx_arc_exists(n) {
+            continue
+          }
+          if fx_arc_plan_says.v == "foldersfail" {
+            failed_folders.push(n)
+            errors.push(codec::Json::String("没能新建文件夹「" + n + "」"))
+            continue
+          }
+          fx_arc_gone.remove(n)
+          fx_arc_folders.set(n, settings::text(Some(fo), "note"))
+          created.push(codec::Json::String(n))
+          // (`fx_arc_unversioned`: a folder whose making the stations never said as of when)
+          let at = fx_arc_touch(n)
+          if n != fx_arc_unversioned.v {
+            versions.push((n, codec::Json::Number(at, Option::None)))
+          }
+        }
+        let mut applied = 0
+        let failed : Array[codec::Json] = []
+        let mut skipped = 0
+        let taken : Array[codec::Json] = []
+        let restores : Array[(String, codec::Json)] = []
+        for m in moves {
+          let ms = Some(m)
+          let station = settings::text(ms, "station")
+          let thread = settings::number(ms, "thread").to_int()
+          let p = settings::text(ms, if undo { "folder" } else { "project" })
+          let pinned = !undo || settings::flag(ms, "pinned")
+          let (prev, prev_pinned) = collections::ordered_map_get_mapkey(fx_arc_now, station + ":" + thread.to_string()).unwrap_or(("", false))
+          if !undo && prev_pinned { skipped += 1; continue }
+          // A move after the plan or application takes precedence.
+          let still = match settings::field(ms, "expectFolder") {
+            Some(codec::Json::String(e)) => e == prev && settings::flag(ms, "expectPinned") == prev_pinned
+            _ => true
+          }
+          match fx_arc_session(station, thread) {
+            Some(session) if !failed_folders.contains(p) && still && fx_arc_plan_says.v != "movesfail" => {
+              fx_chat_project.set(station + ":" + session, if p == "" { Option::None } else { Some(p) })
+              fx_arc_pinned.set(station + ":" + session, pinned)
+              fx_arc_now.set(station + ":" + thread.to_string(), (p, pinned))
+              applied += 1
+              // (where it stood by hand in its folder said (`prevOrder`), then taken out of every other folder's order, as
+              // the core files it; an undo's put back where it stood, after all are filed)
+              let mark = if prev != p { fx_folder_order_mark("ws1", station, thread, prev) } else { Option::None }
+              fx_folder_order_filed(station, thread, p)
+              match settings::field(ms, "prevOrder") {
+                Some(codec::Json::Object(r)) if p != "" => restores.push((p, codec::Json::Object(r)))
+                _ => ()
+              }
+              let out = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread.to_double(), Option::None)), ("session", codec::Json::String(session)), ("expectFolder", codec::Json::String(p)), ("expectPinned", codec::Json::True), ("folder", codec::Json::String(prev)), ("pinned", if prev_pinned { codec::Json::True } else { codec::Json::False })])
+              match mark {
+                Some(mk) => out.set("prevOrder", mk)
+                Option::None => ()
+              }
+              taken.push(codec::Json::Object(out))
+            }
+            _ if !still => skipped += 1
+            _ => failed.push(m)
+          }
+        }
+        fx_folder_order_restore("ws1", restores)
+        fx_arc_last_apply.push(codec::Json::Object(collections::ordered_map_from_array([("newFolders", codec::Json::Array(folders)), ("moves", codec::Json::Array(moves))])))
+        f.changed()
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("applied", codec::Json::Number(applied.to_double(), Option::None)), ("failed", codec::Json::Number(failed.length().to_double(), Option::None)), ("skipped", codec::Json::Number(skipped.to_double(), Option::None)), ("failedMoves", codec::Json::Array(failed)), ("undo", codec::Json::Array(taken)), ("createdFolders", codec::Json::Array(created)), ("createdFolderVersions", codec::Json::Object(collections::ordered_map_from_array(versions))), ("failedFolders", codec::Json::Array(collections::arr_map(failed_folders, codec::Json::string))), ("errors", codec::Json::Array(errors))]))))
+      })
+      true
+    }
+    // (a station from before the route a folder is made by: refused, never written over)
+    "folder.create" if fx_arc_plan_says.v == "old" => {
+      done(Err(fx_arc_refused(404, "not_found", "这台 station 版本较旧，还不能新建文件夹，请先更新 station")))
+      true
+    }
+    "folder.create" if fx_arc_exists(settings::text(s, "name")) => {
+      done(Err(fx_arc_refused(409, "project_already_exists", "项目「" + settings::text(s, "name") + "」已存在，请换一个名字")))
+      true
+    }
+    // (one edited since it stood as asked (`ifUpdatedAt`): kept, its prompt and all, as the core answers it: no refusal)
+    "folder.delete" if fx_arc_edited_since(settings::text(s, "name"), settings::field(s, "ifUpdatedAt")) => {
+      fx_arc_deletes.push(settings::text(s, "name") + "~")
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::False), ("notEmpty", codec::Json::False), ("modified", codec::Json::True)]))))
+      true
+    }
+    "folder.delete" if settings::flag(s, "onlyIfEmpty") && collections::ordered_set_contains_mapkey(fx_arc_used, settings::text(s, "name")) => {
+      // (kept, as the core answers one a chat is in: no refusal)
+      fx_arc_deletes.push(settings::text(s, "name") + "!")
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::False), ("notEmpty", codec::Json::True)]))))
+      true
+    }
+    "folder.delete" => {
+      let n = settings::text(s, "id")
+      fx_arc_deletes.push(n + (if settings::flag(s, "onlyIfEmpty") { "?" } else { "" }))
+      // (its chats' order by hand let go of with it, as the core does)
+      fx_folder_order_renamed(n, "")
+      fx_arc_folders.remove(n)
+      fx_project_notes.remove(n)
+      fx_arc_gone.insert(n)
+      { let it = collections::ordered_map_iter_lazy(fx_chat_project.copy()); while true { match (it.next)() { Some((k, v)) => if v == Some(n) { fx_chat_project.set(k, Option::None) }, None => break } } }
+      f.changed()
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// Two folders' names in the order the core shows them (by name, its code units one after another; a name before one
+/// it begins).
+fn fx_arc_name_cmp(a : String, b : String) -> Int {
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<n {
+    if a[i] != b[i] {
+      return if a[i] < b[i] { -1 } else { 1 }
+    }
+  }
+  if a.length() == b.length() { 0 } else if a.length() < b.length() { -1 } else { 1 }
+}
+
+///|
+/// Folder `name`'s prompt as Arc's folders keep it (made here or by a plan), where they keep one.
+fn fx_arc_note(name : String) -> Option[String] {
+  if !fx_arc_on.v {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(fx_arc_folders, name)
+}
+
+///|
+/// The Arc sidebar's top in the made-up core (arc-top.ts' twin): each workspace's order of its pinned chats and folders
+/// (`pin:<station>/<id>`, `folder:<name>`; a `title:` one, a mode's first, stands for the chat of that title as it is
+/// first shown), and which chats are pinned here (by `station:session`, over what their rows said).
+fn fx_arc_top_of(ws : String) -> Array[String] {
+  collections::ordered_map_get_mapkey(fx_arc_top, ws).unwrap_or([])
+}
+
+///|
+/// Row `item` pinned as the Arc sidebar's top has it (its pin here over what it said), its id kept by its session.
+fn fx_arc_pin_row(item : codec::Json) -> codec::Json {
+  guard fx_arc_on.v && item is codec::Json::Object(m) else { return item }
+  let key = settings::text(Some(item), "station") + ":" + settings::text(Some(item), "session")
+  fx_arc_ids.set(key, (settings::text(Some(item), "id"), settings::text(Some(item), "pinFolder")))
+  let pinned = fx_arc_is_pinned(key, item)
+  let out = m.copy()
+  out.set("pinned", if pinned && settings::text(Some(item), "pinFolder") == "" { codec::Json::True } else { codec::Json::False })
+  codec::Json::Object(out)
+}
+
+///|
+/// A pinned chat of the Arc sidebar as a group of its own (views.ts `pinGroupOf`).
+fn fx_arc_pin_group(row : codec::Json) -> codec::Json {
+  let s = Some(row)
+  let tone = settings::text(s, "tone")
+  let st = settings::text(s, "state")
+  let n = fn(b : Bool) { codec::Json::Number(if b { 1.0 } else { 0.0 }, Option::None) }
+  settings::obj([
+    ("key", codec::Json::String("pin:" + settings::text(s, "station") + "/" + settings::text(s, "id"))),
+    ("kind", codec::Json::String("pin")),
+    ("label", codec::Json::String("")),
+    ("chatCount", codec::Json::Number(1.0, Option::None)),
+    ("runningCount", n(tone == "busy" || st == "run")),
+    ("alertCount", n(tone == "alert" || st == "failed")),
+    ("askingCount", n(tone == "wait" || st == "block" || settings::text(s, "stateLead") == "need")),
+    ("unreadCount", n(settings::flag(s, "unread") || tone == "done")),
+    ("items", codec::Json::Array([row])),
+  ])
+}
+
+///|
+/// The list's groups as the Arc sidebar shows them (`groupBy: "arc"`, arc-top.ts `arcGroups`): its pinned chats out of
+/// their folders, each a group of its own, the folders put among them as its top says (those it names in its order, then
+/// the pinned it does not name, then the folders it does not name), what is not sorted yet last.
+fn fx_arc_groups(days : Array[codec::Json], params : collections::OrderedMap[String, codec::Json]) -> Array[codec::Json] {
+  let pins : Array[codec::Json] = []
+  let left : Array[codec::Json] = []
+  for d in days {
+    guard d is codec::Json::Object(dm) else { continue }
+    let rest : Array[codec::Json] = []
+    for item in settings::items(Some(d), "items") {
+      if settings::flag(Some(item), "pinned") && settings::text(Some(item), "pinFolder") == "" { pins.push(item) } else { rest.push(item) }
+    }
+    if !rest.is_empty() {
+      let dm2 = dm.copy()
+      dm2.set("items", codec::Json::Array(rest))
+      left.push(codec::Json::Object(dm2))
+    }
+  }
+  let groups = fx_build_groups(left, params~)
+  let ws = { let w = settings::text(Some(codec::Json::Object(params)), "scope"); if w != "" { w } else { "ws1" } }
+  // (a mode's first order said by titles: each the key of the chat of that title)
+  let top : Array[String] = []
+  for k in fx_arc_top_of(ws) {
+    if k.starts_with("title:") {
+      let title = utf16::exact_view(k, start=6)
+      match collections::arr_iter(pins).find_first(fn(p) { settings::text(Some(p), "title") == title }) {
+        Some(p) => top.push("pin:" + settings::text(Some(p), "station") + "/" + settings::text(Some(p), "id"))
+        Option::None => ()
+      }
+    } else {
+      top.push(k)
+    }
+  }
+  fx_arc_top.set(ws, top)
+  let by_key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let pin_groups = collections::arr_map(pins, fx_arc_pin_group)
+  for g in pin_groups { by_key.set(settings::text(Some(g), "key"), g) }
+  let folders = collections::arr_filter(groups, fn(g) { settings::text(Some(g), "kind") == "folder" })
+  for g in folders { by_key.set(settings::text(Some(g), "key"), g) }
+  let placed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let named : Array[codec::Json] = []
+  for k in top {
+    match collections::ordered_map_get_mapkey(by_key, k) {
+      Some(g) if !collections::ordered_map_contains_mapkey(placed, k) => {
+        placed.set(k, true)
+        named.push(g)
+      }
+      _ => ()
+    }
+  }
+  let out : Array[codec::Json] = []
+  for g in named { out.push(g) }
+  for g in pin_groups { if !collections::ordered_map_contains_mapkey(placed, settings::text(Some(g), "key")) { out.push(g) } }
+  for g in folders { if !collections::ordered_map_contains_mapkey(placed, settings::text(Some(g), "key")) { out.push(g) } }
+  for g in groups { if settings::text(Some(g), "kind") != "folder" { out.push(g) } }
+  // (what the top shows, in order: where a key put beside one in no order is put among)
+  fx_arc_top_shown.set(ws, collections::arr_filter_map(out, fn(g) { let k = settings::text(Some(g), "key"); if k.starts_with("pin:") || k.starts_with("folder:") { Some(k) } else { Option::None } }))
+  out
+}
+
+///|
+/// `chat.pin` in the made-up core with the Arc sidebar on (arc-top.ts `arcPinned`): pinned, first at its workspace's top;
+/// unpinned, out of it.
+fn fx_arc_pin_call(params : codec::Json) -> Unit {
+  let s = Some(params)
+  let station = settings::text(s, "station")
+  let key = station + ":" + settings::text(s, "session")
+  let pinned = settings::flag(s, "pinned")
+  fx_arc_pinned.set(key, pinned)
+  let ws = collections::arr_map(station.split("/"), fn(x) { x.to_string() })[0]
+  let (id, _) = collections::ordered_map_get_mapkey(fx_arc_ids, key).unwrap_or((settings::text(s, "session"), ""))
+  let pk = "pin:" + station + "/" + id
+  let rest = collections::arr_filter(fx_arc_top_of(ws), fn(k) { k != pk })
+  let folder = settings::text(s, "folder")
+  let loose = folder == ""
+  fx_chat_project.set(key, if loose { None } else { Some(folder) })
+  let it = collections::ordered_map_iter_lazy(fx_arc_sessions)
+  while true {
+    match (it.next)() {
+      Some((k, session)) => if station + ":" + session == key && k.starts_with(station + ":") {
+        fx_arc_now.set(k, (folder, pinned))
+        let keys = collections::ordered_map_get_mapkey(fx_thread_keys, k).unwrap_or([])
+        let lists = collections::ordered_map_iter_lazy(fx_folder_order.copy())
+        while true {
+          match (lists.next)() {
+            Some((dest, list)) => fx_folder_order.set(dest, collections::arr_filter(list, fn(x) { !keys.contains(x) }))
+            None => break
+          }
+        }
+      }
+      None => break
+    }
+  }
+  if settings::field(s, "place") is Some(codec::Json::Object(pos)) {
+    let fields = pos.copy()
+    fields.set("scope", codec::Json::String(ws))
+    fields.set("folder", codec::Json::String(folder))
+    fields.set("move", codec::Json::String(station + "/" + id))
+    if loose && pinned {
+      fx_arc_top_reorder(codec::Json::Object(fields), record=false) |> ignore
+      fx_arc_pins.push(params)
+      return
+    }
+    if !loose { fx_reordered(codec::Json::Object(fields)) |> ignore }
+  }
+  fx_arc_top.set(ws, if pinned && loose { collections::arr_concat([pk], rest) } else { rest })
+  fx_arc_pins.push(params)
+}
+
+///|
+/// `project.reorder` with `top` in the made-up core (arc-top.ts `arcTopReordered`): `move` put before `before`, else
+/// after `after`, else first, among the top (as shown, where its anchor is in no order yet).
+fn fx_arc_top_reorder(params : codec::Json, record? : Bool) -> Result[codec::Json, codec::Json] {
+  if record.unwrap_or(true) { fx_reorders.push(params) }
+  let group_key = fn(k : String) { if k.starts_with("folder:") { k } else { "pin:" + k } }
+  let s = Some(params)
+  let ws = settings::text(s, "scope")
+  let moved = group_key(settings::text(s, "move"))
+  let opt = fn(k : String) { match settings::field(s, k) { Some(codec::Json::String(x)) if x != "" => Some(group_key(x)); _ => Option::None } }
+  let anchor = match (opt("before"), opt("after")) {
+    (Some(b), _) => Some((b, true))
+    (_, Some(a)) => Some((a, false))
+    _ => Option::None
+  }
+  let mut base = fx_arc_top_of(ws)
+  match anchor {
+    Some((a, _)) if !base.contains(a) => base = collections::ordered_map_get_mapkey(fx_arc_top_shown, ws).unwrap_or([]).copy()
+    _ => ()
+  }
+  let list = collections::arr_filter(base, fn(k) { k != moved })
+  let out : Array[String] = []
+  match anchor {
+    Some((a, before)) => {
+      for k in list {
+        if k == a && before { out.push(moved) }
+        out.push(k)
+        if k == a && !before { out.push(moved) }
+      }
+      if !out.contains(moved) { out.insert(0, moved) }
+    }
+    Option::None => {
+      out.push(moved)
+      for k in list { out.push(k) }
+    }
+  }
+  fx_arc_top.set(ws, out)
+  Ok(settings::obj([("ok", codec::Json::True)]))
+}
+
+fn fx_arc_is_pinned(key : String, item : codec::Json) -> Bool {
+  match collections::ordered_map_get_mapkey(fx_arc_pinned, key) {
+    Some(p) => p
+    Option::None => (!fx_arc_zero.v && settings::text(Some(item), "title") == "首页的列表改成按天分组") || fx_arc_pin_titles.contains(settings::text(Some(item), "title")) || settings::flag(Some(item), "pinned")
+  }
+}

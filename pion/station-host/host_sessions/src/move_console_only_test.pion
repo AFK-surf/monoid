@@ -1,0 +1,499 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn mco_seed_db(dir : String) -> Unit {
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  let sql = "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, connect TEXT, archived_at INTEGER, profile TEXT, runtime TEXT);"
+  + "CREATE TABLE handed_over (session TEXT, station TEXT);"
+  + "CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT);"
+  + "CREATE TABLE threads (id TEXT PRIMARY KEY, channel TEXT, thread_ts TEXT, surface TEXT);"
+  + "CREATE TABLE thread_sessions (thread TEXT, session TEXT, connect TEXT);"
+  debug_assert(db.exec(sql).is_ok(), "seed schema")
+  db.close()
+}
+
+fn mco_read_file(path : String) -> String {
+  match station_sys::read_file_strict(path) {
+    Ok(bs) => bs.to_string()
+    Err(_) => panic("missing file " + path)
+  }
+}
+
+fn mco_spawn_plane(s : Scope, plane : host_mesh::PlaneInbox) -> Unit {
+  spawn(s, fn() -> Unit {
+    let rosters = match base_codec::json_parse("{\"station\":\"st-src\",\"home\":\"ws-1\"}") { Ok(j) => j; Err(e) => panic(e) }
+    let roster = match base_codec::json_parse("{\"stations\":[{\"id\":\"st-src\"},{\"id\":\"st-pool\"}]}") { Ok(j) => j; Err(e) => panic(e) }
+    while true {
+      match plane.input.recv() {
+        Some(Rosters(r)) => r.tell(Ok(host_mesh::PeerAnswer::of(rosters, None)))
+        Some(Roster(_, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(roster, None)))
+        Some(Ask(_, _, _, _, _, r)) => r.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+        None => break
+        _ => ()
+      }
+    }
+  })
+}
+
+fn mco_refused_has(refused : Array[base_codec::Json], mod_name : String, id_prefix : String) -> Option[String] {
+  for r in refused {
+    let it = prop(r, "item")
+    if field(it, "module") == mod_name && field(it, "id").starts_with(id_prefix) {
+      return Some(field(r, "why"))
+    }
+  }
+  None
+}
+
+fn mco_box() -> host_runtime::Mailbox[Request] {
+  let r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  match r {
+    Ok(b) => b
+    Err(e) => panic("box: " + e)
+  }
+}
+
+fn mco_done_has(done : Array[base_codec::Json], needle : String) -> Bool {
+  for d in done {
+    match d {
+      Str(s) if s == needle => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+test "move: move_rest on consoleOnly refuses skipped accounts and bound connects (bind.profile and bind.profiles) with zero MoveHost or connect.take" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-rest-console-bound-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-1\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}},"
+  + "{\"id\":\"p-svc\",\"name\":\"Colab Svc\",\"access\":{\"kind\":\"service\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-bound\",\"name\":\"Bound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-1\"},\"bind\":{\"profile\":\"p-1\"}},"
+  + "{\"id\":\"sl-multi\",\"name\":\"Multi Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-2\"},\"bind\":{\"profiles\":[\"p-1\"]}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  mco_seed_db(dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let mut move_host_calls = 0
+  let mut connect_take_calls = 0
+  let done : Array[base_codec::Json] = []
+  let refused : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", Map::new(), done,
+      peer_accounts=Some(console_ans), peer_accounts_err="", refused=refused,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { move_host_calls = move_host_calls + 1; true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { connect_take_calls = connect_take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(r is Null, "move_rest must succeed cleanly with refused list: " + base_codec::json_stringify(r))
+  })
+  debug_assert(move_host_calls == 0 && connect_take_calls == 0, "must emit 0 MoveHost and 0 connect.take")
+  debug_assert(done.length() == 0, "done must be empty")
+  debug_assert(mco_refused_has(refused, "accounts", "own:p-1@st-src").is_some(), "refused must include p-1")
+  debug_assert(mco_refused_has(refused, "accounts", "own:p-svc@st-src").is_some(), "refused must include p-svc")
+  debug_assert(mco_refused_has(refused, "connects", "sl-bound@st-src").is_some(), "refused must include sl-bound")
+  debug_assert(mco_refused_has(refused, "connects", "sl-multi@st-src").is_some(), "refused must include sl-multi")
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: move_rest on peer_accounts_err ignores stale accounts-mapped.json and refuses bound connect as unanswered" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-rest-peer-err-stale-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-1\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-bound\",\"name\":\"Bound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-1\"},\"bind\":{\"profile\":\"p-1\"}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  debug_assert(host_upkeep::mapped_set(w, dir, "ws-1", "st-pool", "p-1", "pool-1").is_ok(), "seed stale map")
+  mco_seed_db(dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let mut move_host_calls = 0
+  let mut connect_take_calls = 0
+  let done : Array[base_codec::Json] = []
+  let refused : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", Map::new(), done,
+      peer_accounts=None, peer_accounts_err="peer refused", refused=refused,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { move_host_calls = move_host_calls + 1; true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { connect_take_calls = connect_take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(r is Null, "move_rest must return null: " + base_codec::json_stringify(r))
+  })
+  debug_assert(move_host_calls == 0 && connect_take_calls == 0, "0 MoveHost and 0 connect.take")
+  let expected_unanswered = host_upkeep::config_lang(w, dir).tr("station.move.sched.unanswered", [])
+  match mco_refused_has(refused, "connects", "sl-bound@st-src") {
+    Some(why) => debug_assert(why == expected_unanswered, "expected unanswered refusal, got: " + why)
+    None => panic("expected sl-bound in refused")
+  }
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: move_rest refuses bound connect on real consoleOnly (hosts:false) while normal target (hosts:true) rewrites bind.profile" (w : World) {
+  station_sys::set_world(w)
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-borrowed\",\"name\":\"Pool Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"st-pool\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-mapped\",\"name\":\"Mapped Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-3\"},\"bind\":{\"profile\":\"p-borrowed\"}}"
+  + "]}"
+  // (a) Real console_only target (hosts: false) refuses bound connect with 0 connect.take.
+  let dir_c = station_sys::tmpdir() + "/move-rest-real-console-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir_c), "mkdir")
+  debug_assert(station_sys::write_file_atomic(dir_c + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  mco_seed_db(dir_c)
+  let h_c = MoveHandle::new_inert(dir_c)
+  let plane_c = host_mesh::PlaneInbox::new()
+  let box_c = mco_box()
+  let console_ans = base_codec::json_obj([
+    ("consoleOnly", base_codec::json_bool(true)),
+    ("here", base_codec::json_obj([("share:sh-1", base_codec::json_str("pool-cx"))])),
+    ("hosts", base_codec::json_obj([("share:sh-1", base_codec::json_bool(false))])),
+  ])
+  let mut take_c = 0
+  let done_c : Array[base_codec::Json] = []
+  let refused_c : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane_c)
+    let r = h_c.move_rest(
+      w, dir_c, plane_c, box_c, "st-pool", "ws-1", Map::new(), done_c,
+      peer_accounts=Some(console_ans), peer_accounts_err="", refused=refused_c,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { take_c = take_c + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane_c.input.close()
+    debug_assert(r is Null, "console_only move_rest failed: " + base_codec::json_stringify(r))
+  })
+  debug_assert(take_c == 0 && done_c.length() == 0, "console_only must not call connect.take")
+  debug_assert(mco_refused_has(refused_c, "connects", "sl-mapped@st-src").is_some(), "console_only must refuse sl-mapped")
+  debug_assert(mco_read_file(dir_c + "/config.json") == cfg, "console_only must leave config.json untouched")
+  // (b) Normal target (no consoleOnly, hosts: true) allows and rewrites bind.profile.
+  let dir_n = station_sys::tmpdir() + "/move-rest-normal-mapped-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir_n), "mkdir")
+  debug_assert(station_sys::write_file_atomic(dir_n + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  mco_seed_db(dir_n)
+  let stopped_n : Map[String, String] = Map::new()
+  stopped_n.set("sl-mapped", host_upkeep::connect_fingerprint(w, dir_n, "sl-mapped"))
+  let h_n = MoveHandle::new_inert(dir_n)
+  let plane_n = host_mesh::PlaneInbox::new()
+  let box_n = mco_box()
+  let normal_ans = base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([]))])
+  let mut move_host_n = 0
+  let mut take_n = 0
+  let mut sent_bind_profile = ""
+  let done_n : Array[base_codec::Json] = []
+  let refused_n : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane_n)
+    let r = h_n.move_rest(
+      w, dir_n, plane_n, box_n, "st-pool", "ws-1", stopped_n, done_n,
+      peer_accounts=Some(normal_ans), peer_accounts_err="", refused=refused_n,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { move_host_n = move_host_n + 1; true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        let m = field(req, "method")
+        if m == "move.accounts" {
+          return Ok(base_codec::json_obj([
+            ("here", base_codec::json_obj([("p-borrowed", base_codec::json_str("pool-cx"))])),
+            ("hosts", base_codec::json_obj([("p-borrowed", base_codec::json_bool(true))])),
+          ]))
+        }
+        if m == "connect.take" {
+          take_n = take_n + 1
+          sent_bind_profile = field(prop(prop(req, "entry"), "bind"), "profile")
+          return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+        }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane_n.input.close()
+    debug_assert(r is Null, "normal move_rest failed: " + base_codec::json_stringify(r))
+  })
+  debug_assert(move_host_n == 0 && take_n == 1, "expected 0 MoveHost and 1 connect.take")
+  debug_assert(sent_bind_profile == "pool-cx", "expected rewritten bind.profile=pool-cx, got: " + sent_bind_profile)
+  debug_assert(mco_done_has(done_n, "connects sl-mapped@st-src"), "done must include sl-mapped@st-src")
+}
+
+test "move: move_rest on consoleOnly moves unbound routed connect while still reporting skipped service account in refused" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-rest-console-unbound-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-svc\",\"name\":\"Colab Svc\",\"access\":{\"kind\":\"service\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-unbound\",\"name\":\"Unbound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-4\"}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  mco_seed_db(dir)
+  let stopped : Map[String, String] = Map::new()
+  stopped.set("sl-unbound", host_upkeep::connect_fingerprint(w, dir, "sl-unbound"))
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let mut move_host_calls = 0
+  let mut connect_take_calls = 0
+  let done : Array[base_codec::Json] = []
+  let refused : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", stopped, done,
+      peer_accounts=Some(console_ans), peer_accounts_err="", refused=refused,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { move_host_calls = move_host_calls + 1; true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { connect_take_calls = connect_take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(r is Null, "move_rest failed: " + base_codec::json_stringify(r))
+  })
+  debug_assert(move_host_calls == 0 && connect_take_calls == 1, "expected 0 MoveHost and 1 connect.take")
+  debug_assert(mco_done_has(done, "connects sl-unbound@st-src"), "done must include sl-unbound@st-src")
+  debug_assert(mco_refused_has(refused, "accounts", "own:p-svc@st-src").is_some(), "refused must still include skipped p-svc")
+}
+
+test "move: move_single_connect on consoleOnly refuses unmapped bound connect before pause or connect.take" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-single-connect-console-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-1\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-bound\",\"name\":\"Bound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-5\"},\"bind\":{\"profile\":\"p-1\"}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  debug_assert(host_upkeep::mapped_set(w, dir, "ws-1", "st-pool", "p-1", "pool-1").is_ok(), "seed stale map")
+  mco_seed_db(dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let mut connect_take_calls = 0
+  let done : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_single_connect(
+      w, dir, plane, box, "st-pool", "ws-1", "sl-bound@st-src", done,
+      peer_accounts=Some(console_ans), peer_accounts_err="",
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { connect_take_calls = connect_take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(field(r, "item") == "connects sl-bound@st-src", "expected failed_item for sl-bound: " + base_codec::json_stringify(r))
+    debug_assert(field(r, "error").contains("Monoid Console"), "expected consoleManaged refusal: " + base_codec::json_stringify(r))
+  })
+  debug_assert(connect_take_calls == 0 && done.length() == 0, "must not call connect.take or mark done")
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: move_rest on consoleOnly ignores stale accounts-mapped.json for third-station borrowed and deleted profiles" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-rest-console-stale-3rd-gone-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":["
+  + "{\"id\":\"p-3rd\",\"name\":\"Third Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-3rd\",\"borrowed\":true,\"host\":\"st-other\"}}"
+  + "],\"connects\":["
+  + "{\"id\":\"sl-3rd\",\"name\":\"Third Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-6\"},\"bind\":{\"profile\":\"p-3rd\"}},"
+  + "{\"id\":\"sl-gone\",\"name\":\"Gone Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-7\"},\"bind\":{\"profile\":\"p-gone\"}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  debug_assert(host_upkeep::mapped_set(w, dir, "ws-1", "st-pool", "p-3rd", "pool-3rd").is_ok(), "seed stale p-3rd map")
+  debug_assert(host_upkeep::mapped_set(w, dir, "ws-1", "st-pool", "p-gone", "pool-gone").is_ok(), "seed stale p-gone map")
+  mco_seed_db(dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let console_ans = base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])
+  let mut move_host_calls = 0
+  let mut connect_take_calls = 0
+  let done : Array[base_codec::Json] = []
+  let refused : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", Map::new(), done,
+      peer_accounts=Some(console_ans), peer_accounts_err="", refused=refused,
+      share_send=Some(fn(_m : host_upkeep::ShareMsg) -> Bool { move_host_calls = move_host_calls + 1; true }),
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { connect_take_calls = connect_take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(r is Null, "move_rest must return null: " + base_codec::json_stringify(r))
+  })
+  debug_assert(move_host_calls == 0 && connect_take_calls == 0, "0 MoveHost and 0 connect.take")
+  debug_assert(done.length() == 0, "done must be empty")
+  debug_assert(mco_refused_has(refused, "connects", "sl-3rd@st-src").is_some(), "refused must include sl-3rd")
+  debug_assert(mco_refused_has(refused, "connects", "sl-gone@st-src").is_some(), "refused must include sl-gone")
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: empty profiles with bound connects probes move.accounts via fetch_peer_accounts_with and blocks move_rest and move_single_connect" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-empty-profiles-bound-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":[],\"connects\":["
+  + "{\"id\":\"sl-gone\",\"name\":\"Gone Single\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-8\"},\"bind\":{\"profile\":\"p-gone\"}},"
+  + "{\"id\":\"sl-gone-multi\",\"name\":\"Gone Multi\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-9\"},\"bind\":{\"profiles\":[\"p-gone\"]}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  debug_assert(host_upkeep::mapped_set(w, dir, "ws-1", "st-pool", "p-gone", "pool-1").is_ok(), "seed stale map")
+  mco_seed_db(dir)
+  let cfg_json = base_codec::json_obj(read_config_obj(w, dir))
+  let probe_empty = host_upkeep::config_has_bound_connect_in_ws(cfg_json, "ws-1", "ws-1")
+  debug_assert(probe_empty, "config_has_bound_connect_in_ws must be true")
+  let mut probe_calls = 0
+  let (pa, pa_err) = fetch_peer_accounts_with(dir, cfg_json, "st-src", "st-pool", fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    probe_calls = probe_calls + 1
+    debug_assert(field(req, "method") == "move.accounts", "expected move.accounts probe")
+    Ok(base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([])), ("consoleOnly", base_codec::json_bool(true))]))
+  }, probe_empty=probe_empty)
+  debug_assert(probe_calls == 1 && pa_err == "", "fetch_peer_accounts_with must probe once")
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box = mco_box()
+  let mut take_calls = 0
+  let done : Array[base_codec::Json] = []
+  let refused : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r_rest = h.move_rest(
+      w, dir, plane, box, "st-pool", "ws-1", Map::new(), done,
+      peer_accounts=pa, peer_accounts_err=pa_err, refused=refused,
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { take_calls = take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    let r_single = h.move_single_connect(
+      w, dir, plane, box, "st-pool", "ws-1", "sl-gone@st-src", done,
+      peer_accounts=pa, peer_accounts_err=pa_err,
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        if field(req, "method") == "connect.take" { take_calls = take_calls + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(r_rest is Null, "move_rest failed: " + base_codec::json_stringify(r_rest))
+    debug_assert(field(r_single, "error").contains("Monoid Console"), "move_single_connect must refuse: " + base_codec::json_stringify(r_single))
+  })
+  debug_assert(take_calls == 0 && done.length() == 0, "0 connect.take and empty done")
+  debug_assert(mco_refused_has(refused, "connects", "sl-gone@st-src").is_some(), "refused sl-gone")
+  debug_assert(mco_refused_has(refused, "connects", "sl-gone-multi@st-src").is_some(), "refused sl-gone-multi")
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: move_single_connect with default None peer_accounts probes target and refuses on consoleOnly or probe error" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/move-single-connect-default-probe-" + host_upkeep::random_hex(6)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"lang\":\"en\",\"profiles\":[{\"id\":\"p-1\",\"name\":\"Lin Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":["
+  + "{\"id\":\"sl-bound\",\"name\":\"Bound Slack\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-10\"},\"bind\":{\"profile\":\"p-1\"}}"
+  + "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  mco_seed_db(dir)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let box = mco_box()
+  let mut probes = 0
+  let mut takes = 0
+  let expected_unanswered = host_upkeep::config_lang(w, dir).tr("station.move.sched.unanswered", [])
+  scope(w, fn(s : Scope) -> Unit {
+    mco_spawn_plane(s, plane)
+    let r_console = h.move_single_connect(
+      w, dir, plane, box, "st-pool", "ws-1", "sl-bound@st-src", [],
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        let m = field(req, "method")
+        if m == "move.accounts" { probes = probes + 1; return Ok(base_codec::json_obj([("consoleOnly", base_codec::json_bool(true))])) }
+        if m == "connect.take" { takes = takes + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    let r_err = h.move_single_connect(
+      w, dir, plane, box, "st-pool", "ws-1", "sl-bound@st-src", [],
+      peer_ask=Some(fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] {
+        let m = field(req, "method")
+        if m == "move.accounts" { probes = probes + 1; return Err(host_upkeep::PeerFail::Refused("peer refused")) }
+        if m == "connect.take" { takes = takes + 1 }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }),
+    )
+    plane.input.close()
+    debug_assert(field(r_console, "error").contains("Monoid Console"), "consoleOnly refusal: " + base_codec::json_stringify(r_console))
+    debug_assert(field(r_err, "error") == expected_unanswered, "probe error refusal: " + base_codec::json_stringify(r_err))
+  })
+  debug_assert(probes == 2 && takes == 0, "expected 2 probes and 0 connect.take")
+  debug_assert(mco_read_file(dir + "/config.json") == cfg, "config.json must remain untouched")
+}
+
+test "move: connect_take receiver rejects all 4 binding shapes under console_only and profileMode while allowing unbound" (w : World) {
+  station_sys::set_world(w)
+  let mk_req = fn(id : String, bind_part : String) -> base_codec::Json {
+    let raw = "{\"method\":\"connect.take\",\"workspace\":\"ws-1\",\"connect\":{\"id\":\"" + id + "\",\"origin\":\"st-src\"},\"drained\":true,\"threads\":[],\"transferId\":\"tr-1\","
+    + "\"entry\":{\"id\":\"" + id + "\",\"name\":\"S\",\"kind\":\"slack\",\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"xoxb-t\"}" + bind_part + "}}"
+    match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+  }
+  let bound_cases : Array[(String, String)] = [
+    ("sl-bp", ",\"bind\":{\"profile\":\"p-1\"}"),
+    ("sl-bps", ",\"bind\":{\"profiles\":[\"p-1\"]}"),
+    ("sl-tier", ",\"bind\":{\"auto\":{\"tiers\":{\"high\":{\"profile\":\"p-1\"}}}}"),
+    ("sl-wb", ",\"workerBind\":{\"profiles\":[\"p-1\"]}"),
+  ]
+  for via_cfg in [false, true] {
+    let dir = station_sys::tmpdir() + "/connect-take-console-" + host_upkeep::random_hex(6)
+    debug_assert(station_sys::mkdir_p(dir), "mkdir")
+    let cfg = if via_cfg {
+      "{\"profileMode\":\"console_only\",\"profiles\":[{\"id\":\"p-1\",\"runtime\":\"claude\"}],\"connects\":[]}"
+    } else {
+      "{\"profiles\":[{\"id\":\"p-1\",\"runtime\":\"claude\"}],\"connects\":[]}"
+    }
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write cfg")
+    let co_flag = !via_cfg
+    for bc in bound_cases {
+      let (cid, bpart) = bc
+      let res = host_upkeep::connect_take(w, dir, "st-pool", "ws-1", "st-src", "ws-1", mk_req(cid, bpart), console_only=co_flag)
+      match res {
+        Err(e) => debug_assert(e.contains("Monoid Console"), "expected consoleManaged for " + cid + ": " + e)
+        Ok(_) => panic("bound connect must be refused: " + cid)
+      }
+    }
+    debug_assert(mco_read_file(dir + "/config.json") == cfg, "refused connect_take must not mutate config.json")
+    let ok_res = host_upkeep::connect_take(w, dir, "st-pool", "ws-1", "st-src", "ws-1", mk_req("sl-free", ""), console_only=co_flag)
+    debug_assert(ok_res.is_ok(), "unbound connect_take must succeed")
+  }
+}

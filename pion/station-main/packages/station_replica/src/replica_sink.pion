@@ -1,0 +1,1295 @@
+// Unified storage sink port for chat replica backup/restore and fence publication.
+// Supports both BYO S3/R2 (SigV4) and Cloud Broker (short-lived presigned PUT for
+// immutable staging chunks only, conditional fence publish & GC retire delete via Broker).
+// Broker never receives the station encryption key and never decrypts SFB1 ciphertext.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "station_common"
+
+pub let broker_presign_ttl_min_sec : Int64 = 60L
+pub let broker_presign_ttl_max_sec : Int64 = 300L
+pub let broker_default_presign_ttl_sec : Int64 = 180L
+pub let broker_default_max_object_bytes : Int64 = 67108864L
+
+pub enum ReplicaSinkKind {
+  ByoS3
+  CloudBroker
+}
+
+/// Parameters for a conditional `fence.enc` publish.
+/// `body` is always sealed SFB1 ciphertext; `body_sha256` and `next_pin.hash` are the
+/// ciphertext SHA-256 hex digest (never the plaintext F1 hash).
+pub struct FencePublishRequest {
+  pub domain : String
+  pub base : String
+  pub key : String
+  pub body : Bytes
+  pub body_sha256 : String
+  pub if_match : Option[String]
+  pub expected_pin : Option[FencePin]
+  pub expected_root : Option[String]
+  pub next_pin : FencePin
+  pub next_root : Option[String]
+}
+
+/// Parameters for a fence-guarded GC delete of retired objects.
+pub struct FenceDeleteRequest {
+  pub domain : String
+  pub base : String
+  pub keys : Array[String]
+  pub etag : String
+  pub pin : FencePin
+  pub root : Option[String]
+}
+
+/// Short-lived presigned PUT grant returned by a Cloud Broker for one immutable staging object.
+pub struct PresignedPutGrant {
+  pub url : String
+  pub method : String
+  pub key : String
+  pub sha256 : String
+  pub max_bytes : Int64
+  pub issued_at_ms : Int64
+  pub expires_at_ms : Int64
+  pub headers : Map[String, String]
+}
+
+/// Backend-agnostic replica storage sink shared by BYO S3/R2 and Cloud Broker modes.
+pub struct ReplicaSink {
+  pub kind : ReplicaSinkKind
+  pub endpoint : String
+  pub bucket : String
+  pub prefix : String
+  pub encryption_key : String
+  pub max_object_bytes : Int64
+  pub conditions_checked : Map[String, Bool]
+  pub now_ms : () -> Int64
+  pub get_versioned : (String, Int) -> Result[S3Range, S3ErrorKind]
+  pub get_range : (String, Option[Int64], Int, Option[String]) -> Result[S3Range, S3ErrorKind]
+  pub head_version : (String, String) -> Result[Option[S3Version], S3ErrorKind]
+  pub head_object : (String) -> Result[Option[Int64], S3ErrorKind]
+  pub list_prefix : (String, String, Option[String]) -> Result[Bytes, S3ErrorKind]
+  pub put_immutable : (String, Bytes) -> Result[S3Write, S3ErrorKind]
+  pub put_conditional : (String, Bytes, Option[String]) -> Result[String, S3ErrorKind]
+  pub publish_fence : (FencePublishRequest) -> Result[String, S3ErrorKind]
+  pub delete_retired : (FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind]
+}
+
+pub struct BrokerConfig {
+  pub endpoint : String
+  pub domain : String
+  pub prefix : String
+  pub auth_token : String
+  pub encryption_key : String
+  pub presign_ttl_sec : Int64
+  pub max_object_bytes : Int64
+}
+
+pub struct BrokerClient {
+  pub config : BrokerConfig
+  conditions_checked : Map[String, Bool]
+  now_ms : () -> Int64
+  send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]
+  abort_send : Option[() -> Bool]
+  pace : Option[S3Pace]
+}
+
+fn trim_trailing_slash(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s.code_unit_at(end - 1) == 47 {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+fn has_bad_key_chars(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c <= 32 || c == 127 || c == 92 || c == 63 || c == 35 {
+      return true
+    }
+  }
+  false
+}
+
+/// Returns true for fence control objects that must never receive a presigned PUT or GC delete.
+pub fn is_protected_fence_key(key : String) -> Bool {
+  key == "fence.enc" ||
+  key.ends_with("/fence.enc") ||
+  key == "tombstones.enc" ||
+  key.ends_with("/tombstones.enc") ||
+  key == "origin.enc" ||
+  key.ends_with("/origin.enc") ||
+  key.ends_with(".probe")
+}
+
+/// Verifies `key` sits strictly inside `base` with no traversal, backslashes, queries, or empty segments.
+pub fn is_valid_broker_key(base : String, key : String) -> Bool {
+  let clean_base = trim_trailing_slash(base)
+  if clean_base == "" || has_bad_key_chars(clean_base) || has_bad_key_chars(key) {
+    return false
+  }
+  let prefix = clean_base + "/"
+  if !key.starts_with(prefix) || key.length() <= prefix.length() {
+    return false
+  }
+  let rel = key.slice(prefix.length(), key.length())
+  if rel.starts_with("/") || rel.ends_with("/") {
+    return false
+  }
+  let segs = rel.split("/")
+  for seg in segs {
+    if seg == "" || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  true
+}
+
+/// True only for non-fence immutable objects inside `base` eligible for presigned PUT or GC delete.
+pub fn is_immutable_staging_key(base : String, key : String) -> Bool {
+  is_valid_broker_key(base, key) && !is_protected_fence_key(key)
+}
+
+fn is_valid_broker_domain(domain : String) -> Bool {
+  let n = domain.length()
+  if n < 1 || n > 128 {
+    return false
+  }
+  for i in 0..<n {
+    let c = domain.code_unit_at(i)
+    let ok = station_common::is_ascii_alnum(c) || c == 95 || c == 45 || c == 46
+    if !ok {
+      return false
+    }
+  }
+  !domain.contains("..")
+}
+
+/// Validates and normalizes a `BrokerConfig`. `encryption_key` stays strictly local to the station.
+pub fn BrokerConfig::new(
+  endpoint : String,
+  domain : String,
+  prefix : String,
+  auth_token : String,
+  encryption_key : String,
+  presign_ttl_sec~ : Int64 = broker_default_presign_ttl_sec,
+  max_object_bytes~ : Int64 = broker_default_max_object_bytes,
+) -> Result[BrokerConfig, String] {
+  let norm_endpoint = validate_endpoint(endpoint)?
+  let norm_domain = station_common::trim_ascii(domain)
+  if !is_valid_broker_domain(norm_domain) {
+    return Err("broker.domain must be a valid domain identifier")
+  }
+  let norm_prefix = normalize_prefix(Some(prefix))
+  if station_common::trim_ascii(auth_token) == "" {
+    return Err("broker.authToken is required")
+  }
+  if !is_hex64(encryption_key) {
+    return Err("broker.encryptionKey must be a 64-character lowercase hex string")
+  }
+  if presign_ttl_sec < broker_presign_ttl_min_sec || presign_ttl_sec > broker_presign_ttl_max_sec {
+    return Err("broker.presignTtlSec must be between 60 and 300")
+  }
+  if max_object_bytes <= 0L {
+    return Err("broker.maxObjectBytes must be positive")
+  }
+  Ok(BrokerConfig::{
+    endpoint: norm_endpoint,
+    domain: norm_domain,
+    prefix: norm_prefix,
+    auth_token: auth_token,
+    encryption_key: encryption_key,
+    presign_ttl_sec: presign_ttl_sec,
+    max_object_bytes: max_object_bytes,
+  })
+}
+
+pub fn BrokerClient::new(
+  config : BrokerConfig,
+  now_ms : () -> Int64,
+  send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
+  pace~ : Option[S3Pace] = None,
+) -> BrokerClient {
+  BrokerClient::{
+    config: config,
+    conditions_checked: Map::new(),
+    now_ms: now_ms,
+    send: send,
+    abort_send: abort_send,
+    pace: pace,
+  }
+}
+
+/// The single production selector choosing `CloudBroker` or `ByoS3` for a normalized target.
+/// Fails closed on invalid Broker config or unknown non-empty `target.kind`.
+pub fn sink_for_target(
+  t : NormalizedS3Target,
+  client : S3Client,
+  now_ms : () -> Int64,
+  send : (String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String],
+  abort_send~ : Option[() -> Bool] = None,
+  pace~ : Option[S3Pace] = None,
+) -> Result[ReplicaSink, String] {
+  if t.kind == "broker" {
+    let cfg = BrokerConfig::new(
+      t.endpoint,
+      t.broker_domain,
+      t.prefix,
+      t.broker_token,
+      t.encryption_key,
+    )?
+    return Ok(BrokerClient::new(cfg, now_ms, send, abort_send=abort_send, pace=pace).to_sink())
+  }
+  if t.kind != "" && t.kind != "s3" {
+    return Err("unsupported replica target kind: " + t.kind)
+  }
+  Ok(client.to_sink())
+}
+
+pub fn format_fence_pin_header(pin : FencePin) -> String {
+  pin.owner + " " + pin.epoch.to_string() + " " + pin.revision.to_string() + " " + pin.hash + " " + pin.ledger.unwrap_or("-")
+}
+
+pub fn parse_fence_pin_header(raw : String) -> Result[FencePin, S3ErrorKind] {
+  let parts = station_common::trim_ascii(raw).split(" ")
+  if parts.length() != 5 {
+    return Err(fence_invalid())
+  }
+  let pin = FencePin::{
+    owner: parts[0],
+    epoch: fence_num(parts[1])?,
+    revision: fence_num(parts[2])?,
+    hash: parts[3],
+    ledger: fence_hash(parts[4])?,
+  }
+  if !valid_pin(pin) {
+    return Err(fence_invalid())
+  }
+  Ok(pin)
+}
+
+fn same_opt_str(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+pub fn same_fence_pin(a : FencePin, b : FencePin) -> Bool {
+  a.owner == b.owner &&
+  a.epoch == b.epoch &&
+  a.revision == b.revision &&
+  a.hash == b.hash &&
+  same_opt_str(a.ledger, b.ledger)
+}
+
+/// Validates domain binding, strong ETag, 5-tuple `FencePin`, independent `root`, and
+/// ciphertext SHA-256 hash before issuing any fence publish request.
+pub fn validate_fence_publish_request(req : FencePublishRequest) -> Result[Unit, S3ErrorKind] {
+  if !is_hex64(req.domain) || !is_hex64(req.body_sha256) {
+    return Err(fence_invalid())
+  }
+  let clean_base = trim_trailing_slash(req.base)
+  if clean_base == "" || req.key != clean_base + "/fence.enc" {
+    return Err(fence_invalid())
+  }
+  if req.body.length() == 0 || req.body.length() > 4096 {
+    return Err(fence_invalid())
+  }
+  if crypto::sha256_hex(req.body) != req.body_sha256 {
+    return Err(S3ErrorKind::ProtocolError("Fence ciphertext hash mismatch"))
+  }
+  if !valid_pin(req.next_pin) || req.next_pin.hash != req.body_sha256 {
+    return Err(fence_invalid())
+  }
+  match req.next_root {
+    Some(r) if !is_hex64(r) => return Err(fence_invalid())
+    _ => ()
+  }
+  match (req.if_match, req.expected_pin) {
+    (None, None) => {
+      if req.expected_root.is_some() || req.next_pin.revision != req.next_pin.epoch {
+        return Err(fence_invalid())
+      }
+      Ok(())
+    }
+    (Some(etag), Some(old)) => {
+      let _ = strong_tag(etag)?
+      if !valid_pin(old) {
+        return Err(fence_invalid())
+      }
+      match req.expected_root {
+        Some(r) if !is_hex64(r) => return Err(fence_invalid())
+        _ => ()
+      }
+      if req.next_pin.epoch < old.epoch ||
+      req.next_pin.revision != old.revision + 1L ||
+      req.next_pin.revision - old.revision < req.next_pin.epoch - old.epoch ||
+      (req.next_pin.epoch == old.epoch && req.next_pin.owner != old.owner) {
+        return Err(fence_invalid())
+      }
+      Ok(())
+    }
+    _ => Err(fence_invalid())
+  }
+}
+
+/// Validates domain binding, strong ETag, 5-tuple `FencePin`, independent `root`, and that
+/// every target key is a non-protected object strictly under `base`.
+pub fn validate_fence_delete_request(req : FenceDeleteRequest) -> Result[Unit, S3ErrorKind] {
+  if !is_hex64(req.domain) || !valid_pin(req.pin) {
+    return Err(fence_invalid())
+  }
+  let _ = strong_tag(req.etag)?
+  match req.root {
+    Some(r) if !is_hex64(r) => return Err(fence_invalid())
+    _ => ()
+  }
+  for k in req.keys {
+    if !is_immutable_staging_key(req.base, k) {
+      return Err(S3ErrorKind::ProtocolError("Refusing GC delete of protected or out-of-scope key"))
+    }
+  }
+  Ok(())
+}
+
+fn is_clean_rel_key(key : String) -> Bool {
+  if key == "" || has_bad_key_chars(key) || key.starts_with("/") || key.ends_with("/") {
+    return false
+  }
+  for seg in key.split("/") {
+    if seg == "" || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  true
+}
+
+fn is_http_token_char(c : Int) -> Bool {
+  station_common::is_ascii_alnum(c) ||
+  c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 ||
+  c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 ||
+  c == 96 || c == 124 || c == 126
+}
+
+fn is_http_token(s : String) -> Bool {
+  if s == "" {
+    return false
+  }
+  for i in 0..<s.length() {
+    if !is_http_token_char(s.code_unit_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+fn has_raw_header_ctl(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 32 || c == 127 {
+      return true
+    }
+  }
+  false
+}
+
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else { -1 }
+}
+
+fn strict_percent_decode(s : String) -> Option[String] {
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 37 {
+      if i + 2 >= s.length() {
+        return None
+      }
+      let hi = hex_nibble(s.code_unit_at(i + 1))
+      let lo = hex_nibble(s.code_unit_at(i + 2))
+      if hi < 0 || lo < 0 {
+        return None
+      }
+      out.push(((hi << 4) | lo).to_byte())
+      i = i + 3
+    } else if c == 43 {
+      out.push(32.to_byte())
+      i = i + 1
+    } else {
+      out.push(c.to_byte())
+      i = i + 1
+    }
+  }
+  let b = Bytes::new(out.length())
+  for j in 0..<out.length() {
+    b[j] = out[j]
+  }
+  Some(b.to_string())
+}
+
+/// True only for `http://` loopback URLs accepted by `validate_endpoint`.
+pub fn is_http_loopback_url(raw_url : String) -> Bool {
+  if !station_common::ascii_lower(raw_url).starts_with("http://") {
+    return false
+  }
+  match validate_endpoint(raw_url) {
+    Ok(norm) => norm.starts_with("http://")
+    Err(_) => false
+  }
+}
+
+fn validate_presigned_url(
+  raw_url : String,
+  expected_key : String,
+  allow_http_loopback~ : Bool = false,
+) -> Result[String, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid broker presigned PUT URL")
+  if raw_url.contains("#") || raw_url.contains("\\") {
+    return Err(invalid)
+  }
+  for i in 0..<raw_url.length() {
+    let c = raw_url.code_unit_at(i)
+    if c <= 32 || c == 127 {
+      return Err(invalid)
+    }
+  }
+  let q_idx = raw_url.index_of("?")
+  let base_part = if q_idx >= 0 { raw_url.slice(0, q_idx) } else { raw_url }
+  let query_part = if q_idx >= 0 { raw_url.slice(q_idx + 1, raw_url.length()) } else { "" }
+  // Reuse endpoint validation on scheme/authority/loopback/userinfo/path rules.
+  let norm_base = match validate_endpoint(base_part) {
+    Ok(v) => v
+    Err(_) => return Err(invalid)
+  }
+  if !allow_http_loopback && !norm_base.starts_with("https://") {
+    return Err(invalid)
+  }
+  if base_part.ends_with("/") {
+    return Err(invalid)
+  }
+  let lower_base = station_common::ascii_lower(norm_base)
+  if lower_base.contains("%2e%2e") || lower_base.contains("%5c") || norm_base.contains("..") {
+    return Err(invalid)
+  }
+  let encoded_key = encode_s3_path(expected_key)
+  if !norm_base.ends_with("/" + encoded_key) || is_protected_fence_key(norm_base) {
+    return Err(invalid)
+  }
+  if query_part != "" {
+    let params = query_part.split("&")
+    for p in params {
+      let eq = p.index_of("=")
+      let raw_name = if eq >= 0 { p.slice(0, eq) } else { p }
+      let decoded_name = match strict_percent_decode(raw_name) {
+        Some(v) => station_common::ascii_lower(v)
+        None => return Err(invalid)
+      }
+      if decoded_name == "delete" || decoded_name == "uploads" || decoded_name == "uploadid" || decoded_name == "acl" || decoded_name == "policy" {
+        return Err(invalid)
+      }
+    }
+  }
+  Ok(raw_url)
+}
+
+fn contains_secret_value(haystack : String, secret : String) -> Bool {
+  secret != "" && haystack.contains(secret)
+}
+
+/// Strictly validates a broker-issued presigned PUT grant before sending any object bytes.
+/// Returns a canonicalized, allowlisted header map that callers must send verbatim.
+pub fn validate_presigned_put_grant(
+  grant : PresignedPutGrant,
+  base : String,
+  requested_key : String,
+  requested_sha256 : String,
+  content_length : Int64,
+  max_object_bytes : Int64,
+  now_ms : Int64,
+  local_encryption_key : String = "",
+  allow_http_loopback~ : Bool = false,
+) -> Result[Map[String, String], S3ErrorKind] {
+  if grant.method != "PUT" {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant method must be PUT"))
+  }
+  if grant.key != requested_key || !is_immutable_staging_key(base, grant.key) {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant key is not an allowed immutable staging key"))
+  }
+  if !is_hex64(requested_sha256) || grant.sha256 != requested_sha256 {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant checksum mismatch"))
+  }
+  if content_length < 0L || grant.max_bytes <= 0L || grant.max_bytes < content_length || grant.max_bytes > max_object_bytes {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant quota mismatch"))
+  }
+  let ttl_ms = grant.expires_at_ms - grant.issued_at_ms
+  if grant.issued_at_ms < 0L || ttl_ms < broker_presign_ttl_min_sec * 1000L || ttl_ms > broker_presign_ttl_max_sec * 1000L {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant TTL must be 60-300 seconds"))
+  }
+  if grant.issued_at_ms > now_ms + 30000L {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant issued in the future"))
+  }
+  if now_ms >= grant.expires_at_ms {
+    return Err(S3ErrorKind::Auth)
+  }
+  if grant.expires_at_ms - now_ms > broker_presign_ttl_max_sec * 1000L {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant expiry exceeds 300 seconds from now"))
+  }
+  let _ = validate_presigned_url(grant.url, grant.key, allow_http_loopback=allow_http_loopback)?
+  if contains_secret_value(grant.url, local_encryption_key) {
+    return Err(S3ErrorKind::ProtocolError("Presigned grant must not carry backup encryption key"))
+  }
+  let sha_b64 = match crypto::hex_to_bytes(requested_sha256) {
+    Some(raw) => base64::encode(raw)
+    None => return Err(S3ErrorKind::ProtocolError("Presigned grant checksum mismatch"))
+  }
+  let validated : Map[String, String] = Map::new()
+  let mut has_inm = false
+  let mut has_checksum = false
+  for k in grant.headers.keys() {
+    if !is_http_token(k) {
+      return Err(S3ErrorKind::ProtocolError("Invalid presigned grant header name"))
+    }
+    let lower = station_common::ascii_lower(k)
+    if lower != "if-none-match" && lower != "x-sf-sha256" && lower != "x-amz-checksum-sha256" && lower != "content-type" {
+      return Err(S3ErrorKind::ProtocolError("Forbidden presigned grant header"))
+    }
+    if validated.contains(lower) {
+      return Err(S3ErrorKind::ProtocolError("Duplicate presigned grant header"))
+    }
+    let raw_v = grant.headers.get(k).unwrap_or("")
+    if has_raw_header_ctl(raw_v) || contains_secret_value(raw_v, local_encryption_key) {
+      return Err(S3ErrorKind::ProtocolError("Invalid presigned grant header"))
+    }
+    let v = station_common::trim_ascii(raw_v)
+    if lower == "if-none-match" {
+      if v != "*" {
+        return Err(S3ErrorKind::ProtocolError("Presigned PUT must require If-None-Match: *"))
+      }
+      has_inm = true
+    } else if lower == "x-sf-sha256" {
+      if v != requested_sha256 {
+        return Err(S3ErrorKind::ProtocolError("Presigned grant checksum header mismatch"))
+      }
+      has_checksum = true
+    } else if lower == "x-amz-checksum-sha256" {
+      if v != sha_b64 {
+        return Err(S3ErrorKind::ProtocolError("Presigned grant checksum header mismatch"))
+      }
+      has_checksum = true
+    } else if lower == "content-type" {
+      if v == "" {
+        return Err(S3ErrorKind::ProtocolError("Invalid presigned grant content-type"))
+      }
+    }
+    validated.set(lower, v)
+  }
+  if !has_inm {
+    return Err(S3ErrorKind::ProtocolError("Presigned PUT missing If-None-Match: *"))
+  }
+  if !has_checksum {
+    return Err(S3ErrorKind::ProtocolError("Presigned PUT missing checksum binding header"))
+  }
+  Ok(validated)
+}
+
+fn parse_presigned_put_grant(body : Bytes) -> Result[PresignedPutGrant, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid broker presign response")
+  let j = match base_codec::json_parse(body.to_string()) {
+    Ok(v) => v
+    Err(_) => return Err(invalid)
+  }
+  let url = match station_common::json_str_field(j, "url") { Some(s) => s; None => return Err(invalid) }
+  let method = match station_common::json_str_field(j, "method") { Some(s) => s; None => return Err(invalid) }
+  let key = match station_common::json_str_field(j, "key") { Some(s) => s; None => return Err(invalid) }
+  let sha256 = match station_common::json_str_field(j, "sha256") { Some(s) => s; None => return Err(invalid) }
+  let max_bytes = match station_common::json_strict_int64_field(j, "maxBytes") { Some(n) => n; None => return Err(invalid) }
+  let issued_at_ms = match station_common::json_strict_int64_field(j, "issuedAtMs") { Some(n) => n; None => return Err(invalid) }
+  let expires_at_ms = match station_common::json_strict_int64_field(j, "expiresAtMs") { Some(n) => n; None => return Err(invalid) }
+  let headers : Map[String, String] = Map::new()
+  match base_codec::json_get(j, "headers") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for pair in fields {
+        match pair.1 {
+          base_codec::Json::Str(v) => headers.set(pair.0, v)
+          _ => return Err(invalid)
+        }
+      }
+    }
+    _ => return Err(invalid)
+  }
+  Ok(PresignedPutGrant::{
+    url: url,
+    method: method,
+    key: key,
+    sha256: sha256,
+    max_bytes: max_bytes,
+    issued_at_ms: issued_at_ms,
+    expires_at_ms: expires_at_ms,
+    headers: headers,
+  })
+}
+
+fn staging_base_of_key(key : String, prefix~ : String = "") -> String {
+  let clean_prefix = trim_trailing_slash(prefix)
+  let rel = if clean_prefix != "" && key.starts_with(clean_prefix + "/") {
+    key.slice(clean_prefix.length() + 1, key.length())
+  } else {
+    key
+  }
+  let parts = rel.split("/")
+  if parts.length() < 2 {
+    return if clean_prefix != "" && key.starts_with(clean_prefix + "/") { clean_prefix } else { "" }
+  }
+  // Prefer the shortest stable domain prefix for `/objects/`, `/files/`, `/log/`, `/head/`, `/chunks/`, `/blobs/`, `/conv/`, `/idx/`.
+  let markers = ["objects", "files", "log", "head", "chunks", "blobs", "conv", "idx"]
+  let start_idx = if clean_prefix != "" && key.starts_with(clean_prefix + "/") { 0 } else { 1 }
+  for i in start_idx..<parts.length() {
+    for m in markers {
+      if parts[i] == m {
+        if i == 0 && clean_prefix != "" && key.starts_with(clean_prefix + "/") {
+          return clean_prefix
+        }
+        let sb = StringBuilder::new()
+        if clean_prefix != "" && key.starts_with(clean_prefix + "/") {
+          sb.write_string(clean_prefix)
+          sb.write_byte(47.to_byte())
+        }
+        for j in 0..<i {
+          if j > 0 { sb.write_byte(47.to_byte()) }
+          sb.write_string(parts[j])
+        }
+        return sb.to_string()
+      }
+    }
+  }
+  let sb = StringBuilder::new()
+  if clean_prefix != "" && key.starts_with(clean_prefix + "/") {
+    sb.write_string(clean_prefix)
+    sb.write_byte(47.to_byte())
+  }
+  for j in 0..<(parts.length() - 1) {
+    if j > 0 { sb.write_byte(47.to_byte()) }
+    sb.write_string(parts[j])
+  }
+  sb.to_string()
+}
+
+fn BrokerClient::broker_request(
+  self : BrokerClient,
+  method_name : String,
+  url : String,
+  extra_headers : Map[String, String],
+  body : Bytes,
+  limit~ : Int = 0,
+  authenticated~ : Bool = true,
+  pace~ : Bool = true,
+) -> Result[S3HttpResponse, S3ErrorKind] {
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  if contains_secret_value(url, self.config.encryption_key) {
+    return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+  }
+  let hdrs : Map[String, String] = Map::new()
+  for k in extra_headers.keys() {
+    let v = extra_headers.get(k).unwrap_or("")
+    if contains_secret_value(v, self.config.encryption_key) {
+      return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+    }
+    hdrs.set(k, v)
+  }
+  if authenticated {
+    hdrs.set("authorization", "Bearer " + self.config.auth_token)
+  }
+  if method_name == "PUT" || method_name == "POST" {
+    hdrs.set("content-length", body.length().to_string())
+  }
+  if limit > 0 {
+    hdrs.set(":response-limit", limit.to_string())
+  }
+  if pace {
+    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send)?
+  }
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  match (self.send)(method_name, url, hdrs, body) {
+    Ok(res) => {
+      if res.status >= 200 && res.status < 300 {
+        check_version_headers(res.headers)?
+      }
+      Ok(res)
+    }
+    Err(msg) => {
+      if msg == "S3 request cancelled" {
+        Err(S3ErrorKind::Cancelled)
+      } else {
+        match self.abort_send {
+          Some(aborted) if aborted() => Err(S3ErrorKind::Cancelled)
+          _ => Err(S3ErrorKind::Offline)
+        }
+      }
+    }
+  }
+}
+
+fn BrokerClient::object_url(self : BrokerClient, key : String) -> String {
+  self.config.endpoint +
+  "/v1/replica/object?domain=" +
+  rfc3986_encode(self.config.domain) +
+  "&key=" +
+  rfc3986_encode(key)
+}
+
+fn BrokerClient::check_prefix(self : BrokerClient, key : String) -> Result[Unit, S3ErrorKind] {
+  if self.config.prefix == "" {
+    if !is_clean_rel_key(key) {
+      return Err(S3ErrorKind::ProtocolError("Invalid broker key"))
+    }
+    return Ok(())
+  }
+  if !is_valid_broker_key(self.config.prefix, key) {
+    return Err(S3ErrorKind::ProtocolError("Key outside broker prefix"))
+  }
+  Ok(())
+}
+
+fn BrokerClient::check_base(self : BrokerClient, base : String) -> Result[Unit, S3ErrorKind] {
+  if base == "" || base.starts_with("/") || has_bad_key_chars(base) {
+    return Err(S3ErrorKind::ProtocolError("Invalid broker base prefix"))
+  }
+  let clean_base = trim_trailing_slash(base)
+  if !is_clean_rel_key(clean_base) {
+    return Err(S3ErrorKind::ProtocolError("Invalid broker base prefix"))
+  }
+  if self.config.prefix == "" {
+    return Ok(())
+  }
+  if clean_base == self.config.prefix || is_valid_broker_key(self.config.prefix, clean_base) {
+    return Ok(())
+  }
+  Err(S3ErrorKind::ProtocolError("Base outside broker prefix"))
+}
+
+fn BrokerClient::check_list_prefix(self : BrokerClient, prefix : String) -> Result[Unit, S3ErrorKind] {
+  if has_bad_key_chars(prefix) || prefix.starts_with("/") || prefix.contains("//") {
+    return Err(S3ErrorKind::ProtocolError("Invalid broker list prefix"))
+  }
+  if self.config.prefix == "" {
+    if prefix == "" {
+      return Ok(())
+    }
+    if !is_clean_rel_key(trim_trailing_slash(prefix)) {
+      return Err(S3ErrorKind::ProtocolError("Invalid broker list prefix"))
+    }
+    return Ok(())
+  }
+  let clean = trim_trailing_slash(prefix)
+  if clean == self.config.prefix || is_valid_broker_key(self.config.prefix, clean) {
+    return Ok(())
+  }
+  Err(S3ErrorKind::ProtocolError("Prefix outside broker scope"))
+}
+
+pub fn BrokerClient::get_versioned(self : BrokerClient, key : String, max_bytes : Int) -> Result[S3Range, S3ErrorKind] {
+  self.check_prefix(key)?
+  if max_bytes < 1 || max_bytes > s3_range_max {
+    return Err(S3ErrorKind::ProtocolError("Invalid S3 read limit"))
+  }
+  let headers : Map[String, String] = Map::new()
+  headers.set("accept-encoding", "identity")
+  let res = self.broker_request("GET", self.object_url(key), headers, Bytes::new(0), limit=max_bytes)?
+  if res.status != 200 {
+    return Err(s3_status_error(res.status, res.body))
+  }
+  s3_check_body(res, max_bytes)?
+  Ok(S3Range::{ status: 200, total: res.body.length().to_int64(), etag: header_get_ci(res.headers, "etag").unwrap_or(""), body: res.body })
+}
+
+pub fn BrokerClient::get_range(
+  self : BrokerClient,
+  key : String,
+  offset : Option[Int64],
+  length : Int,
+  etag : Option[String] = None,
+) -> Result[S3Range, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
+  self.check_prefix(key)?
+  if length <= 0 || length > s3_range_max {
+    return Err(invalid)
+  }
+  let n = length.to_int64()
+  let range = match offset {
+    None => "bytes=-" + length.to_string()
+    Some(at) => {
+      if at < 0L || at > s3_safe_int - n { return Err(invalid) }
+      "bytes=" + at.to_string() + "-" + (at + n - 1L).to_string()
+    }
+  }
+  let headers : Map[String, String] = Map::new()
+  headers.set("range", range)
+  headers.set("accept-encoding", "identity")
+  match etag {
+    Some(tag) => headers.set("if-match", strong_tag(tag)?)
+    None => ()
+  }
+  let res = self.broker_request("GET", self.object_url(key), headers, Bytes::new(0), limit=length)?
+  if res.status != 206 {
+    return Err(s3_status_error(res.status, res.body))
+  }
+  s3_check_body(res, length)?
+  let cr = header_get_ci(res.headers, "content-range").unwrap_or("")
+  let slash = cr.index_of("/")
+  let dash = cr.index_of("-")
+  if !cr.starts_with("bytes ") || dash <= 6 || slash <= dash + 1 {
+    return Err(invalid)
+  }
+  let total = s3_decimal(cr.slice(slash + 1, cr.length()))
+  let start = offset.unwrap_or(if total > n { total - n } else { 0L })
+  let end = if offset is None { total - 1L } else { start + n - 1L }
+  if total <= 0L || total <= end || s3_decimal(cr.slice(6, dash)) != start ||
+  s3_decimal(cr.slice(dash + 1, slash)) != end || res.body.length().to_int64() != end - start + 1L {
+    return Err(invalid)
+  }
+  let answer = header_get_ci(res.headers, "etag")
+  if etag.is_some() && answer.is_none() {
+    return Err(S3ErrorKind::ProtocolError(missing_range_tag))
+  }
+  if etag.is_some() && answer != etag {
+    return Err(invalid)
+  }
+  Ok(S3Range::{ status: 206, total: total, etag: answer.unwrap_or(""), body: res.body })
+}
+
+pub fn BrokerClient::head_version(self : BrokerClient, key : String, etag : String) -> Result[Option[S3Version], S3ErrorKind] {
+  self.check_prefix(key)?
+  let headers : Map[String, String] = Map::new()
+  headers.set("if-match", strong_tag(etag)?)
+  headers.set("accept-encoding", "identity")
+  let res = self.broker_request("HEAD", self.object_url(key), headers, Bytes::new(0))?
+  if res.status == 404 { return Ok(None) }
+  if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
+  let size = s3_decimal(header_get_ci(res.headers, "content-length").unwrap_or(""))
+  if size < 0L || res.body.length() != 0 || header_get_ci(res.headers, "content-range").is_some() ||
+  header_get_ci(res.headers, "content-encoding").unwrap_or("identity") != "identity" {
+    return Err(S3ErrorKind::ProtocolError("Invalid S3 HEAD response"))
+  }
+  let tag = header_get_ci(res.headers, "etag")
+  if tag.is_some() && tag != Some(etag) {
+    return Err(S3ErrorKind::ProtocolError("S3 HEAD ETag changed"))
+  }
+  Ok(Some(S3Version::{ size: size, etag: tag }))
+}
+
+pub fn BrokerClient::head_object(self : BrokerClient, key : String) -> Result[Option[Int64], S3ErrorKind] {
+  self.check_prefix(key)?
+  let res = self.broker_request("HEAD", self.object_url(key), Map::new(), Bytes::new(0))?
+  if res.status == 404 { return Ok(None) }
+  if res.status >= 200 && res.status < 300 {
+    let sz = match header_get_ci(res.headers, "content-length") {
+      Some(s) => s3_decimal(station_common::trim_ascii(s))
+      None => 0L
+    }
+    return Ok(Some(if sz < 0L { 0L } else { sz }))
+  }
+  Err(s3_status_error(res.status, res.body))
+}
+
+pub fn BrokerClient::list_prefix(self : BrokerClient, prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] {
+  self.check_list_prefix(prefix)?
+  let mut url = self.config.endpoint +
+  "/v1/replica/list?domain=" +
+  rfc3986_encode(self.config.domain) +
+  "&list-type=2&prefix=" +
+  rfc3986_encode(prefix)
+  match token {
+    Some(t) if t != "" => url = url + "&continuation-token=" + rfc3986_encode(t)
+    _ => if start_after != "" { url = url + "&start-after=" + rfc3986_encode(start_after) }
+  }
+  let res = self.broker_request("GET", url, Map::new(), Bytes::new(0))?
+  if res.status >= 200 && res.status < 300 {
+    return Ok(res.body)
+  }
+  Err(s3_status_error(res.status, res.body))
+}
+
+/// Read-only connectivity probe for a Cloud Broker target (zero writes, zero SigV4).
+/// Lists at most one key under the target's prefix and verifies the XML contains `IsTruncated`.
+pub fn BrokerClient::test_connection(self : BrokerClient) -> Result[Unit, String] {
+  let prefix = if self.config.prefix == "" { "" } else { self.config.prefix + "/" }
+  match self.check_list_prefix(prefix) {
+    Ok(_) => ()
+    Err(_) => return Err("Invalid broker prefix")
+  }
+  let url = self.config.endpoint +
+  "/v1/replica/list?domain=" +
+  rfc3986_encode(self.config.domain) +
+  "&list-type=2&max-keys=1&prefix=" +
+  rfc3986_encode(prefix)
+  let res = match self.broker_request("GET", url, Map::new(), Bytes::new(0), limit=S3_KNOWN_MAX_PAGE_BYTES) {
+    Ok(r) => r
+    Err(S3ErrorKind::Cancelled) => return Err("Broker request cancelled")
+    Err(S3ErrorKind::Offline) => return Err("Broker request failed or timed out")
+    Err(S3ErrorKind::Auth) => return Err("Broker authentication failed")
+    Err(S3ErrorKind::ProtocolError(msg)) => return Err(msg)
+    Err(_) => return Err("Broker request failed")
+  }
+  if res.status < 200 || res.status >= 300 {
+    return Err("Broker " + res.status.to_string())
+  }
+  if extract_xml_tag(res.body.to_string(), "IsTruncated") is None {
+    return Err("Invalid Broker ListObjectsV2 response")
+  }
+  Ok(())
+}
+
+pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] {
+  self.check_prefix(key)?
+  let base = staging_base_of_key(key, prefix=self.config.prefix)
+  self.check_base(base)?
+  if !is_immutable_staging_key(base, key) {
+    return Err(S3ErrorKind::ProtocolError("Refusing presigned PUT for protected or invalid key"))
+  }
+  let size = body.length().to_int64()
+  if size > self.config.max_object_bytes {
+    return Err(S3ErrorKind::ProtocolError("Object exceeds broker upload quota"))
+  }
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  // Complete upload pacing BEFORE hashing or minting the short-lived presigned PUT
+  // so low bandwidth caps (e.g. 0.1 Mbps) cannot expire the 180s grant prior to sending.
+  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send)?
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  let sha = crypto::sha256_hex(body)
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  let req_json = base_codec::json_stringify(base_codec::json_obj([
+    ("domain", base_codec::json_str(self.config.domain)),
+    ("key", base_codec::json_str(key)),
+    ("sha256", base_codec::json_str(sha)),
+    ("contentLength", base_codec::json_int64(size)),
+    ("ttlSec", base_codec::json_int64(self.config.presign_ttl_sec)),
+  ]))
+  let p_headers : Map[String, String] = Map::new()
+  p_headers.set("content-type", "application/json")
+  p_headers.set("accept-encoding", "identity")
+  let p_res = self.broker_request(
+    "POST",
+    self.config.endpoint + "/v1/replica/presign-put",
+    p_headers,
+    req_json.to_bytes(),
+    limit=65536,
+    pace=false,
+  )?
+  if p_res.status != 200 {
+    return Err(s3_status_error(p_res.status, p_res.body))
+  }
+  let grant = parse_presigned_put_grant(p_res.body)?
+  let validated_headers = validate_presigned_put_grant(
+    grant,
+    base,
+    key,
+    sha,
+    size,
+    self.config.max_object_bytes,
+    (self.now_ms)(),
+    local_encryption_key=self.config.encryption_key,
+    allow_http_loopback=is_http_loopback_url(self.config.endpoint),
+  )?
+  // Upload ciphertext directly to the single-key presigned URL without broker Bearer token,
+  // sending ONLY the canonicalized, allowlisted header map returned by validation.
+  let put_headers : Map[String, String] = Map::new()
+  for k in validated_headers.keys() {
+    put_headers.set(k, validated_headers.get(k).unwrap_or(""))
+  }
+  if !put_headers.contains("content-type") {
+    put_headers.set("content-type", "application/octet-stream")
+  }
+  put_headers.set("accept-encoding", "identity")
+  match self.abort_send {
+    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    _ => ()
+  }
+  if (self.now_ms)() >= grant.expires_at_ms {
+    return Err(S3ErrorKind::Auth)
+  }
+  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false, pace=false)?
+  let tag = put_result(res)?
+  Ok(S3Write::{ size: size, sha256: sha, etag: write_tag(tag) })
+}
+
+pub fn BrokerClient::put_conditional(self : BrokerClient, key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] {
+  self.check_prefix(key)?
+  if key == "fence.enc" || key.ends_with("/fence.enc") {
+    return Err(S3ErrorKind::ProtocolError("Broker requires publish_fence for fence.enc"))
+  }
+  if body.length() > s3_range_max {
+    return Err(S3ErrorKind::ProtocolError("Broker conditional PUT exceeds the byte limit"))
+  }
+  let sha = crypto::sha256_hex(body)
+  let route = if key.ends_with(".probe") {
+    "/v1/replica/probe"
+  } else if key.ends_with("/tombstones.enc") {
+    if etag.is_some() {
+      return Err(S3ErrorKind::ProtocolError("Tombstone page is immutable"))
+    }
+    "/v1/replica/fence/tombstone"
+  } else if key.ends_with("/origin.enc") {
+    if etag.is_some() {
+      return Err(S3ErrorKind::ProtocolError("Origin hint is immutable"))
+    }
+    "/v1/replica/fence/origin"
+  } else {
+    return Err(S3ErrorKind::ProtocolError("Broker does not allow generic conditional PUT on this key"))
+  }
+  let headers : Map[String, String] = Map::new()
+  headers.set("content-type", "application/octet-stream")
+  headers.set("accept-encoding", "identity")
+  headers.set("x-sf-body-sha256", sha)
+  match etag {
+    Some(tag) => headers.set("if-match", strong_tag(tag)?)
+    None => headers.set("if-none-match", "*")
+  }
+  let url = self.config.endpoint + route + "?domain=" + rfc3986_encode(self.config.domain) + "&key=" + rfc3986_encode(key)
+  let res = self.broker_request("PUT", url, headers, body, limit=65536)?
+  if res.status != 200 {
+    return Err(s3_status_error(res.status, res.body))
+  }
+  strong_tag(header_get_ci(res.headers, "etag").unwrap_or(""))
+}
+
+pub fn BrokerClient::publish_fence(self : BrokerClient, req : FencePublishRequest) -> Result[String, S3ErrorKind] {
+  self.check_base(req.base)?
+  self.check_prefix(req.key)?
+  validate_fence_publish_request(req)?
+  let headers : Map[String, String] = Map::new()
+  headers.set("content-type", "application/octet-stream")
+  headers.set("accept-encoding", "identity")
+  headers.set("x-sf-domain", self.config.domain)
+  headers.set("x-sf-source", req.domain)
+  headers.set("x-sf-base", req.base)
+  headers.set("x-sf-key", req.key)
+  headers.set("x-sf-body-sha256", req.body_sha256)
+  headers.set("x-sf-next-pin", format_fence_pin_header(req.next_pin))
+  headers.set("x-sf-next-root", req.next_root.unwrap_or("-"))
+  match (req.if_match, req.expected_pin) {
+    (Some(etag), Some(old)) => {
+      headers.set("if-match", strong_tag(etag)?)
+      headers.set("x-sf-expected-pin", format_fence_pin_header(old))
+      headers.set("x-sf-expected-root", req.expected_root.unwrap_or("-"))
+    }
+    _ => headers.set("if-none-match", "*")
+  }
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/fence/publish", headers, req.body, limit=65536)?
+  if res.status != 200 {
+    return Err(s3_status_error(res.status, res.body))
+  }
+  match header_get_ci(res.headers, "x-sf-fence-hash") {
+    Some(h) if h != req.body_sha256 => return Err(S3ErrorKind::ProtocolError("Broker fence ciphertext hash mismatch"))
+    _ => ()
+  }
+  strong_tag(header_get_ci(res.headers, "etag").unwrap_or(""))
+}
+
+fn pin_to_json(pin : FencePin) -> base_codec::Json {
+  let ledger_j = match pin.ledger {
+    Some(h) => base_codec::json_str(h)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("owner", base_codec::json_str(pin.owner)),
+    ("epoch", base_codec::json_int64(pin.epoch)),
+    ("revision", base_codec::json_int64(pin.revision)),
+    ("hash", base_codec::json_str(pin.hash)),
+    ("ledger", ledger_j),
+  ])
+}
+
+fn parse_broker_delete_result(keys : Array[String], body : Bytes) -> Result[S3DeleteResult, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid broker GC delete response")
+  let j = match base_codec::json_parse(body.to_string()) {
+    Ok(v) => v
+    Err(_) => return Err(invalid)
+  }
+  let deleted : Array[String] = []
+  let errors : Array[S3DeleteError] = []
+  let accounted : Map[String, Bool] = Map::new()
+  match base_codec::json_get(j, "deleted") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Str(k) => {
+            deleted.push(k)
+            accounted.set(k, true)
+          }
+          _ => return Err(invalid)
+        }
+      }
+    }
+    _ => return Err(invalid)
+  }
+  match base_codec::json_get(j, "errors") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let k = station_common::json_str_field(item, "key").unwrap_or("")
+        let code = station_common::json_str_field(item, "code").unwrap_or("UnknownError")
+        let msg = station_common::json_str_field(item, "message").unwrap_or("")
+        errors.push(S3DeleteError::{ key: k, code: code, message: msg })
+        if k != "" {
+          accounted.set(k, true)
+        }
+      }
+    }
+    None => ()
+    _ => return Err(invalid)
+  }
+  for k in keys {
+    if !accounted.contains(k) {
+      errors.push(S3DeleteError::{
+        key: k,
+        code: "MissingFromResponse",
+        message: "key omitted from broker GC delete response",
+      })
+    }
+  }
+  Ok(S3DeleteResult::{ deleted: deleted, errors: errors })
+}
+
+pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] {
+  self.check_base(req.base)?
+  for k in req.keys {
+    self.check_prefix(k)?
+  }
+  validate_fence_delete_request(req)?
+  if req.keys.length() == 0 {
+    return Ok(S3DeleteResult::{ deleted: [], errors: [] })
+  }
+  let root_j = match req.root {
+    Some(r) => base_codec::json_str(r)
+    None => base_codec::json_null()
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("domain", base_codec::json_str(self.config.domain)),
+    ("source", base_codec::json_str(req.domain)),
+    ("base", base_codec::json_str(req.base)),
+    ("keys", station_common::json_str_arr(req.keys)),
+    ("etag", base_codec::json_str(req.etag)),
+    ("pin", pin_to_json(req.pin)),
+    ("root", root_j),
+  ]))
+  let headers : Map[String, String] = Map::new()
+  headers.set("content-type", "application/json")
+  headers.set("accept-encoding", "identity")
+  headers.set("if-match", req.etag)
+  headers.set("x-sf-domain", self.config.domain)
+  headers.set("x-sf-source", req.domain)
+  headers.set("x-sf-base", req.base)
+  headers.set("x-sf-pin", format_fence_pin_header(req.pin))
+  headers.set("x-sf-root", req.root.unwrap_or("-"))
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes())?
+  if res.status != 200 {
+    return Err(s3_status_error(res.status, res.body))
+  }
+  parse_broker_delete_result(req.keys, res.body)
+}
+
+pub fn BrokerClient::to_sink(self : BrokerClient) -> ReplicaSink {
+  let c = self
+  ReplicaSink::{
+    kind: ReplicaSinkKind::CloudBroker,
+    endpoint: c.config.endpoint,
+    bucket: c.config.domain,
+    prefix: c.config.prefix,
+    encryption_key: c.config.encryption_key,
+    max_object_bytes: c.config.max_object_bytes,
+    conditions_checked: c.conditions_checked,
+    now_ms: c.now_ms,
+    get_versioned: fn(key : String, max_bytes : Int) -> Result[S3Range, S3ErrorKind] { c.get_versioned(key, max_bytes) },
+    get_range: fn(key : String, offset : Option[Int64], length : Int, etag : Option[String]) -> Result[S3Range, S3ErrorKind] { c.get_range(key, offset, length, etag=etag) },
+    head_version: fn(key : String, etag : String) -> Result[Option[S3Version], S3ErrorKind] { c.head_version(key, etag) },
+    head_object: fn(key : String) -> Result[Option[Int64], S3ErrorKind] { c.head_object(key) },
+    list_prefix: fn(prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] { c.list_prefix(prefix, start_after, token) },
+    put_immutable: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_immutable(key, body) },
+    put_conditional: fn(key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] { c.put_conditional(key, body, etag) },
+    publish_fence: fn(req : FencePublishRequest) -> Result[String, S3ErrorKind] { c.publish_fence(req) },
+    delete_retired: fn(req : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] { c.delete_retired(req) },
+  }
+}
+
+pub fn S3Client::to_sink(self : S3Client) -> ReplicaSink {
+  let c = self
+  ReplicaSink::{
+    kind: ReplicaSinkKind::ByoS3,
+    endpoint: c.target.endpoint,
+    bucket: c.target.bucket,
+    prefix: c.target.prefix,
+    encryption_key: c.target.encryption_key,
+    max_object_bytes: 0L,
+    conditions_checked: c.conditions_checked,
+    now_ms: c.now_ms,
+    get_versioned: fn(key : String, max_bytes : Int) -> Result[S3Range, S3ErrorKind] { c.get_versioned(key, max_bytes) },
+    get_range: fn(key : String, offset : Option[Int64], length : Int, etag : Option[String]) -> Result[S3Range, S3ErrorKind] { c.get_range(key, offset, length, etag=etag) },
+    head_version: fn(key : String, etag : String) -> Result[Option[S3Version], S3ErrorKind] { c.head_version(key, etag) },
+    head_object: fn(key : String) -> Result[Option[Int64], S3ErrorKind] { s3_head_object(c, key) },
+    list_prefix: fn(prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] {
+      let q : Map[String, String] = Map::new()
+      q.set("list-type", "2")
+      q.set("prefix", prefix)
+      match token {
+        Some(t) if t != "" => q.set("continuation-token", t)
+        _ => if start_after != "" { q.set("start-after", start_after) }
+      }
+      c.object_request("GET", "", q, Bytes::new(0))
+    },
+    put_immutable: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_tracked(key, body) },
+    put_conditional: fn(key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] { c.put_conditional(key, body, etag) },
+    publish_fence: fn(req : FencePublishRequest) -> Result[String, S3ErrorKind] {
+      validate_fence_publish_request(req)?
+      c.put_conditional(req.key, req.body, req.if_match)
+    },
+    delete_retired: fn(req : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] {
+      validate_fence_delete_request(req)?
+      c.delete_objects(req.keys)
+    },
+  }
+}
+
+/// Only 412 shows that the target checked the condition. A race (409) proves nothing.
+fn sink_refused(put : (String, Bytes, Option[String]) -> Result[String, S3ErrorKind], key : String, body : Bytes, tag : Option[String]) -> Result[Bool, S3ErrorKind] {
+  match put(key, body, tag) {
+    Err(HttpError(412, _)) => Ok(true)
+    Err(e) => Err(e)
+    Ok(_) => Ok(false)
+  }
+}
+
+fn verify_conditions_with(put : (String, Bytes, Option[String]) -> Result[String, S3ErrorKind], key : String, body : Bytes, changed : Bytes, etag : String) -> Result[String, S3ErrorKind] {
+  if !sink_refused(put, key, body, None)? {
+    return Err(S3ErrorKind::ProtocolError("S3 ignored If-None-Match"))
+  }
+  // Replace the marker and try the old tag. A constant ETag cannot fence a stale writer.
+  let current = put(key, changed, Some(etag))?
+  if current == etag || !sink_refused(put, key, body, Some(etag))? {
+    return Err(S3ErrorKind::ProtocolError("S3 ignored If-Match"))
+  }
+  Ok(current)
+}

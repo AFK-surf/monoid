@@ -1,7 +1,7 @@
 import "collections"
 import "utf16"
 
-// The corner rule (mbui's Tester::corner_faults; mbui's ui/corners.mbt: what
+// The corner rule (Invar's Tester::corner_faults; Invar's ui/corners.pion: what
 // lies in a rounded container's corner as far from both its edges and concentric with it, the corners of both the
 // ladder's) on every screen sffix opens, in the narrowest window of each layout and a wide desktop's, in both of the
 // app's languages, over the Tester's own text (the faults a screen has its own, the same on every machine). Each keeps
@@ -30,7 +30,7 @@ import "utf16"
 /// sweep each, Chinese's screens were opened twice: of a sweep's 1939 screens, opening them was some seven tenths of
 /// its time, the checks the rest, none of them long (27 ms each at the median, 0.3 s the longest), 2026-11-05.) (In two
 /// halves of the windows, a run each: one run a language was 150-165 s of one core on main and 253-277 s on a slow runner,
-/// app corners 289 and 292 s of its 5 minutes on feat/history-turn-time 43714223337 and mbui-player-node 43717281884,
+/// app corners 289 and 292 s of its 5 minutes on feat/history-turn-time 43714223337 and a player-node branch's 43717281884,
 /// 2026-11-15, two of the runner's four cores idle.)
 fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) -> Result[Unit, MbtFailure] {
   let stride = match stride { Some(v) => v, None => 2 }
@@ -108,7 +108,7 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
       if squeeze is Some(w) {
         wrong.push(w)
       }
-      // (what is pressed side by side another height than the rest of its row, mbui's Tester::height_faults, against
+      // (what is pressed side by side another height than the rest of its row, Invar's Tester::height_faults, against
       // its bar)
       let tall = t.height_faults()
       let bar = collections::ordered_map_get_mapkey(corners_heights_known, at).unwrap_or(0)
@@ -122,7 +122,7 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
           ")\n  " +
           tall.join("\n  "))
       }
-      // (a mark beside a block of several lines off its first line, mbui's Tester::first_line_faults, against its bar)
+      // (a mark beside a block of several lines off its first line, Invar's Tester::first_line_faults, against its bar)
       let off_line = t.first_line_faults()
       let line_bar = collections::ordered_map_get_mapkey(corners_first_line_known, at).unwrap_or(0)
       if off_line.length() != line_bar {
@@ -135,7 +135,7 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
           ")\n  " +
           off_line.join("\n  "))
       }
-      // (a line under a marked line starting between its mark and its words, mbui's Tester::line_start_faults, against
+      // (a line under a marked line starting between its mark and its words, Invar's Tester::line_start_faults, against
       // its bar)
       let between = t.line_start_faults()
       let start_bar = collections::ordered_map_get_mapkey(corners_line_start_known, at).unwrap_or(0)
@@ -149,7 +149,7 @@ fn corners_check(lang : String, start : Int, stride? : Int, press_room? : Bool) 
           ")\n  " +
           between.join("\n  "))
       }
-      // (words a box with its height said does not hold, mbui's Tester::fixed_outgrown, against its bar)
+      // (words a box with its height said does not hold, Invar's Tester::fixed_outgrown, against its bar)
       match outgrown_wrong(at, t.fixed_outgrown(), corners_outgrown_known, "corners_known_wbtest.mbt") {
         Some(w) => wrong.push(w)
         Option::None => ()
@@ -260,7 +260,7 @@ test "each player failure reason fits without adding a spacing or corner fault" 
 }
 
 ///|
-/// What is wrong of `faults`, the words a box with its height said does not hold on screen `at` (mbui's
+/// What is wrong of `faults`, the words a box with its height said does not hold on screen `at` (Invar's
 /// Tester::fixed_outgrown), against its bar in `known` (kept in `file`): none where they are as many as it says; else
 /// how many, the bar, and each.
 fn outgrown_wrong(at : String, faults : Array[String], known : collections::OrderedMap[String, Int], file : String) -> Option[String] {

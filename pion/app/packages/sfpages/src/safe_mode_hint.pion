@@ -255,6 +255,32 @@ fn safe_mode_banner_card_node(parent : view::View, core : settings::Core, here :
 }
 
 ///|
+/// Over the stations' list, while safe mode leaves `count()` of them out: how many, and to an owner 安全设置 (where each
+/// is protected; a row of the list offers 加入安全模式 itself where this device can), to anyone else whom to ask.
+fn safe_mode_list_banner_node(parent : view::View, core : settings::Core, here : () -> settings::Here, count : () -> Int) -> Unit {
+  let owner = fn() { settings::text(settings::workspace_view(core, here()).value, "role") == "owner" }
+  // (the strip's own action as a station's for an owner: 安全设置; none for anyone else)
+  let block = fn() { Some(settings::obj([("reason", settings::str("unprotected")), ("canManage", if owner() { codec::Json::True } else { codec::Json::False })])) }
+  let words = fn() {
+    let n = count().to_string()
+    if owner() {
+      sf::t("web-pages.stations.unprotected.list", args=[("n", n)])
+    } else {
+      match settings::manager_names(roles=["owner"], settings::workspace_view(core, here()).value, here().sub) {
+        "" => sf::t("web-pages.stations.unprotected.listMember", args=[("n", n)])
+        names => sf::t("web-pages.stations.unprotected.listMemberNamed", args=[("n", n), ("names", names)])
+      }
+    }
+  }
+  let open_security = fn() { (core.push)(.Security) }
+  parent.box(fn(room) {
+    sf::style_node(room, fn() { sm_banner_room() }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+    safe_mode_strip_node(room, block, words, fn() { }, fn() { }, open_security, open_security, fn() { false })
+  }, loc="src/sfpages/safe_mode_hint.pion@stillfail")
+  |> ignore
+}
+
+///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sm_banner_room
 

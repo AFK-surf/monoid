@@ -1,0 +1,69 @@
+// A background sync's short cooldown after a dial to its station timed out (station/src/mesh/peer.ts
+// `SYNC_OFFLINE_COOLDOWN_MS`, `isBackgroundSyncMethod`): each sync (ways, marks, records, memory, the lock, the mesh
+// directory) on its own timer, each workspace on its own, dialed a station that was off anew the moment the last dial
+// gave up, 78 dials of 30 s in 4.5 minutes to one station (2026-12-15). Kept by station, whatever the workspace; gone as
+// anything connects to it, either way.
+
+let NOT_CONNECTED_ERR : String = "the other station did not answer: its connection timed out"
+let SYNC_OFFLINE_COOLDOWN_MS : Int64 = 30000L
+
+// The requests stations send each other only to keep what they hold level, asked again on their own timers: what alone
+// waits out `SYNC_OFFLINE_COOLDOWN_MS` after a dial to its station timed out (peer.ts `BACKGROUND_SYNC_METHODS`, the
+// same list). Never a request a person or a task waits on, nor one with a retry gate of its own.
+let BACKGROUND_SYNC_METHODS : ImmArray[String] = [
+  "wsRecords.digest", "wsRecords.get", "wsRecords.put",
+  "stationMarks.get", "stationMarks.put",
+  "ways.get", "ways.put",
+  "meshRelays.exchange", "meshScopes.exchange",
+  "memory.get", "memory.blobs", "memory.put",
+  "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put",
+  "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get",
+  "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put",
+]
+
+pub fn is_background_sync_method(method : String) -> Bool {
+  for m in BACKGROUND_SYNC_METHODS {
+    if m == method { return true }
+  }
+  false
+}
+
+// A dial to `peer` timed out: background syncs wait out the cooldown before dialing it again.
+fn Plane::sync_offline_note(self : Plane, peer : String, now : Int64) -> Unit {
+  self.net.pool.sync_offline_until.set(peer, now + SYNC_OFFLINE_COOLDOWN_MS)
+}
+
+// Whether anything goes to `peer` now: a pooled connection kept to it, or a dial (pooled, or a request's own) or a
+// request's own connection under way.
+fn Plane::peer_link_live(self : Plane, peer : String) -> Bool {
+  if self.net.pool.connected(peer) { return true }
+  for k in self.net.pool.dialing.keys() {
+    match self.net.pool.dialing.get(k) {
+      Some(d) if d.peer == peer && !d.abandoned => return true
+      _ => ()
+    }
+  }
+  for id in self.net.active.keys() {
+    match self.net.active.get(id) {
+      Some(a) if a.peer == peer && a.answer.is_some() && !a.pooled => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+// A background sync to a station whose dial timed out a moment ago: ended unreached at once, nothing dialed, until its
+// cooldown is over (peer.ts `ask`). One a connection or a dial already goes to is taken as any request is, and a
+// moved chain's or a rig's bootstrap ask is never held.
+fn Plane::sync_cooled(self : Plane, q : Exchange, now : Int64) -> Bool {
+  let until = match self.net.pool.sync_offline_until.get(q.peer) { Some(v) => v; None => return false }
+  if !is_background_sync_method(q.method) || q.allow_moved_offered || q.bootstrap_peer || self.peer_link_live(q.peer) {
+    return false
+  }
+  if now < until {
+    self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
+    return true
+  }
+  let _ = self.net.pool.sync_offline_until.remove(q.peer)
+  false
+}

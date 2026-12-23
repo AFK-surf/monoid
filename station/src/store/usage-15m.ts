@@ -18,6 +18,13 @@
 // usage_summary*, usage_history*) is dropped once the station before has gone (store/usage-retire.ts).
 import type { DatabaseSync } from "node:sqlite";
 
+/// The calls of one day (in the asker's time zone) for one thread, person, profile and model, added up.
+export type UsageGroup = {
+  day: string; session: string; thread: number | null; person: string | null; profile: string | null; runtime: string;
+  model: string | null; fast: boolean; calls: number; input: number; cacheRead: number; cacheWrite: number;
+  cacheWriteLong: number; output: number;
+};
+
 export const QUARTER_MS = 900_000;
 /// gen_ms and gen_output: how long the calls whose time it took is known took (ms) and what they wrote (the usage
 /// counter's, usage/speed: what Profile overview's 输出速度 is read of, `SPEED_READ`).
@@ -234,8 +241,25 @@ export type UsageViewer = { workspace: string; home?: boolean } | null;
 /// each local midnight falls in. Those are found by the quarters (which sessions have calls there), then read by the
 /// index on a session's calls; each is counted where its quarter is (rollup_counted), so the two never disagree.
 export function usage15mQuery(from: bigint, to: bigint, offset: bigint, viewer: UsageViewer): { sql: string; args: (string | bigint)[] } | null {
-  if (from >= to) return null;
   const args: (string | bigint)[] = [];
+  const parts = usageParts(from, to, offset, viewer, args, false).map(part => part.sql);
+  if (parts.length === 0) return null;
+  const sql = `WITH parts AS (${parts.join("\n  UNION ALL\n  ")})
+  SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,
+    NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,
+    SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output
+  FROM parts GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+  ORDER BY 1, 2, 3, 4, 5, 6, 7, 8`;
+  return { sql, args };
+}
+
+type UsagePart = { sql: string; raw: boolean; count: number };
+
+function usageParts(from: bigint, to: bigint, offset: bigint, viewer: UsageViewer, args: (string | bigint)[], stream: boolean): UsagePart[] {
+
+  const parts: UsagePart[] = [];
+  if (from >= to) return parts;
+  const add = (sql: string, raw: boolean) => parts.push({ sql, raw, count: args.length });
   const bind = (value: string | bigint) => { args.push(value); return `?${args.length}`; };
   const off = bind(offset);
   const scope = viewer === null ? "1" : viewer.home !== false ? `c.scope IN (${bind(viewer.workspace)}, '')` : `c.scope = ${bind(viewer.workspace)}`;
@@ -244,46 +268,96 @@ export function usage15mQuery(from: bigint, to: bigint, offset: bigint, viewer: 
   const open = to === I64_MAX;
   const first = -floorDiv(-from, Q); // the first whole quarter
   const last = open ? floorDiv(I64_MAX, Q) + 1n : floorDiv(to, Q); // the end of the whole quarters
-  const raw = (pairs: string, low: string, high: string) => `SELECT strftime('%Y-%m-%d', (u.at + ${off} * 60000) / 1000.0, 'unixepoch') AS day,
+  const raw = (pairs: string, low: string, high: string) => `SELECT ${stream ? "u.at" : `strftime('%Y-%m-%d', (u.at + ${off} * 60000) / 1000.0, 'unixepoch') AS day`},
       u.session, COALESCE(u.thread, 0) AS thread, COALESCE(u.person, '') AS person, COALESCE(u.profile, '') AS profile, u.runtime,
       COALESCE(u.model, '') AS model, CASE WHEN u.fast != 0 THEN 1 ELSE 0 END AS fast, u.calls, u.input, u.cache_read, u.cache_write,
       u.cache_write_long, u.output
     FROM (${pairs}) e CROSS JOIN usage u INDEXED BY usage_session ON u.session = e.session AND u.at >= ${low} AND u.at < ${high}
     WHERE u.rollup_counted = 1`;
-  const parts: string[] = [];
+  // A session has one scope. DISTINCT can skip adjacent duplicates on either index with this prefix.
+  const pairs = stream ? "c.scope, c.quarter, c.session" : "c.session, c.quarter";
+  const edgePairs = stream ? pairs : "c.session";
   // (a quarter local midnight falls within: none where the offset is of whole quarters)
   const straddles = (offset * 60_000n) % Q === 0n ? null
     : `(((c.quarter * ${QUARTER_MS} + ${off} * 60000) % 86400000 + 86400000) % 86400000 > ${DAY_MS - Q})`;
   if (first < last) {
     const lo = bind(first), hi = bind(last);
-    parts.push(`SELECT strftime('%Y-%m-%d', c.quarter * 900 + ${off} * 60, 'unixepoch') AS day, c.session, c.thread, c.person,
+    add(`SELECT ${stream ? "c.quarter" : `strftime('%Y-%m-%d', c.quarter * 900 + ${off} * 60, 'unixepoch') AS day`}, c.session, c.thread, c.person,
       c.profile, c.runtime, c.model, c.fast, c.calls, c.input, c.cache_read, c.cache_write, c.cache_write_long, c.output
-      FROM usage_15m c${index} WHERE ${scope} AND c.quarter >= ${lo} AND c.quarter < ${hi}${straddles === null ? "" : ` AND NOT ${straddles}`}`);
+      FROM usage_15m c${index} WHERE ${scope} AND c.quarter >= ${lo} AND c.quarter < ${hi}${straddles === null ? "" : ` AND NOT ${straddles}`}`, false);
     if (straddles !== null) {
-      parts.push(raw(`SELECT DISTINCT c.session, c.quarter FROM usage_15m c${index}
+      add(raw(`SELECT DISTINCT ${pairs} FROM usage_15m c${index}
         WHERE ${scope} AND c.quarter >= ${lo} AND c.quarter < ${hi} AND ${straddles}`,
-        `e.quarter * ${QUARTER_MS}`, `(e.quarter + 1) * ${QUARTER_MS}`));
+        `e.quarter * ${QUARTER_MS}`, `(e.quarter + 1) * ${QUARTER_MS}`), true);
     }
   }
   // A part of a quarter: its calls from `low` until `high`.
   const edge = (quarter: bigint, low: bigint, high: bigint) => {
     if (low >= high) return;
-    parts.push(raw(`SELECT DISTINCT c.session FROM usage_15m c${index} WHERE ${scope} AND c.quarter = ${bind(quarter)}`,
-      bind(low), bind(high)));
+    add(raw(`SELECT DISTINCT ${edgePairs} FROM usage_15m c${index} WHERE ${scope} AND c.quarter = ${bind(quarter)}`,
+      bind(low), bind(high)), true);
   };
   if (first > last) edge(last, from, to); // within one quarter
   else {
     edge(first - 1n, from, first * Q);
     if (!open) edge(last, last * Q, to);
   }
-  if (parts.length === 0) return null;
-  const sql = `WITH parts AS (${parts.join("\n  UNION ALL\n  ")})
-  SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,
-    NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,
-    SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output
-  FROM parts GROUP BY day, session, thread, person, profile, runtime, model, fast
-  ORDER BY day, session, thread, person, profile, runtime, model, fast`;
-  return { sql, args };
+  return parts;
+}
+
+const binary = (a: string | null, b: string | null) => a === b ? 0 : a === null ? -1 : b === null ? 1 : Buffer.compare(Buffer.from(a), Buffer.from(b));
+function usageOrder(a: UsageGroup, b: UsageGroup): number {
+  return binary(a.day, b.day) || binary(a.session, b.session) ||
+    (a.thread === b.thread ? 0 : a.thread === null ? -1 : b.thread === null ? 1 : a.thread - b.thread) ||
+    binary(a.person, b.person) || binary(a.profile, b.profile) || binary(a.runtime, b.runtime) || binary(a.model, b.model) ||
+    Number(a.fast) - Number(b.fast);
+}
+
+function usageDate(day: number): string {
+  if (day < -2440588 || day > 2932896) return "";
+  const date = new Date(day * 86_400_000);
+  const year = date.getUTCFullYear();
+  return (year < 0 ? "-" : "") + String(Math.abs(year)).padStart(4, "0") +
+    "-" + String(date.getUTCMonth() + 1).padStart(2, "0") + "-" + String(date.getUTCDate()).padStart(2, "0");
+}
+
+/// Keep one entry per output group. Each scan uses the same numbered parameters as the reference query.
+export function usage15mGroups(db: DatabaseSync, from: bigint, to: bigint, offset: bigint, viewer: UsageViewer): UsageGroup[] {
+  const args: (string | bigint)[] = [];
+  const parts = usageParts(from, to, offset, viewer, args, true);
+  const dates = new Map<number, string>();
+  const totals = new Map<string, UsageGroup>();
+  if (parts.length > 1) db.exec("SAVEPOINT usage_groups"); // deferred: read-only snapshot across usage scans
+  try {
+    for (const part of parts) {
+      const stmt = db.prepare(part.sql);
+      for (const row of stmt.iterate(...args.slice(0, part.count))) {
+        const stamp = part.raw ? row.at as number : (row.quarter as number) * QUARTER_MS;
+        const day = Math.floor((stamp + Number(offset) * 60_000) / 86_400_000);
+        let date = dates.get(day);
+        if (date === undefined) { date = usageDate(day); dates.set(day, date); }
+        const { session, thread, person, profile, runtime, model, fast } = row as {
+          session: string; thread: number; person: string; profile: string; runtime: string; model: string; fast: number;
+        };
+        const key = JSON.stringify([date, session, thread, person, profile, runtime, model, fast]);
+        let g = totals.get(key);
+        if (!g) {
+          g = { day: date, session, thread: thread || null, person: person || null, profile: profile || null, runtime,
+            model: model || null, fast: fast !== 0, calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0 };
+          totals.set(key, g);
+        }
+        g.calls += row.calls as number;
+        g.input += row.input as number;
+        g.cacheRead += row.cache_read as number;
+        g.cacheWrite += row.cache_write as number;
+        g.cacheWriteLong += row.cache_write_long as number;
+        g.output += row.output as number;
+      }
+    }
+  } finally {
+    if (parts.length > 1) db.exec("RELEASE usage_groups");
+  }
+  return [...totals.values()].sort(usageOrder);
 }
 
 /// The page's year: one workspace's quarters from `?2` until `?3` (quarters), added up by day `?4` minutes east of UTC,

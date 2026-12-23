@@ -14,14 +14,14 @@ import "utf16"
 import "view"
 
 // A chat's big image opened whole-window: its station's preview read first (`station.file` with `preview`), the image
-// itself read in its place only as it is zoomed into or asked for (to share, save or install); one of preview_small or
+// itself read in its place only as it is zoomed into or opened for editing; one of preview_small or
 // less, and one a station from before answers with the image itself, read as they were.
 
 ///|
 /// The step fixture's first picture opened, said to be `size` bytes; its station answering a preview where it is asked
 /// for one and `makes` says so (else the image itself, as a station from before). What each `station.file` of it asked
 /// (whether with `preview`), in turn, and the viewer.
-fn preview_opened(size : Double, makes : Bool, refuse? : (Bool, Bool) -> Option[codec::Json]) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
+fn preview_opened(size : Double, makes : Bool, original? : Bytes, refuse? : (Bool, Bool) -> Option[codec::Json]) -> (ui::Tester, Array[Bool], sfbase::Viewer) {
   let refuse = match refuse { Some(f) => f, None => fn(_, _) { Option::None } }
   sfapp::new_run()
   let base = sffixture::fixture("chat-preview-step")
@@ -30,7 +30,16 @@ fn preview_opened(size : Double, makes : Bool, refuse? : (Bool, Bool) -> Option[
   sfbase::close_now()
   let asked : Array[Bool] = []
   let preview_png = sffixture::fixture_png(300, 200)
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+    if name == "download.read" && original is Some(bytes) {
+      let offset = settings::number(Some(params), "offset").to_int()
+      let n = if offset == 0 { bytes.length() / 2 } else { bytes.length() - offset }
+      let head = codec::Json::Object(collections::ordered_map_from_array([("total", codec::to_json(bytes.length().to_double())), ("type", codec::Json::String("image/png"))]))
+      done(Ok((head, collections::bytes_makei(n, fn(i) { bytes[offset + i] }))))
+    } else {
+      (base.read_bytes)(name, params, done)
+    }
+  }, read_going: fn(name, params, on_value, done) {
     if name == "station.file" && settings::text(Some(params), "name") == a.name {
       let preview = settings::field(Some(params), "preview") is Some(codec::Json::True)
       asked.push(preview)
@@ -92,14 +101,25 @@ test "viewer preview: a big image opens as its station's preview; zoomed into, t
 }
 
 ///|
-test "viewer preview: shared while a preview shows, the image itself read first (never the preview handed on)" {
-  let (t, asked, v) = preview_opened(3_000_000.0, true)
-  if !(asked == [true]) { panic("assert_eq failed at viewer_preview_test.mbt:76") }
+test "viewer preview: share streams the original while the preview stays on screen" {
+  let original = sffixture::fixture_png(600, 400)
+  let (t, asked, v) = preview_opened(3_000_000.0, true, original=original)
+  let thumbnail = collections::opt_unwrap(v.bytes.get())
+  if thumbnail == original || !v.previewed.get() { panic("expected a distinct preview") }
   v.ask_share()
   t.draw()
   t.run_for(ui::move_most_ms)
-  if !(asked == [true, false]) { panic("assert_eq failed at viewer_preview_test.mbt:80") }
-  if !(!v.previewed.get()) { panic("assertion failed at viewer_preview_test.mbt:81: expected true") }
+  if asked != [true] || !t.shared_out().is_empty() { panic("never share the thumbnail or read the whole image") }
+  if sffixture::fix_downloads.length() != 1 || sffixture::fix_downloads[0].purpose != "share" { panic("expected one share download") }
+  let d = sffixture::fix_downloads[0]
+  sffixture::fix_now(fn() {
+    d.loaded = d.size
+    d.state = "ready"
+  })
+  t.run_for(ui::move_most_ms)
+  let shared = t.shared_out()
+  if shared.length() != 1 || shared[0].3 != original || !t.kept().is_empty() { panic("share only the complete original") }
+  if asked != [true] || !v.previewed.get() || v.bytes.get() != Some(thumbnail) { panic("preview must stay unchanged") }
 }
 
 ///|
@@ -165,20 +185,111 @@ fn refusal(code : String) -> codec::Json {
 }
 
 ///|
-test "viewer preview: an image past big_file its station makes no preview of: its preview alone asked, then told of as before; nothing of the image itself read unasked" {
+test "viewer preview: an image past big_file its station makes no preview of and with no loaded chat picture: its preview alone asked, then told of as before; nothing of the image itself read unasked" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-preview-step")
+  let opened = collections::opt_unwrap(sfbase::viewer.get())
+  let (steps, a) = (opened.steps, opened.file)
+  sfbase::close_now()
+  let asked : Array[Bool] = []
   let only : Array[Bool] = []
-  let (t, asked, v) = preview_opened(sfbase::big_file * 2.0, true, refuse=fn(preview, preview_only) {
-    only.push(preview_only)
-    if preview { Some(refusal("no_preview")) } else { Option::None }
-  })
+  let big_a = sfbase::Attachment::{ ..a, size: sfbase::big_file * 2.0 }
+  let src : sfbase::Source = sfbase::Source::{ ..base, file: fn(_, _, _) { "" }, read_going: fn(name, params, on_value, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == big_a.name {
+      let preview = settings::field(Some(params), "preview") is Some(codec::Json::True)
+      asked.push(preview)
+      only.push(settings::field(Some(params), "previewOnly") is Some(codec::Json::True))
+      if preview {
+        done(Err(refusal("no_preview")))
+        return
+      }
+    }
+    (base.read_going)(name, params, on_value, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, loc="src/sfapp_pages_test/viewer_preview_test.mbt:168:11-168:88@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  sfbase::open_preview("ws1/st1", "s-c1", big_a, steps=steps)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
   if asked != [true] || only != [true] {
     panic("its preview alone asked, once: \{asked.length()} reads")
   }
-  if !(v.told_of() && !v.markable() && v.bytes.get() is Option::None && v.error.get() is Option::None) {
+  if !(v.told_of() && !v.stand_in_kept.get() && !v.markable() && v.bytes.get() is Option::None && v.error.get() is Option::None) {
     panic("told of as before, nothing read")
   }
   if t.find(sfbase::pv("android-chat.file.tooBigToShow")) is Option::None || t.find("下载") is Option::None {
     panic("its card drawn: too big to show here, 下载")
+  }
+}
+
+///|
+test "viewer preview: an image past big_file with a loaded chat picture receiving no_preview keeps showing it and offers 查看原图 without flashing tooBigToShow" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-preview-step")
+  let opened = collections::opt_unwrap(sfbase::viewer.get())
+  let (steps, a) = (opened.steps, opened.file)
+  sfbase::close_now()
+  let big_a = sfbase::Attachment::{ ..a, size: sfbase::big_file * 2.0 }
+  sfbase::sent_picture_kept(sfbase::sent_key("ws1/st1", big_a.path), "sent-big-thumb")
+  let asked : Array[Bool] = []
+  let whole_fails : Array[Bool] = [true]
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+    if name == "station.file" && settings::text(Some(params), "name") == big_a.name {
+      let preview = settings::field(Some(params), "preview") is Some(codec::Json::True)
+      asked.push(preview)
+      if preview {
+        done(Err(refusal("no_preview")))
+        return
+      }
+      if whole_fails[0] {
+        done(Err(refusal("io")))
+        return
+      }
+      (base.read_going)(name, params, on_value, done)
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, images=[("sent-big-thumb", 300, 200)], loc="src/sfapp_pages_test/viewer_preview_test.mbt:190:11-190:88@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  sfbase::open_preview("ws1/st1", "s-c1", big_a, steps=steps)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let words = sfbase::whole_words(v.file.size)
+  if asked != [true] {
+    panic("only preview asked initially: \{asked.length()} reads")
+  }
+  if !(v.no_preview.get() && v.stand_in_kept.get() && v.markable() && !v.told_of() && !v.image_loading()) {
+    panic("keeps real stand-in image instead of told_of card")
+  }
+  if t.find(sfbase::pv("android-chat.file.tooBigToShow")) is Some(_) {
+    panic("must not flash tooBigToShow card when chat picture is already shown")
+  }
+  if !v.whole_offered() || t.find(words) is Option::None {
+    panic("查看原图 offered over kept stand-in picture: \{words}")
+  }
+  // Zooming in must not auto-fetch the > big_file original unasked.
+  zoom_in(t, v)
+  t.run_for(ui::move_most_ms)
+  if asked != [true] || !v.stand_in_kept.get() {
+    panic("zooming kept stand-in must not fetch whole image: \{asked.length()} reads")
+  }
+  // Clicking 查看原图 fetches the original; failure keeps the stand-in image and re-offers 查看原图.
+  t.click(view::Role::Button, label=words)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true, false] && v.stand_in_kept.get() && v.whole_offered() && v.error.get() is Option::None) {
+    panic("failed whole fetch keeps stand-in image and re-offers 查看原图: \{asked.length()} reads")
+  }
+  // Retrying 查看原图 and succeeding replaces stand-in with the whole image.
+  whole_fails[0] = false
+  t.click(view::Role::Button, label=words)
+  t.run_for(ui::move_most_ms)
+  if !(asked == [true, false, false] && !v.stand_in_kept.get() && !v.whole_offered() && v.bytes.get() is Some(_)) {
+    panic("successful whole fetch clears stand_in_kept: \{asked.length()} reads")
   }
 }
 
@@ -379,6 +490,9 @@ test "viewer preview: copying a Mermaid SVG puts rasterized PNG on the clipboard
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let host = hostapi::host()
   let prev_clip = host.clipboard_set_image
+  // (none confirming: a host with one takes the image by it, @hostapi.clipboard_set_image_then, past this hook)
+  let prev_then = host.clipboard_set_image_then
+  host.clipboard_set_image_then = Option::None
   let copied : Array[Bytes] = []
   host.clipboard_set_image = fn(b) {
     copied.push(b)
@@ -402,6 +516,7 @@ test "viewer preview: copying a Mermaid SVG puts rasterized PNG on the clipboard
   if !(v.copied == 1) { panic("assert_eq failed at viewer_preview_test.mbt:317") }
   if !(copied.length() == 1) { panic("assert_eq failed at viewer_preview_test.mbt:318") }
   host.clipboard_set_image = prev_clip
+  host.clipboard_set_image_then = prev_then
   t.draw()
 }
 
@@ -521,4 +636,18 @@ test "markdown preview renders mermaid diagrams via mermaid.chart instead of raw
   }
   sfbase::close_now()
   t.draw()
+}
+
+///|
+test "FB-166: viewer copies a PNG with <svg in its metadata" {
+  // A red pixel with a tEXt chunk containing Comment followed by NUL and <svg/>.
+  let png = collections::opt_unwrap(sfbase::viz_base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADnRFWHRDb21tZW50ADxzdmcvPpSx1oUAAAANSURBVHicY/jPwPAfAAUAAf+JmT0dAAAAAElFTkSuQmCC"))
+  let (t, _, v) = preview_opened(sfbase::preview_small, true)
+  if v.previewed.get() || v.bytes.get() is Option::None { panic("expected the whole image") }
+  v.bytes.set(Some(png))
+  let writes = t.clipboard_writes()
+  if !v.ask_copy() { panic("viewer rejected a PNG with <svg in its metadata") }
+  if t.clipboard_writes() != writes + 1 || t.clipboard_image() != Some(png.length()) || v.copied != 1 {
+    panic("expected one PNG write and one copy confirmation")
+  }
 }

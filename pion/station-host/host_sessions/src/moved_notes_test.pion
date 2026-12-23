@@ -36,7 +36,8 @@ fn mn_told_at(db : sql_db::Db, key : String) -> String {
   }
 }
 
-test "parity(chat-handover): a moved note is said once in the next prompt, before the choices, told once it is taken" {
+test "parity(chat-handover): a moved note is said once in the next prompt, before the choices, told once it is taken" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-moved-notes")
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-1\",\"name\":\"gt1\"}".to_bytes(), mode=420)

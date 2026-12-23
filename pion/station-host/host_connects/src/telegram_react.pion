@@ -1,0 +1,204 @@
+// A working Telegram thread's 👀 (station/src/telegram/reaction.ts, byte for byte: what each state asks is
+// station_connects' `telegram_react.pion`, held by the shared vectors). One state for the whole station, by connect, channel and
+// thread: `want` is the message that should carry the 👀 ("" for none) and `shown` what Telegram is taken to carry. The caller
+// changes `want` on its own thread, in the order its `working` calls come, and only then queues the run (`telegram_react_want`);
+// one run at a time asks Telegram one request at a time to bring `shown` to `want`, so a clear that comes while a request is
+// out still takes the 👀 off. Nothing is timed or tried again: a request Telegram refused (4xx) is not asked for again until
+// the work ends or moves on, and a limit is not waited for.
+
+import "base_codec"
+import "host_runtime"
+import "station_connects"
+
+struct TgReactEntry {
+  mut want : String
+  mut shown : String
+  // The message Telegram refused a 👀 for.
+  mut refused : String
+  mut running : Bool
+  mut chat : String
+}
+
+// The entries and the order they came in, the oldest idle one let go when there are `TG_REACTIONS_MOST`.
+struct TgReactTable {
+  entries : Map[String, TgReactEntry]
+  order : Array[String]
+}
+
+let TG_REACTS : Mutex[TgReactTable] = Mutex::new(TgReactTable::{ entries: Map::new(), order: [] })
+
+fn tg_react_key(connect : String, channel : String, thread_ts : String) -> String {
+  connect + "\n" + channel + "\n" + thread_ts
+}
+
+fn tg_react_forget(t : TgReactTable, key : String) -> Unit {
+  let _ = t.entries.remove(key)
+  let next : Array[String] = []
+  for k in t.order {
+    if k != key { next.push(k) }
+  }
+  t.order.clear()
+  for k in next { t.order.push(k) }
+}
+
+/// An entry with nothing wanted, shown or refused is gone.
+fn tg_react_drop(t : TgReactTable, key : String, e : TgReactEntry) -> Unit {
+  if e.want == "" && e.shown == "" && e.refused == "" { tg_react_forget(t, key) }
+}
+
+/// The oldest entry no run holds goes, one with no 👀 on first; false where every one is running.
+fn tg_react_evict(t : TgReactTable) -> Bool {
+  for bare in [true, false] {
+    for k in t.order {
+      let idle = match t.entries.get(k) { Some(e) => !e.running && (!bare || e.shown == ""); None => true }
+      if idle {
+        tg_react_forget(t, k)
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn tg_react_want_in(t : TgReactTable, key : String, chat : String, ts : String, status : String) -> Bool {
+  let e = match t.entries.get(key) {
+    Some(e) => e
+    None => {
+      if station_connects::tg_react_next_want("", ts, status) == "" { return false }
+      if t.entries.length() >= station_connects::TG_REACTIONS_MOST && !tg_react_evict(t) { return false }
+      let fresh = TgReactEntry::{ want: "", shown: "", refused: "", running: false, chat: chat }
+      t.entries.set(key, fresh)
+      t.order.push(key)
+      fresh
+    }
+  }
+  if status.trim() == "" {
+    // (the work ended)
+    e.refused = ""
+    e.want = ""
+  } else if station_connects::tg_reaction_target(ts) && ts != e.refused {
+    // (a new message: an old refusal is over; a button or no id changes nothing, nor does the refused one again)
+    e.refused = ""
+    e.want = ts
+  }
+  e.chat = chat
+  if e.running { return false }
+  if station_connects::tg_react_step(e.want, e.shown) is Idle {
+    tg_react_drop(t, key, e)
+    return false
+  }
+  e.running = true
+  true
+}
+
+/// A thread's `working` call (a message's `ts`, "" for none): changes what it wants, in the caller's order, with no request
+/// and no wait. True when a run was begun for it: the caller must queue `telegram_react_run`, or `telegram_react_release` if
+/// it cannot. Nothing is done for an address that is not Telegram's.
+pub fn telegram_react_want(connect : String, channel : String, thread_ts : String, ts : String, status : String) -> Bool {
+  match station_connects::tg_address_of(channel, thread_ts) {
+    Some((chat, _)) => {
+      let key = tg_react_key(connect, channel, thread_ts)
+      TG_REACTS.with_lock(fn(t) { tg_react_want_in(t, key, chat, ts, status) })
+    }
+    None => false
+  }
+}
+
+/// A run `telegram_react_want` asked for that will not happen (its job was refused, the connect is gone): the thread may be
+/// asked for again.
+pub fn telegram_react_release(connect : String, channel : String, thread_ts : String) -> Unit {
+  let key = tg_react_key(connect, channel, thread_ts)
+  TG_REACTS.with_lock(fn(t) {
+    match t.entries.get(key) {
+      Some(e) => {
+        e.running = false
+        tg_react_drop(t, key, e)
+      }
+      None => ()
+    }
+  })
+}
+
+// What the next round of a run does: the step and its chat. A stopped connect ends the run (the entry stays, so the next
+// `want` takes off what is shown); so does nothing left to do.
+fn tg_react_next(t : TgReactTable, key : String, stop : host_runtime::CancelToken) -> (station_connects::TgReactStep, String) {
+  match t.entries.get(key) {
+    None => (station_connects::TgReactStep::Idle, "")
+    Some(e) => {
+      let step = if host_runtime::cancelled(stop) { station_connects::TgReactStep::Idle } else { station_connects::tg_react_step(e.want, e.shown) }
+      if step is Idle {
+        e.running = false
+        if !host_runtime::cancelled(stop) { tg_react_drop(t, key, e) }
+      }
+      (step, e.chat)
+    }
+  }
+}
+
+// What a request changed. False once the connect stopped: the run ends.
+fn tg_react_done(t : TgReactTable, key : String, step : station_connects::TgReactStep, outcome : station_connects::TgReactOutcome) -> Bool {
+  match t.entries.get(key) {
+    None => false
+    Some(e) => {
+      e.shown = station_connects::tg_react_shown_after(step, outcome)
+      match step {
+        // (only for the message still wanted: an end or a newer message that came meanwhile leaves nothing to remember)
+        Set(m) => if outcome is Refused && e.want == m {
+          e.refused = m
+          e.want = ""
+        }
+        _ => ()
+      }
+      if outcome is Stopped {
+        e.running = false
+        false
+      } else { true }
+    }
+  }
+}
+
+/// The run of `key`, each request made by `call(chat, message, on)`.
+fn telegram_react_run_with(stop : host_runtime::CancelToken, key : String, call : (String, String, Bool) -> station_connects::TgReactOutcome) -> Unit {
+  let mut go = true
+  while go {
+    let (step, chat) = TG_REACTS.with_lock(fn(t) { tg_react_next(t, key, stop) })
+    let message = match step {
+      Set(m) => m
+      Clear(m) => m
+      Idle => ""
+    }
+    if message == "" {
+      go = false
+    } else {
+      let outcome = call(chat, message, step is Set(_))
+      go = TG_REACTS.with_lock(fn(t) { tg_react_done(t, key, step, outcome) })
+    }
+  }
+}
+
+/// The run a `telegram_react_want` that gave true asked for, on the caller's pool or peer thread: `setMessageReaction`
+/// requests (plain calls, so a limit is not waited for and only a refused token ends the connect), until Telegram carries
+/// what the thread wants or the connect stops.
+pub fn telegram_react_run(w : World, stop : host_runtime::CancelToken, token : String, connect : String, channel : String, thread_ts : String) -> Unit {
+  telegram_react_run_with(stop, tg_react_key(connect, channel, thread_ts), fn(chat, message, on) {
+    match tg_api_stop(w, stop, token, "setMessageReaction", station_connects::tg_reaction_params(chat, message, on)) {
+      Ok(_) => station_connects::TgReactOutcome::Landed
+      Err(e) => if host_runtime::cancelled(stop) {
+        station_connects::TgReactOutcome::Stopped
+      } else if e.status >= 400 && e.status < 500 {
+        station_connects::TgReactOutcome::Refused
+      } else { station_connects::TgReactOutcome::Unknown }
+    }
+  })
+}
+
+/// A thread's state as `want|shown|refused|running`, or `none` (tests).
+fn telegram_react_state(connect : String, channel : String, thread_ts : String) -> String {
+  let key = tg_react_key(connect, channel, thread_ts)
+  TG_REACTS.with_lock(fn(t) {
+    match t.entries.get(key) {
+      Some(e) => e.want + "|" + e.shown + "|" + e.refused + "|" + e.running.to_string()
+      None => "none"
+    }
+  })
+}

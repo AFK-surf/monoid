@@ -1,4 +1,7 @@
 import "rig_proto"
+import "station_sys"
+
+extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 
 fn device_test_ok[T, E](outcome : Result[T, E]) -> T {
   match outcome { Ok(v) => v; Err(_) => panic("expected device test operation to succeed") }
@@ -11,10 +14,9 @@ fn device_test_error[T](outcome : Result[T, RigTunnelError]) -> RigTunnelError {
 test "whole device tunnel looks up live SQLite attachments in the caller's workspace" {
   let store = device_test_ok(DevicesStore::open(":memory:", "ws-a"))
   let rigs : Map[String, RigState] = Map::new()
-  let full = fn() -> Result[Bool, RigTunnelError] { Ok(false) }
   let device = "0123456789abcdef"
   let find = fn(ws : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
-    resolve_device_tunnel(store, rigs, ws, "station", id, full)
+    resolve_device_tunnel(store, rigs, ws, "station", id, fn() -> Result[DeviceScope, RigTunnelError] { Ok(Attached([ws])) })
   }
   debug_assert(device_test_error(find("ws-a", device)).status == 404, "missing attachment")
   device_test_ok(store.db.exec("INSERT INTO devices (id, ws, body) VALUES ('0123456789abcdef', 'ws-a', '{\"kind\":\"tcp\",\"target\":\"192.168.1.10:1234\"}')"))
@@ -35,7 +37,7 @@ test "whole device tunnel requires signed grants in a rig workspace" {
   let store = device_test_ok(DevicesStore::open(":memory:", "ws-a"))
   device_test_ok(store.db.exec("INSERT INTO devices (id, ws, body) VALUES ('0123456789abcdef', 'ws-a', '{\"kind\":\"tcp\",\"target\":\"192.168.1.10:1234\"}')"))
   let rigs : Map[String, RigState] = Map::new()
-  let tasks = fn() -> Result[Bool, RigTunnelError] { Ok(true) }
+  let tasks = fn() -> Result[DeviceScope, RigTunnelError] { Ok(PersonalRig) }
   let device = "0123456789abcdef"
   let find = fn(id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
     resolve_device_tunnel(store, rigs, "ws-a", "station", id, tasks)
@@ -68,4 +70,200 @@ test "SQLite device routing treats incomplete rig owner metadata as task-only" {
   debug_assert(!device_test_ok(sqlite_role_in(raw, "full")), "explicit null indicates a full workspace")
   debug_assert(sqlite_role_in(raw, "missing").is_err(), "an unknown role fails closed")
   debug_assert(sqlite_role_in("{}", "home").is_err(), "missing workspace information fails closed")
+}
+
+test "organization device access requires a current one-way binding on a station that is no agent station" {
+  let doc = fn(mode : String, vault : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true," + mode + "\"workspaces\":[\"ws\"]},\"joined\":[{\"workspace\":\"ws\",\"access\":\"oneway\"" + vault + "}]}"
+  }
+  for mode in ["", "\"mode\":\"compute\","] {
+    debug_assert(sqlite_role_in(doc(mode, ""), "ws") is Ok(false), "use workspace attachments")
+    debug_assert(sqlite_role_in(doc(mode, ",\"vault_allow\":true"), "ws") is Ok(false), "with secrets")
+    debug_assert(sqlite_role_in(doc(mode, ",\"vault_allow\":\"yes\""), "ws") is Err(_), "malformed secrets permission")
+    debug_assert(sqlite_role_in(doc(mode, ""), "removed") is Err(_), "removed")
+  }
+  for mode in ["\"mode\":\"agent\",", "\"mode\":\"later\","] { debug_assert(sqlite_role_in(doc(mode, ""), "ws") is Err(_), mode) }
+  let parse = fn(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("json") } }
+  let binding = fn(mode : String, vault : String) -> Result[Option[Bool], String] {
+    let cloud = parse(doc(mode, vault))
+    let row = match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => xs[0]; _ => panic("row") }
+    org_device_binding(cloud, row, false)
+  }
+  debug_assert(binding("\"mode\":\"compute\",", "") is Ok(Some(false)), "no secrets by default")
+  debug_assert(binding("\"mode\":\"compute\",", ",\"vault_allow\":true") is Ok(Some(true)), "secrets allowed")
+  debug_assert(binding("\"mode\":\"agent\",", ",\"vault_allow\":true") == Err("agent station cannot serve oneway"), "agent station")
+  // What a mode does not let a station serve is never taken for a whole workspace (state.pion `org_admits`).
+  let frame = fn(mode : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"id\":\"o\",\"managed\":true," + mode + "\"workspaces\":[\"home\",\"second\",\"full\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"second\"},{\"workspace\":\"full\",\"access\":\"full\"}]}"
+  }
+  for ws in ["home", "second", "full"] {
+    debug_assert(sqlite_role_in(frame("\"mode\":\"compute\","), ws) is Err(_), "a compute node serves no full workspace: " + ws)
+    debug_assert(sqlite_role_in(frame("\"mode\":\"later\","), ws) is Err(_), "an unknown mode serves nothing: " + ws)
+    debug_assert((sqlite_role_in(frame("\"mode\":\"agent\","), ws) is Ok(false)) == (ws == "home"), "an agent station serves its home alone: " + ws)
+    debug_assert(sqlite_role_in(frame(""), ws) is Ok(false), "no mode, as before: " + ws)
+  }
+  let parsed = parse(frame("\"mode\":\"agent\","))
+  debug_assert(org_device_binding(parsed, parsed, true) is Ok(None), "agent home")
+  let second = match base_codec::json_get(parsed, "joined") { Some(Arr(xs)) => xs[0]; _ => panic("row") }
+  debug_assert(org_device_binding(parsed, second, false) == Err("agent station serves only its home workspace"), "agent second")
+  let compute = parse(frame("\"mode\":\"compute\","))
+  debug_assert(org_device_binding(compute, compute, true) == Err("compute node cannot serve full workspace"), "compute home")
+}
+
+test "a compute node describes and opens only what is attached to it, never a consuming workspace's devices" {
+  let store = device_test_ok(DevicesStore::open(":memory:", "home"))
+  let rigs : Map[String, RigState] = Map::new()
+  device_test_ok(store.db.exec("INSERT INTO devices (id,ws,body) VALUES ('built','org:o1','{\"kind\":\"tcp\",\"target\":\"192.168.0.9:8080\"}'),('local','','{\"kind\":\"tcp\",\"target\":\"192.168.0.3:80\"}'),('private','other','{\"kind\":\"tcp\",\"target\":\"192.168.0.1:22\"}'),('stale','consumer','{\"kind\":\"tcp\",\"target\":\"192.168.0.2:88\"}'),('foreign','org:o2','{\"kind\":\"tcp\",\"target\":\"192.168.0.4:80\"}')"))
+  let doc = fn(mode : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"id\":\"o1\",\"managed\":true,\"mode\":\"" + mode + "\",\"workspaces\":[\"consumer\",\"other\"]},\"workspace\":\"consumer\",\"access\":\"oneway\",\"joined\":[{\"workspace\":\"other\",\"access\":\"oneway\",\"vault_allow\":true}]}"
+  }
+  let find = fn(mode : String, ws : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+    resolve_device_tunnel(store, rigs, ws, "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc(mode), ws) })
+  }
+  for ws in ["consumer", "other"] {
+    let desc = store.org_description_in(doc("compute"), ws).unwrap_or("")
+    debug_assert(desc.contains("built") && desc.contains("local") && !desc.contains("private") && !desc.contains("stale") && !desc.contains("foreign"), desc)
+    debug_assert(desc.contains("\"open\":true") && desc.contains("\"vault_allow\":" + (if ws == "other" { "true" } else { "false" })) && !desc.contains("caps"), desc)
+    debug_assert(device_test_ok(find("compute", ws, "built")) is Some(Tcp("192.168.0.9", 8080)), "the node's own")
+    debug_assert(device_test_ok(find("compute", ws, "local")) is Some(Tcp("192.168.0.3", 80)), "the node's own, in no scope")
+    for id in ["private", "stale", "foreign"] { debug_assert(device_test_error(find("compute", ws, id)).status == 404, id) }
+  }
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"airplay\",\"target\":\"screen\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("compute", "consumer", "built")) is Some(Airplay("org:o1", "screen")), "AirPlay pairing scope")
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"android_tv\",\"target\":\"TV\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("compute", "consumer", "built")) is Some(AndroidTv("org:o1", "TV", _)), "TV pairing scope")
+  for mode in ["agent", "later"] {
+    debug_assert(device_test_error(find(mode, "consumer", "built")).status == 403 && store.org_description_in(doc(mode), "consumer").is_none(), mode + " serves no one-way workspace")
+  }
+  store.close()
+}
+
+test "an organization frame without a mode opens the organization's full workspaces' devices as before" {
+  let store = device_test_ok(DevicesStore::open(":memory:", "home"))
+  let rigs : Map[String, RigState] = Map::new()
+  device_test_ok(store.db.exec("INSERT INTO devices (id,ws,body) VALUES ('built','home','{\"kind\":\"tcp\",\"target\":\"192.168.0.9:8080\"}'),('private','other','{\"kind\":\"tcp\",\"target\":\"192.168.0.1:22\"}'),('stale','consumer','{\"kind\":\"tcp\",\"target\":\"192.168.0.2:88\"}')"))
+  let doc = "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"home\",\"consumer\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"other\"},{\"workspace\":\"consumer\",\"access\":\"oneway\"}]}"
+  let find = fn(id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+    resolve_device_tunnel(store, rigs, "consumer", "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc, "consumer") })
+  }
+  let desc = store.org_description_in(doc, "consumer").unwrap_or("")
+  debug_assert(desc.contains("built") && !desc.contains("private") && !desc.contains("stale"), desc)
+  debug_assert(device_test_ok(find("built")) is Some(Tcp("192.168.0.9", 8080)), "home attachment")
+  for id in ["private", "stale"] { debug_assert(device_test_error(find(id)).status == 404, id) }
+  store.close()
+}
+
+test "P2-2: write_all_fd_nb handles EAGAIN backpressure and unblocks on CancelToken" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen socket")
+  let _ = hd_set_sockbuf(lfd, 4096)
+  let port = tcp_local_port(w, lfd)
+  let payload_len = 524288
+  let fill_bytes = Bytes::new(65536)
+  for i in 0..<65536 { fill_bytes[i] = (65).to_byte() }
+
+  // Path A: Shrink socket buffers (disabling macOS loopback SB_AUTOSIZE) and write a payload
+  // exceeding combined send+recv buffers so write_all_fd_nb deterministically hits EAGAIN (-2),
+  // waits for EV_WRITE, and completes all bytes once drained.
+  let cfd_a = tcp_connect(w, "127.0.0.1", port)
+  let sfd_a = tcp_accept(w, lfd)
+  debug_assert(cfd_a >= 0 && sfd_a >= 0, "Path A: connected pair")
+  let _ = hd_set_sockbuf(cfd_a, 4096)
+  let _ = hd_set_sockbuf(sfd_a, 4096)
+  let _ = tcp_set_nonblock(w, cfd_a, true)
+  let mut filled = 0
+  let mut hit_eagain_a = false
+  for _ in 0..<4096 {
+    let wn = hd_fd_write_nb(cfd_a, bytes_data_ptr(fill_bytes), fill_bytes.length())
+    let _ = fill_bytes.length()
+    if wn > 0 {
+      filled = filled + wn
+    } else if wn == -2 {
+      hit_eagain_a = true
+      break
+    } else {
+      break
+    }
+  }
+  debug_assert(hit_eagain_a, "Path A: must fill socket buffer until EAGAIN (-2)")
+  let expected_total = filled + payload_len
+  let cancel_ok = host_runtime::CancelToken::new()
+  let eagain_ok : Channel[Bool] = Channel::new(1)
+  let res_ok : Channel[Result[Unit, String]] = Channel::new(1)
+  let read_total : Channel[Int] = Channel::new(1)
+  let mut saw_eagain_a = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let payload = Bytes::new(payload_len)
+      for i in 0..<payload_len { payload[i] = (66).to_byte() }
+      let r = write_all_fd_nb(w, cfd_a, payload, cancel_ok, 15000, test_on_eagain=Some(fn() -> Unit {
+        let _ = eagain_ok.send(true)
+      }))
+      // Always half-close so the reader never blocks forever if write_all_fd_nb returns early or errors.
+      let _ = hd_shutdown_wr(cfd_a)
+      let _ = res_ok.send(r)
+    })
+    saw_eagain_a = eagain_ok.recv_timeout(5000L) == Ok(Some(true))
+    if !saw_eagain_a {
+      host_runtime::cancel(cancel_ok)
+    } else {
+      spawn(s, fn() -> Unit {
+        let mut got = 0
+        while got < expected_total {
+          let chunk = tcp_read(w, sfd_a, 65536)
+          if chunk.length() == 0 { break }
+          got = got + chunk.length()
+        }
+        let _ = read_total.send(got)
+      })
+    }
+  })
+  tcp_close(w, cfd_a)
+  tcp_close(w, sfd_a)
+  debug_assert(saw_eagain_a, "Path A: write_all_fd_nb entered EAGAIN wait")
+  debug_assert(res_ok.recv_timeout(2000L) == Ok(Some(Ok(()))), "Path A: write_all_fd_nb completed after drain")
+  debug_assert(read_total.recv_timeout(2000L) == Ok(Some(expected_total)), "Path A: drained byte count matches filled + payload")
+
+  // Path B: Fresh bounded-buffer socket pair; hit EAGAIN (-2), wait for test_on_eagain, then cancel deterministically.
+  let cfd_b = tcp_connect(w, "127.0.0.1", port)
+  let sfd_b = tcp_accept(w, lfd)
+  debug_assert(cfd_b >= 0 && sfd_b >= 0, "Path B: connected pair")
+  let _ = hd_set_sockbuf(cfd_b, 4096)
+  let _ = hd_set_sockbuf(sfd_b, 4096)
+  let _ = tcp_set_nonblock(w, cfd_b, true)
+  let mut hit_eagain_b = false
+  for _ in 0..<4096 {
+    let wn = hd_fd_write_nb(cfd_b, bytes_data_ptr(fill_bytes), fill_bytes.length())
+    let _ = fill_bytes.length()
+    if wn == -2 {
+      hit_eagain_b = true
+      break
+    } else if wn < 0 {
+      break
+    }
+  }
+  debug_assert(hit_eagain_b, "Path B: must refill socket buffer until EAGAIN (-2)")
+  let cancel_err = host_runtime::CancelToken::new()
+  let eagain_cancel : Channel[Bool] = Channel::new(1)
+  let res_cancel : Channel[Result[Unit, String]] = Channel::new(1)
+  let mut saw_eagain_b = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = write_all_fd_nb(w, cfd_b, Bytes::new(payload_len), cancel_err, 15000, test_on_eagain=Some(fn() -> Unit {
+        let _ = eagain_cancel.send(true)
+      }))
+      let _ = res_cancel.send(r)
+    })
+    saw_eagain_b = eagain_cancel.recv_timeout(5000L) == Ok(Some(true))
+    host_runtime::cancel(cancel_err)
+  })
+  tcp_close(w, cfd_b)
+  tcp_close(w, sfd_b)
+  tcp_close(w, lfd)
+  debug_assert(saw_eagain_b, "Path B: write_all_fd_nb entered EAGAIN wait")
+  match res_cancel.recv_timeout(2000L) {
+    Ok(Some(Err(msg))) => debug_assert(msg.contains("cancelled"), "Path B: write_all_fd_nb unblocked by cancel: " + msg)
+    _ => panic("Path B: expected write_all_fd_nb to fail with cancelled under backpressure")
+  }
 }

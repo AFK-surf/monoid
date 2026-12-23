@@ -1,0 +1,154 @@
+import "station_sys"
+import "host_shim"
+// The export's `--ipc-reuse-files` over a real store (builders_replica `Exporter::pass`): what it keeps of the files it
+// said is always what the runner was last given. A pass answering no heads (no places) keeps none, so the workspaces
+// back are said whole; a pass that fails after its commit (here the station's emptiness unreadable) keeps none, so the
+// files it made are said whole the next pass, never `filesSame` of files the runner never had.
+
+// (not `debug_assert`: a release build drops what it calls)
+fn w24x_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn w24x_json(text : String) -> js_json::JValue {
+  match js_json::parse(text) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+}
+
+fn w24x_run(db : sql_db::Db, sql : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic("SQL run failed (" + sql + "): " + e.message)
+  }
+}
+
+fn w24x_attach(db : sql_db::Db, n : Int, path : String, name : String) -> Unit {
+  w24x_must(station_sys::write_file_atomic(path, ("file " + name).to_bytes()), "write " + path)
+  let att = "[{\"path\":\"" + path + "\",\"name\":\"" + name + "\",\"size\":" + ("file " + name).length().to_string() + "}]"
+  w24x_run(
+    db,
+    "INSERT INTO entries(thread,n,kind,author_kind,author,ts,text,attachments,at) VALUES(1,?1,'message','person','p@x',?2,'look',?3,100)",
+    [base_codec::json_num(n.to_double()), base_codec::json_str("m" + n.to_string()), base_codec::json_str(att)],
+  )
+}
+
+fn w24x_told() -> js_json::JValue {
+  w24x_json("{\"sessions\":[],\"threads\":[1],\"removedSessions\":[],\"removedThreads\":[],\"marks\":[]}")
+}
+
+fn w24x_pass(e : builders_replica::Exporter) -> js_json::JValue {
+  let mut ans = match e.pass(w24x_told()) { Ok(v) => v; Err(err) => panic("pass: " + err) }
+  let mut tries = 0
+  while tries < 40 {
+    match builders_replica::jval_get(ans, "more") {
+      Some(js_json::JValue::Bool(true)) => ()
+      _ => break
+    }
+    tries = tries + 1
+    ans = match e.pass(w24x_told()) { Ok(v) => v; Err(err) => panic("pass more: " + err) }
+  }
+  ans
+}
+
+/// The home workspace's head as said: (its files' JSON, or "" when said the same; whether `filesSame` was said).
+fn w24x_home(ans : js_json::JValue) -> (String, Bool) {
+  let head = match builders_replica::jval_get(ans, "heads") {
+    Some(hs) => match builders_replica::jval_get(hs, "ws-home") {
+      Some(h) => h
+      None => panic("no home head: " + js_json::stringify(ans))
+    }
+    None => panic("no heads")
+  }
+  let files = match builders_replica::jval_get(head, "files") {
+    Some(f) => js_json::stringify(f)
+    None => ""
+  }
+  let same = match builders_replica::jval_get(head, "filesSame") {
+    Some(js_json::JValue::Bool(true)) => true
+    _ => false
+  }
+  w24x_must(same != (files != ""), "files or filesSame, one of them: " + js_json::stringify(head))
+  (files, same)
+}
+
+test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none" (w : World) {
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-w24x-" + clock_monotonic_us().to_string()
+  let data = root + "/data"
+  let uploads = data + "/sessions/chat/chat:a/workspace/uploads"
+  w24x_must(station_sys::mkdir_p(uploads), "mkdir")
+  w24x_must(host_native::acquire_shell(root), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let db_path = data + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  w24x_must(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  w24x_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:a','ember','thread','claude','cc',?1,'ta',10,10,NULL)",
+    [base_codec::json_str(data + "/sessions/chat/chat:a/workspace")],
+  )
+  w24x_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(1,'ember','C','ts-a','Chat A','chat:a',10)")
+  w24x_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:a','ember',10)")
+  w24x_attach(db, 1, uploads + "/a.png", "a.png")
+  w24x_must(station_sys::write_file_atomic(uploads+"/a.png",Bytes::new(262145)),"large image")
+
+  let places = w24x_json("{\"home\":\"ws-home\",\"workspaces\":[{\"workspace\":\"ws-home\",\"name\":\"laptop\"}]}")
+  let exp = match builders_replica::Exporter::new(
+    client,
+    "/",
+    db_path,
+    root + "/replica",
+    data,
+    "origin-1",
+    fn() -> Double { 1700000000000.0 },
+    compact_heads=true,
+    ipc_reuse_files=true,
+  ) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  exp.set_places(places)
+  let (a, a_same) = w24x_home(w24x_pass(exp))
+  w24x_must(!a_same && a != "{}", "the first pass says its files whole: " + a)
+  let id = crypto::sha256_hex((uploads+"/a.png").to_bytes()).slice(0,32)
+  let preview = "late thumbnail".to_bytes()
+  w24x_must(station_sys::mkdir_p(data+"/thumbs"),"thumbs")
+  w24x_must(station_sys::write_file_atomic(data+"/thumbs/"+id+".jpg",preview),"delayed thumbnail")
+  let next = w24x_pass(exp)
+  w24x_must(js_json::stringify(next).contains(crypto::sha256_hex(preview)), "next pass adds cached thumbnail to lightFiles")
+  let (_, again) = w24x_home(next)
+  w24x_must(again, "nothing new: said the same")
+
+  // No places (none at all, then a home with no workspaces): heads none, files kept none.
+  for no_places in ["{\"home\":null,\"workspaces\":[]}", "{\"home\":\"ws-home\",\"workspaces\":[]}"] {
+    exp.set_places(w24x_json(no_places))
+    let empty = match exp.pass(w24x_told()) { Ok(v) => v; Err(e) => panic("pass with no places: " + e) }
+    w24x_must(js_json::stringify(builders_replica::jval_get(empty, "heads").unwrap_or(js_json::JValue::Null)) == "{}", "no heads")
+    exp.set_places(places)
+    let (back, back_same) = w24x_home(w24x_pass(exp))
+    w24x_must(!back_same && back == a, "the workspace back is said whole, as before: " + no_places)
+    let (_, next_same) = w24x_home(w24x_pass(exp))
+    w24x_must(next_same, "and the same the pass after")
+  }
+
+  // A new file, the pass failing after its commit: the files it made are said whole the next pass.
+  w24x_attach(db, 2, uploads + "/b.png", "b.png")
+  exp.set_test_faults(builders_replica::TestFaults::from_json("{\"empty_err\":true}"))
+  match exp.pass(w24x_told()) {
+    Ok(v) => panic("the pass should fail: " + js_json::stringify(v))
+    Err(_) => ()
+  }
+  exp.set_test_faults(None)
+  let (b, b_same) = w24x_home(w24x_pass(exp))
+  w24x_must(!b_same && b != a, "the new files said whole, never the same as what the runner holds: " + b)
+  let (_, b_again) = w24x_home(w24x_pass(exp))
+  w24x_must(b_again, "then the same")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  ca_cleanup(root)
+}

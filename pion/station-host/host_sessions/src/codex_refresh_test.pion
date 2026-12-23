@@ -26,8 +26,9 @@ test "a refused Codex renewal is a login over only where the refusal says so of 
 
 // A machine profile's home settled (`codex_login_settled`): the station never writes the machine's own login, and never
 // removes or writes anything already at the home's auth.json.
-test "a machine Codex login's home is linked where nothing is there; anything there is left byte for byte as it is" {
-  let root = "/tmp/sf-codex-settle-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "a machine Codex login's home is linked where nothing is there; anything there is left byte for byte as it is" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-codex-settle-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root), "made")
   let src = root + "/machine.json"
   let dst = root + "/home.json"
@@ -76,8 +77,9 @@ fn cl_text(path : String) -> String {
 // A profile on the machine's login made (`adopt_machine_profile_config`, both entries' one way): nothing is put on disk
 // before config.json is written, so a write that fails leaves nothing behind, for Claude and Codex alike; a Codex home
 // already there is only looked at: nothing or the machine's link goes on, anything else is refused and left as it is.
-test "a machine profile's adoption puts nothing on disk before config.json, and a failed write leaves nothing behind" {
-  let root = "/tmp/sf-codex-adopt-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "a machine profile's adoption puts nothing on disk before config.json, and a failed write leaves nothing behind" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-codex-adopt-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root), "made")
   let src = root + "/machine.json"
   debug_assert(station_sys::write_file_atomic(src, "machine".to_bytes()), "written")
@@ -128,8 +130,9 @@ test "a machine profile's adoption puts nothing on disk before config.json, and 
 
 // A home's auth.json that cannot be looked at (EACCES) is never taken for nothing there: the link is not made, the
 // adoption refused before config.json is written, its refusal saying it cannot be looked at.
-test "a machine Codex home whose auth.json cannot be looked at is neither linked nor adopted" {
-  let root = "/tmp/sf-codex-eacces-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "a machine Codex home whose auth.json cannot be looked at is neither linked nor adopted" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-codex-eacces-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes/machine-codex"), "made")
   let src = root + "/machine.json"
   let dst = root + "/homes/machine-codex/auth.json"
@@ -160,7 +163,8 @@ test "a machine Codex home whose auth.json cannot be looked at is neither linked
 
 // Both entries making a machine profile (a member's, profiles_pace.pion; an admin's, overview_admin.pion) make it one
 // way, and neither makes its home or link before config.json is written.
-test "a machine profile is made through adopt_machine_profile alone, by both its entries" {
+test "a machine profile is made through adopt_machine_profile alone, by both its entries" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let src = root + "/pion/station-host/host_sessions/src/"
   let admin = cl_text(src + "overview_admin.pion")
@@ -169,17 +173,18 @@ test "a machine profile is made through adopt_machine_profile alone, by both its
   let body = admin.slice(from, admin.length())
   let end = if body.index_of("\n}\n") >= 0 { body.index_of("\n}\n") } else { body.length() }
   let entry = body.slice(0, end)
-  debug_assert(entry.contains("adopt_machine_profile(w, data, id, runtime, name,"), "the admin's made the one way")
+  debug_assert(entry.contains("adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([]), access_kind=login_kind(login))"), "the admin's made the one way")
   for word in ["mkdir", "symlink", "codex_machine_login_kept", "update_config"] { debug_assert(!entry.contains(word), "the admin's entry: no " + word) }
   let member = cl_text(src + "profiles_pace.pion")
-  debug_assert(member.contains("  adopt_machine_profile(w, data, id, runtime, name, body)\n"), "the member's made the one way")
+  debug_assert(member.contains("  adopt_machine_profile(w, data, id, runtime, name, body, record_local_login~, access_kind=login_kind(login))\n"), "the member's made the one way")
   debug_assert(!member.contains(".stage-"), "no staged home")
 }
 
 // No production source here removes, renames or writes a Codex `auth.json`, said on the line or through a name bound
 // to it in the same function: a machine profile's home is only linked where nothing is there (`codex_login_settled`).
 // Another runtime's (`cursor/`, `grok/`, `pi/`, `colab-`) is not Codex's. The lines that may are listed: none.
-test "no production source of host_sessions removes, renames or writes a Codex auth.json" {
+test "no production source of host_sessions removes, renames or writes a Codex auth.json" (w : World) {
+  station_sys::set_world(w)
   let allowed : Array[String] = []
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let src = root + "/pion/station-host/host_sessions/src"

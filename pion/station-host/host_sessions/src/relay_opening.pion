@@ -16,12 +16,17 @@ struct PendingOpening {
   claimed : Bool
 }
 
-let HUB_OPENINGS : Mutex[Map[Int64,PendingOpening]] = Mutex::new(Map::new())
+let HUB_OPENINGS : Mutex[Map[String,PendingOpening]] = Mutex::new(Map::new())
+
+fn relay_opening_key(tid : Int64, session : String) -> String {
+  tid.to_string() + "\n" + session
+}
 
 pub fn register_relay_opening(tid : Int64, session : String, ts : String, text : String, notice_json : String) -> Unit {
   if tid <= 0L || ts == "" { return }
-  HUB_OPENINGS.with_lock(fn(m : Map[Int64,PendingOpening]) -> Unit {
-    m.set(tid, PendingOpening::{ session: session, ts: ts, text: text, notice_json: notice_json, claimed: false })
+  let key = relay_opening_key(tid, session)
+  HUB_OPENINGS.with_lock(fn(m : Map[String,PendingOpening]) -> Unit {
+    m.set(key, PendingOpening::{ session: session, ts: ts, text: text, notice_json: notice_json, claimed: false })
   })
 }
 
@@ -29,14 +34,15 @@ pub fn register_relay_opening(tid : Int64, session : String, ts : String, text :
 /// A second post while or after the first claimed it removes the entry and returns `None` (posted as a normal reply).
 fn claim_relay_opening(tid : Int64, session : String) -> Option[PendingOpening] {
   if tid <= 0L { return None }
+  let key = relay_opening_key(tid, session)
   let mut out : Option[PendingOpening] = None
-  HUB_OPENINGS.with_lock(fn(m : Map[Int64,PendingOpening]) -> Unit {
-    match m.get(tid) {
+  HUB_OPENINGS.with_lock(fn(m : Map[String,PendingOpening]) -> Unit {
+    match m.get(key) {
       Some(p) if p.session == session => {
         if p.claimed {
-          let _ = m.remove(tid)
+          let _ = m.remove(key)
         } else {
-          m.set(tid, PendingOpening::{ ..p, claimed: true })
+          m.set(key, PendingOpening::{ ..p, claimed: true })
           out = Some(p)
         }
       }
@@ -46,24 +52,41 @@ fn claim_relay_opening(tid : Int64, session : String) -> Option[PendingOpening] 
   out
 }
 
-fn clear_relay_opening(tid : Int64, ts : String) -> Unit {
+fn clear_relay_opening(tid : Int64, session : String, ts : String) -> Unit {
   if tid <= 0L { return }
-  HUB_OPENINGS.with_lock(fn(m : Map[Int64,PendingOpening]) -> Unit {
-    match m.get(tid) {
-      Some(p) if p.ts == ts => { let _ = m.remove(tid) }
+  let key = relay_opening_key(tid, session)
+  HUB_OPENINGS.with_lock(fn(m : Map[String,PendingOpening]) -> Unit {
+    match m.get(key) {
+      Some(p) if p.ts == ts => { let _ = m.remove(key) }
       _ => ()
     }
   })
 }
 
-fn unclaim_relay_opening(tid : Int64, ts : String) -> Unit {
+fn unclaim_relay_opening(tid : Int64, session : String, ts : String) -> Unit {
   if tid <= 0L { return }
-  HUB_OPENINGS.with_lock(fn(m : Map[Int64,PendingOpening]) -> Unit {
-    match m.get(tid) {
-      Some(p) if p.ts == ts => m.set(tid, PendingOpening::{ ..p, claimed: false })
+  let key = relay_opening_key(tid, session)
+  HUB_OPENINGS.with_lock(fn(m : Map[String,PendingOpening]) -> Unit {
+    match m.get(key) {
+      Some(p) if p.ts == ts => m.set(key, PendingOpening::{ ..p, claimed: false })
       _ => ()
     }
   })
+}
+
+/// Fail-closed policy: returns `true` ONLY when a remote/Hub opening `edit` error is a definite
+/// pre-edit / business refusal safe to fall back to a normal reply. Any transport drop, timeout,
+/// disconnect, peer gone/stopping, or unexpected reply returns `false` to prevent double-posting.
+fn relay_opening_remote_edit_can_fallback(err : String) -> Bool {
+  if err == "" || is_relay_outcome_unknown_err(err) { return false }
+  let low = station_common::ascii_lower(err)
+  low.starts_with("connect_refused:") ||
+  low.contains("remote connect edit refused") ||
+  low.contains("cant_update_message") ||
+  low.contains("message_not_found") ||
+  low.contains("not_in_channel") ||
+  low.contains("channel_not_found") ||
+  low.contains("that connect has no such call")
 }
 
 /// Computes the updated notice JSON for a folded opening (`restingAt(pending.notice, pending.notice.restAt ?? opening.text.length + 2)`).
@@ -192,7 +215,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
     attempts += 1
     let rdb = match sql_db::Db::attach(db_path, wait_ms=5000) {
       Ok(d) => d
-      Err(e) => { unclaim_relay_opening(job.existing_tid, pending.ts); return Some(Err(e.message)) }
+      Err(e) => { unclaim_relay_opening(job.existing_tid, job.session, pending.ts); return Some(Err(e.message)) }
     }
     let read_res = read_opening_message_if_ready(rdb, job.existing_tid, pending.ts)
     if read_res is OpeningRead::Ready(opt) {
@@ -203,7 +226,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
         }
         if archived {
           rdb.close()
-          unclaim_relay_opening(job.existing_tid, pending.ts)
+          unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
           return Some(Err("the conversation was archived while preparing its first message; restore it first"))
         }
       }
@@ -211,12 +234,12 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
         Ok(true) => ()
         Ok(false) => {
           rdb.close()
-          unclaim_relay_opening(job.existing_tid, pending.ts)
+          unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
           return Some(Err("unknown chat"))
         }
         Err(e) => {
           rdb.close()
-          unclaim_relay_opening(job.existing_tid, pending.ts)
+          unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
           return Some(Err(e))
         }
       }
@@ -225,12 +248,12 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
           Ok(true) => ()
           Ok(false) => {
             rdb.close()
-            clear_relay_opening(job.existing_tid, pending.ts)
+            clear_relay_opening(job.existing_tid, job.session, pending.ts)
             return Some(Err("the turn ended before the message was posted; no message was posted"))
           }
           Err(e) => {
             rdb.close()
-            unclaim_relay_opening(job.existing_tid, pending.ts)
+            unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
             return Some(Err(e))
           }
         }
@@ -244,17 +267,17 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
     match prepare_legacy_edits_for_fold(db_path, Some(job.stop)) {
       Ok(()) => ()
       Err(e) => {
-        unclaim_relay_opening(job.existing_tid, pending.ts)
+        unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
         return Some(Err(e))
       }
     }
   }
   let (_, opening_text, _, _, _, _) = match found {
     Some(v) => v
-    None => { clear_relay_opening(job.existing_tid, pending.ts); return None }
+    None => { clear_relay_opening(job.existing_tid, job.session, pending.ts); return None }
   }
   if host_runtime::cancelled(job.stop) {
-    unclaim_relay_opening(job.existing_tid, pending.ts)
+    unclaim_relay_opening(job.existing_tid, job.session, pending.ts)
     return Some(Err("station stopping"))
   }
   let whole = opening_text + "\n\n" + job.text
@@ -263,10 +286,20 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
   } else {
     None
   }
-  let edited_ok = match remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), whole, None, [], edit_ts=Some(pending.ts), session=job.session, reply_to=None) {
-    Some(Ok(_)) => true
-    Some(Err(e)) => {
-      io_eprintln(w, "relay opening fold (remote) fell back to reply: " + e)
+  let mut remote_unknown_err = ""
+  let edited_ok = match remote_connect_edit_checked(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), pending.ts, whole, session=job.session) {
+    Some(Ok(true)) => true
+    Some(Ok(false)) => {
+      io_eprintln(w, "relay opening fold (remote) returned false; falling back to reply")
+      false
+    }
+    Some(Err(RemoteEditRefused(e))) => {
+      io_eprintln(w, "relay opening fold (remote) refused before edit; falling back to reply: " + e)
+      false
+    }
+    Some(Err(RemoteEditUnknown(e))) => {
+      io_eprintln(w, "relay opening fold (remote) outcome unknown, not falling back to reply: " + e)
+      remote_unknown_err = e
       false
     }
     None => if job.is_group {
@@ -280,7 +313,7 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
         Ok(ok) => ok
         Err(e) => { io_eprintln(w, "relay opening fold (slack) fell back to reply: " + e); false }
       }
-    } else if !job.is_comma && !job.is_weixin {
+    } else if !job.is_comma && !job.is_weixin && !job.is_telegram {
       match host_connects::feishu_edit_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, pending.ts, whole) {
         Ok(ok) => ok
         Err(e) => { io_eprintln(w, "relay opening fold (feishu) fell back to reply: " + e); false }
@@ -289,7 +322,10 @@ fn fold_relay_opening(w : World, job : ConnectPostJob, pending : PendingOpening,
       false
     }
   }
-  clear_relay_opening(job.existing_tid, pending.ts)
+  clear_relay_opening(job.existing_tid, job.session, pending.ts)
+  if remote_unknown_err != "" {
+    return Some(Err("relay opening edit outcome unknown (not reposting to avoid duplicate): " + remote_unknown_err))
+  }
   if !edited_ok {
     return None
   }
@@ -352,7 +388,7 @@ fn edit_opening_in_tx(
     Some(nj) if nj != "" => base_codec::json_str(nj)
     _ => base_codec::json_null()
   }
-  let _ = t.run(
+  let _ = t.run_thread_entry(
     "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target,notice) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9,?10)",
     [
       tid_j,
@@ -366,6 +402,7 @@ fn edit_opening_in_tx(
       sql_db::int64_to_json(orig_n),
       notice_val,
     ],
+    tid,
   )?
   Ok(Some(orig_n))
 }

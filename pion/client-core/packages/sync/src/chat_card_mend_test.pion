@@ -1,0 +1,325 @@
+// A thread can reach an open page before its chat-shared event, even when the event never arrives.
+
+import "effect"
+import "sqlite_shell"
+import "sql"
+import "store"
+import "wire"
+
+let CARD_READ : String = "/chats?shared=1&session=k1&thread=7"
+
+fn card_mend_old(last : Int) -> String {
+  "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"mine\":true,\"last\":{\"seq\":" + last.to_string() + "},\"agents\":[]}"
+}
+
+fn card_mend_multi(raw : String) -> String {
+  raw.replace("\"type\":\"options\"", "\"type\":\"options\",\"multiple\":true")
+}
+
+fn card_mend_row() -> String {
+  card_mend_multi(ac_row(10)).replace("\"mine\":true", "\"last\":{\"seq\":10},\"mineOf\":[{\"email\":\"lin@example.com\"}],\"digest\":\"ten\"")
+}
+
+fn card_mend_reply(remote : ChStation, row : String) -> Unit {
+  remote.answer("GET", CARD_READ, 200, "{\"rows\":[" + row + "]}")
+}
+
+test "chat card mend: an open page can answer a multi-select card without another event" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(9))
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), card_mend_multi(ac_card_said(10))])
+  ch_must(ac_card(core, 1, 10).starts_with("true/"), "the message alone cannot authorize a reply")
+  ac_settle(core)
+  let _ = ac_card(core, 2, 10)
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "one scoped read for the missing row")
+  card_mend_reply(remote, card_mend_row())
+  let _ = rt.run_ready()
+  let tally = overlay_test_take(core, core.drain_frame())
+  ch_must(tally.chat && tally.commit && tally.threads.contains(chat_thread_key(ch_st("st1"), 7)), "the original page is notified")
+  let shown = ac_card(core, 3, 10)
+  ch_must(shown == "false/absent asks=10", "card after the scoped reply: " + shown)
+  let _ = ch_ok(core, 4, "decision.answer", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":10,\"options\":[\"Yes\",\"Hold\"]}")
+  ac_settle(core)
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "both choices sent")
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  ac_settle(core)
+  core.stop()
+  sh.dispose()
+}
+
+test "chat card mend: a closed page, a new link or a newer row rejects a late card" {
+  for change in ["close", "link", "withdraw", "replace", "new message card", "answer"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    ac_put(core, card_mend_old(9))
+    ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+    let _ = ac_card(core, 1, 10)
+    ac_settle(core)
+    ch_must(remote.count("GET", CARD_READ) == 1, change + " read started")
+    match change {
+      "close" => { let _ = core.handle_wire("{\"id\":1,\"unsubscribe\":true}") }
+      "link" => core.attach_station_transport(ch_st("st1"), ChStation::new().transport(), workspace=CH_WS)
+      "withdraw" => ac_put(core, card_mend_old(10))
+      "replace" => ac_put(core, ac_row(11))
+      "new message card" => oe_echo(core, [ac_card_said(11)])
+      _ => oe_echo(core, [ac_answer_said(11, 10)])
+    }
+    let before = card_mend_kept(core)
+    card_mend_reply(remote, card_mend_row())
+    ac_settle(core)
+    ch_must(card_mend_kept(core) == before, change + " ignores the late answer")
+    core.stop()
+    sh.dispose()
+  }
+}
+
+fn card_mend_kept(core : ClientCore) -> String {
+  match store::get_chat_by_thread(core.db, ch_st("st1"), 7) {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => panic("missing card fixture")
+  }
+}
+
+test "chat card mend: the station can confirm no card and repeated frames cannot reopen it" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(9))
+  ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+  let _ = ac_card(core, 1, 10)
+  ac_settle(core)
+  card_mend_reply(remote, card_mend_old(10))
+  ac_settle(core)
+  ch_must(card_mend_kept(core).contains("\"last\":{\"seq\":10}"), "confirmed row kept")
+  ch_must(ac_card(core, 2, 10).starts_with("true/"), "the card stays closed")
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "no second read")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat card mend: no read for an answered, known or superseded card" {
+  for state in ["answered", "known", "current", "newer"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    let entries = [card_mend_multi(ac_card_said(10))]
+    if state == "answered" { entries.push(ac_answer_said(11, 10)) }
+    if state == "newer" { entries.push(ac_card_said(11)) }
+    ac_thread(core, "chat", 9 + entries.length(), entries)
+    let row = match state {
+      "known" => card_mend_row().replace("\"last\":{\"seq\":10}", "\"last\":{\"seq\":9}")
+      "newer" => ac_row(11).replace("\"mine\":true", "\"last\":{\"seq\":9}")
+      "current" => card_mend_old(10)
+      _ => card_mend_old(9)
+    }
+    ac_put(core, row)
+    let _ = ac_card(core, 1, 10)
+    ac_settle(core)
+    ch_must(remote.count("GET", CARD_READ) == 0, state + " asks nothing")
+    core.stop()
+    sh.dispose()
+  }
+}
+
+test "chat card mend: the first card stays open across ordinary messages before and during the read" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(0).replace("{\"seq\":0}", "null"))
+  ac_thread(core, "chat", 11, [card_mend_multi(ac_card_said(10)), oe_said(11, "claude", "more")])
+  let _ = ac_card(core, 1, 10)
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "read past the ordinary message")
+  oe_echo(core, [oe_said(12, "claude", "more again"), "{\"n\":13,\"kind\":\"notice\",\"text\":\"done\",\"at\":1013}"])
+  card_mend_reply(remote, card_mend_row().replace("\"last\":{\"seq\":10}", "\"last\":{\"seq\":11}"))
+  ac_settle(core)
+  ch_must(ac_card(core, 2, 10).starts_with("false/"), "later words did not close the card")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat card mend: retry a failed or overtaken read with backoff but never a permanent refusal" {
+  for failure in ["busy", "offline", "changed", "refused", "caught up", "limit"] {
+    let rt = effect::Runtime::new_at(None, 1700000100000L)
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    ac_put(core, card_mend_old(9))
+    ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+    let _ = ac_card(core, 1, 10)
+    ac_settle(core)
+    match failure {
+      "changed" => {
+        ac_put(core, card_mend_old(9).replace("\"mine\":true", "\"mine\":true,\"title\":\"new\""))
+        card_mend_reply(remote, card_mend_row())
+      }
+      "offline" => {
+        for i in 0..<remote.asked.length() {
+          let (_, path, _, k) = remote.asked[i]
+          if path == CARD_READ {
+            remote.answered[i] = true
+            k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+          }
+        }
+      }
+      "refused" => remote.answer("GET", CARD_READ, 403, "{}")
+      _ => remote.answer("GET", CARD_READ, 503, "{}")
+    }
+    ac_settle(core)
+    if failure == "caught up" { ac_put(core, card_mend_old(10)) }
+    rt.advance(retry_after_ms(0) - 1)
+    ac_settle(core)
+    ch_must(remote.count("GET", CARD_READ) == 1 && !card_mend_kept(core).contains("\"card\""), failure + " waits")
+    rt.advance(1)
+    ac_settle(core)
+    if failure == "refused" || failure == "caught up" {
+      ch_must(remote.count("GET", CARD_READ) == 1, failure + " stops retries")
+    } else if failure == "limit" {
+      for attempt in 1..<4 {
+        remote.answer("GET", CARD_READ, 503, "{}")
+        ac_settle(core)
+        rt.advance(retry_after_ms(attempt))
+        ac_settle(core)
+      }
+      ch_must(remote.count("GET", CARD_READ) == 4, "three retries at most")
+    } else {
+      ch_must(remote.count("GET", CARD_READ) == 2, failure + " asks again")
+      card_mend_reply(remote, card_mend_row())
+      ac_settle(core)
+      ch_must(ac_card(core, 2, 10).starts_with("false/"), failure + " recovered")
+    }
+    core.stop()
+    sh.dispose()
+  }
+}
+
+fn card_mend_shared(last : Int) -> String {
+  card_mend_old(last).replace("\"mine\":true", "\"digest\":\"row-" + last.to_string() + "\"")
+}
+
+fn card_mend_push(core : ClientCore, row : String) -> Unit {
+  let ev = wire::Event::{ id: None, name: "chat-shared", data: row }
+  ch_must(core.events.apply_sse_batch([ev]) is sql::SqlResult::Ok(_), "shared event")
+}
+
+test "chat card mend: hold the raw reply for marks and respect a newer push in either order" {
+  for order in ["marks", "push first", "push last", "snapshot", "refetch"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    let ev = core.events
+    ac_put(core, card_mend_old(9))
+    ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+    let old = card_mend_kept(core)
+    ev.shared_refetch = order == "refetch"
+    ev.marks_pending = !ev.shared_refetch
+    let snapshot = b6e1a_cc_parse("[" + card_mend_shared(9) + "]")
+    if order == "snapshot" {
+      ch_must(ev.apply_snapshot(snapshot, shared_fence=Some("held")) is sql::SqlResult::Ok(_), "snapshot held")
+    }
+    let _ = ac_card(core, 1, 10)
+    ac_settle(core)
+    if order == "push first" { card_mend_push(core, card_mend_shared(10)) }
+    card_mend_reply(remote, card_mend_row())
+    ac_settle(core)
+    if order == "push last" { card_mend_push(core, card_mend_shared(10)) }
+    ch_must(card_mend_kept(core) == old && ev.shared_events.contains("k1"), order + " waits for the viewer")
+    if order == "refetch" {
+      ch_must(ev.apply_snapshot(snapshot, shared_fence=Some("held")) is sql::SqlResult::Ok(_), "identity refreshed")
+    } else {
+      ch_must(ev.apply_marks_to_db(wm_marks(), true, shared_fence="held") is sql::SqlResult::Ok(_), "marks committed")
+    }
+    ac_settle(core)
+    let expected = !order.starts_with("push")
+    ch_must(card_mend_kept(core).contains("\"card\"") == expected && ev.shared_events.length() == 0, order + " uses the newest row")
+    core.stop()
+    sh.dispose()
+  }
+}
+
+test "chat card mend: a concurrent full list retains the scoped reply over an old push" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(8))
+  ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+  core.events.shared_list_read = true
+  card_mend_push(core, card_mend_shared(9))
+  let _ = ac_card(core, 1, 10)
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "an earlier push does not suppress the read")
+  card_mend_reply(remote, card_mend_row())
+  ac_settle(core)
+  let snapshot = b6e1a_cc_parse("[" + card_mend_shared(8) + "]")
+  ch_must(core.events.apply_snapshot(snapshot, shared_fence=Some("list")) is sql::SqlResult::Ok(_), "older snapshot committed")
+  core.events.shared_list_read = false
+  ac_settle(core)
+  ch_must(ac_card(core, 2, 10).starts_with("false/"), "the scoped reply wins")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat card mend: retry a lagging row, stop for an empty list and recover after a late old push" {
+  for empty in [false, true] {
+    let rt = effect::Runtime::new_at(None, 1700000100000L)
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    ac_put(core, card_mend_old(9))
+    ac_thread(core, "chat", 10, [card_mend_multi(ac_card_said(10))])
+    let _ = ac_card(core, 1, 10)
+    ac_settle(core)
+    card_mend_reply(remote, if empty { "" } else { card_mend_shared(9) })
+    ac_settle(core)
+    rt.advance(retry_after_ms(0))
+    ac_settle(core)
+    if empty {
+      ch_must(remote.count("GET", CARD_READ) == 1, "no retry for an empty list")
+    } else {
+      ch_must(remote.count("GET", CARD_READ) == 2, "a lagging row gets another read")
+      card_mend_reply(remote, card_mend_row())
+      ac_settle(core)
+      ch_must(ac_card(core, 2, 10).starts_with("false/"), "caught up")
+      card_mend_push(core, card_mend_shared(9))
+      ac_settle(core)
+      let _ = ac_card(core, 3, 10)
+      ac_settle(core)
+      ch_must(remote.count("GET", CARD_READ) == 3, "a late older push can be repaired")
+      card_mend_reply(remote, card_mend_row())
+      ac_settle(core)
+      ch_must(ac_card(core, 4, 10).starts_with("false/"), "caught up again")
+    }
+    core.stop()
+    sh.dispose()
+  }
+}
+
+test "chat card mend: held events invalidate a shared validator only when a row changes" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  let ev = core.events
+  let _ = batch_ok(ev.apply_marks_to_db(wm_marks(), true))
+  let snapshot = b6e1a_cc_parse("[" + card_mend_shared(9) + "]")
+  let _ = batch_ok(ev.apply_snapshot(snapshot, shared_fence=Some("list"), shared_tag=Some(("v9", "scope"))))
+  for seq in [9, 10] {
+    ev.marks_pending = true
+    card_mend_push(core, card_mend_shared(seq))
+    let _ = batch_ok(ev.apply_marks_to_db(wm_marks(), true))
+    ch_must(ev.read_sync_tag("shared").is_some() == (seq == 9), "only a changed row clears the tag")
+  }
+  core.stop()
+  sh.dispose()
+}

@@ -475,7 +475,7 @@ test "station mesh net: a link's reading says where the station said it is on it
     sm_must(base_codec::json_stringify(lan[i]) == base_codec::json_stringify(base_codec::json_str(said[i])), "address " + i.to_string())
   }
   let bound_json = base_codec::json_stringify(net.binds()[0])
-  sm_must(bound_json.contains("\"backupKeepAliveMs\":5000") && bound_json.contains("\"backupIdleMs\":15000"), "default slow backup timing: " + bound_json)
+  sm_must(bound_json.contains("\"backupKeepAliveMs\":15000") && bound_json.contains("\"backupIdleMs\":45000"), "default slow backup timing: " + bound_json)
   sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()
 }
@@ -497,7 +497,7 @@ test "station mesh backup_timing=None omits backupKeepAliveMs and backupIdleMs" 
   sm_must(channel_backup_timing() is None, "stable channel disables slow backup timing")
   set_cloud_channel_beta(true)
   match channel_backup_timing() {
-    Some(bt) => sm_must(bt.keep_alive_ms == mesh::backup_keep_alive_ms && bt.idle_ms == mesh::backup_idle_ms, "beta channel uses 5000/15000")
+    Some(bt) => sm_must(bt.keep_alive_ms == mesh::backup_keep_alive_ms && bt.idle_ms == mesh::backup_idle_ms, "beta channel uses 15000/45000")
     None => panic("beta channel should enable slow backup timing")
   }
   set_cloud_channel_beta(was_beta)

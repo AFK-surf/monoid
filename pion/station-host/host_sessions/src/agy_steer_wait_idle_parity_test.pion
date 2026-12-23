@@ -1,0 +1,204 @@
+// Regression parity tests for:
+// - Bug 2: serialized/coalesced `agy` promptTakeover steers (holding `Request::Read` until superseded prompt answers)
+//          and out-of-order `steer` reply promotion keeping `acp_exchange` open.
+// - Bug 3: `WarmRunner.holding_background` protecting idle runners from eviction while `warm_session` immediately
+//          serves Turn 2 during `fullyIdle: false` and emits `Request::WarmBackground(..., false)` when cleared.
+
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "station_drivers"
+import "station_sys"
+
+test "parity(agy-steer): concurrent steers coalesce while Request::Read waits for superseded prompt, and out-of-order end_turn keeps turn open" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("agy-steer-race")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let stop = host_runtime::CancelToken::new()
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+
+  // 1. Two steers queued before takeover: coalesced into one session/prompt; Request::Read emitted only after prompt:0 answers.
+  let log1 = dir + "/agy-coalesce.log"
+  let script1 =
+  "#!/bin/sh\n" +
+  "orig_id=''\n" +
+  "while IFS= read -r line; do\n" +
+  "  printf '%s\\n' \"$line\" >> '" + log1 + "'\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"models\":{\"currentModelId\":\"gemini-4-neon\",\"availableModels\":[{\"modelId\":\"gemini-4-neon\"}]}}}\\n' \"$id\" ;;\n" +
+  "    *'\"id\":\"prompt:'*)\n" +
+  "      orig_id=\"$id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"BEFORE\"}}}}\\n'\n" +
+  "      ;;\n" +
+  "    *'\"id\":\"steer:'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$orig_id\"\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"AFTER\"}}}}\\n'\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let (cp1, io1) = rdl_spawn_script_io(982001L, dir, "fake-agy-coalesce.sh", script1, stop)
+  let (in1, sessions1, _) = rdl_make_input(home, "k-agy-c", "t-1", "", "", "", "", false, stop)
+  debug_assert(in1.inbox.send(rdl_prompt_json("steer-one")), "queue steer-one")
+  debug_assert(in1.inbox.send(rdl_prompt_json("steer-two")), "queue steer-two")
+  let p1 = AcpProcess::new(io1, spec, in1, AgyState::unwatched())
+  let res1 = acp_exchange(None, p1, spec, rdl_prompt_json("initial"), in1, stop)
+  let _ = cp1.close()
+  debug_assert(res1.is_ok(), "coalesced steer ok: " + match res1 { Ok(_) => "ok"; Err(e) => e })
+  let slog1 = match station_sys::read_file_strict(log1) { Ok(b) => b.to_string(); Err(_) => panic("read log1") }
+  debug_assert(acp3_count_substr(slog1, "\"id\":\"steer:") == 1, "two queued agy steers coalesced into one RPC: " + slog1)
+  debug_assert(slog1.contains("steer-one\\n\\nsteer-two"), "coalesced text preserves both steers: " + slog1)
+  let reqs1 = rdl_drain_requests(sessions1)
+  let mut written_count = 0
+  let mut read_count = 0
+  for r in reqs1 {
+    match r {
+      Written(_, _) => written_count = written_count + 1
+      Read(_, _) => read_count = read_count + 1
+      _ => ()
+    }
+  }
+  debug_assert(written_count == 2 && read_count == 1, "expected prompt Written + steer Written + single deferred Read")
+
+  // 2. Out-of-order safety: adopted agy session with owner=steer:s2 and steering=[steer:s1].
+  // Fake agy answers steer:s2 first, streams text, then answers steer:s1; acp_exchange stays open until steer:s1 completes.
+  let script2 =
+  "#!/bin/sh\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"steer:s2\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"22222222-2222-4222-8222-222222222222\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"from-s1-after-ooo\"}}}}\\n'\n" +
+  "printf '{\"jsonrpc\":\"2.0\",\"id\":\"steer:s1\",\"result\":{\"stopReason\":\"end_turn\"}}\\n'\n"
+  let (cp2, io2) = rdl_spawn_script_io(982002L, dir, "fake-agy-ooo.sh", script2, stop)
+  let (in2, _, events2) = rdl_make_input(home, "k-agy-o", "t-2", "", "", "", "", false, stop)
+  let p2 = AcpProcess::new(io2, spec, in2, AgyState::unwatched())
+  p2.session = "22222222-2222-4222-8222-222222222222"
+  p2.owner = "steer:s2"
+  p2.kept.session.session = js_json::utf16_units(p2.session)
+  p2.kept.session.opened(resumed=false)
+  p2.kept.session.turn.busy = true
+  p2.kept.session.turn.owner = Some(js_json::utf16_units("steer:s2"))
+  p2.kept.session.turn.steering.push(js_json::utf16_units("steer:s1"))
+  let res2 = acp_exchange(None, p2, spec, "", in2, stop)
+  let _ = cp2.close()
+  debug_assert(res2.is_ok(), "out-of-order agy exchange completed cleanly: " + match res2 { Ok(_) => "ok"; Err(e) => e })
+  let mut saw_after_ooo = false
+  for ev in rdl_drain_events(events2) {
+    if ev.data.contains("from-s1-after-ooo") { saw_after_ooo = true }
+  }
+  debug_assert(saw_after_ooo, "acp_exchange stayed open after out-of-order steer:s2 and received steer:s1 output")
+  rl_rm_tree(dir)
+}
+
+test "parity(agy-warm-bg): holding_background prevents idle eviction and live warm_session serves turn 2 without blocking" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  // 1. Eviction protection: trim_warm_runners_at and evict_all_idle skip holding_background runners.
+  let owner = TurnOwner::{ ..wt_test_owner("/tmp/agy-bg-evict"), warm_count: 1, warm_grace: 100L }
+  let r_bg = we_mk_runner("agy-bg", 10L)
+  r_bg.holding_background = true
+  let r_plain = we_mk_runner("agy-plain", 20L)
+  owner.warm.set("k-bg", r_bg)
+  owner.warm.set("k-plain", r_plain)
+  let (_, evicted1) = trim_warm_runners_at(owner, 10000L)
+  debug_assert(evicted1 == 1 && !host_runtime::cancelled(r_bg.stop) && host_runtime::cancelled(r_plain.stop), "trim skips holding_background runner")
+  debug_assert(evict_all_idle(w, owner) == 0 && !host_runtime::cancelled(r_bg.stop), "evict_all_idle skips holding_background runner")
+  r_bg.holding_background = false
+  debug_assert(evict_all_idle(w, owner) == 1 && host_runtime::cancelled(r_bg.stop), "evict_all_idle evicts once holding_background clears")
+
+  // 2. Live warm_session with Agy + AgyState dir: Turn 1 writes fullyIdle:false, emits WarmBackground(true) before Ended,
+  //    Turn 2 runs immediately on the same live process while still holding, and flipping fullyIdle:true emits WarmBackground(false).
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  let dir = rl_temp_dir("agy-warm-bg-live")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let key = "chat:agy-bg"
+  let leaf = "11111111-1111-4111-8111-111111111111"
+  let sid = "33333333-3333-4333-8333-333333333333"
+  let state_dir = station_drivers::agy_state_dir(dir, key, leaf, "/")
+  debug_assert(station_sys::mkdir_p(state_dir), "mkdir state_dir")
+  let state_file = state_dir + "/" + sid + ".json"
+  let script =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1}}\\n' \"$id\" ;;\n" +
+  "    *'\"method\":\"session/new\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"" + sid + "\",\"models\":{\"currentModelId\":\"gemini-4-neon\",\"availableModels\":[{\"modelId\":\"gemini-4-neon\"}]}}}\\n' \"$id\" ;;\n" +
+  "    *'turn1'*)\n" +
+  "      printf '{\"conversationId\":\"" + sid + "\",\"fullyIdle\":false,\"at\":1000}\\n' > '" + state_file + ".tmp' && mv '" + state_file + ".tmp' '" + state_file + "'\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'turn2'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let (rid, ready) = mbw_spawn_runner_script(bin, dir, station_drivers::RuntimeKind::Agy, key, script, 982010L)
+  let base_spec = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let spec = station_drivers::DriverLaunchSpec::{ ..base_spec, env: [("STILLFAIL_AGY_STATE_DIR", state_dir)] }
+  let owner2 = mbw_make_owner(dir)
+  let stop = host_runtime::CancelToken::new()
+  let leave = host_runtime::CancelToken::new()
+  let box_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
+  let box = match box_r { Ok(b) => b; Err(e) => panic(e) }
+  let told : Channel[String] = Channel::new(1)
+  let stamp = "warm-agy-bg-1"
+  let (in_t1, _, _) = rdl_make_input(home, key, "t-1", "", "", "", "", false, stop)
+  let in1 = RunnerInput::{ ..in_t1, data: dir, sessions: owner2.box, events: owner2.events }
+  let (in_t2, _, _) = rdl_make_input(home, key, "t-2", "", "", "", "", false, stop)
+  let in2 = RunnerInput::{ ..in_t2, data: dir, sessions: owner2.box, events: owner2.events }
+  let first = WarmTurn::{ mar: None, input: in1, prompt: rdl_prompt_json("turn1"), warm_only: false }
+  let socket = ready.socket
+  let pid = ready.runner
+
+  let mut saw_bg_true = false
+  let mut saw_t1_end = false
+  let mut saw_t2_end = false
+  let mut saw_bg_false = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let first = move first
+      let link = match runner_link(w, socket, pid, stop) { Ok(l) => l; Err(e) => panic(e) }
+      let agent = match warm_agent(w, spec, rid, link, first, stop, leave, false, "", [], true) { Ok(a) => a; Err(e) => panic(e) }
+      let _ = warm_session(w, stamp, link, stop, leave, box, first, agent, told)
+    })
+    while !saw_bg_false {
+      let req = match owner2.box.recv_timeout(5000L) { Ok(Some(r)) => r; _ => { host_runtime::cancel(stop); panic("timed out waiting for agy warm event") } }
+      match req {
+        WarmBackground(k, st, true) => {
+          if !saw_bg_true {
+            debug_assert(k == key && st == stamp && !saw_t1_end, "WarmBackground(true) arrives before Ended(t-1)")
+            saw_bg_true = true
+          } else {
+            debug_assert(k == key && st == stamp && saw_t1_end && !saw_t2_end, "second WarmBackground(true) arrives before Ended(t-2)")
+          }
+        }
+        Ended(k, "t-1", None, _) => {
+          debug_assert(k == key && saw_bg_true, "Ended(t-1) arrives after WarmBackground(true)")
+          saw_t1_end = true
+          // Immediately send Turn 2 on the same live process while fullyIdle is still false!
+          debug_assert(box.send(WarmTurn::{ mar: None, input: in2, prompt: rdl_prompt_json("turn2"), warm_only: false }), "send turn2 while holding")
+        }
+        Ended(k, "t-2", None, _) => {
+          debug_assert(k == key && saw_t1_end, "Turn 2 completed on same live process while fullyIdle:false")
+          saw_t2_end = true
+          // Now flip fullyIdle to true while idle and expect WarmBackground(false).
+          debug_assert(station_sys::write_file_atomic(state_file, ("{\"conversationId\":\"" + sid + "\",\"fullyIdle\":true,\"at\":2000}\n").to_bytes()), "write fullyIdle:true")
+        }
+        WarmBackground(k, st, false) => {
+          debug_assert(k == key && st == stamp && saw_t2_end, "WarmBackground(false) emitted while idle")
+          saw_bg_false = true
+        }
+        _ => ()
+      }
+    }
+    host_runtime::cancel(stop)
+  })
+  debug_assert(saw_bg_true && saw_t1_end && saw_t2_end && saw_bg_false, "all warm background transitions observed")
+  rl_rm_tree(dir)
+}

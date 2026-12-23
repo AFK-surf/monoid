@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 fn ch_test_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
 }
 
 fn ch_test_move_handle() -> MoveHandle {
@@ -35,6 +35,7 @@ fn ch_test_move_handle() -> MoveHandle {
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
 }
 
@@ -69,6 +70,32 @@ test "parity(chat-handover-opener): tell_opener_flow, deliver_local_opener, step
     Ok(Some(r)) => debug_assert(text_column(r, "parent_station") == "" && text_column(r, "state") == "all_done", "row state updated to all_done")
     _ => panic("opened_chats row missing")
   }
+
+  // 1b. A compaction that failed in it: its leader told why, its state as it was.
+  tell_opener_flow(
+    b,
+    "w1",
+    "st-b",
+    "",
+    "chat:child",
+    OPENER_COMPACT_FAILED,
+    "too short",
+    fn(n : OpenerNotice, h : String) -> Unit {
+      deliver_local_opener(b, n, h, fn(p : String, t : String) -> Unit { notified.push((p, t)) }, fn(e : String) -> Unit { not_told.push(e) })
+    },
+    fn(_n : OpenerNotice, st : String, hops : Int) -> Unit { remote_calls.push((st, hops)) },
+    fn(e : String) -> Unit { not_told.push(e) },
+  )
+  debug_assert(notified.length() == 2 && notified[1].1.contains("its context could not be compacted: too short"), "leader told why it was not compacted")
+  match b.first("SELECT state FROM opened_chats WHERE child_station='' AND child='chat:child'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "state") == "all_done", "a compaction leaves the chat's state")
+    _ => panic("opened_chats row missing")
+  }
+  // (one no agent is known to lead, its row from before `led`: its person is pushed, so its opener is told nothing)
+  debug_assert(b.run("UPDATE opened_chats SET led=NULL WHERE child='chat:child'", []).is_ok(), "set led unknown")
+  let none = fn(_n : OpenerNotice, _h : String) -> Unit { panic("an opener that leads nothing told of a compaction") }
+  tell_opener_flow(b, "w1", "st-b", "", "chat:child", OPENER_COMPACT_FAILED, "too short", none, fn(n : OpenerNotice, st : String, _hops : Int) -> Unit { none(n, st) }, fn(e : String) -> Unit { not_told.push(e) })
+  debug_assert(b.run("UPDATE opened_chats SET led=1 WHERE child='chat:child'", []).is_ok(), "led again")
 
   // 2. Pre-FB-109 stale parent_station='st-a' -> st-a answers movedTo='st-b' (self): CAS updates st-a -> '' and delivers locally.
   debug_assert(b.run("UPDATE opened_chats SET parent_station='st-a', state=NULL WHERE child_station='' AND child='chat:child'", []).is_ok(), "set stale parent_station")
@@ -258,7 +285,8 @@ test "parity(chat-handover-told): unseen_path 409 moved on all write routes, 404
   db.close()
 }
 
-test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_told wakeup, and move_tool_outcome formatting" {
+test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_told wakeup, and move_tool_outcome formatting" (w : World) {
+  station_sys::set_world(w)
   let h = ch_test_move_handle()
   let plane = host_mesh::PlaneInbox::new()
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
@@ -275,7 +303,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   let mut long_key = ""
   for _ in 0..<305 { long_key = long_key + "a" }
   let req_long = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"" + long_key + "\"}", plane)
-  h.peer_back(words, req_long)
+  h.peer_back("", plane, words, req_long)
   match take_reply() {
     Err(e) => debug_assert(e.contains("too long"), "overlong told key error: " + e)
     Ok(_) => panic("overlong told key must be rejected")
@@ -284,7 +312,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   // 2. Running step answers {under: true, told: ...} immediately without grabbing a second turn.
   h.set(step_at("st-peer", "back:chats:c1"), base_codec::json_obj([("state", base_codec::json_str("running"))]))
   let req_run = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"back:chats:c1\"}", plane)
-  h.peer_back(words, req_run)
+  h.peer_back("", plane, words, req_run)
   match take_reply() {
     Ok(ans) => {
       let j = ans.json()
@@ -296,7 +324,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
   // 3. Ended step answers cached error verbatim.
   h.set(step_at("st-peer", "back:chats:c2"), base_codec::json_obj([("state", base_codec::json_str("ended")), ("error", base_codec::json_str("refused there"))]))
   let req_end = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"back:chats:c2\"}", plane)
-  h.peer_back(words, req_end)
+  h.peer_back("", plane, words, req_end)
   match take_reply() {
     Err(e) => debug_assert(e == "refused there", "ended cached error must match verbatim: " + e)
     Ok(_) => panic("ended error step must return cached Err")
@@ -304,9 +332,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
 
   // 4. heard_told delivers payload to waiting channel and answers {ok: true}.
   let ch : Channel[String] = Channel::new(4)
-  let wm = h.waiting.lock()
-  wm.set(step_at("st-peer", "step-1"), ch)
-  h.waiting.unlock()
+  h.waiting.with_lock(fn(wm) { wm.set(step_at("st-peer", "step-1"), ch) })
   let req_told = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.told\",\"told\":\"step-1\",\"ended\":true,\"result\":{\"ok\":true}}", plane)
   h.heard_told(req_told)
   match take_reply() {

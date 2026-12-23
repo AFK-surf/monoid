@@ -1,0 +1,100 @@
+import "host_runtime"
+
+// The sessions actor's part of `stillfail heap`'s `containers` (host_runtime live_counts.pion): the sizes of what it
+// keeps, read on its own thread once a round of its loop and told through a `Told` each, so a snapshot reads them
+// with no lock and never waits on the actor.
+
+struct ActorSizes {
+  jobs_in_memory : Int
+  jobs_active : Int
+  job_sandboxes : Int
+  remote_seen_rooms : Int
+  remote_pending_replies : Int
+  remote_task_procs : Int
+  event_log_entries : Int
+  event_log_slots : Int
+  event_log_bytes : Int
+  event_streams : Int
+  turns_active : Int
+  runners_warm : Int
+  waiting_timers : Int
+  wait_pool_held : Int
+  remote_jobs_ends_entries : Int
+  remote_jobs_notices_entries : Int
+  remote_jobs_notice_units : Int
+  shared_events_rows : Int
+  told_overviews_bytes : Int
+  cmft_server_sessions : Int
+}
+
+struct ActorLive {
+  tolds : Array[host_runtime::Told]
+}
+
+let ACTOR_LIVE_KINDS : ImmArray[host_runtime::Live] = [
+  host_runtime::Live::JobsInMemory, host_runtime::Live::JobsActive, host_runtime::Live::JobSandboxes,
+  host_runtime::Live::RemoteSeenRooms, host_runtime::Live::RemotePendingReplies, host_runtime::Live::RemoteTaskProcs,
+  host_runtime::Live::EventLogEntries, host_runtime::Live::EventLogSlots, host_runtime::Live::EventLogBytes,
+  host_runtime::Live::EventStreams, host_runtime::Live::TurnsActive, host_runtime::Live::RunnersWarm,
+  host_runtime::Live::WaitingTimers, host_runtime::Live::WaitPoolHeld, host_runtime::Live::RemoteJobsEndsEntries,
+  host_runtime::Live::RemoteJobsNoticesEntries, host_runtime::Live::RemoteJobsNoticeUnits, host_runtime::Live::SharedEventsRows,
+  host_runtime::Live::ToldOverviewsBytes, host_runtime::Live::CmftServerSessions,
+]
+
+fn ActorLive::new() -> ActorLive {
+  let tolds : Array[host_runtime::Told] = []
+  for k in ACTOR_LIVE_KINDS { tolds.push(host_runtime::Told::new(k)) }
+  ActorLive::{ tolds: tolds }
+}
+
+// In `ACTOR_LIVE_KINDS`' order.
+fn ActorSizes::each(self : ActorSizes) -> Array[Int] {
+  [
+    self.jobs_in_memory, self.jobs_active, self.job_sandboxes, self.remote_seen_rooms, self.remote_pending_replies,
+    self.remote_task_procs, self.event_log_entries, self.event_log_slots, self.event_log_bytes, self.event_streams,
+    self.turns_active, self.runners_warm, self.waiting_timers, self.wait_pool_held, self.remote_jobs_ends_entries,
+    self.remote_jobs_notices_entries, self.remote_jobs_notice_units, self.shared_events_rows, self.told_overviews_bytes,
+    self.cmft_server_sessions,
+  ]
+}
+
+fn ActorLive::tell(self : ActorLive, sizes : ActorSizes) -> Unit {
+  let ns = sizes.each()
+  for i in 0..<self.tolds.length() { self.tolds[i].set(ns[i]) }
+}
+
+// The actor has stopped: what it told is taken back.
+fn ActorLive::forget(self : ActorLive) -> Unit {
+  for t in self.tolds { t.forget() }
+}
+
+// What the actor keeps now, as `stillfail heap` counts it.
+fn actor_sizes(remoting : Remoting, owner : TurnOwner, pools : Array[WaitPool]) -> ActorSizes {
+  let (jobs, active) = remoting.jobs.live_sizes()
+  let (entries, slots, bytes) = remoting.events.log.live_sizes()
+  let mut held = 0
+  for p in pools { held += p.held.load() }
+  let (ends, noticed, units) = remoting.jobs_ends.live_sizes()
+  ActorSizes::{
+    jobs_in_memory: jobs,
+    jobs_active: active,
+    job_sandboxes: remoting.job_sandboxes.length(),
+    remote_seen_rooms: remoting.seen_at.length(),
+    remote_pending_replies: remoting.asks.length(),
+    remote_task_procs: remoting.procs.length(),
+    event_log_entries: entries,
+    event_log_slots: slots,
+    event_log_bytes: bytes,
+    event_streams: remoting.events.clients.length() + remoting.events.local_clients.length(),
+    turns_active: owner.active.length(),
+    runners_warm: owner.warm.length(),
+    waiting_timers: owner.waiting.length(),
+    wait_pool_held: held,
+    remote_jobs_ends_entries: ends,
+    remote_jobs_notices_entries: noticed,
+    remote_jobs_notice_units: units,
+    shared_events_rows: match remoting.events.shared.told { Some(m) => m.length(); None => 0 },
+    told_overviews_bytes: remoting.events.overviews.told_bytes,
+    cmft_server_sessions: owner.cmft.servers.length(),
+  }
+}

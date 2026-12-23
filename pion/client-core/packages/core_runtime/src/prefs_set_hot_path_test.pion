@@ -1,0 +1,292 @@
+// `call:prefs.set` hot-path behavior on real SQLite WAL (`sqlite_shell`) + real `core_runtime`:
+// 1. Ordinary `prefs.set` and `badge`/`archiveHint`/`failsGone`: 0 synchronous WAL COMMIT, each touched
+//    topic (`prefs`, `chats`, `workspaceMarks`, `longJobs`) pushed at most once and strictly after `Ok`.
+// 2. Workspace switch `prefs.set` with multi-topic subscriptions (`prefs`/`chats`/`workspaceMarks`/
+//    `newChat`/`pick`/`station`): `prefs` pushed once (not 2x/3x), followers slice under
+//    `OWN_REFRESH_SLICE_US` without blocking a queued `subscribe:chat`, and wakes drain the rest to
+//    byte-identical final values.
+// 3. Secondary account slot `prefs.set`: primary slot's `account_doc("prefs")` mirror runs with 0
+//    synchronous WAL COMMIT and commits durably when hidden (`visible=false`) or `flush_soon`.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+fn psh_emitted_lines() -> Array[String] {
+  let raw = emitted_text()
+  if raw.length() == 0 {
+    return []
+  }
+  raw.split("\n")
+}
+
+fn psh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_set_hot_path_test: " + msg)
+  }
+}
+
+fn psh_commits_since(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i].trim()
+    if q == "COMMIT" || q.starts_with("COMMIT ") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn psh_sub_push_count(lines : Array[String], sub_id : Int64) -> Int {
+  let needle1 = "\"id\":" + sub_id.to_string() + ","
+  let needle2 = "\"id\":" + sub_id.to_string() + "}"
+  let mut n = 0
+  for line in lines {
+    if (line.contains(needle1) || line.contains(needle2)) && (line.contains("\"value\"") || line.contains("\"delta\"") || line.contains("\"same\"")) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn psh_last_payload(lines : Array[String], sub_id : Int64) -> String {
+  let needle1 = "\"id\":" + sub_id.to_string() + ","
+  let needle2 = "\"id\":" + sub_id.to_string() + "}"
+  let mut out = ""
+  for line in lines {
+    if (line.contains(needle1) || line.contains(needle2)) && (line.contains("\"value\"") || line.contains("\"delta\"") || line.contains("\"same\"")) {
+      out = line
+    }
+  }
+  out
+}
+
+fn psh_index_of(lines : Array[String], needle : String) -> Int {
+  for i in 0..<lines.length() {
+    if lines[i].contains(needle) {
+      return i
+    }
+  }
+  -1
+}
+
+fn psh_make_session(name : String) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession) {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  let db = mg_open(sqlite, sl_account(name))
+  let sess = signed_in_db(h, db, false)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS2 + "/" + IT_ST2
+  let ws1_json = workspace_json(IT_WS1, [IT_ST1])
+  let ws2_json = workspace_json(IT_WS2, [IT_ST2])
+  let _ = store::upsert_workspace(db, IT_WS1, ws1_json, confirmed=Some(1000L))
+  let _ = store::upsert_workspace(db, IT_WS2, ws2_json, confirmed=Some(1000L))
+  let _ = sess.core.membership.bind_station(IT_WS1, st1)
+  let _ = sess.core.membership.bind_station(IT_WS2, st2)
+  sess.core.attach_station_transport(st1, rh_station().transport(), workspace=IT_WS1)
+  sess.core.attach_station_transport(st2, rh_station().transport(), workspace=IT_WS2)
+  sess.core.note_station_link(st1, sync::ConnectionState::Connected)
+  sess.core.note_station_link(st2, sync::ConnectionState::Connected)
+  sess.station_online.set(st1, true)
+  sess.station_online.set(st2, true)
+  sess.core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  let done_agent = base_codec::json_obj([
+    ("key", base_codec::json_str("a")),
+    (
+      "lastTurn",
+      base_codec::json_obj([
+        ("outcome", base_codec::json_str("done")),
+        ("endedAt", base_codec::json_num(1.0)),
+        ("ending", base_codec::json_str("final")),
+      ]),
+    ),
+  ])
+  let c1 = base_codec::json_obj([
+    ("id", base_codec::json_str("c-1")),
+    ("thread", base_codec::json_num(1.0)),
+    ("title", base_codec::json_str("Chat 1")),
+    ("updatedAt", base_codec::json_num(1790000000000.0)),
+    ("unread", base_codec::json_num(0.0)),
+    ("tone", base_codec::json_str("failed")),
+    ("agents", base_codec::json_arr([done_agent])),
+  ])
+  let c2 = base_codec::json_obj([
+    ("id", base_codec::json_str("c-2")),
+    ("thread", base_codec::json_num(2.0)),
+    ("title", base_codec::json_str("Chat 2")),
+    ("updatedAt", base_codec::json_num(1790000001000.0)),
+    ("unread", base_codec::json_num(0.0)),
+    ("tone", base_codec::json_str("failed")),
+  ])
+  match sess.core.station_events(st1) {
+    Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([c1]))])) }
+    None => ()
+  }
+  match sess.core.station_events(st2) {
+    Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([c2]))])) }
+    None => ()
+  }
+  set_current_session(Some(sess))
+  pion_rt_test_set_mono_us(1000000L)
+  pion_rt_test_set_queued(0L, 0L)
+  pf_send("{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  (h, sqlite, sess)
+}
+
+test "prefs.set ordinary and badge/archiveHint/failsGone: 0 sync WAL COMMIT and 1x push strictly after Ok" {
+  let (_h, sqlite, sess) = psh_make_session("psh-ordinary")
+  pf_send("{\"id\":10,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_send("{\"id\":11,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":12,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":13,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+
+  // 1. Ordinary chrome edit (appearance + sidebars)
+  pion_rt_test_emitted_clear()
+  let sql0 = sqlite.ran.length()
+  pf_send("{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\",\"sidebars\":{\"" + IT_WS1 + "\":\"260,closed\"}}}")
+  psh_must(psh_commits_since(sqlite, sql0) == 0, "ordinary prefs.set 0 sync WAL COMMIT")
+  let lines1 = psh_emitted_lines()
+  let ok_idx1 = psh_index_of(lines1, "\"id\":20,")
+  let prefs_idx1 = psh_index_of(lines1, "\"id\":10,")
+  psh_must(ok_idx1 >= 0, "ordinary prefs.set emitted Ok")
+  psh_must(psh_sub_push_count(lines1, 10L) == 1, "ordinary prefs pushed 1x, got " + psh_sub_push_count(lines1, 10L).to_string() + " emitted=" + emitted_text())
+  psh_must(prefs_idx1 > ok_idx1, "prefs push occurs strictly after Ok reply")
+  psh_must(psh_sub_push_count(lines1, 11L) == 0, "ordinary prefs.set did not push chats")
+  psh_must(psh_sub_push_count(lines1, 12L) == 0, "ordinary prefs.set did not push workspaceMarks")
+  psh_must(psh_sub_push_count(lines1, 13L) == 0, "ordinary prefs.set did not push longJobs")
+
+  // 2. badge + archiveHint + failsGone + jobsSeen
+  pion_rt_test_emitted_clear()
+  let sql1 = sqlite.ran.length()
+  pf_send("{\"id\":21,\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"off\",\"failsGone\":{\"" + IT_WS1 + "\":[\"" + IT_WS1 + "/" + IT_ST1 + "/c-1\"]},\"badge\":\"decisions\",\"badgeKinds\":{\"services\":false},\"jobsSeen\":{\"" + IT_WS1 + "\":[\"" + IT_WS1 + "/" + IT_ST1 + "/j1\"]}}}")
+  psh_must(psh_commits_since(sqlite, sql1) == 0, "badge/archiveHint/failsGone 0 sync WAL COMMIT")
+  let lines2 = psh_emitted_lines()
+  let ok_idx2 = psh_index_of(lines2, "\"id\":21,")
+  psh_must(ok_idx2 >= 0, "badge/archiveHint/failsGone emitted Ok")
+  psh_must(psh_sub_push_count(lines2, 10L) == 1, "prefs pushed 1x, got " + psh_sub_push_count(lines2, 10L).to_string())
+  psh_must(psh_sub_push_count(lines2, 11L) == 1, "chats pushed 1x, got " + psh_sub_push_count(lines2, 11L).to_string() + " emitted=" + emitted_text())
+  psh_must(psh_sub_push_count(lines2, 12L) == 1, "workspaceMarks pushed 1x, got " + psh_sub_push_count(lines2, 12L).to_string())
+  psh_must(psh_sub_push_count(lines2, 13L) <= 1, "longJobs pushed <= 1x, got " + psh_sub_push_count(lines2, 13L).to_string())
+  for sub_id in [10L, 11L, 12L, 13L] {
+    let idx = psh_index_of(lines2, "\"id\":" + sub_id.to_string() + ",")
+    if idx >= 0 {
+      psh_must(idx > ok_idx2, "sub " + sub_id.to_string() + " push strictly after Ok")
+    }
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+fn psh_run_workspace_switch(name : String, slice_pressure : Bool) -> (Int, Int, Int, Array[String]) {
+  let (_h, _sqlite, sess) = psh_make_session(name)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  pf_send("{\"id\":100,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_send("{\"id\":101,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS2 + "\"}}")
+  pf_send("{\"id\":102,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":103,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS2 + "\"}}")
+  pf_send("{\"id\":104,\"subscribe\":{\"topic\":\"pick\",\"scope\":\"" + IT_WS2 + "\"}}")
+  pf_send("{\"id\":105,\"subscribe\":{\"topic\":\"station\",\"station\":\"" + st1 + "\"}}")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_mono_us(2000000L)
+  if slice_pressure {
+    // Simulate another app message (`subscribe:chat`) queued while prefs.set runs its followers
+    pion_rt_test_set_queued(1L, 0L)
+  } else {
+    pion_rt_test_set_queued(0L, 0L)
+  }
+  pf_send("{\"id\":200,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  let first_turn = psh_emitted_lines()
+  let prefs_first = psh_sub_push_count(first_turn, 100L)
+  let left_after_call = sess.refreshes.left()
+  let mut chat_opened_before_followers = 0
+  if slice_pressure {
+    pion_rt_test_set_queued(0L, 0L)
+    // Open chat immediately after prefs.set yielded followers
+    pf_send("{\"id\":201,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st1 + "\",\"thread\":1}}")
+    let after_chat = psh_emitted_lines()
+    if psh_index_of(after_chat, "\"id\":201,") >= 0 {
+      chat_opened_before_followers = 1
+    }
+  }
+  fsl_wakes(sess)
+  let all_lines = psh_emitted_lines()
+  let prefs_total = psh_sub_push_count(all_lines, 100L)
+  let finals : Array[String] = []
+  for sid in [100L, 101L, 102L, 103L, 104L, 105L] {
+    finals.push(psh_last_payload(all_lines, sid))
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
+  (prefs_total, left_after_call, chat_opened_before_followers + prefs_first * 10, finals)
+}
+
+test "prefs.set workspace switch: prefs pushed 1x, followers slice under pressure without blocking chat open, final views identical" {
+  let (prefs_unsliced, left_unsliced, _meta0, finals_unsliced) = psh_run_workspace_switch("psh-ws-unsliced", false)
+  let (prefs_sliced, left_sliced, meta1, finals_sliced) = psh_run_workspace_switch("psh-ws-sliced", true)
+  psh_must(prefs_unsliced == 1, "unsliced workspace switch pushes prefs 1x, got " + prefs_unsliced.to_string())
+  psh_must(prefs_sliced == 1, "sliced workspace switch pushes prefs 1x, got " + prefs_sliced.to_string())
+  psh_must(left_unsliced == 0, "unsliced drains all followers inline, left=" + left_unsliced.to_string())
+  psh_must(left_sliced > 0, "sliced leaves followers for wake under pressure, left=" + left_sliced.to_string())
+  psh_must(meta1 % 10 == 1, "subscribe:chat answered immediately ahead of deferred followers")
+  psh_must(finals_unsliced.length() == finals_sliced.length(), "same topic count")
+  for i in 0..<finals_unsliced.length() {
+    psh_must(finals_unsliced[i] == finals_sliced[i], "final view mismatch at topic idx " + i.to_string())
+  }
+}
+
+test "secondary slot prefs.set mirrors primary account_doc(prefs) with 0 sync WAL COMMIT and persists on visible=false" {
+  let base = Harness::new()
+  let sqlite_primary = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite_primary.sh }
+  let db_primary = mg_open(sqlite_primary, sl_account("u-primary"))
+  let sess = signed_in_db(h, db_primary, false)
+  let _ = store::upsert_workspace(db_primary, IT_WS1, workspace_json(IT_WS1, [IT_ST1]), confirmed=Some(1000L))
+
+  let sqlite_sec = sqlite_shell::SqliteShell::new(base.rt)
+  let db_sec = mg_open(sqlite_sec, sl_account("u-secondary"))
+  let _ = store::upsert_workspace(db_sec, IT_WS2, workspace_json(IT_WS2, [IT_ST2]), confirmed=Some(1000L))
+  let slot = match new_slot_session(sess, account_db=Some(db_sec)) {
+    Ok(s) => s
+    Err(e) => panic("new_slot_session failed: " + e)
+  }
+  sess.slots.others.push(slot)
+  set_current_session(Some(sess))
+  let _ = sess.db.flush_soon()
+  let _ = slot.db.flush_soon()
+
+  let before_primary_sql = sqlite_primary.ran.length()
+  let req = match base_codec::json_parse("{\"appearance\":\"dark\"}") {
+    Ok(p) => protocol::CoreRequest::Call(300L, "prefs.set", p, None)
+    Err(e) => panic("json_parse: " + e)
+  }
+  dispatch_to_core(slot, req)
+  psh_must(sess.db.has_soon_open(), "primary slot DB has deferred soon_tx after secondary prefs.set")
+  psh_must(psh_commits_since(sqlite_primary, before_primary_sql) == 0, "primary slot 0 sync WAL COMMIT on secondary prefs.set")
+  match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(j) => psh_must(opt_str_param(j, "appearance") == Some("dark"), "primary reads updated appearance immediately")
+    sql::SqlResult::Err(e) => panic("primary read: " + e.to_string())
+  }
+
+  // Hiding the app (`client.focus` visible=false) flushes soon_tx durably
+  let before_hide_sql = sqlite_primary.ran.length()
+  pf_send("{\"id\":301,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  psh_must(!sess.db.has_soon_open(), "primary soon_tx flushed on visible=false")
+  psh_must(psh_commits_since(sqlite_primary, before_hide_sql) >= 1, "primary WAL COMMIT ran on visible=false")
+  sess.db.invalidate_caches()
+  match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(j) => psh_must(opt_str_param(j, "appearance") == Some("dark"), "primary persisted appearance durably")
+    sql::SqlResult::Err(e) => panic("primary cold read: " + e.to_string())
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
+}

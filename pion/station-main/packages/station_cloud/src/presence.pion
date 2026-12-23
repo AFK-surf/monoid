@@ -27,7 +27,6 @@ pub let CONFLICT_BACKOFF_MS : Int64 = 60000.to_int64()
 pub let CONFLICT_ERROR : String = "another station is using this station's key: still.fail cloud keeps replacing one's presence socket with the other's; stop the other or enroll one of them again"
 pub let CONNECT_TIMEOUT_MS : Int = 20000
 pub let ROSTER_GRACE_MS : Int64 = 60000.to_int64()
-pub let PUT_MOST : Int = 256
 pub let BACKOFF_MIN_MS : Int64 = 1000.to_int64()
 pub let BACKOFF_MAX_MS : Int64 = 60000.to_int64()
 
@@ -117,7 +116,7 @@ pub fn format_presence_json(
   base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
 }
 
-// ── Lock sync helpers (`pendingAsks`, `planeOnChain`, `planeParted`, `syncLock`, `takeFromPlane`) ──
+// ── Lock sync helpers (`pendingAsks`, `syncLock`, `takeFromPlane`) ──
 
 fn opt_ws_key(ws : Option[String]) -> String {
   match ws {
@@ -142,7 +141,7 @@ fn lock_get_frame(after : Int64, ws : Option[String], genesis : Option[String] =
   base_codec::json_obj(fields)
 }
 
-fn lock_put_frame(entries : Array[form::Json], ws : Option[String], keep_flag : Bool = false) -> base_codec::Json {
+fn lock_put_frame(entries : Array[form::Json], ws : Option[String]) -> base_codec::Json {
   let arr : Array[base_codec::Json] = []
   let mut i = 0
   while i < entries.length() {
@@ -153,9 +152,6 @@ fn lock_put_frame(entries : Array[form::Json], ws : Option[String], keep_flag : 
     ("type", base_codec::json_str("lock.put")),
     ("entries", base_codec::json_arr(arr)),
   ]
-  if keep_flag {
-    fields.push(("keep", base_codec::json_bool(true)))
-  }
   match ws {
     Some(w) => fields.push(("workspace", base_codec::json_str(w)))
     None => ()
@@ -163,94 +159,34 @@ fn lock_put_frame(entries : Array[form::Json], ws : Option[String], keep_flag : 
   base_codec::json_obj(fields)
 }
 
-pub fn plane_on_chain(store : CloudStore, ws : Option[String], seq : Int64) -> Bool {
-  let hash = match store.plane_lock_hashes.get(opt_ws_key(ws)) {
-    Some(h) => h
-    None => return true
+fn lock_hash_at(store : CloudStore, ws : Option[String], seq : Int64) -> Option[String] {
+  match store.chain(ws=ws) {
+    Some(kl) if seq >= 0L && seq < kl.entries.length().to_int64() => Some(hash_of_entry(kl.entries[seq.to_int()]))
+    _ => None
   }
-  if seq < 0.to_int64() {
-    return true
+}
+
+// One record per action and workspace on this socket. Refused puts may elicit the same state.
+fn plane_once(store : CloudStore, ws : Option[String], action : String) -> Bool {
+  let key = opt_ws_key(ws)
+  let seq = match ws {
+    None => store.plane_lock_seq
+    Some(w) => store.plane_lock_seqs.get(w).unwrap_or(None)
   }
-  let after = store.lock_after(seq - 1.to_int64(), ws=ws)
-  if after.length() > 0 && entry_seq(after[0]) == seq {
-    return hash_of_entry(after[0]) == hash
+  let plane = store.plane_lock_hashes.get(key).unwrap_or(seq.unwrap_or(-1L).to_string())
+  let head = match store.chain(ws=ws) {
+    Some(kl) => match kl.state { Some(st) => st.head; None => "" }
+    None => ""
   }
-  let kept = store.lock_kept(ws=ws)
-  let mut i = 0
-  while i < kept.length() {
-    if hash_of_entry(kept[i]) == hash {
-      return false
-    }
-    i = i + 1
-  }
+  let slot = action + ":" + key
+  let pair = plane + "/" + head
+  if store.plane_lock_sent.get(slot) == Some(pair) { return false }
+  store.plane_lock_sent.set(slot, pair)
   true
 }
 
-fn plane_parted(store : CloudStore, ws : Option[String], out : Array[base_codec::Json]) -> Unit {
-  let key = opt_ws_key(ws)
-  let hash = store.plane_lock_hashes.get(key).unwrap_or("")
-  let chain = store.lock_after(-1.to_int64(), ws=ws)
-  let head_h = if chain.length() == 0 { "" } else { hash_of_entry(chain[chain.length() - 1]) }
-  let both = hash + ">" + head_h
-  match store.plane_parted.get(key) {
-    Some(prev) => if prev == both { return }
-    None => ()
-  }
-  store.plane_parted.set(key, both)
-  let on : Map[String, Bool] = Map::new()
-  let mut i = 0
-  while i < chain.length() {
-    on.set(hash_of_entry(chain[i]), true)
-    i = i + 1
-  }
-  let kept_list = store.lock_kept(ws=ws)
-  let kept_map : Map[String, form::Json] = Map::new()
-  i = 0
-  while i < kept_list.length() {
-    kept_map.set(hash_of_entry(kept_list[i]), kept_list[i])
-    i = i + 1
-  }
-  let mut at_entry : Option[form::Json] = kept_map.get(hash)
-  let mut steps = 0
-  while steps < 10000 {
-    match at_entry {
-      None => break
-      Some(e) => {
-        if on.contains(hash_of_entry(e)) {
-          break
-        }
-        at_entry = match entry_prev(e) {
-          Some(p) => kept_map.get(p)
-          None => None
-        }
-      }
-    }
-    steps = steps + 1
-  }
-  let entries : Array[form::Json] = []
-  match at_entry {
-    Some(anc) => {
-      let anc_seq = entry_seq(anc)
-      let mut ci = 0
-      while ci < chain.length() && entries.length() < PUT_MOST {
-        if entry_seq(chain[ci]) > anc_seq {
-          entries.push(chain[ci])
-        }
-        ci = ci + 1
-      }
-    }
-    None => {
-      let start = if chain.length() > PUT_MOST { chain.length() - PUT_MOST } else { 0 }
-      let mut ci = start
-      while ci < chain.length() {
-        entries.push(chain[ci])
-        ci = ci + 1
-      }
-    }
-  }
-  if entries.length() > 0 {
-    out.push(lock_put_frame(entries, ws, keep_flag=true))
-  }
+fn ask_whole_lock(store : CloudStore, ws : Option[String], out : Array[base_codec::Json]) -> Unit {
+  if plane_once(store, ws, "get") { out.push(lock_get_frame(-1L, ws)) }
 }
 
 pub fn sync_lock(
@@ -337,17 +273,27 @@ pub fn sync_lock(
       match head_gen {
         Some(hg) => {
           if hg != my_gen {
-            out.push(lock_get_frame(mine, ws, genesis=Some(my_gen)))
+            // A moved chain pinned here and the plane's another: a linear chain an owner said follows it, maybe
+            // (`accept_moved_return`), asked whole with what the plane says of its return, once a pair of heads.
+            let moved = match store.chain(ws=ws) {
+              Some(kl) => match kl.state { Some(st) => st.moved.is_some(); None => false }
+              None => false
+            }
+            if moved {
+              ask_whole_lock(store, ws, out)
+            } else {
+              out.push(lock_get_frame(mine, ws, genesis=Some(my_gen)))
+            }
             return
           }
         }
         None => ()
       }
-      if !plane_on_chain(store, ws, theirs) {
-        plane_parted(store, ws, out)
-      } else if theirs > mine {
+      if theirs > mine {
         out.push(lock_get_frame(mine, ws))
-      } else if theirs < mine {
+      } else if theirs >= 0L && head_hash != None && lock_hash_at(store, ws, theirs) != head_hash {
+        ask_whole_lock(store, ws, out)
+      } else if theirs < mine && head_present && plane_once(store, ws, "put") {
         let entries = store.lock_after(theirs, ws=ws)
         if entries.length() > 0 {
           out.push(lock_put_frame(entries, ws))
@@ -361,8 +307,7 @@ pub fn sync_lock(
 /// is open: the entries it took (from a device) since it last told, after the plane's head, of each workspace whose
 /// lock the plane said a head of. Since stations pass each other nothing of a chain that did not move (`cloud_level`),
 /// this is how such an entry a device brought one station reaches the others. A workspace first seen is only noted
-/// (what it kept before the socket opened is the state frame's to level, `sync_lock`); a plane whose chain parted from
-/// this one is given what `plane_parted` gives.
+/// (the state frame handles the initial sync). Never send a competing branch.
 pub fn plane_tell(store : CloudStore, now_secs : Double) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let ms = store.memberships(now_secs)
@@ -402,13 +347,14 @@ pub fn plane_tell(store : CloudStore, now_secs : Double) -> Array[base_codec::Js
       Some(p) => p
       None => continue
     }
-    if !plane_on_chain(store, ws, theirs) {
-      plane_parted(store, ws, out)
+    if mine <= was || theirs >= mine {
       continue
     }
-    if mine <= was {
+    let hash = store.plane_lock_hashes.get(opt_ws_key(ws))
+    if theirs >= 0L && hash != None && lock_hash_at(store, ws, theirs) != hash {
       continue
     }
+    if !plane_once(store, ws, "put") { continue }
     let from = if theirs > -1.to_int64() { theirs } else { -1.to_int64() }
     let entries = store.lock_after(from, ws=ws)
     if entries.length() > 0 {
@@ -481,6 +427,7 @@ fn take_from_plane_form(
   ws : Option[String],
   now_secs : Double,
   out : Array[base_codec::Json],
+  moved_return : Option[form::Json] = None,
 ) -> Unit {
   let entries : Array[form::Json] = []
   let mut i = 0
@@ -559,25 +506,53 @@ fn take_from_plane_form(
         }
       }
     }
-    Some(_) => {
-      let _ = store.take_lock(entries, Some(now_secs), ws=ws)
-      match store.plane_lock_hashes.get(opt_ws_key(ws)) {
-        Some(h) => {
-          let kept = store.lock_kept(ws=ws)
-          let mut found = false
-          let mut ki = 0
-          while ki < kept.length() {
-            if hash_of_entry(kept[ki]) == h {
-              found = true
-              break
-            }
-            ki = ki + 1
-          }
-          if !found {
-            plane_parted(store, ws, out)
-          }
+    Some(kl) => {
+      if entries.length() == 0 { return }
+      let genesis = match kl.state { Some(st) => st.genesis; None => return }
+      // A whole chain from another genesis where the one pinned moved: taken only as one an owner said follows it.
+      let moved = match kl.state { Some(st) => st.moved.is_some(); None => false }
+      if moved && entry_seq(entries[0]) == 0L && entry_kind(entries[0]) == "genesis" && hash_of_entry(entries[0]) != genesis {
+        // (a write that failed is said there and kept to try again)
+        match store.accept_moved_return(entries, now_secs, ws=ws, moved_return=moved_return) {
+          Ok(_) | Err(_) => ()
         }
-        None => ()
+        return
+      }
+      // As in take_lock, only a refusal with nothing taken merits recovery. Keep I/O errors separate.
+      match store.keep_lock(entries, Some(now_secs), ws=ws) {
+        Err(e) => {
+          store.plane_lock_sent.remove("get:" + opt_ws_key(ws))
+          (store.warn_lock)(e)
+          return
+        }
+        Ok(t) => if t.taken != 0 || t.refusal is None { return }
+      }
+      if entry_seq(entries[0]) > 0L {
+        ask_whole_lock(store, ws, out)
+        return
+      }
+      if entry_seq(entries[0]) == 0L && hash_of_entry(entries[0]) == genesis {
+        match station_rules_bridge::fold(entries, None, verify_fn=store.verify_fn) {
+          Ok(_) => {
+            match store.keep_lock(entries, Some(now_secs), ws=ws, fork=true) {
+              Err(e) => {
+                store.plane_lock_sent.remove("get:" + opt_ws_key(ws))
+                (store.warn_lock)(e)
+                return
+              }
+              Ok(_) => ()
+            }
+            let plane = store.plane_lock_hashes.get(opt_ws_key(ws)).unwrap_or(hash_of_entry(entries[entries.length() - 1]))
+            match store.chain(ws=ws) {
+              Some(next) => match next.state { Some(st) => if st.head == plane { return }; None => return }
+              None => return
+            }
+          }
+          Err(_) => ()
+        }
+      }
+      if plane_once(store, ws, "warn") {
+        (store.warn_lock)("the control plane's lock did not pass verification or win local fork choice in " + ws.unwrap_or("home"))
       }
     }
   }
@@ -589,6 +564,7 @@ fn take_from_plane(
   ws : Option[String],
   now_secs : Double,
   out : Array[base_codec::Json],
+  moved_return : Option[base_codec::Json] = None,
 ) -> Unit {
   let entries : Array[form::Json] = []
   let mut i = 0
@@ -596,7 +572,11 @@ fn take_from_plane(
     entries.push(station_rules_bridge::base_to_form(raw_entries[i]))
     i = i + 1
   }
-  take_from_plane_form(store, entries, ws, now_secs, out)
+  let mr = match moved_return {
+    Some(j) => Some(station_rules_bridge::base_to_form(j))
+    None => None
+  }
+  take_from_plane_form(store, entries, ws, now_secs, out, moved_return=mr)
 }
 
 fn listed_rig_of(raw : Option[base_codec::Json]) -> Option[String] {
@@ -635,6 +615,7 @@ pub struct ApplyFrameResult {
   pub outbound : Array[base_codec::Json]
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
+  pub org_rpc_call : Option[(String, base_codec::Json)]
   pub control_frame : Option[(String, base_codec::Json)]
   pub person_changed : Array[(String, String, Int)]
   pub moved_ws_changed : Array[String]
@@ -647,6 +628,9 @@ pub struct ApplyFrameResult {
   /// The station's relay token and when it expires (seconds), as the cloud gives it (`{ type: "relay_token", token,
   /// expires_at }`, cloud/src/station.ts; Node `station/src/mesh/relay-token.ts`).
   pub relay_token : Option[(String, Int64)]
+  /// The station's membership token and when it expires (seconds), as the cloud gives it (`{ type: "membership",
+  /// token, expires_at }`, cloud/src/grants.ts; Node `station/src/cloud/presence.ts:833-839`).
+  pub membership_token : Option[(String, Int64)]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -654,6 +638,7 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     outbound: out,
     cloud_said: None,
     tool_call: None,
+    org_rpc_call: None,
     control_frame: None,
     person_changed: [],
     moved_ws_changed: [],
@@ -663,6 +648,23 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_retry: None,
     person_whole: None,
     relay_token: None,
+    membership_token: None,
+  }
+}
+
+/// `{ token, expires_at }` as the cloud says it for a `membership` frame (Node `presence.ts:833-839`):
+/// non-empty string `token` and safe-integer `expires_at` (seconds).
+pub fn membership_token_of(body : base_codec::Json) -> Option[(String, Int64)] {
+  let token = match base_codec::json_get(body, "token") {
+    Some(base_codec::Json::Str(t)) => t
+    _ => return None
+  }
+  if token.length() == 0 || token.length() > 8192 {
+    return None
+  }
+  match base_codec::json_get(body, "expires_at") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some((token, n.to_int64()))
+    _ => None
   }
 }
 
@@ -718,6 +720,24 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
   }
   if is_control_frame_type(typ) {
     return ApplyFrameResult::{ ..plain_frame_res(out), control_frame: apply_control_frame(store, typ, body, now_secs, out) }
+  }
+  if typ == "org_rpc" {
+    match base_codec::json_get(body, "id") {
+      Some(base_codec::Json::Str(id)) if id.length() > 0 && id.length() <= 128 => {
+        let allowed = provider_eq(store.provider(), Provider::Stillfail) && !store.removed() && store.managed_by_org() && store.org_mode() == "agent"
+        if !allowed {
+          out.push(base_codec::json_obj([
+            ("type", base_codec::json_str("org_rpc_reply")),
+            ("id", base_codec::json_str(id)),
+            ("status", base_codec::json_int(403)),
+            ("body", base_codec::json_obj([("error", base_codec::json_str("org_managed_agent_only"))])),
+          ]))
+          return plain_frame_res(out)
+        }
+        return ApplyFrameResult::{ ..plain_frame_res(out), org_rpc_call: Some((id, body)) }
+      }
+      _ => return plain_frame_res(out)
+    }
   }
   if typ == "tool" {
     match base_codec::json_get(body, "id") {
@@ -826,6 +846,11 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     let mut wrong_home = false
     match store.state {
       Some(st) => {
+        let mut pinned = locked
+        for j in st.joined {
+          if store.chain(ws=Some(j.workspace)).is_some() { pinned = true; break }
+        }
+        st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
         // Save existing local RigSelf per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
         if st.workspace != "" {
@@ -945,12 +970,15 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           fpi = fpi + 1
         }
-        // Collect plane-listed rig owner and rigs per workspace
+        // Collect plane-listed rig owner, rigs, and garden per workspace
         let listed_by_ws : Map[String, Option[String]] = Map::new()
         let raw_rigs_by_ws : Map[String, Array[Rig]] = Map::new()
+        let raw_garden_by_ws : Map[String, Option[CloudGarden]] = Map::new()
         if !wrong_home && st.workspace != "" {
           listed_by_ws.set(st.workspace, listed_rig_of(base_codec::json_get(body, "rig")))
           raw_rigs_by_ws.set(st.workspace, parse_rigs(base_codec::json_get(body, "rigs")))
+          let home_acc = json_str_or(base_codec::json_get(body, "access"), "full")
+          raw_garden_by_ws.set(st.workspace, if home_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(body, "garden")) })
         }
         match base_codec::json_get(body, "workspaces") {
           Some(base_codec::Json::Arr(wss)) => {
@@ -961,6 +989,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   if jws != "" && (!wrong_home || jws != st.workspace) {
                     listed_by_ws.set(jws, listed_rig_of(base_codec::json_get(wss[lwi], "rig")))
                     raw_rigs_by_ws.set(jws, parse_rigs(base_codec::json_get(wss[lwi], "rigs")))
+                    let j_acc = json_str_or(base_codec::json_get(wss[lwi], "access"), "full")
+                    raw_garden_by_ws.set(jws, if j_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(wss[lwi], "garden")) })
                   }
                 }
                 _ => ()
@@ -971,6 +1001,10 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           _ => ()
         }
         // Preserve local RigSelf on home & joined; enforce two-signal rig gate on joined workspaces
+        if !wrong_home {
+          st.access = json_str_or(base_codec::json_get(body, "access"), "full")
+          st.vault_allow = station_common::json_bool_field(body, "vault_allow").unwrap_or(false)
+        }
         st.rig = was_rig.get(st.workspace)
         let prev_joined = st.joined
         let next_joined : Array[Joined] = []
@@ -986,7 +1020,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             match j_rig {
               Some(r) => {
                 next_joined.push(Joined::{
-                  workspace: j.workspace,
+                  access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
                   workspace_name: j.workspace_name,
                   workspace_emoji: j.workspace_emoji,
                   workspace_icon: j.workspace_icon,
@@ -997,6 +1031,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   rigs: None,
                   ways: j.ways,
                   rig: Some(r),
+                  garden: None,
                 })
               }
               None => {
@@ -1008,7 +1043,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                     }
                     if pending_match {
                       next_joined.push(Joined::{
-                        workspace: j.workspace,
+                        access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1019,6 +1054,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: None,
+                        garden: j.garden,
                       })
                     } else {
                       skipped_rig_ws.push(j.workspace)
@@ -1026,7 +1062,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   }
                   None => {
                     next_joined.push(Joined::{
-                      workspace: j.workspace,
+                      access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
                       workspace_name: j.workspace_name,
                       workspace_emoji: j.workspace_emoji,
                       workspace_icon: j.workspace_icon,
@@ -1037,6 +1073,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       rigs: j.rigs,
                       ways: j.ways,
                       rig: None,
+                      garden: j.garden,
                     })
                   }
                 }
@@ -1045,14 +1082,18 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           ji = ji + 1
         }
+        // An organization's station takes only what its mode lets it serve (RFD §4): an agent station no workspace
+        // past its home, a compute node only workspaces it serves one way. One it no longer takes is left below.
+        let kept_joined : Array[Joined] = []
+        for j in next_joined { if org_admits(st.org, j.access, j.rig.is_some(), false) { kept_joined.push(j) } }
         // Mark left joined workspaces
         let mut pi = 0
         while pi < prev_joined.length() {
           let pws = prev_joined[pi].workspace
           let mut still = false
           let mut k = 0
-          while k < next_joined.length() {
-            if next_joined[k].workspace == pws {
+          while k < kept_joined.length() {
+            if kept_joined[k].workspace == pws {
               still = true
               break
             }
@@ -1063,7 +1104,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           pi = pi + 1
         }
-        st.joined = next_joined
+        st.joined = kept_joined
         store.commit_home_roster(
           body_ws,
           if has_peers { Some(body_peers) } else { None },
@@ -1127,7 +1168,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   None => {
                     if st.full_pending.contains(j.workspace) {
                       st.joined[cji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1138,6 +1179,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: None,
+                        garden: j.garden,
                       }
                       st.full_pending.remove(j.workspace)
                       cleared_rig_ws.push(j.workspace)
@@ -1150,7 +1192,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           cji = cji + 1
         }
-        // Assign `rigs` per workspace AFTER mode transitions so `rig -> full` keeps this frame's `rigs`
+        // Assign `rigs` and `garden` per workspace AFTER mode transitions so `rig -> full` keeps them and rigs never keep `garden`.
         if !wrong_home {
           let home_rigs = match raw_rigs_by_ws.get(st.workspace) {
             Some(rs) => rs
@@ -1159,6 +1201,14 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           st.rigs = match st.rig {
             None => home_rigs
             Some(_) => []
+          }
+          st.garden = if st.rig.is_none() && st.access != "oneway" {
+            match raw_garden_by_ws.get(st.workspace) {
+              Some(g) => g
+              None => None
+            }
+          } else {
+            None
           }
         }
         let mut rji = 0
@@ -1172,8 +1222,16 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             None => if jr.length() > 0 { Some(jr) } else { None }
             Some(_) => None
           }
+          let next_garden : Option[CloudGarden] = if j.rig.is_none() && j.access != "oneway" {
+            match raw_garden_by_ws.get(j.workspace) {
+              Some(g) => g
+              None => None
+            }
+          } else {
+            None
+          }
           st.joined[rji] = Joined::{
-            workspace: j.workspace,
+            access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
             workspace_name: j.workspace_name,
             workspace_emoji: j.workspace_emoji,
             workspace_icon: j.workspace_icon,
@@ -1184,6 +1242,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             rigs: next_rigs,
             ways: j.ways,
             rig: j.rig,
+            garden: next_garden,
           }
           rji = rji + 1
         }
@@ -1279,7 +1338,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       }
                       next.push(rev)
                       st.joined[ji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, vault_allow: j.vault_allow, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1290,6 +1349,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         rigs: j.rigs,
                         ways: j.ways,
                         rig: j.rig,
+                        garden: j.garden,
                       }
                       let _ = store.save_state()
                       break
@@ -1318,7 +1378,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           _ => None
         }
-        take_from_plane(store, entries, ws, now_secs.to_double(), out)
+        take_from_plane(store, entries, ws, now_secs.to_double(), out, moved_return=base_codec::json_get(body, "movedReturn"))
       }
       _ => ()
     }
@@ -1340,6 +1400,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     }
   } else if typ == "relay_token" {
     return ApplyFrameResult::{ ..plain_frame_res(out), relay_token: relay_token_of(body) }
+  } else if typ == "membership" && provider_eq(store.provider(), Provider::Stillfail) {
+    return ApplyFrameResult::{ ..plain_frame_res(out), membership_token: membership_token_of(body) }
   }
   plain_frame_res(out)
 }
@@ -1413,6 +1475,7 @@ pub fn PresenceClient::prepare_connect(
 /// Transition to `Open` when `ws.open` succeeds.
 pub fn PresenceClient::on_open(self : PresenceClient, handle_id : Int, now_secs : Int64) -> Unit {
   self.ws_handle = Some(handle_id)
+  self.store.plane_lock_sent = Map::new()
   self.phase = PresencePhase::Open
   self.answered = true
   self.held = false

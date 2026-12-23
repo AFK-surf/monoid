@@ -1,0 +1,61 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+
+// A paragraph's and a code block's look, ink and find marks set by one binding of each (sets_together): a find come,
+// moved and gone marks their words as it does, the theme turned dark inks them again, and their bindings held stay
+// what the words in pieces and that one binding hold.
+
+///|
+fn mt_tree() -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  codec::Json::Array([
+    codec::Json::Array([s("p"), codec::Json::Array([s("alpha one alpha two")])]),
+    codec::Json::Array([s("pre"), codec::Json::Object(collections::ordered_map_from_array([("code", s("let alpha = 1")), ("lang", s("")), ("ink", s(""))]))]),
+  ])
+}
+
+///|
+fn mt_marked(t : ui::Tester) -> Int {
+  let th = theme()
+  let rects = t.drawn_rects()
+  collections::arr_filter(rects, fn(r) { r.4 == th.find_active_bg() || r.4 == th.find_bg() }).length()
+}
+
+///|
+test "a find come, moved and gone marks a paragraph's and a code block's words, their look, ink and marks one binding each" {
+  let at : signals::Signal[Option[Int]] = signals::signal(Option::None)
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=600.0, h=400.0, platform=0, loc="src/sf/md_marks_together_wbtest_test.pion:30")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    markdown_node(root, fn() { "alpha one alpha two\n\n```\nlet alpha = 1\n```" }, tree=fn() { Some(mt_tree()) }, found=fn() { ["alpha"] }, found_at=fn() { at.get() }, loc="src/sf/md_marks_together_wbtest_test.pion@sf") |> ignore
+  })
+  t.draw()
+  t.draw()
+  if mt_marked(t) != 0 { panic("no find: \{mt_marked(t)} marked") }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let held = tree.bindings_held()
+  // (each match of the two blocks marked: two in the paragraph, one in the code)
+  for k in [0, 1, 2] {
+    at.set(Some(k))
+    t.draw()
+    t.draw()
+    if mt_marked(t) != 3 { panic("find at \{k}: \{mt_marked(t)} marked, not 3") }
+    if tree.bindings_held() != held { panic("find at \{k}: \{tree.bindings_held()} bindings held, \{held} before") }
+  }
+  at.set(Option::None)
+  t.draw()
+  t.draw()
+  if mt_marked(t) != 0 { panic("find gone: \{mt_marked(t)} marked") }
+  // (the theme turned dark: the code's words inked again, still unmarked)
+  let ink_light = theme().p.text
+  set_dark(Some(true))
+  t.draw()
+  t.draw()
+  let ink_dark = theme().p.text
+  if ink_dark == ink_light { panic("the dark theme's text ink is the light one's") }
+  let inks = collections::arr_map(t.drawn_glyphs(), fn(g) { g.2 })
+  if !inks.contains(ink_dark) || inks.contains(ink_light) { panic("dark: words not inked in the dark theme's text") }
+  set_dark(Option::None)
+}

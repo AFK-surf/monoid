@@ -30,7 +30,8 @@ test "the Helper overview reports ordered macOS permissions and includes Local N
 //   localNetwork settings URL + AGAIN_MS cooldown + user_requested bypass + granted no-op,
 //   desktop zh words + asking dedup + closed cooldown vs user_requested re-show, screen=false,
 //   and removable/network disk /Volumes enumeration skipping symlinked Macintosh HD -> /.
-test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts" {
+test "parity(permissions): HelperFiles seed/follow/backoff, grants_fresh TTL matrix, localNetwork, and disk prompts" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)

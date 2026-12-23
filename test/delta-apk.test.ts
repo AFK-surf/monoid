@@ -25,7 +25,11 @@ function classes(): string {
   const dir = mkdtempSync(join(tmpdir(), "delta-apk-classes-"));
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   const srcs = [deltaJava, ...readdirSync(jzlib).filter((f) => f.endsWith(".java")).map((f) => join(jzlib, f))];
-  const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", dir, ...srcs], { encoding: "utf8" });
+  // This compiler exits before optimizing its own hot methods pays off.
+  // Leave the applier JVM alone, and keep javac's defaults on other VMs.
+  const tier = "-J-XX:TieredStopAtLevel=1";
+  const opts = spawnSync("javac", [tier, "-version"]).status === 0 ? [tier] : [];
+  const r = spawnSync("javac", [...opts, "-nowarn", "-encoding", "UTF-8", "-d", dir, ...srcs], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return (compiled = dir);
 }

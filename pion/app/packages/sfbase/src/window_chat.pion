@@ -39,15 +39,7 @@ fn chat_window_page(m : collections::OrderedMap[String, codec::Json]) -> Option[
 /// The window of this run beside its first showing the chat on `station` kept by session `session` now, by its id:
 /// read where it is read, told again as a window opens, closes or gives it back.
 pub fn chat_window_of(station : String, session : String) -> Option[Int] {
-  windows_here_version.get() |> ignore
-  let mut found : Option[Int] = Option::None
-  { let it = collections::ordered_map_iter_lazy(windows_here_show); while true { match (it.next)() { Some((wid, p)) => {
-    if p is .Chat(r) && r.station == station && r.session == session {
-      found = Some(wid)
-      break
-    }
-  }, None => break } } }
-  found
+  window_showing(.Chat(chat_ref(station, session)))
 }
 
 ///|
@@ -56,11 +48,113 @@ pub fn window_has_chat(station : String, session : String) -> Bool {
   chat_window_of(station, session) is Some(_)
 }
 
+fn chat_window_named(r : ChatRef) -> Bool {
+  r.station != "" && r.session != ""
+}
+
+///|
+/// The first window's bar can be built while another window delivers an update. A press still checks its own window.
+pub fn chat_window_opens_from_first(r : ChatRef) -> Bool {
+  chat_window_named(r) && window_opens_from_first(.Chat(r))
+}
+
 ///|
 /// Whether chat `r` can go to a window of its own here (window_opens_for): a desktop's app whose windows open in this
 /// run, from its first window.
 pub fn chat_window_opens(r : ChatRef) -> Bool {
-  r.station != "" && r.session != "" && window_opens_for(.Chat(r))
+  chat_window_named(r) && window_opens_for(.Chat(r))
+}
+
+/// Whether what `v` is in is a chat's window of its own too short for its composer opened with nothing in it and the row
+/// over it beside what is read (a decision and its choices want about 300 over them): followed.
+pub fn chat_window_short(v : view::View) -> Bool {
+  v.lent(standalone_chat_lent) is Some(_) && v.window_h() > 0.0 && v.window_h() < 480.0
+}
+
+///|
+/// Whether what `v` is in is a chat's window of its own too narrow for all its keys beside a title read: followed.
+pub fn chat_window_slim(v : view::View) -> Bool {
+  v.lent(standalone_chat_lent) is Some(_) && v.window_w() > 0.0 && v.window_w() < 460.0
+}
+
+///|
+/// The level belongs to a live window instance. The preference only seeds a new notification window.
+let chat_floating : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
+pub fn chat_window_floating() -> Bool {
+  chat_floating.get()
+}
+
+///|
+/// The person's own choice for window `wid`: a notice's window whose level they chose stays theirs, never taken for
+/// another notice (notice_window_free).
+pub fn chat_window_set_floating(wid : Int, on : Bool) -> Unit {
+  guard chat_window_level(wid, on) else { return }
+  if windows_here_notice.contains(wid) { windows_here_notice.set(wid, false) }
+}
+
+///|
+/// The level window `wid` of a chat is put at: whether it is a chat's and the host has levels.
+fn chat_window_level(wid : Int, on : Bool) -> Bool {
+  guard wid > 0 && window_here_page(wid) is Some(.Chat(_)) && ui::window_level_supported() else { return false }
+  ui::as_window(wid, fn() {
+    ui::window_set_level(wid, if on { .Floating } else { .Normal })
+    chat_floating.set(on)
+  })
+  true
+}
+
+///|
+/// Whether something of the person's is written in chat `r` and not sent: its draft (words, quotes, files, one being
+/// heard) or the answer in a card of it (chat_answer_written).
+fn chat_unsent(r : ChatRef) -> Bool {
+  let key = r.station + ":" + r.session
+  signals::untracked(fn() {
+    if speech_holds(key) || (chat_answer_written.v)(r) { return true }
+    guard collections::ordered_map_get_mapkey(writings, key) is Some(w) else { return false }
+    w.field.composing() || w.field.text().trim() != "" || w.uploading.get() || !w.quotes.get().is_empty() || !w.files.get().is_empty()
+  })
+}
+
+///|
+/// The notices' window the next notice's chat goes in: the last one opened by a notice, unless its level was chosen by
+/// the person (chat_window_set_floating) or something written in it is not sent. None: a window more.
+fn notice_window_free() -> Option[Int] {
+  let mut free : Option[Int] = None
+  for wid in windows_here_notice.keys() {
+    if windows_here_notice.get(wid) == Some(true) && windows_here_show.get(wid) is Some(.Chat(r)) && !chat_unsent(r) {
+      free = Some(wid)
+    }
+  }
+  free
+}
+
+///|
+/// The notification center in a window of its own (the inbox on; sfdesk's window_center.pion draws it). `ended`: the
+/// page after its last chat, in the chat's place.
+pub struct ChatCenter {
+  pub ended : signals::Signal[Bool]
+}
+
+// monoid-process-global: Keyed by the window's own id, each let go of as its window closes (windows_here_remove).
+let chat_centers : collections::OrderedMap[Int, ChatCenter] = collections::ordered_map_new()
+
+fn chat_center_begin(wid : Int) -> Unit {
+  chat_centers.set(wid, ChatCenter::{ ended: signals::signal(false, same=fn(a, b) { a == b }) })
+}
+
+///|
+/// Window `wid`'s notification center, where it is one: from the window's opening to its closing.
+pub fn chat_center_of(wid : Int) -> Option[ChatCenter] {
+  collections::ordered_map_get_mapkey(chat_centers, wid)
+}
+
+///|
+/// Chat `r` asked for where the notification center's window shows it: the chat itself again, whatever stands in its
+/// place there.
+fn chat_center_shows(r : ChatRef) -> Unit {
+  guard signals_untracked_window(r) is Some(wid) && chat_center_of(wid) is Some(at) else { return }
+  at.ended.set(false)
 }
 
 ///|
@@ -70,56 +164,304 @@ pub fn chat_window_opens(r : ChatRef) -> Bool {
 // moved to 00_init_order.pion: chat_window_moved
 
 ///|
-/// Chat `r` to a window of its own (在新窗口打开): one showing it already brought to the front. The first window stops
+/// Chat `r` to a window of its own (在新窗口打开): one showing it already brought to the front. The window that showed the chat stops
 /// showing it (its page, still on the stack, showing only that it is there: chat_page_made's), its own attention to it
-/// let go of (`left`, the first window's); what reads it (its subscription, held by the page there as by the window)
-/// never let go of, where it was in it, what was read and its draft going on there. Whether it went.
-pub fn chat_window_open(src : Source, r : ChatRef) -> Bool {
+/// let go of (`left`); what reads it (its subscription, held by the page there as by the window)
+/// never let go of, where it was in it, what was read and its draft going on there. A notice's (`notice`) goes in the
+/// notices' window where one is free (notice_window_free), in place of the chat it shows; with the inbox on, in the
+/// notification center's window (ChatCenter), one for them all. Whether it went.
+pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool) -> Bool {
   guard chat_window_opens(r) else { return false }
   if window_front(.Chat(r)) {
+    chat_center_shows(r)
     return true
   }
-  // (the first window's: the core told it shows it no more, by the first window, as a page left tells it)
-  let first_showed = if src.read_only { Option::None } else { signals_untracked_view(src, r) }
-  guard open_window(.Chat(r)) else { return false }
-  match first_showed {
-    Some(v) => focus_said_of(src, 0, collections::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
+  let from_notice = notice.unwrap_or(false)
+  let center = from_notice && signals::untracked(fn() { inbox_on(src) && attention_allowed(src) })
+  // (the notification center is one window whatever is written in it: a chat's draft and a card's answer stay theirs)
+  let taken = if center { collections::arr_last(chat_centers.keys()) } else { notice_window_free() }
+  if from_notice && taken is Some(wid) {
+    // (brought to the front by who asked, at the notice's message: chat_window_front_at)
+    chat_window_replace(src, wid, r)
+    return true
+  }
+  let floating = from_notice && ui::window_level_supported() && signals::untracked(fn() {
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
+  })
+  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, center=center, floating=floating, at_cursor?=at_cursor) })
+}
+
+///|
+/// Chat `r` shown by a window of its own as `put` puts it there, the window that showed it before letting go of it
+/// after. Whether `put` did.
+fn chat_window_moves(src : Source, r : ChatRef, put : () -> Bool) -> Bool {
+  let previous = if src.read_only { Option::None } else { chat_window_reader(src, r) }
+  guard put() else { return false }
+  match previous {
+    Some((wid, v)) => {
+      // (the window it went to told the core first that it shows the chat, then the one it left let go of it: never a
+      // moment the core sees no window show it, which would end its visit and what came in it live)
+      match signals_untracked_window(r) {
+        Some(to) => chat_focus_handed(src, r, v, to)
+        None => ()
+      }
+      focus_said_of(src, wid, collections::ordered_map_from_array([("left", focus_chat(r, v, Option::None))]))
+    }
     None => ()
   }
   true
 }
 
 ///|
-/// Chat `r`'s view as it is now, read untracked, where the first window's page shows it (its reader's): what the core
-/// is told it leaves by.
-fn signals_untracked_view(src : Source, r : ChatRef) -> Option[ChatView] {
-  let top_shows = match app.nav.top() {
-    .Chat(t) => t.station == r.station && t.session == r.session
-    _ => false
+/// Chat `r` in window `wid` (a chat's window of its own) in place of the chat it shows, the window kept as it is (its
+/// size, its place, its level). That chat is left as its window closing leaves it: read on by the window that holds its
+/// place, else let go of. What is open over its page (a menu, a picture) goes with it.
+fn chat_window_replace(src : Source, wid : Int, r : ChatRef) -> Unit {
+  guard windows_here_show.get(wid) is Some(.Chat(was)) else { return }
+  if chat_window_source(was) is Some(at) && chat_window_heir(at, was, wid) is Some((by, dest, v)) {
+    chat_focus_handed(by, was, v, dest)
   }
-  guard top_shows else { return Option::None }
-  signals::untracked(fn() { chat_view_now(src, r) })
+  chat_window_moves(src, r, fn() {
+    ui::as_window(wid, fn() {
+      sf::close_all_presented()
+      if viz_full_open() { viz_close_full() }
+      release_preview()
+      (chat_window_moved.v)(r)
+      lone_page_replace(.Chat(r))
+    })
+    true
+  })
+  |> ignore
+  chat_center_shows(r)
+  chat_window_gone(was, wid)
 }
 
 ///|
-/// Chat `r` taken back from its window of its own to the first window (移回主窗口 there, the window's buttons' own on
-/// Windows and Linux): as any page given back (window_take_back: what reads it handed back as it is, the window
-/// closed, the first window to the front), then on top of the first window's stack, in its own workspace. Whether a
-/// window showed it.
-pub fn chat_window_take_back(src : Source, r : ChatRef) -> Bool {
-  guard window_take_back(.Chat(r)) else { return false }
-  chat_window_on_top(src, r)
+/// The chat's window this is goes on to chat `r` (chat_window_replace), else the window that shows `r` already comes to
+/// the front. Whether it went on.
+pub fn chat_window_here_replace(src : Source, r : ChatRef) -> Bool {
+  let wid = ui::current_window_id()
+  if signals_untracked_window(r) is Some(other) && other != wid {
+    ui::window_front_here(other) |> ignore
+    return false
+  }
+  chat_window_replace(src, wid, r)
   true
 }
 
 ///|
-/// chat_window_of read untracked.
-fn signals_untracked_window(r : ChatRef) -> Option[Int] {
-  signals::untracked(fn() { chat_window_of(r.station, r.session) })
+/// Chat `r` (view `v`) handed to window `to` before the window that showed it lets it go (chat_window_open's `left`,
+/// the closing window's `closed`): the core told at once that `to` shows it, in view as its host says, nothing of it at
+/// its end nor seen (what is seen there is told by its page as a frame has drawn it: sfpages' chat_read_node), so that
+/// some window shows it all along and what came in live while it moved keeps its `said`.
+fn chat_focus_handed(src : Source, r : ChatRef, v : ChatView, to : Int) -> Unit {
+  guard !src.read_only else { return }
+  let visible = signals::untracked(fn() { ui::window_visible_of(to) })
+  focus_said_of(src, to, collections::ordered_map_from_array([("visible", (if visible { codec::Json::True } else { codec::Json::False })), ("chat", focus_chat(r, v, Option::None))]))
+  // (told ahead of the page there: what that page lets go of, should it go before a frame draws it, chat_focus_handoff_cancel)
+  chat_focus_pending_handoffs.set(to, (src, r, v))
 }
 
 ///|
-/// Chat `r` on top of the first window's stack: the pages over it gone back from where it is there, else opened.
+/// Chat `r` handed to whichever window of this run beside the first shows it now (chat_focus_handed's), before the place
+/// that showed it here lets it go (sfdesk's board beside its Home, as the chat goes to a window of its own).
+pub fn chat_focus_handed_to_window(src : Source, r : ChatRef, v : ChatView) -> Unit {
+  match signals_untracked_window(r) {
+    Some(to) => chat_focus_handed(src, r, v, to)
+    None => ()
+  }
+}
+
+fn chat_focus_pending_is(wid : Int, r : ChatRef) -> Option[(Source, ChatRef, ChatView)] {
+  match collections::ordered_map_get_mapkey(chat_focus_pending_handoffs, wid) {
+    Some((src, at, v)) if at.station == r.station && at.session == r.session => Some((src, at, v))
+    _ => None
+  }
+}
+
+///|
+/// Chat `r` handed to window `wid` drawn there by its page (sfpages' chat_read_node, as it is the chat's read): what that
+/// page tells of it from then on its own, nothing more to let go of for the handoff.
+pub fn chat_focus_handoff_taken(wid : Int, r : ChatRef) -> Unit {
+  if chat_focus_pending_is(wid, r) is Some(_) {
+    chat_focus_pending_handoffs.remove(wid)
+  }
+}
+
+///|
+/// Chat `r`'s page in window `wid` left before a frame drew it (sfapp's pages_left, sfpages' chat_read_left), the chat
+/// handed to it ahead (chat_focus_handed): the core told the window shows it no more, as that page would have told it.
+/// The core lets go only of the chat named (`left`), so another the window has gone to since keeps its own.
+/// Whether one was (and the core told so).
+pub fn chat_focus_handoff_cancel(wid : Int, r : ChatRef) -> Bool {
+  guard chat_focus_pending_is(wid, r) is Some((src, at, v)) else { return false }
+  chat_focus_pending_handoffs.remove(wid)
+  focus_said_of(src, wid, collections::ordered_map_from_array([("left", focus_chat(at, v, Option::None))]))
+  true
+}
+
+///|
+/// Whether shell `wid`'s stack has chat `r` on top (a page of it there reads it on as what showed it goes).
+pub fn chat_on_top_of(wid : Int, r : ChatRef) -> Bool {
+  let on = signals::ref_new(false)
+  in_shell(wid, fn() { on.v = app.nav.top() is .Chat(t) && t.station == r.station && t.session == r.session })
+  on.v
+}
+
+///|
+/// Whether window `wid` (0 the first) is one the core may still be told of: the first, or one beside it that has not
+/// closed since it told the core anything (focus_window_closed forgets it). A `left` said by a window closed since
+/// would make the core keep it again.
+pub fn focus_window_live(wid : Int) -> Bool {
+  wid <= 0 || collections::ordered_map_contains_mapkey(focus_windows, wid)
+}
+
+///|
+/// Chat `r` held in window `wid`'s board beside its Home (sfdesk's board_beside_node, its place only saying that a window
+/// of its own shows it), read there by `src` in the view `view` gives: what the window of its own closing hands it back
+/// to (window_here_gone's), until the returned is called as that place goes.
+pub fn chat_held_beside(wid : Int, r : ChatRef, src : Source, view : () -> Option[ChatView]) -> () -> Unit {
+  let k = r.station + "\u{1}" + r.session
+  let id = chat_held_beside_next.v
+  chat_held_beside_next.v += 1
+  chat_held_beside_places.set(k, (id, wid, src, view))
+  fn() {
+    match collections::ordered_map_get_mapkey(chat_held_beside_places, k) {
+      Some((at, _, _, _)) if at == id => chat_held_beside_places.remove(k)
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Where chat `r`'s window of its own, closing, hands it back to (window_here_gone's): a shell whose stack has it on
+/// top (chat_window_reader), else a board beside its Home holding its place (chat_held_beside), other than `wid` and
+/// shown.
+fn chat_window_heir(src : Source, r : ChatRef, wid : Int) -> Option[(Source, Int, ChatView)] {
+  let shown = fn(dest : Int) { dest != wid && signals::untracked(fn() { ui::window_visible_of(dest) }) }
+  // (read by the source the closing window last told the core by, else the first window's: the page that told it may
+  // be gone with its window's tree by now)
+  let srcs = [src]
+  match attention.src {
+    Some(first) if !physical_equal(first, src) => srcs.push(first)
+    _ => ()
+  }
+  for at in srcs {
+    match chat_window_reader(at, r) {
+      Some((dest, v)) if shown(dest) => return Some((at, dest, v))
+      _ => ()
+    }
+  }
+  match collections::ordered_map_get_mapkey(chat_held_beside_places, r.station + "\u{1}" + r.session) {
+    Some((_, dest, at, view)) if shown(dest) => {
+      match signals::untracked(view) {
+        Some(v) => return Some((at, dest, v))
+        None => ()
+      }
+      // (a place made again while the window showed it (the board narrowed and widened) kept nothing of it yet: read
+      // as the sources that told of it read it)
+      let reads = [at]
+      for x in srcs {
+        reads.push(x)
+      }
+      for s in reads {
+        match signals::untracked(fn() { chat_view_now(s, r) }) {
+          Some(v) => return Some((s, dest, v))
+          None => ()
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+///|
+/// The source that told the core of chat `r` from the window of this run showing it (focus_said_of's), while one does:
+/// what hands it back (window_take_back) tells its next window's showing it by.
+fn chat_window_source(r : ChatRef) -> Option[Source] {
+  match signals_untracked_window(r) {
+    Some(wid) => collections::ordered_map_get_mapkey(focus_windows, wid)
+    None => None
+  }
+}
+
+///|
+/// The view of chat `r` as `src`, else the source of the window of this run showing it, reads it now: taken before that
+/// window hands it back, while what the window reads is still read (window_hand_back lets it go).
+fn chat_view_handed(src : Option[Source], r : ChatRef) -> Option[(Source, ChatView)] {
+  let read = fn(s : Source) { signals::untracked(fn() { chat_view_now(s, r) }) }
+  match src {
+    Some(s) if read(s) is Some(v) => return Some((s, v))
+    _ => ()
+  }
+  match chat_window_source(r) {
+    Some(s) if read(s) is Some(v) => Some((s, v))
+    _ => None
+  }
+}
+
+///|
+/// Chat `r` handed back to window `to` (chat_window_take_back, window_take_back) in the view taken before its window
+/// handed it back (chat_view_handed): told the core there before the window it leaves closes and says `closed`
+/// (chat_focus_handed's).
+fn chat_focus_handed_back(read : Option[(Source, ChatView)], r : ChatRef, to : Int) -> Unit {
+  match read {
+    Some((src, v)) => chat_focus_handed(src, r, v, to)
+    None => ()
+  }
+}
+
+///|
+/// The workspace window that shows this chat can differ from the window that received the notification.
+fn chat_window_reader(src : Source, r : ChatRef) -> Option[(Int, ChatView)] {
+  let reader : signals::Ref[Option[(Int, ChatView)]] = signals::ref_new(None)
+  any_live_shell(fn() {
+    guard app.nav.top() is .Chat(t) && t.station == r.station && t.session == r.session else { return false }
+    guard signals::untracked(fn() { chat_view_now(src, r) }) is Some(v) else { return false }
+    reader.v = Some((current_shell(), v))
+    true
+  }) |> ignore
+  reader.v
+}
+
+///|
+/// Dock the chat in its workspace window, or in the first window if the workspace has none.
+/// A notification can arrive through a shell that shows a different workspace.
+pub fn chat_window_take_back(src : Source, r : ChatRef) -> Bool {
+  let read = chat_view_handed(Some(src), r)
+  guard window_hand_back(.Chat(r)) else { return false }
+  in_shell(0, fn() {
+    // The destination is already in front. Open the page there so open_page does not front it again.
+    let show = fn() {
+      ui::as_window(current_shell(), fn() {
+        chat_window_on_top(src, r)
+        // (before the window it leaves closes as this frame ends: window_hand_back)
+        chat_focus_handed_back(read, r, current_shell())
+      })
+    }
+    if !in_workspace_window(settings::workspace_of(r.station), show) {
+      first_window_back()
+      show()
+    }
+  })
+  true
+}
+
+///|
+/// Look up the chat window for the current owner without tracking it.
+fn signals_untracked_window(r : ChatRef) -> Option[Int] {
+  signals::untracked(fn() { window_showing(.Chat(r)) })
+}
+
+///|
+fn board_selected_chat(r : ChatRef) -> Bool {
+  board_pick.untracked() is Some(t) && t.station == r.station && t.session == r.session
+}
+
+///|
+/// Chat `r` on top of the destination stack: the pages over it gone back from where it is there, else opened.
 fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
   // (its workspace not the one in view there: switched to it, the chat opened over its Home, as a notice of another
   // workspace's chat opens it: open_item)
@@ -131,6 +473,9 @@ fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
   if ws != "" && here != "" && ws != here {
     open_item(src, ws, r.station, r.session, Option::None, Option::None)
     return
+  }
+  if board_selected_chat(r) {
+    board_set(src, false)
   }
   let pages = app.nav.pages()
   let mut at = -1
@@ -154,27 +499,35 @@ fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
 /// while a window of its own shows it: its list there to that message, the window to the front, nothing opened here.
 /// Whether one showed it.
 pub fn chat_window_front_at(r : ChatRef, at : Option[Double]) -> Bool {
-  guard signals_untracked_window(r) is Some(wid) else { return false }
+  guard window_jump(.Chat(r)) else { return false }
+  chat_center_shows(r)
   match at {
-    Some(seq) => go_to(r, seq, keep_place=false)
+    Some(seq) => go_to(r, seq, keep_place=false, ask=true)
     None => ()
   }
-  ui::window_front_here(wid) |> ignore
   true
 }
 
 ///|
-/// Window `wid` of this run, showing chat `r`, closed (window_here_gone's): its reader the first window's again where
+/// Window `wid` of this run, showing chat `r`, closed (window_here_gone's) or gone on to another chat
+/// (chat_window_replace): its reader the first window's again where
 /// its page there is (made again by chat_page_made as the window's goes), as it was taken back; else left.
 fn chat_window_gone(r : ChatRef, wid : Int) -> Unit {
   ignore(wid)
-  let mut held_here = false
-  for p in app.nav.pages() {
-    match p {
-      .Chat(t) if t.station == r.station && t.session == r.session => held_here = true
-      _ => ()
+  // A delayed close from the host must not release a replacement window's reader.
+  if signals_untracked_window(r) is Some(_) { return }
+  // A narrow board can keep just the selection. A board put away can keep just the old view.
+  let beside = if board_selected_chat(r) { active_chat_source(r) } else { None }
+  let held_here = any_live_shell(fn() {
+    if beside is Some(src) && app.nav.depth() == 1 && app.nav.top() is .Home {
+      let ws = settings::workspace_of(r.station)
+      if shell_workspace_now() == ws && signals::untracked(fn() { board_on_of(src, ws) }) { return true }
     }
-  }
+    for p in app.nav.pages() {
+      if p is .Chat(t) && t.station == r.station && t.session == r.session { return true }
+    }
+    false
+  })
   if held_here {
     (chat_window_moved.v)(r)
   } else {

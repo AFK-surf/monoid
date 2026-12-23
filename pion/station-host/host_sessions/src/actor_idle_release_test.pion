@@ -1,0 +1,30 @@
+test "actor idle release: once a quiet spell, past the idle trim, at most once a minute" {
+  let r = IdleRelease::new(0L)
+  debug_assert(!r.due(100000L), "nothing worked since it began: nothing to let go")
+  r.worked(100000L)
+  debug_assert(!r.due(100000L + host_runtime::IDLE_TRIM_WAIT_MS - 1L), "not before one idle trim")
+  debug_assert(r.due(100000L + host_runtime::IDLE_TRIM_WAIT_MS), "the quiet spell lets it go")
+  debug_assert(!r.due(100000L + 10L * host_runtime::IDLE_TRIM_WAIT_MS), "once a quiet spell, however long")
+  // Work again soon after: the next quiet spell waits out the minute too.
+  let at = 100000L + host_runtime::IDLE_TRIM_WAIT_MS
+  r.worked(at + 1000L)
+  debug_assert(!r.due(at + 1000L + host_runtime::IDLE_TRIM_WAIT_MS), "within the minute of the last: held")
+  debug_assert(r.due(at + IDLE_RELEASE_EVERY_MS + host_runtime::IDLE_TRIM_WAIT_MS), "past it: let go")
+  // A busy actor (an event every second) never lets it go on its own.
+  let b = IdleRelease::new(0L)
+  let mut released = 0
+  for k in 0..<600 {
+    b.worked(k.to_int64() * 1000L)
+    if b.due(k.to_int64() * 1000L + 500L) { released += 1 }
+  }
+  debug_assert(released == 0, "busy: kept")
+}
+
+test "actor idle release: memory pressure lets go at once and counts as the quiet spell's" {
+  let r = IdleRelease::new(0L)
+  r.worked(1000L)
+  r.now(2000L)
+  debug_assert(!r.due(2000L + 10L * IDLE_RELEASE_EVERY_MS), "let go under pressure: not again till work")
+  debug_assert(pressure_releases(Some("high")) && pressure_releases(Some("critical")), "high and critical release")
+  debug_assert(!pressure_releases(Some("normal")) && !pressure_releases(None), "normal and none keep")
+}

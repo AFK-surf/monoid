@@ -3,6 +3,7 @@ import "crypto"
 import "sql_db"
 import "station_connects"
 import "host_runtime"
+import "host_upkeep"
 import "station_drivers"
 import "station_store"
 import "station_sys"
@@ -38,7 +39,7 @@ let CMFT_SCHEMA_SQL : String =
 "CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);"
 
 // (the columns a table made before had not: added where missing, as `ensureTables` adds them)
-let CMFT_MIGRATE_SQLS : Array[String] = [
+let CMFT_MIGRATE_SQLS : ImmArray[String] = [
   "ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE cloud_channel_sessions ADD COLUMN transport TEXT NOT NULL DEFAULT 'station'",
   "ALTER TABLE cloud_channel_sessions ADD COLUMN connect_id TEXT NOT NULL DEFAULT ''",
@@ -46,9 +47,21 @@ let CMFT_MIGRATE_SQLS : Array[String] = [
 ]
 
 fn cmft_ensure_tables(db : sql_db::Db) -> Result[Unit, String] {
-  match db.exec(CMFT_SCHEMA_SQL) { Ok(_) => (); Err(e) => return Err("cloud_channel schema: " + e.message) }
-  for sql in CMFT_MIGRATE_SQLS {
-    match db.exec(sql) {
+  match db.has_schemas([("table", "cloud_channel_sessions"), ("table", "cloud_channel_inbound"), ("index", "cloud_channel_inbound_chat")]) {
+    Ok(found) if found.length() == 3 && found[0] && found[1] && found[2] => ()
+    _ => match db.exec(CMFT_SCHEMA_SQL) { Ok(_) => (); Err(e) => return Err("cloud_channel schema: " + e.message) }
+  }
+  // In the order of CMFT_MIGRATE_SQLS. A concurrent installer may add a column after this read.
+  let columns = match db.has_columns([
+    ("cloud_channel_sessions", "thread_key"), ("cloud_channel_sessions", "transport"),
+    ("cloud_channel_sessions", "connect_id"), ("cloud_channel_inbound", "prompt_text"),
+  ]) {
+    Ok(found) => found
+    Err(e) => return Err("cloud_channel columns: " + e.message)
+  }
+  for i in 0..<CMFT_MIGRATE_SQLS.length() {
+    if columns[i] { continue }
+    match db.exec(CMFT_MIGRATE_SQLS[i]) {
       Ok(_) => ()
       Err(e) if e.message.contains("duplicate column") => ()
       Err(e) => return Err("cloud_channel migration: " + e.message)
@@ -113,9 +126,10 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
   }
   let rt = if station_drivers_known(t.runtime) { t.runtime } else { cur_rt }
   if !station_drivers_known(rt) { return (false, true) }
+  let snap = ProfileStatusSnapshot::load(db)
   let mut next_model = cur_model
   match t.model {
-    Some(m) => { for a in accounts { if cmft_serves(db, cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
+    Some(m) => { for a in accounts { if cmft_serves(snap, cfg, data, a, rt, Some(m)) { next_model = Some(m); break } } }
     None => if t.from_bind { next_model = None }
   }
   let mut next_effort = cur_effort
@@ -125,7 +139,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
     next_effort = None
   }
   let mut fits = false
-  for a in accounts { if a.id == cur_profile && cmft_serves(db, cfg, data, a, rt, next_model) { fits = true } }
+  for a in accounts { if a.id == cur_profile && cmft_serves(snap, cfg, data, a, rt, next_model) { fits = true } }
   let expected = match t.profiles { Some(ps) if ps.length() > 0 => Some(ps); _ => None }
   let current = match base_codec::json_parse(text_column(row, "profiles")) { Ok(Arr(xs)) if xs.length() > 0 => Some(string_items(base_codec::json_arr(xs))); _ => None }
   let profiles_changed = t.from_bind && (match (expected, current) { (None, None) => false; (Some(a), Some(b)) => a != b; _ => true })
@@ -141,7 +155,7 @@ fn cmft_converge_with(db : sql_db::Db, data : String, cfg : base_codec::Json, ac
       Err(_) => (false, true)
     }
   } else if next_model != cur_model || next_effort != cur_effort {
-    let _ = db.run("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)])
+    let _ = db.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3", [opt_json(next_model), opt_json(next_effort), base_codec::json_str(key)], key, false)
     (true, true)
   } else {
     (false, true)
@@ -168,10 +182,7 @@ fn cmft_home_thread_in(t : sql_db::Db, key : String, title : String, author : St
   let k = base_codec::json_str(key)
   let found = match t.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [k])? {
     Some(r) => row_id(r, "id")?
-    None => {
-      let _ = t.run("INSERT OR IGNORE INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT',?1,?2,?3,?4,?1)", [k, base_codec::json_str(title), base_codec::json_str(author), sql_db::int64_to_json(now)])?
-      match t.first("SELECT id FROM threads WHERE surface='chat' AND channel='CHAT' AND thread_ts=?1", [k])? { Some(r) => row_id(r, "id")?; None => return Err(reject("the session's chat was not made")) }
-    }
+    None => station_store::open_thread_of(t, "CHAT", key, Some(title), Some(author), now, key)?
   }
   let _ = station_store::join_thread(t, found, key, "channel", now)?
   Ok(found)
@@ -180,9 +191,15 @@ fn cmft_home_thread_in(t : sql_db::Db, key : String, title : String, author : St
 // A new session (`row`, made as store.ts `insertSession` makes one where none of its key is there yet: cmft.ts
 // `dispatch`) and its home thread, made in one transaction: a failure makes neither, so a retry makes both and its
 // `chat.created` is told then.
-fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : String, author : String, now : Int64) -> Result[Int64, String] {
+fn cmft_session_made(db : sql_db::Db, row : station_store::NewSession, title : String, author : String, now : Int64, grant : Array[base_codec::Json] = []) -> Result[Int64, String] {
   let made = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-    if t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(row.key)])?.is_none() { station_store::insert_session_in(t, row)? }
+    if t.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(row.key)])?.is_none() {
+      station_store::insert_session_in(t, row)?
+      if grant.length() > 0 {
+        cmft_retention_ensure(t)?
+        let _ = t.run(CMFT_REGISTER,grant)?
+      }
+    }
     cmft_home_thread_in(t, row.key, title, author, now)
   })
   match made { Ok(v) => Ok(v); Err(e) => Err(e.message) }
@@ -214,7 +231,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   match db.first("SELECT chat_key FROM cloud_channel_inbound WHERE id=?1 LIMIT 1", [base_codec::json_str(msg.id)]) {
     Ok(Some(r)) => {
       if text_column(r, "chat_key") != key { return Err("channel_inbound: duplicate id belongs to another session") }
-      cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
+      cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
       return Ok(ok)
     }
     Ok(None) => ()
@@ -225,21 +242,32 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let accounts = cmft_accounts(w, owner.data, cfg, ws_opt, optional(home))
   let worker = cmft_is_worker(msg.metadata, msg.thread_key)
   let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
-  // A connect's automatic run, where Cue names no runtime or model (model_tiers.pion): a new session made on `medium`
-  // and held for its tier, an existing one on the tier it started on.
-  let auto = if msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, worker) } else { None }
+  // A connect's automatic run applies only to single-task Workers (`worker == true`) when Cue names no runtime or
+  // model (model_tiers.pion): persistent Routers (`worker == false`) always converge on explicit `bind`.
+  let auto = if worker && msg.runtime.trim() == "" && msg.model.trim() == "" { connect_auto(cfg, cid, true) } else { None }
   // (a frame naming its runtime or model wins over a tier still asked for its session: let go at once, the answer dropped)
   if auto.is_none() && (msg.runtime.trim() != "" || msg.model.trim() != "") && owner.tiers.let_go(key) {
     io_eprintln(w, "hub: automatic run's tier let go session=" + key)
   }
   let targets : Map[String, CmftTarget] = Map::new()
   let mut auto_tier : Option[String] = None
+  let mut fb_warn : Option[(String, String, String, String, String, Option[String])] = None
   let (target, next_sig) = match auto {
     Some(a) => {
       for t in TIERS { targets.set(t, cmft_resolve_target(msg.runtime, msg.model, msg.effort, Some(cmft_bind_of(a.tiers.get(t).unwrap_or(base_codec::json_null()))), infer)) }
       let tier = if srow.is_none() { "medium" } else { match cc { Some(r) => cmft_read_auto_tier(text_column(r, "meta_json")).unwrap_or("medium"); None => "medium" } }
       auto_tier = Some(tier)
-      (match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }, cmft_auto_signature(targets))
+      let snap = ProfileStatusSnapshot::load(db)
+      let req = match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }
+      let (eff, sig, fb) = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg.effort, targets, tier, infer) {
+        Some(r) => r
+        None => return Err("automatic run without its tier")
+      }
+      match fb {
+        Some((kind, unserved)) => fb_warn = Some((tier, req.runtime, unserved, kind, eff.runtime, eff.model))
+        None => ()
+      }
+      (eff, sig)
     }
     None => {
       let t = cmft_resolve_target(msg.runtime, msg.model, msg.effort, cmft_connect_bind(cfg, cid, worker), infer)
@@ -252,6 +280,22 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let title = if msg.title != "" { msg.title } else { msg.thread_key }
   let author = station_connects::CLOUD_CHANNEL_PREFIX + station_connects::resolve_cloud_channel_sender(msg)
   let existed = srow.is_some()
+  if sig_changed || !existed {
+    match fb_warn {
+      Some((tier, req_rt, unserved, kind, eff_rt, eff_model)) => {
+        host_upkeep::station_log_warn(w, "cmft", "auto tier model unserved, falling back", [
+          ("connect_id", base_codec::json_str(cid)),
+          ("tier", base_codec::json_str(tier)),
+          ("runtime", base_codec::json_str(req_rt)),
+          ("model", base_codec::json_str(unserved)),
+          ("fallback", base_codec::json_str(kind)),
+          ("fallback_runtime", base_codec::json_str(eff_rt)),
+          ("fallback_model", opt_json(eff_model)),
+        ])
+      }
+      None => ()
+    }
+  }
   let mut made_tid : Option[Int64] = None
   let mut cfg_changed = false
   let mut applied = true
@@ -274,7 +318,9 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
         ..station_store::new_session(key, "channel", "all", p.runtime, p.profile, room, token, now, told_now()),
         title: Some(title), created_by: Some(author), model: p.model, effort: effort, ws: ws_opt,
         profiles: Some(match p.profiles { Some(ps) => ps; None => [] }), profile_pinned: Some(p.pinned),
-      }, title, author, now)?)
+      }, title, author, now, grant=if worker && msg.outbound_mode == "mcp_only" && msg.attachments.length() == 0 {
+        [k, base_codec::json_str(msg.id), base_codec::json_str(base_codec::json_stringify(msg.metadata)), base_codec::json_str(msg.thread_key)]
+      } else { [] })?)
     }
   }
   let tid = match made_tid {
@@ -287,7 +333,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   }
   let converged = sig_changed || !existed
   if converged {
-    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_matches_target(r, target) => (); _ => applied = false }
+    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_row_landed(db, r, target) => (); _ => applied = false }
   }
   let applied_sig = if applied { Some(next_sig) } else if converged { Some("") } else { prev_sig }
   let meta_json = base_codec::json_stringify(msg.metadata)
@@ -303,7 +349,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
     instr_changed = changed
     mode_changed = match prev { Some(r) => text_column(r, "outbound_mode") != msg.outbound_mode; None => false }
     let mcp_json = match msg.session_mcp { Some(smcp) => base_codec::json_stringify(smcp); None => match prev { Some(r) => text_column(r, "session_mcp_json"); None => "{}" } }
-    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=auto_tier)
+    let next_meta = cmft_merge_meta(match prev { Some(r) => text_column(r, "meta_json"); None => "{}" }, msg.metadata, applied_sig, auto_tier=auto_tier, clear_auto_tier=!worker)
     let _ = t.run("INSERT INTO cloud_channel_sessions (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'connect', ?8, ?9) ON CONFLICT(chat_key) DO UPDATE SET thread_key = excluded.thread_key, outbound_mode = excluded.outbound_mode, context_rev = excluded.context_rev, system_instructions = excluded.system_instructions, session_mcp_json = excluded.session_mcp_json, meta_json = excluded.meta_json, transport = excluded.transport, connect_id = excluded.connect_id, updated_at = excluded.updated_at", [
       k, base_codec::json_str(msg.thread_key), base_codec::json_str(msg.outbound_mode), sql_db::int64_to_json(rev), base_codec::json_str(instr),
       base_codec::json_str(mcp_json), base_codec::json_str(next_meta), base_codec::json_str(cid), sql_db::int64_to_json(now),
@@ -320,17 +366,20 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   })
   let inserted = match tx { Ok(v) => v; Err(e) => return Err(e.message) }
   if !inserted {
-    cmft_wake_replayed(w, s, engine, db, owner, key, msg.id, mcp)
+    cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
     return Ok(ok)
   }
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
+  if msg.session_mcp.is_some() { let _ = owner.cmft.hydrated_empty.remove(key) }
   match mcp {
-    Some(specs) => owner.cmft.mount(key, specs, owner.mono_ms())
-    None => if owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
+    Some(specs) => owner.cmft.mount(key, specs, owner.mono_ms(), existing=existed)
+    None => if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
   }
+  // (its servers' names changed: its warm process opened again before its turn is given it, never after)
+  for k in owner.cmft.take_reopen() { cmft_reopen(owner, k) }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
-  if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid) }
+  if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid, effort=msg.effort) }
   told_session(owner, key)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
   Ok(ok)
@@ -341,7 +390,7 @@ fn row_int(r : Map[String, base_codec::Json], name : String) -> Int64 { match sq
 /// Whether an already-recorded `cloud_channel_inbound` message still has an undelivered pending delivery (cmft.ts:1562-1567).
 fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
+    "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND (e.ts=?2 OR e.client=?2) AND (t.home=?1 OR (t.surface='chat' AND t.channel='CHAT' AND t.thread_ts=?1)) LIMIT 1",
     [base_codec::json_str(key), base_codec::json_str(msg_id)],
   ) {
     Ok(Some(_)) => true
@@ -351,20 +400,54 @@ fn cmft_inbound_delivery_pending(db : sql_db::Db, key : String, msg_id : String)
 
 /// `wakePendingOnReplay`: a frame sent again wakes its delivery only when that inbound message still has a pending
 /// delivery; an already-completed duplicate dispatch is a pure no-op so it never overwrites newer committed MCP config.
-fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String, mcp : Option[Array[CmftMcpSpec]]) -> Unit {
+/// A frame sent again whose delivery is still pending: woken with the servers the store keeps for it now, never the
+/// ones that old frame named (a newer frame may have changed them since).
+fn cmft_wake_replayed(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, msg_id : String) -> Unit {
   if !cmft_inbound_delivery_pending(db, key, msg_id) { return }
-  match mcp {
-    Some(specs) if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => owner.cmft.mount(key, specs, owner.mono_ms())
-    None if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) => { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
-    _ => ()
-  }
+  if !owner.cmft.mounted(key) || owner.cmft.has_failed(key) { let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms()) }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
+}
+
+/// A session's server listed with no tools: its warm process, reopened here once they come, kept stale for a process
+/// after a hand-over, which would not know to, and the reopen owed said at the hand-over (`cmft_reopen_owed`).
+fn cmft_listed_empty(owner : TurnOwner, key : String, has_empty : Bool) -> Unit {
+  if !has_empty { return }
+  match owner.warm.get(key) {
+    Some(r) => {
+      owner.cmft.reopen_on_end.set(key, true)
+      cmft_mark_stale(owner, key, r)
+    }
+    None => ()
+  }
+}
+
+/// The sessions whose process is owed a reopen as this one hands over: reopened while a turn ran, a server listed to
+/// it with no tools, or handed over owed one (`left_snapshot` `reopen`). `reopen_on_end` alone says it: the servers are
+/// let go (`stop_all`) before the hand-over is written.
+fn cmft_reopen_owed(owner : TurnOwner) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for key in owner.cmft.reopen_on_end.keys() { out.set(key, true) }
+  out
+}
+
+/// Session `key`'s warm process `r` kept stale beside its runner (`mark_who_stale`), once a process.
+fn cmft_mark_stale(owner : TurnOwner, key : String, r : WarmRunner) -> Unit {
+  if owner.cmft.stale_marked.get(key) == Some(r.stamp) { return }
+  owner.cmft.stale_marked.set(key, r.stamp)
+  mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id)
 }
 
 /// `notifySessionChanged(key, true)`: the session's warm process ended when idle, else started anew before its next turn.
 fn cmft_reopen(owner : TurnOwner, key : String) -> Unit {
+  end_left_of(owner, key)
   match owner.warm.get(key) {
-    Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
+    // (a process still in a turn ends after it: one followed from a process before has no signature to tell it by)
+    // (and its `.who` kept stale: a hand-over meanwhile forgets what is owed here, the next process never takes it up)
+    Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else {
+      r.signature = ""
+      owner.cmft.reopen_on_end.set(key, true)
+      cmft_mark_stale(owner, key, r)
+    }
     None => ()
   }
 }

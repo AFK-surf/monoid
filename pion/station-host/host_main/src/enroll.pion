@@ -20,6 +20,7 @@ fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_c
   for prefix in plane.enroll_prefixes {
     let sig = station_cloud::enroll_token_signature(prefix,origin,token,key.id,key)?
     let fields = [json::field("token",json::JsonValue::JStr(token)),json::field("station",json::JsonValue::JStr(key.id)),json::field("signature",json::JsonValue::JStr(sig)),json::field("version",json::JsonValue::JStr(ver)),json::field("locks",json::JsonValue::JBool(true))]
+    fields.push(json::field("caps",json::JsonValue::JArr([json::JsonValue::JStr(station_cloud::STATION_CAP_ORG_ONEWAY)])))
     if rig.is_some() { fields.push(json::field("rig",json::JsonValue::JBool(true))) }
     let (status,raw) = post(origin+plane.enroll_path,json::stringify(obj(fields)))?
     if status==401 && string_field(json::parse(raw).unwrap_or(obj([])),"error")=="invalid_signature" { continue }
@@ -27,7 +28,8 @@ fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_c
     answer=json::parse(raw)?
     break
   }
-  if string_field(answer,"workspace")=="" { return Err("enrollment service did not return a workspace") }
+  let org = station_cloud::enrolled_org(string_field(field_value(answer,"org"),"id"))
+  if string_field(answer,"workspace")=="" && org.is_none() { return Err("enrollment service did not return a workspace") }
   let fields = [json::field("origin",json::JsonValue::JStr(origin)),json::field("station",json::JsonValue::JStr(key.id))]
   for k in ["workspace","workspace_name","name","relay_urls","relay_entries","relay_entry_targets","grant_keys"] { fields.push(json::field(k,field_value(answer,k))) }
   let mut relay=string_field(answer,"relay_url")
@@ -48,10 +50,12 @@ fn initial_enroll_with(data : String,fs : station_cloud::CloudFs,key : station_c
     None => ()
   }
   let s=station_cloud::parse_cloud_state(json::stringify(obj(fields)))?
+  s.org = org
   let pending=station_cloud::pending_lock_path(data)
-  match lock { Some(h) => (fs.write_private_text)(pending,json::stringify(obj([json::field("hash",json::JsonValue::JStr(h))])))?; None => () }
+  let pending_hash = if org.is_some() { None } else { lock }
+  match pending_hash { Some(h) => (fs.write_private_text)(pending,json::stringify(obj([json::field("hash",json::JsonValue::JStr(h))])))?; None => () }
   station_cloud::write_state(data,s,fs)?
   if (fs.exists)(station_cloud::lock_path(data)) && !station_cloud::reset_lock(data,fs,now) { return Err("cannot set aside the previous workspace lock") }
-  if lock.is_none() { (fs.remove_file)(pending)? }
+  if pending_hash.is_none() { (fs.remove_file)(pending)? }
   Ok(s)
 }

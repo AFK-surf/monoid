@@ -210,6 +210,11 @@ test "shared merge_opened_children deduplicates once per input preserving first-
   let c1_dup = opened_named(base_codec::json_null(), base_codec::json_str("child-1"), base_codec::json_str("One"), led=true, active=true)
   let c1_diff = opened_named(base_codec::json_null(), base_codec::json_str("child-1"), base_codec::json_str("One (updated)"), led=true, active=true)
   let c3 = opened_named(base_codec::json_null(), base_codec::json_str("child-3"), base_codec::json_null())
+  let c4 = opened_named(base_codec::json_null(), base_codec::json_str("child-4"), base_codec::json_str("Archived child"), led=true, archived=true)
+  assert(
+    sql_db::stringify_json_with(c4, fn(d : Double) -> String { d.to_string() }) ==
+    "{\"session\":\"child-4\",\"title\":\"Archived child\",\"led\":true,\"archived\":true}",
+  )
 
   let opened : Map[String, Array[base_codec::Json]] = Map::new()
   opened.set("p1", [c1, c2, c1_dup])
@@ -252,4 +257,281 @@ test "shared merge_opened_children deduplicates once per input preserving first-
   assert(big_merged.length() == 1000)
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[0], "session"), base_codec::json_str("chat:c-0")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(big_merged[999], "session"), base_codec::json_str("chat:c-999")))
+}
+
+fn rc_row(key : String, conv : String, ws : String, at : Int) -> Map[String, base_codec::Json] {
+  let r : Map[String, base_codec::Json] = Map::new()
+  r.set("key", base_codec::json_str(key))
+  r.set("conv", if conv == "" { base_codec::json_null() } else { base_codec::json_str(conv) })
+  r.set("ws", base_codec::json_str(ws))
+  r.set("last_active_at", base_codec::json_int(at))
+  r.set("shown_at", base_codec::json_null())
+  r
+}
+
+test "recent_conversations_of reads the live sessions in their keys' byte order" {
+  // Given newest first (as the live sessions are read), a conversation's workspace is still its first key's in
+  // SQLite's BINARY order ("a" before "b", "Z" before "a"): "grp" belongs to w1, where "z" is newer.
+  let live = [
+    rc_row("z", "", "w1", 20),
+    rc_row("b", "grp", "w2", 10),
+    rc_row("a", "grp", "w1", 5),
+  ]
+  let one = recent_conversations_of(live, None, 1)
+  assert(one.contains("z"))
+  assert(!one.contains("grp"))
+  let two = recent_conversations_of(live, None, 2)
+  assert(two.contains("z") && two.contains("grp"))
+  assert(recent_conversations_of(live, None, 0).keys().length() == 0)
+  // A key past ASCII sorts after every ASCII one, so "a"'s workspace stands over "é"'s.
+  let wide = [rc_row("é", "grp2", "w9", 30), rc_row("a", "grp2", "w8", 1), rc_row("y", "", "w8", 2)]
+  let r = recent_conversations_of(wide, None, 1)
+  assert(r.contains("grp2") && !r.contains("y"))
+}
+
+test "member_mentions_in parses [@Name](mailto:email), skips code/escapes/plain-mailto, lowercases, dedups, and caps" {
+  // Shared vectors kept verbatim in sync with `pion/client-core/packages/words/src/mentions_test.pion`.
+  let vectors : Array[(String, Array[String])] = [
+    ("[@Lin](mailto:lin@example.com)", ["lin@example.com"]),
+    ("```\n[@Fence](mailto:fence@example.com)\n```", []),
+    ("~~~\n[@Tilde](mailto:tilde@example.com)\n~~~", []),
+    ("```\n[@Unclosed](mailto:unclosed@example.com)", []),
+    ("~~~\n[@UnclosedTilde](mailto:ut@example.com)", []),
+    ("~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~\n[@Bo](mailto:bo@example.com)", ["bo@example.com"]),
+    ("`[@Inline](mailto:inline@example.com)`", []),
+    ("\\[@Esc](mailto:esc@example.com)", []),
+    ("\\\\[@Even](mailto:even@example.com)", ["even@example.com"]),
+    ("![@Img](mailto:img@example.com)", []),
+    ("[@A[B](mailto:ab@example.com)", []),
+    ("[@Title](mailto:title@example.com \"tip\")", []),
+    ("[@Query](mailto:q@example.com?subject=hi)", []),
+    ("[@Hash](mailto:ana#ops@example.com)", []),
+    ("[@Short](mailto:a@b)", []),
+    ("[@Upper](MAILTO:Upper@Example.COM)", ["upper@example.com"]),
+    ("[@A](mailto:a@example.com) and [@B](mailto:b@example.com)", ["a@example.com", "b@example.com"]),
+    ("[@](mailto:empty@example.com) [](mailto:empty2@example.com)", []),
+    ("[Email](mailto:plain@example.com)", []),
+  ]
+  for v in vectors {
+    let got = member_mentions_in(v.0)
+    assert(got.length() == v.1.length())
+    for i in 0..<got.length() {
+      assert(got[i] == v.1[i])
+    }
+  }
+  let dup = member_mentions_in("hi [@Lin](mailto:LIN@example.com) and [@Lin](mailto:lin@example.com)")
+  assert(dup.length() == 1 && dup[0] == "lin@example.com")
+  let sb = StringBuilder::new()
+  for i in 0..<25 {
+    sb.write_string("[@U" + i.to_string() + "](mailto:u" + i.to_string() + "@example.com) ")
+  }
+  let capped = member_mentions_in(sb.to_string())
+  assert(capped.length() == MAX_MENTION_NOTICES)
+  // Author self-mention must be excluded BEFORE counting MAX_MENTION_NOTICES (20).
+  let self_and_20 = StringBuilder::new()
+  self_and_20.write_string("[@Self](mailto:self@example.com) ")
+  for i in 0..<20 {
+    self_and_20.write_string("[@C" + i.to_string() + "](mailto:c" + i.to_string() + "@example.com) ")
+  }
+  let without_self = member_mentions_in(self_and_20.to_string(), exclude=Some("SELF@example.com"))
+  assert(without_self.length() == 20)
+  assert(without_self[0] == "c0@example.com" && without_self[19] == "c19@example.com")
+  // Regression #2: inline code span > 2048 chars wrapping a mention still suppresses it.
+  let long_code_sb = StringBuilder::new()
+  long_code_sb.write_string("`")
+  for _ in 0..<2049 { long_code_sb.write_string("x") }
+  long_code_sb.write_string(" [@Ana](mailto:ana@example.com)`")
+  assert(member_mentions_in(long_code_sb.to_string()).length() == 0)
+}
+
+test "member_mentions_in production scanner stays linear (1x/2x/4x) on unclosed mentions and near-max emails" {
+  let check_linear = fn(make_input : (Int) -> String) {
+    let c1 = member_mentions_scan_count(make_input(400))
+    let c2 = member_mentions_scan_count(make_input(800))
+    let c4 = member_mentions_scan_count(make_input(1600))
+    assert(c1 > 0)
+    assert(c2 <= c1 * 2 + 64)
+    assert(c4 <= c2 * 2 + 64)
+  }
+  check_linear(fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<n { sb.write_string("[@a](mailto:") }
+    sb.to_string()
+  })
+  let long_local = StringBuilder::new()
+  for _ in 0..<180 { long_local.write_string("a") }
+  let near_max = "[@x](mailto:" + long_local.to_string() + "@example.com "
+  check_linear(fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<(n / 10) { sb.write_string(near_max) }
+    sb.to_string()
+  })
+}
+
+// ── A push's code: the vectors Node `forPush` is held to (station/test/notice-for-push-golden.json) ──
+
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fgetc(f : Ptr) -> Int
+extern "C" fn fclose(f : Ptr) -> Int
+
+fn try_read_file_libc(path : String) -> Option[String] {
+  let mode = "rb"
+  let f = fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length()
+  let _ = mode.length()
+  if ptr_is_null(f) {
+    return None
+  }
+  let sb = StringBuilder::new()
+  while true {
+    let ch = fgetc(f)
+    if ch < 0 {
+      break
+    }
+    sb.write_byte((ch & 0xFF) as Byte)
+  }
+  let _ = fclose(f)
+  Some(sb.to_string())
+}
+
+fn read_push_golden() -> String {
+  let name = "station/test/notice-for-push-golden.json"
+  let candidates = [name, "../../" + name, "../../../" + name, "../../../../" + name, "../../../../../" + name]
+  for i in 0..<candidates.length() {
+    match try_read_file_libc(candidates[i]) {
+      Some(s) => return s
+      None => ()
+    }
+  }
+  panic("could not locate " + name)
+}
+
+// The number writer of the pure unit tests: no SQLite C library is linked here, and these numbers all print the same
+// as `sqlite_ffi::format_js_double` (the linked writer is pinned in station-host's `cloud_notify_batch_test`).
+fn push_test_fmt_num(d : Double) -> String {
+  if d == 0.0 {
+    "0"
+  } else if d >= -9007199254740992.0 && d <= 9007199254740992.0 {
+    let iv = d.to_int64()
+    if iv.to_double() == d { iv.to_string() } else { d.to_string() }
+  } else {
+    d.to_string()
+  }
+}
+
+// (a string member of the golden fixture: `readops_core::js_text` writes any other through the SQLite C library)
+fn push_text(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    _ => ""
+  }
+}
+
+fn push_notice(c : base_codec::Json) -> Option[base_codec::Json] {
+  notice_for_push_with(c, push_test_fmt_num)
+}
+
+fn push_of(text : String) -> Option[String] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match push_notice(j) {
+      Some(out) => Some(base_codec::json_stringify(out))
+      None => None
+    }
+    base_codec::JsonParseResult::Err(e) => panic("bad json " + e)
+  }
+}
+
+test "notice_for_push gives the bytes of every golden vector" {
+  let root = match base_codec::json_parse(read_push_golden()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid golden json: " + e)
+  }
+  let cases = match readops_core::json_val_or_null(root, "cases") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing cases")
+  }
+  assert(cases.length() >= 40)
+  let mut told = 0
+  let mut none = 0
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let name = push_text(readops_core::json_val_or_null(c, "name"))
+    let input = readops_core::json_val_or_null(c, "input")
+    let got = match push_notice(input) {
+      Some(out) => Some(base_codec::json_stringify(out))
+      None => None
+    }
+    match (got, readops_core::json_val_or_null(c, "output")) {
+      (Some(g), base_codec::Json::Str(w)) => {
+        if g != w {
+          panic(name + ": got " + g + ", want " + w)
+        }
+        told = told + 1
+      }
+      (None, base_codec::Json::Null) => none = none + 1
+      (Some(g), _) => panic(name + ": got " + g + ", want none")
+      (None, _) => panic(name + ": got none")
+    }
+  }
+  assert(told >= 20 && none >= 20)
+}
+
+fn push_shown(text : String) -> String {
+  match push_of(text) {
+    Some(s) => s
+    None => "none"
+  }
+}
+
+test "notice_for_push gives the bytes of every golden raw JSON text, as parsed" {
+  let root = match base_codec::json_parse(read_push_golden()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid golden json: " + e)
+  }
+  let cases = match readops_core::json_val_or_null(root, "rawCases") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing rawCases")
+  }
+  assert(cases.length() >= 15)
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let name = push_text(readops_core::json_val_or_null(c, "name"))
+    let raw = push_text(readops_core::json_val_or_null(c, "raw"))
+    let got = push_shown(raw)
+    let want = match readops_core::json_val_or_null(c, "output") {
+      base_codec::Json::Str(w) => w
+      _ => "none"
+    }
+    if got != want {
+      panic(name + ": got " + got + ", want " + want)
+    }
+  }
+}
+
+test "notice_for_push takes only what a push carries, in the order a push writes it" {
+  // (a name given twice: `Json::Obj` built by hand keeps both, as a parse that kept both would give them)
+  let twice = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.failedWhy")),
+    ("args", base_codec::json_obj([("why", base_codec::json_str("a")), ("why", base_codec::json_str("b"))])),
+  ])
+  assert(push_notice(twice) is None)
+  let keys = base_codec::json_obj([("key", base_codec::json_str("station.a.b")), ("key", base_codec::json_str("station.c.d"))])
+  assert(push_notice(keys) is None)
+  // (a member given twice by hand: failed, restAt)
+  let args_a = base_codec::json_obj([("why", base_codec::json_str("a"))])
+  let key_f = ("key", base_codec::json_str("station.notice.failedWhy"))
+  assert(push_notice(base_codec::json_obj([key_f, ("args", args_a), ("failed", base_codec::json_bool(true)), ("failed", base_codec::json_bool(true))])) is None)
+  assert(push_notice(base_codec::json_obj([key_f, ("args", args_a), ("restAt", base_codec::json_int(1)), ("restAt", base_codec::json_int(2))])) is None)
+  let want = "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"a\"}}"
+  let got1 = push_shown("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"a\"},\"failed\":true}")
+  if got1 != want {
+    panic("failed: " + got1)
+  }
+  // (a `restAt`, a quoted tail a push cannot carry, voids the code whole)
+  assert(push_shown("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"a\"},\"failed\":true,\"restAt\":5}") == "none")
+  let got2 = push_shown("{\"args\":{\"why\":\"a\"},\"key\":\"station.notice.failedWhy\"}")
+  if got2 != want {
+    panic("members in another order: " + got2)
+  }
+  assert(push_shown("{\"key\":\"station.context.busy\",\"failed\":false}") == "none")
 }

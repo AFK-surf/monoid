@@ -1,4 +1,4 @@
-import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import type { ModelSpeed } from "../../../shared/model-speed.ts";
 // Presets: what a chat starts knowing, chosen as it is opened. A preset names the directories its
 // chats work with and what people want of them there; it does not bind the agent to them (it runs in its own session
 // workspace as every chat does). A workspace's presets are its agent home's presets.json; a chat opened with one keeps a
@@ -36,7 +36,7 @@ import {
   recordOf,
   recordsKept,
   stationsOf,
-} from "../../../client/core-ts/src/preset-records.ts";
+} from "../../../shared/preset-records.ts";
 
 /// A directory a preset works with: a path, and the repository it is a clone of (its origin), if one. `station`: the
 /// station it is on (its address: what a device carried says of every folder, what the app says of another station's);

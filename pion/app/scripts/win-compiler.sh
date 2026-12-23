@@ -19,11 +19,11 @@ case "${MBC_REAL_CC:-}" in
     done ;;
 esac
 # arm64_env: MSVC's environment turned to ARM64's for clang-cl (MBC_REAL_CC above): LIB's x64 directories ARM64's,
-# clang-cl's target aarch64-pc-windows-msvc (win.sh's installer program and launcher stub for MBUI_WIN_ARCH=arm64)
+# clang-cl's target aarch64-pc-windows-msvc (win.sh's installer program and launcher stub for STILLFAIL_WIN_ARCH=arm64)
 arm64_env() {
   case "${MBC_REAL_CC:-}" in
     *clang-cl|*clang-cl.exe) ;;
-    *) echo "win.sh: MBUI_WIN_ARCH=arm64 builds with clang-cl (MBC_REAL_CC: Visual Studio's LLVM), not ${MBC_REAL_CC:-cl}" >&2; exit 1 ;;
+    *) echo "win.sh: STILLFAIL_WIN_ARCH=arm64 builds with clang-cl (MBC_REAL_CC: Visual Studio's LLVM), not ${MBC_REAL_CC:-cl}" >&2; exit 1 ;;
   esac
   local d out="" IFS=';'
   for d in ${LIB:-}; do

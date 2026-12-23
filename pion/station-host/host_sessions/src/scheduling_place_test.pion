@@ -47,7 +47,7 @@ test "place: shadow and enforce decided over the stations, what the body says of
   let forged = "{\"workspace\":\"w2\",\"policy\":{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]},\"world\":{\"targets\":[]},\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"stickyStation\":\"node-c\",\"workspace\":\"w2\",\"tolerations\":[\"egress=edge-only\"],\"explicitStation\":\"node-c\",\"requester\":\"mallory@example.com\"}}"
   let (kept, request) = sched_place_later(sched_place_asked(db, member, forged))
   sched_must(kept.same(enforce), "the workspace's own policy")
-  sched_must(base_codec::json_stringify(request) == "{\"kind\":\"chat_placement\",\"requester\":\"alice@example.com\",\"runtime\":\"claude\",\"prefer\":{\"stickyStation\":\"node-c\"}}", "what pion/sched takes: " + base_codec::json_stringify(request))
+  sched_must(base_codec::json_stringify(request) == "{\"kind\":\"chat_placement\",\"event\":\"place\",\"requester\":\"alice@example.com\",\"runtime\":\"claude\",\"prefer\":{\"stickyStation\":\"node-c\"}}", "what pion/sched takes: " + base_codec::json_stringify(request))
   let placed = sched_place_answer(kept, sched_j(SCHED_T_WORLD), request, SCHED_PLACE_T_NOW)
   let out = sched_of(placed)
   sched_must(placed.status == 200 && field(out, "mode") == "enforce" && sched_epoch(out) == 1L && field(out, "policyHash") == enforce.hash, "enforce said: " + placed.body)
@@ -115,4 +115,31 @@ test "a workspace's policy in force is said to members' overviews; off, shadowed
   let broken = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   sched_must(!sched_in_force(broken, "w1"), "unreadable: not said")
   broken.close()
+}
+
+test "place validates speed and requires Ultrafast for the requested model locally and remotely" (w : World) {
+  station_sys::set_world(w)
+  let cfg = speed_cfg()
+  let (db, owner) = summary_station("place-speed", cfg)
+  speed_checks(db)
+  let member = viewer_of("w1", true, "member")
+  let invalid = sched_place_now(sched_place_asked(db, member, "{\"request\":{\"speed\":\"turbo\"}}"))
+  sched_must(invalid.status == 400 && invalid.body.contains("speed must be standard, fast or ultrafast"), invalid.body)
+  let request = match sched_place_request(sched_j("{\"request\":{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"speed\":\" ultrafast \"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(field(request, "speed") == "ultrafast", "speed trimmed")
+  let kept = sched_kept(WIRE_MAIN_POLICY)
+  let row = fn(id : String, models : Array[String]) -> base_codec::Json {
+    let account = SummaryAccount::{ ..wire_subscription("egress-east", 0), runtime: "codex", ultrafast: models }
+    connect_row(id, wire_described("{\"labels\":{\"role\":\"main\"},\"egressGroup\":\"egress-east\"}", "normal", 0, summary=Some([account])), "station-office", 0)
+  }
+  let plain = row("station-main", ["other"])
+  let offered = sched_place_live(kept, [plain, row("station-fast", ["gpt-6-astra"])], request)
+  sched_must(field(prop(prop(offered, "decision"), "selected"), "targetId") == "station-fast", base_codec::json_stringify(offered))
+  let none = sched_place_live(kept, [plain], request)
+  sched_must(field(prop(none, "decision"), "action") == "reject", base_codec::json_stringify(none))
+  let usable = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), SCHED_PLACE_T_NOW)
+  let input = sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true,\"scheduling\":{\"labels\":{\"role\":\"main\"}}}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable))
+  let local = sched_of(sched_place_answer(kept, sched_projected(input, runtime="codex"), request, SCHED_PLACE_T_NOW))
+  sched_must(field(prop(prop(local, "decision"), "selected"), "accountId") == "quick", base_codec::json_stringify(local))
+  db.close()
 }

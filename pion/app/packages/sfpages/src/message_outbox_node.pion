@@ -42,9 +42,10 @@ fn outgoing_said(o : sfbase::Outgoing) -> sfbase::Message {
 
 ///|
 /// What the viewer sent, not yet the chat's (`o`), as its row draws it (mine_said_node's `m` while it is on its way):
-/// its words, what it quotes and its files.
+/// its words, what it quotes and its files; marked as sent from here (`outgoing`), so its chat references lead with
+/// what is known here of their agents before the core names its chats (linked_agents_of).
 fn outgoing_row(o : sfbase::Outgoing) -> sfbase::Message {
-  sfbase::Message::{ ..outgoing_said(o), quotes: o.quotes, attachments: o.attachments }
+  sfbase::Message::{ ..outgoing_said(o), quotes: o.quotes, attachments: o.attachments, outgoing: o.id }
 }
 
 ///|
@@ -138,11 +139,12 @@ fn outbox_uploads_node(v : view::View, here : MessageNodeHere, out : () -> Optio
 /// core does it, red a moment where that failed (the core's doing, as it says it now), none pressed while one is done,
 /// 重试 not while the chat's station is not reached; 编辑 either way, and for one that failed otherwise too.
 fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, o : () -> sfbase::Outgoing) -> Unit {
+  let row = chat_row_view(v, here)
   let on = fn() { [("station", here.station), ("id", o().id)] }
   let retrying = fn() { sfbase::core_doing(src, ["chat.retry"], on()) }
   let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) }
-  let busy = fn() { retrying() || dropping() }
-  let locked = fn() { (here.view)().offline }
+  let busy = fn() { retrying() || dropping() || (row.moving)() }
+  let locked = fn() { (row.offline)() }
   // (why it did not go, in its row's own words where the core says why: read on a touch screen too, where no pointer
   // brings a tip)
   let why = fn() {
@@ -160,6 +162,7 @@ fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   // station has back in the composer)
   let edit_node = fn(p : view::View) {
     unsent_button_node(p, here.tips, "edit", sf::t("common.edit"), fn() { !busy() }, fn() { false }, fn() { Option::None }, fn() {
+      guard !here_moving_refused(here) else { return }
       let now = signals::untracked(o)
       outbox_edit(src, here.station + ":" + here.session, now, fn() {
         outbox_node_call(p, src, here, "chat.discard", now.id)
@@ -205,9 +208,11 @@ fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// Beside what is held till its station is reached (outbox_take_back's, as nodes) in `v`: 编辑 (its words back in the
 /// composer, the entry dropped) and 删除, each pressed whether or not the station is reached, none while one is done.
 fn outbox_take_back_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, o : () -> sfbase::Outgoing) -> Unit {
+  let row = chat_row_view(v, here)
   let on = fn() { [("station", here.station), ("id", o().id)] }
-  let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) }
+  let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) || (row.moving)() }
   unsent_button_node(v, here.tips, "edit", sf::t("common.edit"), fn() { !dropping() }, fn() { false }, fn() { Option::None }, fn() {
+    guard !here_moving_refused(here) else { return }
     let now = signals::untracked(o)
     outbox_edit(src, here.station + ":" + here.session, now, fn() { outbox_node_call(v, src, here, "chat.discard", now.id) })
   })
@@ -217,14 +222,16 @@ fn outbox_take_back_node(v : view::View, src : sfbase::Source, here : MessageNod
 ///|
 /// What is asked of the core of an entry of the outbox (outbox_call's): by the chat's thread, else its session.
 fn outbox_node_call(v : view::View, src : sfbase::Source, here : MessageNodeHere, call : String, id : String) -> Unit {
+  // (its chat going to another station meanwhile: what waits to go is left as it is, read only till it is there)
+  guard !here_moving_refused(here) else { return }
   // (let go of by the viewer: what was sent as it is looked for no more, chat_body_node's sent_watched)
   if call == "chat.discard" {
     sent_outbox_discarded(here.station + "\u{1}" + here.session, id)
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("id", codec::Json::String(id))])
-  match (here.view)().thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    None => p.set("session", codec::Json::String(here.session))
+  match message_target((here.view)(), here.session) {
+    .ToThread(th) => p.set("thread", codec::Json::Number(th, Option::None))
+    .ToSession(session) => p.set("session", codec::Json::String(session))
   }
   // (the verb alone: act says it as 无法{what}：{error})
   let what = if call == "chat.retry" {

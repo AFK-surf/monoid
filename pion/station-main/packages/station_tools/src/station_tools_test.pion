@@ -623,7 +623,9 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
 
   // Member or wrong workspace cannot approve; owner in matching workspace can
   assert_true(asks.may_decide("member", Some("ws1"), ask_id, 7, "ts-1").is_some(), "member refused")
-  assert_true(asks.may_decide("owner", Some("ws2"), ask_id, 7, "ts-1").is_some(), "wrong ws refused")
+  assert_true(asks.may_decide("member", Some("ws1"), ask_id, 7, "ts-1") == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")), "member: words and key")
+  assert_true(asks.may_decide("owner", Some("ws2"), ask_id, 7, "ts-1") == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")), "wrong ws: words and key")
+  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "wrong-ts") == Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone")), "not this card: words and key")
   assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1").is_none(), "owner allowed")
 
   // Approve applies patch
@@ -635,7 +637,7 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
     _ => panic("expected ApprovedPatch")
   }
   // Card is no longer pending after decision
-  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1").is_some(), "decided card no longer pending")
+  assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1") == Some(("This MCP confirmation card is no longer pending.", "station.refused.mcp.askGone")), "decided card no longer pending")
 }
 
 test "dispatch: domain routing, upfront validation, and local door peer helpers" {
@@ -649,7 +651,6 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
     device: fn(_s, t, _a) { calls.push("device:" + t); text_reply("ok") },
     screen: fn(_s, t, _a) { calls.push("screen:" + t); text_reply("ok") },
     browser: fn(_s, t, _a) { calls.push("browser:" + t); text_reply("ok") },
-    project: fn(_s, t, _a) { calls.push("project:" + t); text_reply("ok") },
     search: fn(_s, t, _a) { calls.push("search:" + t); text_reply("ok") },
     managed_mcp: fn(_s, t, _a) { calls.push("mcp:" + t); text_reply("ok") },
     system: fn(_s, t, _a) { calls.push("sys:" + t); text_reply("ok") },
@@ -679,10 +680,9 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
   assert_true(!dispatch_tool(handlers, "s1", "device_list", base_codec::json_obj([])).is_error, "device_list ok")
   assert_true(!dispatch_tool(handlers, "s1", "screen", base_codec::json_obj([])).is_error, "screen ok")
   assert_true(!dispatch_tool(handlers, "s1", "browser", base_codec::json_obj([])).is_error, "browser ok")
-  assert_true(!dispatch_tool(handlers, "s1", "project_manage", base_codec::json_obj([("action", base_codec::json_str("list"))])).is_error, "project_manage ok")
   assert_true(!dispatch_tool(handlers, "s1", "search", base_codec::json_obj([("query", base_codec::json_str("hello"))])).is_error, "search ok")
   assert_true(!dispatch_tool(handlers, "s1", "mcp_servers", base_codec::json_obj([("action", base_codec::json_str("list"))])).is_error, "mcp_servers ok")
-  assert_eq_int(calls.length(), 10, "all 10 domain routes hit")
+  assert_eq_int(calls.length(), 9, "all 9 domain routes hit")
   // Local door origin checks
   assert_true(check_local_origin(Some("127.0.0.1:4750"), None, [4750]).is_none(), "loopback allowed")
   assert_true(check_local_origin(Some("127.0.0.1:4750"), Some("null"), [4750]).is_some(), "Origin refused")
@@ -1401,7 +1401,7 @@ test "a deferred tool reached through station_tool is marked for its door, and i
 }
 
 test "host isolation: an isolated session is declared none of host_chat_tools and cannot call them; others keep them" {
-  let names = ["chat_post", "chat_state", "chat_create", "session_send", "chat_configure", "project_manage", "chat_leave", "chat_archive", "skill_read"]
+  let names = ["chat_post", "chat_state", "chat_create", "session_send", "chat_configure", "chat_leave", "chat_archive", "skill_read"]
   let decls : Array[ToolDecl] = []
   for i in 0..<names.length() {
     decls.push(ToolDecl::{
@@ -1754,4 +1754,421 @@ test "every new mount carries =: this station's strictly local, another's pinned
   debug_assert(d == "winnow" && s == "winnow" && st is None && named, "local parsed")
   let (_, s2, st2, named2) = parse_mount("winnow")
   debug_assert(s2 == "winnow" && st2 is None && !named2, "bare from before")
+}
+
+test "station_tool with room for no names says how many each server gives, most first, the first eight (mcp.ts groupsOf)" {
+  let rest : Array[ToolDecl] = []
+  for i in 0..<50 { rest.push(make_tool_decl("cft__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<40 { rest.push(make_tool_decl("github__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<3 { rest.push(make_tool_decl("station_" + i.to_string(), "", base_codec::json_obj([]))) }
+  for i in 0..<3 { rest.push(make_tool_decl("b__t" + i.to_string(), "", base_codec::json_obj([]))) }
+  let d = indirect_tool(rest, room=0).description
+  if d != "Call a station tool not declared to you (96 of them, including cft: 50, github: 40, b: 3, station: 3), by name. Call it with no name first to list them with what each does, then with only name to read one's description and parameters, then with name and arguments to run it." { panic(d) }
+  let many : Array[ToolDecl] = []
+  for i in 0..<10 { many.push(make_tool_decl("s" + i.to_string() + "__x", "", base_codec::json_obj([]))) }
+  if !indirect_tool(many, room=0).description.contains("(10 of them, including s0: 1, s1: 1, s2: 1, s3: 1, s4: 1, s5: 1, s6: 1, s7: 1, ...)") { panic("eight named") }
+  if !indirect_tool([], room=0).description.contains("(0 of them), by name") { panic("none") }
+}
+
+test "fitted keeps within its budget when fewer tools behind station_tool name a longer ninth server (mcp.ts)" {
+  let t = fn(name : String, bytes : Int) -> ToolDecl {
+    let sb = StringBuilder::new()
+    for _ in 0..<bytes { sb.write_string("x") }
+    make_tool_decl(name, sb.to_string(), base_codec::json_obj([("type", base_codec::json_str("object"))]))
+  }
+  let tools : Array[ToolDecl] = [t("chat_post", 120), t("search", 300), t("chat_list", 300), t("chat_create", 300)]
+  for i in 0..<7 {
+    tools.push(t("s" + i.to_string() + "__a", 4000))
+    tools.push(t("s" + i.to_string() + "__b", 4000))
+  }
+  let zs = StringBuilder::new()
+  for _ in 0..<60 { zs.write_string("z") }
+  tools.push(t(zs.to_string() + "__a", 4000))
+  let not_core : Array[ToolDecl] = []
+  for x in tools { if !is_core(x.name) { not_core.push(x) } }
+  let mut checked = 0
+  for budget in 200..<3000 {
+    let fit = fitted(tools, budget)
+    let mut core = 0
+    for d in fit.declared { if is_core(d.name) { core += tool_weight(d) } }
+    if core + tool_weight(indirect_tool(not_core, room=0)) > budget { continue }
+    checked += 1
+    let mut total = 0
+    for d in fit.declared { total += tool_weight(d) }
+    if fit.indirect.length() > 0 { total += tool_weight(indirect_tool(fit.indirect, room=fit.room)) }
+    if total > budget { panic("budget " + budget.to_string() + ": " + total.to_string() + " B declared") }
+  }
+  if checked <= 100 { panic("checked " + checked.to_string()) }
+}
+
+test "managed MCP asks persist in Node JSON format, scrub patch secrets on decision, and handle errors" {
+  let asks = test_new_asks()
+  let mut next_card = 0
+  let post_card = fn(_s : String, _t : String, _c : base_codec::Json) -> Option[(Int, String)] {
+    next_card += 1
+    Some((100 + next_card, "ts-" + next_card.to_string()))
+  }
+  // 1. Post upsert ask with secret header
+  let upsert_args = base_codec::json_obj(
+    [
+      ("action", base_codec::json_str("upsert")),
+      (
+        "args",
+        base_codec::json_obj(
+          [
+            ("name", base_codec::json_str("docs")),
+            ("type", base_codec::json_str("http")),
+            ("url", base_codec::json_str("https://docs.example.com/mcp")),
+            ("headers", base_codec::json_obj([("Authorization", base_codec::json_str("Bearer top-secret-token"))])),
+            ("shared", base_codec::json_bool(true)),
+          ],
+        ),
+      ),
+    ],
+  )
+  let res1 = match asks.tool("s1", Some("ws1"), upsert_args, [], [], post_card) {
+    Ok(v) => v
+    Err(e) => panic("upsert failed: " + e)
+  }
+  let id1 = station_common::json_str_field(res1, "ask").unwrap_or("")
+  let serialized = asks.to_json_string()
+  assert_true(serialized.contains("\"confirmLabel\":"), "camelCase confirmLabel key")
+  assert_true(serialized.contains("top-secret-token"), "pending upsert keeps patch secret for approval")
+
+  // 2. Round-trip into a fresh instance and verify failed post_card preserves prior ask
+  let reloaded = test_new_asks()
+  reloaded.load_json_str(serialized)
+  let fail_post = fn(_s : String, _t : String, _c : base_codec::Json) -> Option[(Int, String)] { None }
+  let reload_args = base_codec::json_obj([("action", base_codec::json_str("reload"))])
+  assert_true(reloaded.tool("s1", Some("ws1"), reload_args, [], [], fail_post).is_err(), "failed post_card returns Err")
+  assert_eq_int(reloaded.seq, 0, "failed post_card does not bump seq")
+  assert_true(reloaded.may_decide("member", Some("ws1"), id1, 101, "ts-1") == Some(("Only workspace owners or admins can approve MCP server changes.", "station.refused.mcp.approveManagersOnly")), "member refused after reload")
+  assert_true(reloaded.may_decide("owner", Some("ws1"), id1, 101, "ts-1").is_none(), "owner allowed after reload")
+
+  // 3. Approve by optionId (ignoring localized label) applies secret and scrubs patch
+  match reloaded.choose("owner@example.com", id1, "Approve and apply", 101, "ts-1", [], option_id=Some("confirm")) {
+    McpChoiceOutcome::ApprovedPatch(sess, next_cfg, _) => {
+      assert_eq_str(sess, "s1", "session preserved")
+      assert_eq_int(next_cfg.length(), 1, "one server applied")
+      assert_eq_str(next_cfg[0].0, "docs", "docs server applied")
+    }
+    _ => panic("expected ApprovedPatch")
+  }
+  let after_approve = reloaded.to_json_string()
+  assert_true(!after_approve.contains("top-secret-token"), "approved ask scrubs patch secret")
+  assert_true(!after_approve.contains("\"patch\":"), "approved ask omits patch key")
+
+  // 4. Decline also scrubs patch
+  let asks2 = test_new_asks()
+  let res2 = match asks2.tool("s2", Some("ws1"), upsert_args, [], [], post_card) {
+    Ok(v) => v
+    Err(e) => panic("upsert2 failed: " + e)
+  }
+  let id2 = station_common::json_str_field(res2, "ask").unwrap_or("")
+  match asks2.choose("owner@example.com", id2, "Refuse", 102, "ts-2", [], option_id=Some("decline")) {
+    McpChoiceOutcome::Declined(_, _) => ()
+    _ => panic("expected Declined")
+  }
+  assert_true(!asks2.to_json_string().contains("top-secret-token"), "declined ask scrubs patch secret")
+
+  // 5. Node-format JSON fixture: decided entry strips leftover patch, malformed items skipped, capped at 32
+  let node_fixture = "[{\"id\":\"mcp_node1\",\"session\":\"s1\",\"ws\":\"ws1\",\"action\":\"remove\",\"name\":\"docs\",\"patch\":{\"docs\":null},\"confirmLabel\":\"批准并应用\",\"state\":\"asked\",\"thread\":55,\"ts\":\"1700.1\",\"by\":null},{\"id\":\"mcp_old\",\"session\":\"s1\",\"ws\":\"ws1\",\"action\":\"upsert\",\"name\":\"leak\",\"patch\":{\"leak\":{\"command\":\"echo\",\"env\":{\"K\":\"LEAK\"}}},\"confirmLabel\":\"批准并应用\",\"state\":\"confirmed\",\"thread\":56,\"ts\":\"1700.2\",\"by\":\"o@example.com\"},{\"bad\":true},\"nope\"]"
+  let from_node = test_new_asks()
+  from_node.load_json_str(node_fixture)
+  assert_eq_int(from_node.asks.length(), 2, "two valid entries kept")
+  assert_true(!from_node.to_json_string().contains("LEAK"), "decided node entry drops patch on load")
+  assert_true(from_node.may_decide("owner", Some("ws1"), "mcp_node1", 55, "1700.1").is_none(), "node asked entry is approvable")
+  from_node.load_json_str("{not valid json")
+  assert_eq_int(from_node.asks.length(), 0, "corrupt JSON degrades to empty")
+
+  let many : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    many.push(
+      base_codec::json_obj(
+        [
+          ("id", base_codec::json_str("mcp_" + i.to_string())),
+          ("session", base_codec::json_str("s" + i.to_string())),
+          ("ws", base_codec::json_str("ws1")),
+          ("action", base_codec::json_str("reload")),
+          ("name", base_codec::json_null()),
+          ("confirmLabel", base_codec::json_str("Approve")),
+          ("state", base_codec::json_str("asked")),
+          ("thread", base_codec::json_int(i + 1)),
+          ("ts", base_codec::json_str("t-" + i.to_string())),
+          ("by", base_codec::json_null()),
+        ],
+      ),
+    )
+  }
+  from_node.load_json(base_codec::json_arr(many))
+  assert_eq_int(from_node.asks.length(), MAX_PENDING_ASKS, "capped at MAX_PENDING_ASKS")
+  assert_eq_str(from_node.asks[0].id, "mcp_8", "oldest entries trimmed")
+  assert_eq_str(from_node.asks[MAX_PENDING_ASKS - 1].id, "mcp_39", "newest entry kept")
+}
+
+test "managed MCP asks enforce strict validation, no empty-patch fallback, byte bounds, rollback, and prune_ended" {
+  // 1. Non-array root returns Err without clobbering existing asks.
+  let asks = test_new_asks()
+  let mut seq = 0
+  let post_card = fn(_s : String, _t : String, _c : base_codec::Json) -> Option[(Int, String)] {
+    seq += 1
+    Some((100 + seq, "ts-" + seq.to_string()))
+  }
+  let ok_patch = base_codec::json_obj([("ok1", base_codec::json_obj([("command", base_codec::json_str("echo"))]))])
+  let upsert_ok = base_codec::json_obj(
+    [
+      ("action", base_codec::json_str("upsert")),
+      ("args", base_codec::json_obj([("name", base_codec::json_str("ok1")), ("command", base_codec::json_str("echo"))])),
+    ],
+  )
+  let _ = match asks.tool("s1", Some("ws1"), upsert_ok, [], [], post_card) {
+    Ok(v) => v
+    Err(e) => panic("seed upsert failed: " + e)
+  }
+  assert_true(asks.load_json_strict(base_codec::json_obj([("bad", base_codec::json_bool(true))])).is_err(), "non-array root returns Err")
+  assert_eq_int(asks.asks.length(), 1, "non-array root preserves existing asks")
+
+  // 2. Strict validation: thread bounds, empty ts, invalid/2-key patch, duplicate id dedupe.
+  let mk = fn(id : String, thread_j : base_codec::Json, ts : String, patch : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj(
+      [
+        ("id", base_codec::json_str(id)),
+        ("session", base_codec::json_str("s1")),
+        ("ws", base_codec::json_str("ws1")),
+        ("action", base_codec::json_str("upsert")),
+        ("name", base_codec::json_str("ok1")),
+        ("patch", patch),
+        ("confirmLabel", base_codec::json_str("Approve")),
+        ("state", base_codec::json_str("asked")),
+        ("thread", thread_j),
+        ("ts", base_codec::json_str(ts)),
+        ("by", base_codec::json_null()),
+      ],
+    )
+  }
+  let two_key = base_codec::json_obj(
+    [
+      ("ok1", base_codec::json_obj([("command", base_codec::json_str("echo"))])),
+      ("extra", base_codec::json_obj([("command", base_codec::json_str("echo"))])),
+    ],
+  )
+  let bad_entry = base_codec::json_obj([("ok1", base_codec::json_obj([("type", base_codec::json_str("ftp")), ("url", base_codec::json_str("ftp://bad"))]))])
+  let strict_fixture = base_codec::json_arr(
+    [
+      mk("bad_t0", base_codec::json_int(0), "1.1", ok_patch),
+      mk("bad_tneg", base_codec::json_int(-1), "1.2", ok_patch),
+      mk("bad_toobig", base_codec::json_int64(2147483648L), "1.3", ok_patch),
+      mk("bad_tfloat", base_codec::Json::Num(1.5, "1.5"), "1.4", ok_patch),
+      mk("bad_ts", base_codec::json_int(10), "", ok_patch),
+      mk("bad_2key", base_codec::json_int(10), "1.5", two_key),
+      mk("bad_entry", base_codec::json_int(10), "1.6", bad_entry),
+      mk("dup", base_codec::json_int(10), "1.7", ok_patch),
+      mk("dup", base_codec::json_int(10), "1.8", ok_patch),
+    ],
+  )
+  match asks.load_json_strict(strict_fixture) {
+    Ok(changed) => assert_true(changed, "strict load reports dropped/deduped entries")
+    Err(e) => panic("strict fixture failed: " + e)
+  }
+  assert_eq_int(asks.asks.length(), 1, "only deduped valid entry kept")
+  assert_eq_str(asks.asks[0].ts.unwrap_or(""), "1.8", "duplicate id keeps latest entry")
+
+  // 3. choose() with missing patch on upsert fails closed (never falls back to {}).
+  asks.asks[0].patch = None
+  match asks.choose("owner@example.com", "dup", "Approve", 10, "1.8", [], option_id=Some("confirm")) {
+    McpChoiceOutcome::ApplyFailed(_, msg) => assert_true(msg.contains("saved patch is missing"), "missing patch reports ApplyFailed")
+    _ => panic("expected ApplyFailed when patch is missing")
+  }
+  assert_true(asks.asks[0].state is McpAskState::Confirmed, "missing patch marks ask confirmed and scrubs")
+
+  // 4. 1 MiB byte bound drops decided entries first without dropping live Asked, and prepare_tool refuses overflow.
+  let big_val_sb = StringBuilder::new()
+  for _ in 0..<4000 { big_val_sb.write_byte(120 as Byte) }
+  let big_val = big_val_sb.to_string()
+  let big_env_fields : Array[(String, base_codec::Json)] = []
+  for i in 0..<32 {
+    let k = if i < 10 { "K0" + i.to_string() } else { "K" + i.to_string() }
+    big_env_fields.push((k, base_codec::json_str(big_val)))
+  }
+  let big_env = base_codec::json_obj(big_env_fields)
+  let big_items : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    let name = "big" + i.to_string()
+    big_items.push(
+      base_codec::json_obj(
+        [
+          ("id", base_codec::json_str("big_" + i.to_string())),
+          ("session", base_codec::json_str("sb" + i.to_string())),
+          ("ws", base_codec::json_str("ws1")),
+          ("action", base_codec::json_str("upsert")),
+          ("name", base_codec::json_str(name)),
+          ("patch", base_codec::json_obj([(name, base_codec::json_obj([("command", base_codec::json_str("echo")), ("env", big_env)]))])),
+          ("confirmLabel", base_codec::json_str("Approve")),
+          ("state", base_codec::json_str("asked")),
+          ("thread", base_codec::json_int(50 + i)),
+          ("ts", base_codec::json_str("5." + (i + 1).to_string())),
+          ("by", base_codec::json_null()),
+        ],
+      ),
+    )
+  }
+  let big_label_sb = StringBuilder::new()
+  for _ in 0..<25000 { big_label_sb.write_byte(121 as Byte) }
+  big_items.push(
+    base_codec::json_obj(
+      [
+        ("id", base_codec::json_str("decided_big")),
+        ("session", base_codec::json_str("sd")),
+        ("ws", base_codec::json_str("ws1")),
+        ("action", base_codec::json_str("reload")),
+        ("name", base_codec::json_null()),
+        ("confirmLabel", base_codec::json_str(big_label_sb.to_string())),
+        ("state", base_codec::json_str("confirmed")),
+        ("thread", base_codec::json_int(49)),
+        ("ts", base_codec::json_str("4.9")),
+        ("by", base_codec::json_str("o@example.com")),
+      ],
+    ),
+  )
+  let bounded = test_new_asks()
+  match bounded.load_json_strict(base_codec::json_arr(big_items)) {
+    Ok(changed) => assert_true(changed, "decided entry trimmed for 1 MiB bound")
+    Err(e) => panic("bounded load failed: " + e)
+  }
+  assert_eq_int(bounded.asks.length(), 8, "all 8 live Asked entries kept")
+  for i in 0..<bounded.asks.length() {
+    assert_true(bounded.asks[i].state is McpAskState::Asked, "kept entry is Asked")
+  }
+  let overflow_args = base_codec::json_obj(
+    [
+      ("action", base_codec::json_str("upsert")),
+      ("args", base_codec::json_obj([("name", base_codec::json_str("big8")), ("command", base_codec::json_str("echo")), ("env", big_env)])),
+    ],
+  )
+  assert_true(bounded.prepare_tool("sb_overflow", Some("ws1"), overflow_args, [], []).is_err(), "prepare_tool refuses when live Asked exceeds 1 MiB")
+
+  // 5. commit_posted / rollback_posted restores replaced pending ask unless superseded.
+  let rb = test_new_asks()
+  let p1 = match rb.prepare_tool("s_rb", Some("ws1"), upsert_ok, [], []) {
+    Ok(McpToolPlan::PostCard(p)) => p
+    _ => panic("expected PostCard p1")
+  }
+  let _ = match rb.commit_posted(p1, 70, "7.1") {
+    Ok(r) => r
+    Err(e) => panic("commit p1 failed: " + e)
+  }
+  let p2 = match rb.prepare_tool("s_rb", Some("ws1"), upsert_ok, [], []) {
+    Ok(McpToolPlan::PostCard(p)) => p
+    _ => panic("expected PostCard p2")
+  }
+  let (rep2, _, _) = match rb.commit_posted(p2, 70, "7.2") {
+    Ok(r) => r
+    Err(e) => panic("commit p2 failed: " + e)
+  }
+  rb.rollback_posted(p2.ask.id, "s_rb", 70, rep2)
+  assert_true(rb.may_decide("owner", Some("ws1"), p1.ask.id, 70, "7.1").is_none(), "rollback restores replaced pending ask")
+  let p3 = match rb.prepare_tool("s_rb", Some("ws1"), upsert_ok, [], []) {
+    Ok(McpToolPlan::PostCard(p)) => p
+    _ => panic("expected PostCard p3")
+  }
+  let (rep3, _, _) = match rb.commit_posted(p3, 70, "7.3") {
+    Ok(r) => r
+    Err(e) => panic("commit p3 failed: " + e)
+  }
+  let p4 = match rb.prepare_tool("s_rb", Some("ws1"), upsert_ok, [], []) {
+    Ok(McpToolPlan::PostCard(p)) => p
+    _ => panic("expected PostCard p4")
+  }
+  let _ = match rb.commit_posted(p4, 70, "7.4") {
+    Ok(r) => r
+    Err(e) => panic("commit p4 failed: " + e)
+  }
+  rb.rollback_posted(p3.ask.id, "s_rb", 70, rep3)
+  assert_true(rb.may_decide("owner", Some("ws1"), p4.ask.id, 70, "7.4").is_none(), "rollback of superseded ask keeps newer p4")
+
+  // Cross-thread commits for the same session keep both pending asks.
+  let p_ct = match rb.prepare_tool("s_rb", Some("ws1"), upsert_ok, [], []) {
+    Ok(McpToolPlan::PostCard(p)) => p
+    _ => panic("expected PostCard p_ct")
+  }
+  let (rep_ct, _, _) = match rb.commit_posted(p_ct, 71, "7.5") {
+    Ok(r) => r
+    Err(e) => panic("commit p_ct failed: " + e)
+  }
+  assert_eq_int(rep_ct.length(), 0, "different thread does not replace prior pending ask")
+  assert_true(rb.may_decide("owner", Some("ws1"), p4.ask.id, 70, "7.4").is_none(), "thread 70 ask remains pending")
+  assert_true(rb.may_decide("owner", Some("ws1"), p_ct.ask.id, 71, "7.5").is_none(), "thread 71 ask is pending")
+
+  // 6. prune_ended scopes by thread, preserves Unknown errors, and scrubs patch on confirmed-ended asks.
+  assert_true(!rb.has_pending_in_thread(999), "no pending ask in unrelated thread")
+  let mut unk_calls = 0
+  let (unk_changed, unk_had) = rb.prune_ended(Some(70), fn(_th : Int, _ts : String, _id : String) -> McpCardCheck {
+    unk_calls += 1
+    McpCardCheck::Unknown
+  })
+  assert_true(!unk_changed, "Unknown must not scrub pending ask")
+  assert_true(unk_had, "Unknown reports had_unknown")
+  assert_eq_int(unk_calls, 1, "Unknown checked matching ask once")
+  assert_true(rb.has_pending_in_thread(70), "Unknown keeps ask pending")
+  assert_true(rb.to_json_string().contains("\"patch\":"), "Unknown keeps patch")
+
+  let mut calls = 0
+  let (pruned, had_unk) = rb.prune_ended(Some(70), fn(_th : Int, _ts : String, _id : String) -> McpCardCheck {
+    calls += 1
+    McpCardCheck::Ended
+  })
+  assert_true(pruned, "prune_ended reports change")
+  assert_true(!had_unk, "Ended reports no unknown")
+  assert_eq_int(calls, 1, "prune_ended checks matching pending ask once")
+  assert_true(!rb.has_pending_in_thread(70), "ended ask no longer pending")
+  assert_true(rb.has_pending_in_thread(71), "unrelated thread 71 ask stays pending")
+  assert_true(rb.to_json_string().contains("\"patch\":"), "unrelated thread 71 ask keeps patch")
+  let mut calls71 = 0
+  let (pruned71, had_unk71) = rb.prune_ended(Some(71), fn(_th : Int, _ts : String, _id : String) -> McpCardCheck {
+    calls71 += 1
+    McpCardCheck::Ended
+  })
+  assert_true(pruned71, "prune_ended reports change for thread 71")
+  assert_true(!had_unk71, "Ended reports no unknown for thread 71")
+  assert_eq_int(calls71, 1, "prune_ended checks thread 71 pending ask once")
+  assert_true(!rb.has_pending_in_thread(71), "ended thread 71 ask no longer pending")
+  assert_true(!rb.to_json_string().contains("\"patch\":"), "pruned asks scrub all patches")
+
+  // 7. refit_decided evicts oldest decided asks over the 32-entry cap without dropping live Asked entries.
+  let rf = test_new_asks()
+  for i in 0..<33 {
+    let st = if i == 0 { McpAskState::Confirmed } else { McpAskState::Asked }
+    rf.asks.push(McpAsk::{
+      id: "rf_" + i.to_string(),
+      session: "s_rf_" + i.to_string(),
+      ws: "ws1",
+      action: "reload",
+      name: None,
+      patch: None,
+      confirm_label: "Approve",
+      state: st,
+      thread: Some(500 + i),
+      ts: Some("500." + (i + 1).to_string()),
+      by: if i == 0 { Some("o@example.com") } else { None },
+    })
+  }
+  assert_true(rf.refit_decided(), "refit_decided succeeds after evicting decided entry")
+  assert_eq_int(rf.asks.length(), MAX_PENDING_ASKS, "refit_decided enforces cap")
+  for i in 0..<rf.asks.length() {
+    assert_true(rf.asks[i].state is McpAskState::Asked, "refit_decided evicts decided before Asked")
+  }
+  rf.asks.push(McpAsk::{
+    id: "rf_over",
+    session: "s_rf_over",
+    ws: "ws1",
+    action: "reload",
+    name: None,
+    patch: None,
+    confirm_label: "Approve",
+    state: McpAskState::Asked,
+    thread: Some(600),
+    ts: Some("600.1"),
+    by: None,
+  })
+  assert_true(!rf.refit_decided(), "refit_decided returns false when live Asked alone exceeds cap")
 }

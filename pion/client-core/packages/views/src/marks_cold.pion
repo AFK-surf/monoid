@@ -1,0 +1,478 @@
+// A partial index enumerates only marked chats. SQLite otherwise favors chat_listed,
+// which includes every live chat, even when only one has a mark.
+import "sql"
+import "store"
+import "base_codec"
+
+let MARKS_JOIN : String = "chat AS c INDEXED BY chat_marks LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
+let MARKS_FILTER : String = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.unread FROM json_each(?) AS s CROSS JOIN " + MARKS_JOIN + " WHERE c.station = s.value AND " + MARKS_FILTER
+pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
+pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"
+
+/// A marked chat as 待处理 reads it cold: its record's text, or where `chat_marks_row` missed it, the record as
+/// `store::chat_marks_slim_parsed` read it (`parsed`, `text` then ""), so it is never written out and read back.
+struct ColdMarkRow {
+  station : String
+  id : String
+  last_active : Int64
+  text : String
+  parsed : Option[base_codec::Json]
+  unread : Option[Int64]
+}
+
+/// `read_marked_row` of a row read cold, of its record where it was read without its text.
+fn cold_marked_row(r : ColdMarkRow, me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  match r.parsed {
+    Some(raw) => read_marked_row_parsed(r.station, r.id, r.last_active, raw, None, r.unread, me, lang, said)
+    None => read_marked_row(r.station, r.id, r.last_active, r.text, r.unread, me, lang, said)
+  }
+}
+
+/// `marked_answered` of a row read cold (`cold_marked_row`): one answered is read again of its record answered.
+fn MarksMemo::cold_marked_answered(self : MarksMemo, db : sql::Sql, r : ColdMarkRow, row : MarkedRow, me : base_codec::Json,
+  lang : String, said : Bool) -> Option[MarkedRow] {
+  match r.parsed {
+    Some(raw) => match marked_asks(row) {
+      Some((th, seq)) if answered_after(db, self, r.station, th, seq, false) =>
+      read_marked_row_parsed(r.station, r.id, r.last_active, row_answered(raw), None, r.unread, me, lang, said)
+      _ => Some(row)
+    }
+    None => self.marked_answered(db, r.station, row, r.id, r.last_active, r.text, r.unread, me, lang, said)
+  }
+}
+
+/// The marked rows and counts held, then the states of chats kept read (`MarksKeptPending`): how many rows each wrote.
+pub fn MarksMemo::flush_marks_rows(self : MarksMemo, db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Int]) -> sql::SqlResult[Int]] = None) -> sql::SqlResult[Int] {
+  let marks = self.marks_pending.flush(db, in_soon~)
+  match self.kept_pending.flush(db, in_soon~) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => match marks {
+      sql::SqlResult::Ok(m) => sql::SqlResult::Ok(m + n)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+}
+
+pub fn MarksMemo::has_pending_marks_rows(self : MarksMemo) -> Bool {
+  self.marks_pending.has_pending() || self.kept_pending.has_pending()
+}
+
+/// Writes of `chat` from `gen_before` to `gen_after` of the named stations, carried over what is held to be
+/// kept (`store::MarksRowPending::advance_over_chat_writes`) and over every other station kept as counts that stood at
+/// `gen_before` with no write lost since. Only live writes that may affect marks invalidate the station's own counts.
+pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, station : String, touched_keys : Map[String, Bool],
+  gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
+  marks_noop : Bool = false) -> Unit {
+  self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~, marks_noop~)
+  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
+  let losses = db.soon_rollback_count()
+  let station_noop = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
+  for addr in self.stations.keys() {
+    let same_station = addr == station
+    if (same_station || extra_stations.contains(addr)) && !archived_only && !(same_station && station_noop) { continue }
+    match self.stations.get(addr) {
+      Some(st) => match st.sum_snapshot {
+        Some(snap) => {
+          if same_station && !archived_only && station_noop {
+            let mut hit = false
+            for k in touched_keys.keys() {
+              if st.rows.contains(k) { hit = true; break }
+            }
+            if hit { continue }
+          }
+          if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+}
+
+/// Like `changed`, but for committed live chat updates verified not to touch any mark
+/// (`archived = 0`, existing row with `OLD.tone IS NULL && OLD.asks = 0` and `NEW.tone IS NULL && NEW.asks = 0`).
+/// Keeps `self.stations[station]` intact when none of `keys` appears in `st.rows`, while still marking
+/// `unsent_chats_by_station` dirty so failed-outbox metadata refreshes on the next read.
+pub fn MarksMemo::changed_unmarked(self : MarksMemo, station : String, keys : Array[String]) -> Unit {
+  if keys.length() == 0 {
+    self.changed(station, keys)
+    return
+  }
+  match self.stations.get(station) {
+    Some(st) => {
+      for key in keys {
+        if st.rows.contains(key) {
+          self.changed(station, keys)
+          return
+        }
+      }
+    }
+    None => ()
+  }
+  match self.unsent_chats_by_station.get(station) {
+    Some(u) => { for key in keys { u.dirty_ids.set(key, true) } }
+    None => ()
+  }
+}
+
+// Keep the index order even when hits and misses alternate. The second read addresses
+// each missing record by its full primary key and puts it back in its original slot.
+fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bool) -> Option[Array[ColdMarkRow]] {
+  if !db.verified_tables.contains(store::CHAT_MARKS_ROW) || !db.verified_tables.contains("chat_marks") || db.indexes_later.contains("chat_marks") { return None }
+  let rows : Array[ColdMarkRow] = []
+  let missing : Array[base_codec::Json] = []
+  let slots : Array[Int] = []
+  let offset = if many { 1 } else { 0 }
+  let stmt = if many { MARKS_MANY } else { MARKS_ONE }
+  match db.query_each(stmt, [sql::SqlParam::Text(arg)], fn(r : sql::SqlRow) -> Bool {
+    let st = if many { r.col_text(0) } else { arg }
+    let id = r.col_text(offset)
+    match r.col_opt_text(offset + 2) {
+      Some(raw) => rows.push(ColdMarkRow::{ station: st, id, last_active: r.col_int64(offset + 1), text: raw, parsed: None, unread: r.col_opt_int64(offset + 3) })
+      None => {
+        slots.push(rows.length())
+        missing.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(id)]))
+        rows.push(ColdMarkRow::{ station: st, id, last_active: 0L, text: "", parsed: None, unread: None })
+      }
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => {
+      if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
+        db.verified_tables.remove("chat_marks")
+      }
+      return None
+    }
+    _ => ()
+  }
+  if slots.length() == 0 { return Some(rows) }
+  let gen = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))]
+  let found = [0]
+  match db.query_each(MARKS_MISSES, params, fn(r : sql::SqlRow) -> Bool {
+    let slot = slots[r.col_int(0)]
+    let row = rows[slot]
+    let raw = r.col_text(2)
+    // (its record kept as it is read, written out only as it is kept: `MarksRowPending::flush`)
+    let parsed = if db.is_read_only() { None } else { store::chat_marks_slim_parsed(raw) }
+    let text = match parsed { Some(_) => ""; None => raw }
+    rows[slot] = ColdMarkRow::{ station: row.station, id: row.id, last_active: r.col_int64(1), text, parsed, unread: r.col_opt_int64(3) }
+    found[0] += 1
+    true
+  }) {
+    sql::SqlResult::Err(_) => return None
+    _ => ()
+  }
+  if found[0] != slots.length() || gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return None }
+  if !db.is_read_only() {
+    for slot in slots {
+      let row = rows[slot]
+      match row.parsed {
+        Some(slim) => self.marks_pending.hold_parsed(db, row.station, row.id, row.last_active, row.unread, slim)
+        None => self.marks_pending.hold(db, row.station, row.id, row.last_active, row.unread, row.text)
+      }
+    }
+  }
+  Some(rows)
+}
+
+// The counts kept are unadjusted. Never persist answered, outbox or inbox overlays.
+fn MarksStationBase::pack(self : MarksStationBase) -> String {
+  let fields : Array[String] = []
+  for n in [self.alert, self.wait, self.unread, self.said, self.elsewhere, self.mine_alert, self.mine_wait, self.mine_unread,
+    self.watch_alert, self.watch_wait, self.watch_unread, self.item_alert, self.item_wait, self.item_done_msg, self.item_done_agent] {
+    fields.push(n.to_string())
+  }
+  fields.join(",")
+}
+
+fn marks_base_of(text : String) -> Option[MarksStationBase] {
+  if text.length() > 164 { return None }
+  let parts = text.split(",")
+  if parts.length() != 15 { return None }
+  let v : Array[Int] = []
+  for part in parts {
+    match base_codec::parse_int64_str(part) {
+      Some(n) if n >= 0L && n <= 2147483647L && n.to_string() == part => v.push(n.to_int())
+      _ => return None
+    }
+  }
+  if v[1] != 0 || v[6] != 0 || v[9] != 0 || v[12] != 0 || v[11] != v[0] || v[5] > v[0] || v[8] > v[0] ||
+  v[7] > v[2] || v[10] > v[2] || v[3] != v[13] || v[14] > v[2] - v[13] { return None }
+  Some(MarksStationBase::{ alert: v[0], wait: v[1], unread: v[2], said: v[3], elsewhere: v[4],
+    mine_alert: v[5], mine_wait: v[6], mine_unread: v[7], watch_alert: v[8], watch_wait: v[9], watch_unread: v[10],
+    item_alert: v[11], item_wait: v[12], item_done_msg: v[13], item_done_agent: v[14] })
+}
+
+/// The most chats waiting on a card version 2 names (`marks_sum_pack`): a station with more keeps no counts.
+pub let MARKS_SUM_WAITS_MOST : Int = 64
+let MARKS_SUM_TEXT_MOST : Int = 8192
+
+/// What a station's counts are kept as, and of which version: version 1 where no row waits on a card (what an older core
+/// reads too), else version 2, the counts of the rows that wait on none, `;`, then the ids of those that do (a JSON
+/// array), which each read reads again and settles as it stands (`MarksMemo::read_sums`). None where none is kept.
+fn marks_sum_pack(base : MarksStationBase, waits : Array[String]) -> Option[(Int, String)] {
+  let counts = base.pack()
+  if marks_base_of(counts) is None { return None }
+  if waits.length() == 0 { return Some((1, counts)) }
+  if waits.length() > MARKS_SUM_WAITS_MOST { return None }
+  let ids : Array[base_codec::Json] = []
+  for id in waits { ids.push(base_codec::json_str(id)) }
+  let text = counts + ";" + base_codec::json_stringify(base_codec::json_arr(ids))
+  if text.length() > MARKS_SUM_TEXT_MOST { None } else { Some((2, text)) }
+}
+
+/// A station's counts kept as version `ver` (`marks_sum_pack`): those of its rows that wait on no card, and the ids of
+/// those that do (each once). None where the text is not one `marks_sum_pack` makes.
+fn marks_sum_of(ver : Int, text : String) -> Option[(MarksStationBase, Array[String])] {
+  if ver == 1 {
+    return match marks_base_of(text) { Some(b) => Some((b, [])); None => None }
+  }
+  if ver != 2 || text.length() > MARKS_SUM_TEXT_MOST { return None }
+  let mut at = -1
+  for i in 0..<text.length() {
+    if text.code_unit_at(i) == 59 {
+      at = i
+      break
+    }
+  }
+  if at < 0 { return None }
+  let base = match marks_base_of(text.slice(0, at)) {
+    Some(b) => b
+    None => return None
+  }
+  let xs = match base_codec::json_parse(text.slice(at + 1, text.length())) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  if xs.length() == 0 || xs.length() > MARKS_SUM_WAITS_MOST { return None }
+  let ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for x in xs {
+    match x {
+      base_codec::Json::Str(id) if !seen.contains(id) => {
+        seen.set(id, true)
+        ids.push(id)
+      }
+      _ => return None
+    }
+  }
+  Some((base, ids))
+}
+
+let MARKS_SUMS : String = "SELECT m.station,m.ver,m.base FROM json_each(?) AS s CROSS JOIN chat_marks_sum AS m ON m.station=s.value AND m.viewer=? AND m.ver IN (1,2)"
+
+/// Marked chats each named by its station and id (`[[station, id], ...]`): its row kept where `chat_marks_row` has
+/// it, else its record. The `chat_marks` index alone says a chat is marked; its record is read only where no row is kept.
+pub let MARKS_POINTS : String = "SELECT j.key, m.last_active, m.json, m.unread, CASE WHEN m.json IS NULL THEN c.last_active END, CASE WHEN m.json IS NULL THEN c.json END, CASE WHEN m.json IS NULL THEN c.unread END FROM json_each(?) AS j CROSS JOIN " +
+"chat AS c INDEXED BY chat_marks ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]') AND " + MARKS_FILTER +
+" LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
+
+/// What a summary of a station kept as counts must read of its rows besides (`MarksMemo::sum_want`): the chats the
+/// inbox names by id (`chat:<station>/<id>`), and whether it names a failure (counts kept only where nothing alerts).
+struct MarksSumWant {
+  ids : Array[String]
+  fails : Bool
+}
+
+/// What a station kept as counts (`MarksMemo::read_sums`) was read of: the chats as they stood and the writes lost since,
+/// the entries and threads its waiting rows were settled against (none where it names none waiting), the chats read by
+/// key (found or not), and whether its counts hold all that alerts.
+struct MarksSumSnapshot {
+  mut chat_gen : Int64
+  losses : Int64
+  waits_gens : Array[(Int, Int64, Int64)]
+  ids : Map[String, Bool]
+  fails_ok : Bool
+}
+
+/// Whether what was kept still stands for `want`: nothing it was read or settled of moved, and every row `want` names
+/// was read with it.
+fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, station : String, want : MarksSumWant) -> Bool {
+  if self.chat_gen != db.table_generation("chat") || self.losses != db.soon_rollback_count() { return false }
+  for g in self.waits_gens {
+    if !answer_stands(db, station, g.0, self.losses, g.1, g.2) { return false }
+  }
+  if want.fails && !self.fails_ok { return false }
+  for id in want.ids {
+    if !self.ids.contains(id) { return false }
+  }
+  true
+}
+
+/// One chat a summary read of counts reads by its key: of which hit, its id, and whether the counts name it waiting.
+struct MarksSumPoint {
+  hit : Int
+  id : String
+  waits : Bool
+}
+
+/// The stations of `stations` whose counts are kept for `viewer`, each kept as counts (`sum_snapshot`) with the rows
+/// `wants` names and those its counts name waiting read by their keys in one statement, the waiting ones settled as
+/// they stand now (`answered_ahead`) and counted on top. A station is left unread (to be read whole) where its counts
+/// cannot be read, it names a failure while something alerts, or a chat its counts name waiting is no longer so.
+fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String], viewer : String, wants : Map[String, MarksSumWant],
+  me : base_codec::Json, lang : String) -> Unit {
+  let addrs : Array[base_codec::Json] = []
+  for st in stations { addrs.push(base_codec::json_str(st)) }
+  let args = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs))), sql::SqlParam::Text(viewer)]
+  let hits : Array[(String, MarksStationBase, Array[String])] = []
+  match db.query_each(MARKS_SUMS, args, fn(r : sql::SqlRow) -> Bool {
+    if let Some((base, waits)) = marks_sum_of(r.col_int(1), r.col_text(2)) { hits.push((r.col_text(0), base, waits)) }
+    true
+  }) {
+    sql::SqlResult::Err(_) => return
+    _ => ()
+  }
+  let gen = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  let waits_gens : Array[Array[(Int, Int64, Int64)]] = []
+  let ok : Array[Bool] = []
+  let points : Array[MarksSumPoint] = []
+  let keys : Array[base_codec::Json] = []
+  for i, hit in hits {
+    waits_gens.push([])
+    let (address, base, waits) = hit
+    let want = wants.get(address).unwrap_or(MarksSumWant::{ ids: [], fails: false })
+    // (a failure named finds its rows by the failure alone: only where none of the rows not read alerts)
+    ok.push(!want.fails || base.alert == 0)
+    let seen : Map[String, Bool] = Map::new()
+    for id in waits {
+      seen.set(id, true)
+      points.push(MarksSumPoint::{ hit: i, id, waits: true })
+    }
+    for id in want.ids {
+      if seen.contains(id) { continue }
+      seen.set(id, true)
+      points.push(MarksSumPoint::{ hit: i, id, waits: false })
+    }
+  }
+  for p in points {
+    if ok[p.hit] { keys.push(base_codec::json_arr([base_codec::json_str(hits[p.hit].0), base_codec::json_str(p.id)])) }
+  }
+  // (each row read, and whether it was read of its record, `chat_marks_row` having none)
+  let read : Array[Option[(ColdMarkRow, Bool)]] = []
+  for _ in points { read.push(None) }
+  // (each asked of a station kept, by its place among them)
+  let slots : Array[Int] = []
+  for k, p in points { if ok[p.hit] { slots.push(k) } }
+  if keys.length() > 0 {
+    match db.query_each(MARKS_POINTS, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+      let slot = slots[r.col_int(0)]
+      let p = points[slot]
+      let station = hits[p.hit].0
+      read[slot] = match r.col_opt_text(2) {
+        Some(raw) => Some((ColdMarkRow::{ station, id: p.id, last_active: r.col_int64(1), text: raw, parsed: None, unread: r.col_opt_int64(3) }, false))
+        None => {
+          let raw = r.col_text(5)
+          let parsed = if db.is_read_only() { None } else { store::chat_marks_slim_parsed(raw) }
+          let text = match parsed { Some(_) => ""; None => raw }
+          Some((ColdMarkRow::{ station, id: p.id, last_active: r.col_int64(4), text, parsed, unread: r.col_opt_int64(6) }, true))
+        }
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => {
+        if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
+          db.verified_tables.remove("chat_marks")
+        }
+        return
+      }
+      _ => ()
+    }
+    if gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return }
+  }
+  let rows : Array[(MarksSumPoint, MarkedRow, ColdMarkRow, Bool)] = []
+  let asked : Array[(String, Int, Int)] = []
+  // Points are grouped by hit. Only conversational asks depend on the thread.
+  let seen_threads : Map[Int, Int] = Map::new()
+  for k, p in points {
+    if !ok[p.hit] { continue }
+    match read[k] {
+      Some((r, missed)) => match cold_marked_row(r, me, lang, false) {
+        // (one the counts name waiting waits still, and one they count waits on no card: else they are not of these rows)
+        Some(row) if row.waits == p.waits => {
+          rows.push((p, row, r, missed))
+          if p.waits {
+            if marked_asks(row) is Some((th, seq)) {
+              asked.push((r.station, th, seq))
+              if seen_threads.get(th) != Some(p.hit) {
+                seen_threads.set(th, p.hit)
+                let (e, t) = answer_gens(db, r.station, th)
+                waits_gens[p.hit].push((th, e, t))
+              }
+            }
+          }
+        }
+        Some(_) => { ok[p.hit] = false }
+        None => if p.waits { ok[p.hit] = false }
+      }
+      None => if p.waits { ok[p.hit] = false }
+    }
+  }
+  answered_ahead(db, self, asked)
+  let ids : Map[Int, Map[String, Bool]] = Map::new()
+  for p in points {
+    if !ok[p.hit] { continue }
+    match ids.get(p.hit) {
+      Some(m) => m.set(p.id, true)
+      None => {
+        let m : Map[String, Bool] = Map::new()
+        m.set(p.id, true)
+        ids.set(p.hit, m)
+      }
+    }
+  }
+  let made : Map[Int, MarksStation] = Map::new()
+  for i, hit in hits {
+    if !ok[i] { continue }
+    let (_, base, _) = hit
+    let kept = MarksSumSnapshot::{
+      chat_gen: gen,
+      losses,
+      waits_gens: waits_gens[i],
+      ids: ids.get(i).unwrap_or(Map::new()),
+      fails_ok: base.alert == 0,
+    }
+    made.set(i, MarksStation::new(base=base, sum_snapshot=Some(kept)))
+  }
+  for entry in rows {
+    let (p, row, r, missed) = entry
+    let st = match made.get(p.hit) {
+      Some(st) => st
+      None => continue
+    }
+    if p.waits {
+      // (settled as it stands now, and counted: the counts kept leave it out)
+      match self.cold_marked_answered(db, r, row, me, lang, false) {
+        Some(settled) => st.put_row(settled)
+        None => ()
+      }
+    } else {
+      // (counted already: kept only for the inbox's keys and the overlays to find)
+      st.put_row(row)
+      let _ = row_contrib(st.base, row, false, false, false, false, -1)
+    }
+    // (one read of its record is kept as `cold_rows` keeps one missed, in the flush after)
+    if missed && !db.is_read_only() {
+      match r.parsed {
+        Some(slim) => self.marks_pending.hold_parsed(db, r.station, r.id, r.last_active, r.unread, slim)
+        None => self.marks_pending.hold(db, r.station, r.id, r.last_active, r.unread, r.text)
+      }
+    }
+  }
+  for i, hit in hits {
+    match made.get(i) {
+      Some(st) => {
+        self.next_rev += 1
+        st.rev = self.next_rev
+        st.ordered_dirty = true
+        st.dirty.clear()
+        self.stations.set(hit.0, st)
+      }
+      None => ()
+    }
+  }
+}

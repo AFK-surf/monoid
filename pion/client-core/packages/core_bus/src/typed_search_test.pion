@@ -1,0 +1,81 @@
+fn ts_text() -> String {
+  "{\"words\":[\"m\"],\"wait\":{\"reading\":true},\"items\":[],\"items\":[" +
+  "{\"id\":\"a\",\"station\":\"ws/s\",\"title\":\"A\",\"foundText\":\"x\",\"foundText\":\"found\",\"foundMarks\":[{\"from\":1,\"to\":3},7,{\"from\":\"2\"}]," +
+  "\"archived\":true,\"outside\":\"W\",\"outsideEmoji\":\"e\",\"outsideIcon\":\"i\",\"outsideWorkspace\":\"w2\",\"otherStation\":true,\"time\":{\"lastActiveAt\":{\"at\":5,\"ago\":\"now\"}}}," +
+  "3,{\"id\":\"b\",\"foundText\":null,\"archived\":1,\"otherStation\":\"yes\",\"outside\":7},{\"id\":\"c\",\"foundText\":\"\",\"foundText\":3,\"foundMarks\":\"no\"}]," +
+  "\"messages\":[{\"station\":\"ws/s\",\"seq\":4,\"chat\":{\"id\":\"a\",\"title\":\"A\"},\"by\":\"me\",\"moreInChat\":2,\"moreInChatAtLeast\":true,\"text\":\"msg\"," +
+  "\"marks\":[{\"from\":0,\"to\":2}],\"time\":{\"createdAt\":{\"ago\":\"1m\",\"at\":9}}},{\"chat\":null,\"seq\":\"x\"},null]," +
+  "\"groups\":[{\"kind\":\"files\",\"title\":\"Files\",\"more\":true,\"items\":[{\"kind\":\"file\",\"key\":\"k\",\"title\":\"F\",\"dir\":true,\"open\":{\"to\":\"files\",\"root\":\"r\",\"path\":\"p\",\"how\":\"read\",\"chat\":null}}," +
+  "{\"key\":\"n\",\"open\":null},{\"key\":\"o\",\"open\":[1]},4]},\"g\"]}"
+}
+
+test "what a search finds reads every field the pages read, a key said twice by its last value" {
+  let read = fn(t : String) { typed_search_from_base(vi_base(t)) }
+  let text = ts_text()
+  let a = read(text)
+  if !bus_json_equal(a.head, from_base(vi_base("{\"words\":[\"m\"],\"wait\":{\"reading\":true}}"))) { panic("head") }
+  if a.items.length() != 4 { panic("items") }
+  let c = a.items[0]
+  if c.item.id != "a" || c.item.title != "A" || c.item.ago != "now" || c.found != Some("found") || c.marks.length() != 3 || c.marks[0] != (1, 3) || c.marks[1] != (0, 0) || c.marks[2] != (0, 0) { panic("chat") }
+  if !c.archived || c.outside != "W" || c.outside_emoji != "e" || c.outside_icon != "i" || c.outside_workspace != "w2" || !c.other_station { panic("chat outside") }
+  if a.items[1].item.id != "" || a.items[1].found != None || a.items[1].marks.length() != 0 { panic("non-object chat") }
+  let b = a.items[2]
+  if b.found != None || b.archived || b.other_station || b.outside != "" { panic("odd chat") }
+  if a.items[3].found != None || a.items[3].marks.length() != 0 { panic("replaced found") }
+  if a.messages.length() != 3 { panic("messages") }
+  let m = a.messages[0]
+  if m.station != "ws/s" || m.seq != 4.0 || m.chat.id != "a" || m.by != "me" || m.more_in_chat != 2 || !m.more_in_chat_at_least || m.text != "msg" || m.marks[0] != (0, 2) || m.ago != "1m" { panic("message") }
+  if a.messages[1].seq != 0.0 || a.messages[1].chat != typed_chat_item(base_codec::json_obj([])) || a.messages[2].chat.id != "" { panic("odd messages") }
+  if a.groups.length() != 2 || a.groups[1].kind != "" || a.groups[1].items.length() != 0 { panic("groups") }
+  let g = a.groups[0]
+  if g.kind != "files" || g.title != "Files" || !g.more || g.items.length() != 4 { panic("group") }
+  let open = TypedFoundOpen::{ to: "files", station: "", chat: None, job: None, root: Some("r"), path: "p", how: "read" }
+  if g.items[0].key != "k" || g.items[0].title != "F" || !g.items[0].dir || g.items[0].open != Some(open) { panic("item") }
+  if g.items[1].open != None || g.items[2].open != None || g.items[3].key != "" { panic("odd open") }
+  for h in [("\"at\":5", "\"at\":6"), ("\"at\":9", "\"at\":10")] {
+    let changed = text.replace(h.0, h.1)
+    if changed == text || !typed_search_same(a, read(changed)) { panic("hidden " + h.0) }
+  }
+  for v in [
+    ("\"title\":\"A\",\"foundText\"", "\"title\":\"B\",\"foundText\""), ("\"found\"", "\"other\""), ("\"to\":3", "\"to\":4"),
+    ("\"otherStation\":true", "\"otherStation\":false"), ("\"outsideIcon\":\"i\"", "\"outsideIcon\":\"j\""), ("\"text\":\"msg\"", "\"text\":\"msh\""),
+    ("\"moreInChat\":2", "\"moreInChat\":3"), ("\"ago\":\"1m\"", "\"ago\":\"2m\""), ("\"title\":\"F\"", "\"title\":\"G\""),
+    ("\"how\":\"read\"", "\"how\":\"play\""), ("\"open\":null", "\"open\":{}"), ("\"more\":true", "\"more\":false"), ("\"reading\":true", "\"reading\":false"),
+  ] {
+    let changed = text.replace(v.0, v.1)
+    if changed == text || typed_search_same(a, read(changed)) { panic("visible " + v.0) }
+  }
+}
+
+test "the chats a chat search finds compare as a search's, its head without them" {
+  let text = "{\"reading\":false,\"messages\":[],\"items\":[{\"id\":\"a\",\"title\":\"A\",\"otherStation\":true,\"time\":{\"lastActiveAt\":{\"at\":1}}}]}"
+  let a = typed_chat_search_from_base(vi_base(text))
+  if a.items.length() != 1 || !a.items[0].other_station || a.items[0].item.title != "A" { panic("items") }
+  if !bus_json_equal(a.head, from_base(vi_base("{\"reading\":false,\"messages\":[]}"))) { panic("head") }
+  if !typed_chat_search_same(a, typed_chat_search_from_base(vi_base(text.replace("\"at\":1", "\"at\":2")))) { panic("hidden") }
+  if typed_chat_search_same(a, typed_chat_search_from_base(vi_base(text.replace("\"title\":\"A\"", "\"title\":\"B\"")))) { panic("title") }
+  if typed_chat_search_same(a, typed_chat_search_from_base(vi_base(text.replace("\"reading\":false", "\"reading\":true")))) { panic("head change") }
+}
+
+test "rows of a search the router kept are the rows read before, a changed one read again" {
+  let v = vi_base(ts_text())
+  let a = typed_search_from_base(v)
+  let swap = fn(j : base_codec::Json, key : String, at : Int, x : base_codec::Json) {
+    match j {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { if f.0 == key && f.1 is base_codec::Json::Arr(xs) && xs.length() > at { let ys = xs.copy(); ys[at] = x; out.push((f.0, base_codec::Json::Arr(ys))) } else { out.push(f) } }
+        base_codec::Json::Obj(out)
+      }
+      _ => j
+    }
+  }
+  let w = swap(v, "items", 2, vi_base("{\"id\":\"z\",\"title\":\"Z\"}"))
+  let b = typed_search_from_base(w, prev=a, was=v)
+  if !physical_equal(b.items[0], a.items[0]) || !physical_equal(b.messages[0], a.messages[0]) || !physical_equal(b.groups[0], a.groups[0]) { panic("kept rows") }
+  if physical_equal(b.items[2], a.items[2]) || b.items[2].item.title != "Z" || typed_search_same(a, b) { panic("changed row") }
+  let c = typed_search_from_base(vi_base(ts_text()), prev=a, was=v)
+  if physical_equal(c.items[0], a.items[0]) || !typed_search_same(a, c) { panic("rows of another value read again, and the same") }
+  let cs = typed_chat_search_from_base(v)
+  if !physical_equal(typed_chat_search_from_base(w, prev=cs, was=v).items[0], cs.items[0]) { panic("chat search rows") }
+}

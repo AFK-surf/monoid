@@ -74,7 +74,7 @@ fn pcf_station(root : String, name : String, sv : PcfService, runs : Bool) -> Pc
       if sv.live.keys().length() > sv.peak[0] { sv.peak[0] = sv.live.keys().length() }
       Ok(c)
     },
-    send: fn(c, text) { (inner.send)(c, text) },
+    send: fn(c, text, binary) { (inner.send)(c, text, binary) },
     close: fn(_c) { let _ = sv.live.remove(name) },
   }
   let d = host_plugins::ConnectDriver::new(host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), "ws_a", m.id, m, crypto::sha256_hex(wasm), wasm, wire, env, fn(_msg) { () })
@@ -210,7 +210,8 @@ fn pcf_done(root : String, stations : Array[PcfStation]) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect found by two stations that see each other: the leader alone claims and dials, whichever looks first" {
+test "plugin connect found by two stations that see each other: the leader alone claims and dials, whichever looks first" (w : World) {
+  station_sys::set_world(w)
   for first_a in [true, false] {
     let root = pcf_root("see")
     let sv = pcf_service()
@@ -229,7 +230,8 @@ test "plugin connect found by two stations that see each other: the leader alone
   }
 }
 
-test "plugin connect found by two stations at once, in every interleaving: never two dialed in while B reaches A; one left once they exchange" {
+test "plugin connect found by two stations at once, in every interleaving: never two dialed in while B reaches A; one left once they exchange" (w : World) {
+  station_sys::set_world(w)
   // (where B's whole settling runs inside A's: before A asks, as A asks `connect.holds`, as A fences, after A)
   for at in ["before", "holds", "fence", "after"] {
     // (which way it reaches: both, A's to B cut, B's to A cut, neither; `connect.holds` alone, or everything)
@@ -269,7 +271,8 @@ test "plugin connect found by two stations at once, in every interleaving: never
   }
 }
 
-test "plugin connect whose leader's fence does not go through: nothing dialed until it does, the other claims nothing beside it" {
+test "plugin connect whose leader's fence does not go through: nothing dialed until it does, the other claims nothing beside it" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("fence")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -288,7 +291,8 @@ test "plugin connect whose leader's fence does not go through: nothing dialed un
   pcf_done(root, [a, b])
 }
 
-test "plugin connect whose fence a station never answers again: let be once it no longer answers at all" {
+test "plugin connect whose fence a station never answers again: let be once it no longer answers at all" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("gone")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -303,7 +307,8 @@ test "plugin connect whose fence a station never answers again: let be once it n
   pcf_done(root, [a, b])
 }
 
-test "plugin connect left to a leader that never claims it: asked about again once its time is past, that leader left out" {
+test "plugin connect left to a leader that never claims it: asked about again once its time is past, that leader left out" (w : World) {
+  station_sys::set_world(w)
   // (two stations: the leader answers but never settles; three: two of them left to a third that never settles)
   for three in [false, true] {
     let root = pcf_root("defer")
@@ -331,7 +336,8 @@ test "plugin connect left to a leader that never claims it: asked about again on
   }
 }
 
-test "plugin connect beside a station that cannot run it, or as the station stops: claimed alone, or nothing claimed" {
+test "plugin connect beside a station that cannot run it, or as the station stops: claimed alone, or nothing claimed" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("runs")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, false))
@@ -343,7 +349,8 @@ test "plugin connect beside a station that cannot run it, or as the station stop
   pcf_done(root, [a, b])
 }
 
-test "plugin connect cut off from the other station: each runs its own until they exchange, then the one whose claim lost lets go" {
+test "plugin connect cut off from the other station: each runs its own until they exchange, then the one whose claim lost lets go" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("split")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -370,7 +377,8 @@ test "a fence's answer: the connect's claim kept there, none, or a page that doe
   pcx_ck(host_upkeep::plugin_connect_cursor_before("acme.race") < host_upkeep::plugin_connect_cursor("acme.race"), "the page begins before its place")
 }
 
-test "a connect plugin may run only while this station's directory says it holds it and it is not paused" {
+test "a connect plugin may run only while this station's directory says it holds it and it is not paused" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("may")
   pcx_ck(station_sys::mkdir_p(root), "data")
   pcx_ck(plugin_connect_may_run(root, "st_a", "ws_a", PCF_ID, true, []), "a signal provider always")
@@ -383,7 +391,8 @@ test "a connect plugin may run only while this station's directory says it holds
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect fence answered by a station that did not take the claim in, or keeps one not taken in here: nothing dialed" {
+test "plugin connect fence answered by a station that did not take the claim in, or keeps one not taken in here: nothing dialed" (w : World) {
+  station_sys::set_world(w)
   // (B does not take A's claim in: it keeps none, so A's fence is not confirmed until it does)
   let root = pcf_root("reject")
   let sv = pcf_service()
@@ -413,7 +422,8 @@ test "plugin connect fence answered by a station that did not take the claim in,
   pcf_done(root2, [a2, b2])
 }
 
-test "plugin connect fence: a claim written moves the directory's version on, and a retry is timed from when the fence ended" {
+test "plugin connect fence: a claim written moves the directory's version on, and a retry is timed from when the fence ended" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("wrote")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -451,6 +461,7 @@ test "plugin connect fence: a claim written moves the directory's version on, an
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
   let v = mh.dir_version()
   plugin_claim_wrote(Some(mh))()
@@ -489,7 +500,8 @@ test "a fence's pages followed past any number of claims before the connect's pl
   pcx_ck(plugin_fence_confirms(true, [hash("x")], Some(hash("x"))) && !plugin_fence_confirms(true, [hash("y")], Some(hash("x"))) && !plugin_fence_confirms(false, [hash("y")], None), "one kept there: confirmed only where the same is kept here")
 }
 
-test "connect plugins settled at once: with no station id nothing changes, not even a wait" {
+test "connect plugins settled at once: with no station id nothing changes, not even a wait" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("local")
   pcx_ck(station_sys::mkdir_p(root), "data")
   // (a claim made here whose fence has not reached st_b yet)
@@ -506,7 +518,8 @@ test "connect plugins settled at once: with no station id nothing changes, not e
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect whose fence had not gone through as the process ended: fenced again before it starts, whatever the next process remembers" {
+test "plugin connect whose fence had not gone through as the process ended: fenced again before it starts, whatever the next process remembers" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("restart")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -526,7 +539,8 @@ test "plugin connect whose fence had not gone through as the process ended: fenc
   pcf_done(root, [a, b])
 }
 
-test "a connect plugin held elsewhere now: whoever asks, first or again, is answered only once that very run has ended" {
+test "a connect plugin held elsewhere now: whoever asks, first or again, is answered only once that very run has ended" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("yield")
   pcx_ck(station_sys::mkdir_p(root), "data")
   let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_y", "acme.lost")
@@ -537,12 +551,10 @@ test "a connect plugin held elsewhere now: whoever asks, first or again, is answ
   let (kl, kk, ko) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"), plugin_connect_key("ws_z", "acme.lost", "sha"))
   for x in [(kl, lost), (kk, kept), (ko, other)] {
     let (k, r) = x
-    PLUGIN_CONNECTS.lock().set(k, r)
-    PLUGIN_CONNECTS.unlock()
+    PLUGIN_CONNECTS.with_lock(fn(items) { items.set(k, r) })
   }
   let has = fn(k : String) -> Bool {
-    let yes = PLUGIN_CONNECTS.lock().contains(k)
-    PLUGIN_CONNECTS.unlock()
+    let yes = PLUGIN_CONNECTS.with_lock(fn(items) { items.contains(k) })
     yes
   }
   // (no station id: refused, nobody's claim can be told apart; no workspace: nothing of one. Nothing told to stop)
@@ -561,7 +573,8 @@ test "a connect plugin held elsewhere now: whoever asks, first or again, is answ
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "the directory is exchanged again as the rosters change once it changed since a station was told it whole" {
+test "the directory is exchanged again as the rosters change once it changed since a station was told it whole" (w : World) {
+  station_sys::set_world(w)
   let mh = MoveHandle::{
     asks: Channel::new(4),
     peers: host_mesh::PeerQueue::new(),
@@ -585,6 +598,7 @@ test "the directory is exchanged again as the rosters change once it changed sin
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
   pcx_ck(mh.exchange_wanted("st_b"), "never told: asked")
   mh.set("told:st_b", base_codec::json_int64(mh.dir_version()))
@@ -595,7 +609,8 @@ test "the directory is exchanged again as the rosters change once it changed sin
   pcx_ck(!mh.exchange_wanted("st_b"), "waiting for its retry: left to it")
 }
 
-test "plugin connect fence cut short as the station stops: its mark kept, nothing settled" {
+test "plugin connect fence cut short as the station stops: its mark kept, nothing settled" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("stop")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -611,7 +626,8 @@ test "plugin connect fence cut short as the station stops: its mark kept, nothin
   pcf_done(root, [a, b])
 }
 
-test "plugin connect fence asked of a station that refuses it (still draining): reached, the start held back until it confirms" {
+test "plugin connect fence asked of a station that refuses it (still draining): reached, the start held back until it confirms" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("refused")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -622,20 +638,21 @@ test "plugin connect fence asked of a station that refuses it (still draining): 
   pcx_ck(pcf_waiting(r) && sv.dialed.length() == 0 && net.unreached.length() == 0, "refused: waits, nothing dialed")
   let _ = net.refused.remove(pcf_pair("st_a", "st_b"))
   pcx_ck(pcf_held(pcf_settle(a, net, 1000L + PLUGIN_FENCE_RETRY_MS)) && sv.dialed == ["st_a"], "answered: started once")
-  let ok = host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("holds", base_codec::json_bool(false))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
-  let no = host_mesh::PeerReply::{ token: 0L, result: Err("still draining"), unreached: false, stopped: false, stopping: false, no_bytes: false }
-  let gone = host_mesh::PeerReply::{ token: 0L, result: Err("unreachable"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let ok = host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("holds", base_codec::json_bool(false))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let no = host_mesh::PeerReply::{ token: 0L, result: Err("still draining"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let gone = host_mesh::PeerReply::{ token: 0L, result: Err("unreachable"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
   pcx_ck(plugin_reply_of(ok) is Some(Some(_)) && plugin_reply_of(no) is Some(None) && plugin_reply_of(gone) is None, "an answer, a refusal (reached), not reached")
-  let busy = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: false, stopping: false, no_bytes: false }
-  let off = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport unavailable: the station is not on the mesh yet"), unreached: true, stopped: false, stopping: false, no_bytes: false }
-  let stopped = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), unreached: true, stopped: true, stopping: false, no_bytes: false }
+  let busy = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let off = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport unavailable: the station is not on the mesh yet"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let stopped = host_mesh::PeerReply::{ token: 0L, result: Err("peer transport busy"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   pcx_ck(plugin_reply_of(busy) is Some(None) && plugin_reply_of(off) is Some(None) && plugin_reply_of(stopped) is None, "never sent from here: held back as a refusal, never cut off (unless stopping)")
   let roster = fn(current : Bool) -> base_codec::Json { base_codec::json_obj([("current", base_codec::json_bool(current)), ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("st_b")), ("mode", base_codec::json_str("full"))])]))]) }
   pcx_ck(plugin_roster_stations(roster(true)) is Some(_) && plugin_roster_stations(roster(false)) is None, "a roster not current is none had")
   pcf_done(root, [a, b])
 }
 
-test "plugin connect marks: one being written, or marks that cannot be read, fence the claim again; a roster not had settles nothing" {
+test "plugin connect marks: one being written, or marks that cannot be read, fence the claim again; a roster not had settles nothing" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("marks")
   let sv = pcf_service()
   let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
@@ -659,7 +676,8 @@ test "plugin connect marks: one being written, or marks that cannot be read, fen
   pcf_done(root, [a, b])
 }
 
-test "plugin connect marks that cannot be read, set aside as one fence ends: every other claim held here stays marked" {
+test "plugin connect marks that cannot be read, set aside as one fence ends: every other claim held here stays marked" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("marks2")
   pcx_ck(station_sys::mkdir_p(root), "data")
   let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_a", "acme.one")
@@ -672,7 +690,8 @@ test "plugin connect marks that cannot be read, set aside as one fence ends: eve
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect marks that cannot be read, set aside as a claim not held here is let go of: written anew all the same" {
+test "plugin connect marks that cannot be read, set aside as a claim not held here is let go of: written anew all the same" (w : World) {
+  station_sys::set_world(w)
   let root = pcf_root("marks3")
   pcx_ck(station_sys::mkdir_p(root), "data")
   let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_a", "acme.two")

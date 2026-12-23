@@ -1,93 +1,53 @@
 // The immutable cloud archive of archived conversations (src/replica/cloud-archive.ts): sealed into a transcript-carrying
 // S3/R2 target, let go of the disk only past `evictArchivedAfterDays` and only while the archive checks out ("没有在云端
 // 归档的，不删"), its chat, history and files brought back as they are read or the conversation is shown again.
+import { CmftConnectRuntime } from "../src/comma/cmft.ts";
+import { CMFT_READY } from "../src/store/cmft-retention.ts";
+import { Admin } from "../src/api/admin.ts";
+import { png4k } from "./cas-png.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { AGY_REMADE, AGY_SCRATCH } from "../src/agents/agy-kept.ts";
+import { AGY_REMADE, AGY_SCRATCH, agyCli } from "../src/agents/agy-kept.ts";
 import { agyConversations } from "../src/agents/agy.ts";
 import { readBackupConfig } from "../src/replica/backup-config.ts";
-import { type ArchiveClient, AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS } from "../src/replica/cloud-archive.ts";
+import { Catalog } from "../src/replica/catalog.ts";
+import { ArchiveRead } from "../src/replica/archive-read.ts";
+import { sfb1Seal } from "../src/replica/crypto.ts";
+import { S3HttpError } from "../src/replica/s3.ts";
+import { sessionReplays } from "../src/replica/cloud-deletes.ts";
+import { catalogAccess, deleteRoutes } from "../src/replica/catalog-access.ts";
+import { AGY_DERIVED, CloudArchive, CloudArchiveUnavailable, DAY_MS, EVICT_EVERY_MS, EVICT_MOST, keptOf, sameKept } from "../src/replica/cloud-archive.ts";
+import { Copies, GATHER_MS } from "../src/replica/copies.ts";
+import { Fibers } from "../src/ops/fibers.ts";
+import { dataDir as replicaDataDir } from "./replica-fakes.ts";
+import { Exporter, nothingTold, type Told } from "./reference/replica-export.ts";
+import { log } from "../src/ops/log.ts";
 import { packed } from "../src/sessions/archive.ts";
 import { ColdRooms } from "../src/sessions/cold.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { archive, archiveBy, expireArchived, transcriptCopy } from "../src/sessions/lifecycle.ts";
 import { AUTO } from "../src/store/store.ts";
+import { CLOUD_ROWS_PAGE, setCloudLastEvictAt, type CloudEvictPlan } from "../src/store/cloud-archive.ts";
 import { targetsMoved } from "../src/replica/backup-config.ts";
+import { takeTranscriptHints } from "../src/read/transcript.ts";
+import { transcriptPathsSoon } from "../src/read/transcript-soon.ts";
 import { Readers } from "../src/read/pool.ts";
 import { CLOUD_CHAT_PENDING, CLOUD_TRANSCRIPTS_PENDING } from "../src/read/store.ts";
-import { Bucket, KEY, targetConfig } from "./cloud-archive-fakes.ts";
-import { Rig, message, reply, settle } from "./hub-fakes.ts";
+import { archiveCatalog, archivedObject, published } from "./cloud-archive-catalog.ts";
+import { Bucket, ORIGIN, SUCCESSOR, targetConfig } from "./cloud-archive-fakes.ts";
+import { Rig, message, reply, settle, testClock } from "./hub-fakes.ts";
+import type { StoreChange } from "../src/store/rows.ts";
 
 
-type Opts = { s3?: boolean; includeTranscripts?: boolean; days?: number };
+import { type Opts, archivedSession, entriesOf, evictedAt, onDisk, receipts, rig, turnsOf } from "./_cloud-archive-helpers.ts";
 
-/// A rig whose hub keeps archived sessions cold, with a cloud archive over a bucket in memory. `cloudOf` makes another
-/// over the same store (another station's origin, the ones it took the place of, another bucket name).
-function rig(o: Opts = {}) {
-  let r!: Rig;
-  const cold = new ColdRooms(() => r.hub);
-  r = new Rig({ cold });
-  const bucket = new Bucket();
-  let now = 0;
-  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number; seal?: number } } = {}) => new CloudArchive({
-    store: r.store,
-    config: () => r.config,
-    backup: () => readBackupConfig(o.s3 === false ? { backup: { ...(o.days !== undefined ? { evictArchivedAfterDays: o.days } : {}) } } : targetConfig({ includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket })),
-    home: () => "ws",
-    origin: () => c.origin ?? "st",
-    now: () => now,
-    restoring: (k) => r.hub.restoring(k),
-    transcriptCopy: (k) => transcriptCopy(r.hub, k),
-    formerly: () => c.formerly ?? [],
-    client: () => bucket.client(),
-    ...(c.most !== undefined ? { most: c.most } : {}),
-  });
-  const cloud = cloudOf();
-  r.hub.cloudArchive = cloud;
-  return { r, bucket, cloud, cloudOf, at: (ms: number) => (now = ms) };
-}
-
-/// An idle session with its history, a file sent in its chat, archived and packed.
-async function archivedSession(r: Rig, ts = "1700000000.000100", runtimeId?: string) {
-  const m = message({ threadTs: ts, ts });
-  await r.accept(m);
-  await settle();
-  const key = sessionKey("cl", "C1", m.threadTs);
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "an answer" });
-  await r.call(key, "chat_state", { kind: "final" });
-  r.claude.last().complete();
-  await settle();
-  if (runtimeId !== undefined) r.store.db.prepare("UPDATE sessions SET runtime_session_id = ? WHERE key = ?").run(runtimeId, key);
-  const transcript = join(r.config.profiles[0]!.home, "projects", "x", `${r.session(key).runtimeSessionId}.jsonl`);
-  mkdirSync(dirname(transcript), { recursive: true });
-  writeFileSync(transcript, `${'{"type":"user","message":{"content":"history"}}\n'.repeat(2000)}`);
-  const workspace = r.session(key).workspace;
-  mkdirSync(join(workspace, "uploads"), { recursive: true });
-  writeFileSync(join(workspace, "uploads", "shot.png"), "a picture");
-  await archive(r.hub, key, true);
-  const actor = r.hub.actor(r.session(key));
-  await actor.evict();
-  await actor.cleanArchive();
-  await settle();
-  // A week on, its workspace keeps only the files sent in its chat, on the disk again (expireArchived).
-  await expireArchived(r.hub, r.session(key).archivedAt! + 7 * DAY_MS);
-  assert.ok(existsSync(join(workspace, "uploads", "shot.png")));
-  const thread = r.store.sessionThreads(key)[0]!.thread.id;
-  return { m, key, transcript, workspace, thread };
-}
-
-const entriesOf = (r: Rig, thread: number) => r.store.db.prepare("SELECT * FROM entries WHERE thread = ? ORDER BY n").all(thread);
-const turnsOf = (r: Rig, key: string) => r.store.db.prepare("SELECT * FROM turns WHERE session_key = ? ORDER BY started_at, rowid").all(key);
-const evictedAt = (r: Rig, thread: number) => (r.store.db.prepare("SELECT cloud_evicted_at AS at FROM threads WHERE id = ?").get(thread) as { at: number | null }).at;
-const receipts = (r: Rig, key: string) => r.store.cloudReceipts(r.store.conversationOf(key));
-const onDisk = (transcript: string) => existsSync(transcript) || existsSync(packed(transcript));
-
-test("no S3/R2 target, or none keeping transcripts: nothing is sealed and nothing leaves the disk", async () => {
-  for (const o of [{ s3: false }, { includeTranscripts: false }] as Opts[]) {
+test("no S3/R2 target, or none keeping both attachments and transcripts: nothing is sealed and nothing leaves the disk", async () => {
+  for (const o of [{ s3: false }, { includeTranscripts: false }, { includeAttachments: false }] as Opts[]) {
     const { r, bucket, cloud } = rig(o);
     const { key, transcript, workspace, thread } = await archivedSession(r);
     const archivedAt = r.session(key).archivedAt!;
@@ -101,7 +61,7 @@ test("no S3/R2 target, or none keeping transcripts: nothing is sealed and nothin
   }
 });
 
-test("archived under 15 days: sealed into its cloud archive, nothing let go; past them, let go", async () => {
+test("archived under 7 days: sealed into its cloud archive, nothing let go; past them, let go", async () => {
   const { r, bucket, cloud } = rig();
   const { key, transcript, workspace, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
@@ -109,17 +69,21 @@ test("archived under 15 days: sealed into its cloud archive, nothing let go; pas
   assert.ok(before.length >= 2, "a person's message and the agent's answer");
   // Not even sealed in its first day: one shown again soon is never sent.
   assert.deepEqual(await cloud.upkeep(archivedAt + DAY_MS / 2), { sealed: 0, evicted: 0 });
-  assert.equal(await cloud.upkeep(archivedAt + 14 * DAY_MS).then((d) => d.sealed), 1);
+  assert.equal(await cloud.upkeep(archivedAt + 6 * DAY_MS).then((d) => d.sealed), 1);
   const [receipt] = receipts(r, key);
   assert.ok(receipt !== undefined && receipt.hasChat && receipt.hasTranscripts && receipt.evictedAt === null);
-  assert.ok(bucket.objects.has(receipt.manifestKey), "its manifest is in the bucket");
-  assert.ok([...bucket.objects.keys()].every((k) => k.startsWith("stillfail-backup/archive/")), "under the archive's own prefix, apart from the live copies");
-  assert.ok(onDisk(transcript) && existsSync(join(workspace, "uploads", "shot.png")) && evictedAt(r, thread) === null, "still on the disk at 14 days");
+  const { catalog, manifest } = await published(bucket, receipt);
+  assert.equal(manifest.archiveId, receipt.archiveId);
+  assert.equal(manifest.conversationKey, receipt.conversationKey);
+  assert.match(manifest.chatBlob.key, /^b:r:[0-9a-f]{64}$/);
+  const chatObject = await archivedObject(catalog, manifest.chatBlob.key);
+  assert.ok(bucket.objects.has(chatObject), "the published chat has a bundle");
+  assert.ok(onDisk(transcript) && existsSync(join(workspace, "uploads", "shot.png")) && evictedAt(r, thread) === null, "still on the disk at 6 days");
   // Sealed already: not sent again.
   const puts = bucket.puts;
-  assert.deepEqual(await cloud.upkeep(archivedAt + 14.5 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.deepEqual(await cloud.upkeep(archivedAt + 6.5 * DAY_MS), { sealed: 0, evicted: 0 });
   assert.equal(bucket.puts, puts);
-  assert.deepEqual(await cloud.upkeep(archivedAt + 15 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS), { sealed: 0, evicted: 1 });
   assert.ok(!onDisk(transcript), "its exclusive transcript left the disk");
   assert.deepEqual(readdirSync(join(workspace, "uploads")), [], "the files sent in its chat left the disk");
   assert.ok(existsSync(workspace), "its session's directory stays");
@@ -131,7 +95,27 @@ test("archived under 15 days: sealed into its cloud archive, nothing let go; pas
   await r.close();
 });
 
-test("an upload that fails writes no receipt and lets nothing go", async () => {
+test("a conversation of a workspace this station left is held, never sealed into a fence", async (t) => {
+  // (a station that left a workspace keeps its archived sessions as `retired:<id>`, which no fence takes)
+  const { r, bucket, cloud } = rig();
+  const { key, transcript } = await archivedSession(r);
+  r.store.db.prepare("UPDATE sessions SET ws = 'retired:01M3HNG540559HJG7H4RCWW0TE' WHERE key = ?").run(key);
+  const anchor = r.store.conversationOf(key);
+  assert.equal(r.store.cloudConversation(anchor).blocked, "retired");
+  const warned: string[] = [];
+  t.mock.method(log, "warn", (_part: string, what: string) => { warned.push(what); });
+  const archivedAt = r.session(key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(bucket.puts, 0, "nothing sent");
+  assert.ok(!warned.includes("archive batch deferred"), "no fence was tried");
+  await assert.rejects(cloud.seal(anchor, readBackupConfig(targetConfig()).s3[0]!.id), /The conversation changed during seal/);
+  assert.equal(bucket.puts, 0);
+  assert.deepEqual(receipts(r, key), []);
+  assert.ok(onDisk(transcript));
+  await r.close();
+});
+
+test("a failed upload or fence update writes no receipt and lets nothing go", async () => {
   const { r, bucket, cloud } = rig();
   const { key, transcript, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
@@ -140,27 +124,33 @@ test("an upload that fails writes no receipt and lets nothing go", async () => {
   assert.deepEqual(receipts(r, key), []);
   assert.ok(onDisk(transcript));
   assert.equal(evictedAt(r, thread), null);
-  // Once the target takes it again, it is sealed and, past its days, let go.
   bucket.failPuts = false;
-  assert.deepEqual(await cloud.upkeep(archivedAt + 31 * DAY_MS), { sealed: 1, evicted: 1 });
+  bucket.rejectFenceUpdate = true;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 31 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(bucket.rejectedFenceUpdates > 0, "the target rejected a versioned update");
+  assert.deepEqual(receipts(r, key), []);
+  assert.ok(onDisk(transcript));
+  assert.equal(evictedAt(r, thread), null);
+  bucket.rejectFenceUpdate = false;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 32 * DAY_MS), { sealed: 1, evicted: 1 });
   assert.ok(!onDisk(transcript));
   await r.close();
 });
 
-test("a manifest its target no longer answers for (gone, refused, unreachable) lets nothing go", async () => {
+test("an archive whose target says its objects are gone, refused, or unreachable lets nothing go", async () => {
   const { r, bucket, cloud } = rig();
   const { key, transcript, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
   await cloud.upkeep(archivedAt + 2 * DAY_MS);
   assert.equal(receipts(r, key).length, 1);
-  for (const head of ["missing", "refused", "offline"] as const) {
+  for (const head of ["refused", "offline", "missing"] as const) {
     bucket.head = head;
-    assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 0 }, head);
+    assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false, head);
     assert.ok(onDisk(transcript), head);
     assert.equal(evictedAt(r, thread), null, head);
   }
   bucket.head = "ok";
-  assert.deepEqual(await cloud.upkeep(archivedAt + 30 * DAY_MS), { sealed: 0, evicted: 1 });
+  assert.equal((await cloud.upkeep(archivedAt + 30 * DAY_MS)).evicted, 1);
   await r.close();
 });
 
@@ -181,7 +171,7 @@ test("shown again and gone on with: the old receipt no longer counts; sealed ane
   await settle();
   const later = r.session(key).archivedAt!;
   assert.ok(later >= archivedAt);
-  // Its days counted from now: still on the disk 15 days after the first archiving, the old receipt stale.
+  // Its days counted from now: still on the disk 7 days after the first archiving, the old receipt stale.
   assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false, "the old receipt does not hold what was said since");
   assert.equal(evictedAt(r, thread), null);
   assert.equal((await cloud.upkeep(later + 2 * DAY_MS)).sealed, 1, "sealed again");
@@ -204,6 +194,29 @@ test("a transcript another conversation goes on with is neither archived nor let
   assert.equal((await cloud.upkeep(archivedAt + 30 * DAY_MS)).evicted, 1, "the rest of it goes");
   assert.ok(existsSync(a.transcript) || existsSync(packed(a.transcript)), "the shared transcript stays");
   await r.close();
+});
+
+test("the archive checks other Claude projects again after a miss", async (t) => {
+  const { r, cloud, bucket, at } = rig();
+  t.after(() => r.close());
+  const id = "late-transcript";
+  const { key, transcript, workspace } = await archivedSession(r, undefined, id);
+  const file = existsSync(packed(transcript)) ? packed(transcript) : transcript;
+  const bytes = readFileSync(file);
+  const home = r.config.profiles[0]!.home;
+  takeTranscriptHints({ elsewhere: [[`${join(home, "projects")}\0${id}`, null]], rollouts: [], said: [] });
+  const live = await transcriptPathsSoon("claude", r.config.dataDir, [home], [id], [workspace]);
+  assert.deepEqual(live.paths, [], "an ordinary read still uses the miss");
+
+  const now = at(r.session(key).archivedAt! + 16 * DAY_MS);
+  assert.deepEqual(await cloud.upkeep(now), { sealed: 1, evicted: 1 });
+  const { manifest } = await published(bucket, receipts(r, key)[0]!);
+  const entry = manifest.transcripts.find((tr) => tr.path.endsWith(`/projects/x/${id}.jsonl${file === transcript ? "" : ".zst"}`));
+  assert.equal(entry?.session, key);
+  assert.equal(entry?.sha256, createHash("sha256").update(bytes).digest("hex"));
+  assert.ok(!onDisk(transcript));
+  await cloud.transcripts([key]);
+  assert.deepEqual(readFileSync(file), bytes);
 });
 
 test("let go, then read: its chat, history and files come back byte for byte; shown again, all of it", async () => {
@@ -434,6 +447,84 @@ test("read back, then let go again: the same archive, nothing sent again, once i
   await r.close();
 });
 
+/// A receipt's `has_transcripts` as the table holds it (evicted or not).
+const hasTranscriptsOf = (r: Rig, key: string) => (r.store.db.prepare("SELECT has_transcripts AS h FROM cloud_archives WHERE conversation_key = ?").get(r.store.conversationOf(key)) as { h: number }).h;
+
+/// Let go, then only its chat read back: its session and receipt stay evicted while its thread is not (partly back).
+async function partlyBack(r: Rig, cloud: CloudArchive, at: (ms: number) => number) {
+  const s = await archivedSession(r);
+  const archivedAt = r.session(s.key).archivedAt!;
+  assert.deepEqual(await cloud.upkeep(archivedAt + 16 * DAY_MS), { sealed: 1, evicted: 1 });
+  const back = at(archivedAt + 16 * DAY_MS);
+  await cloud.chats([s.thread]);
+  assert.equal(evictedAt(r, s.thread), null, "its chat is back");
+  assert.notEqual((r.store.db.prepare("SELECT cloud_evicted_at AS at FROM sessions WHERE key = ?").get(s.key) as { at: number | null }).at, null, "its session is not");
+  assert.notEqual(receipts(r, s.key)[0]!.evictedAt, null, "its receipt stays evicted");
+  assert.equal(hasTranscriptsOf(r, s.key), 1);
+  return { ...s, back };
+}
+
+test("partly back with a transcript its archive does not hold: marked stale, then brought back whole, sealed anew and let go once", async () => {
+  const { r, bucket, cloud, at } = rig();
+  const { key, transcript, back } = await partlyBack(r, cloud, at);
+  const first = receipts(r, key)[0]!;
+  const since = '{"type":"user","message":{"content":"written since"}}\n';
+  writeFileSync(transcript, since);
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(transcript), "it stays on the disk");
+  assert.equal(hasTranscriptsOf(r, key), 0, "its evicted receipt no longer counts");
+  assert.deepEqual(await cloud.upkeep(back + 1.2 * DAY_MS), { sealed: 1, evicted: 1 }, "brought back whole, sealed anew, let go");
+  assert.ok(!onDisk(transcript));
+  const now = receipts(r, key)[0]!;
+  assert.notEqual(now.archiveId, first.archiveId);
+  assert.equal(now.hasTranscripts, true);
+  assert.deepEqual(await cloud.upkeep(back + 1.3 * DAY_MS), { sealed: 0, evicted: 0 }, "nothing more to do");
+  // (what that round sends is the old archive's cleanup; after it, nothing more is sent)
+  const puts = bucket.puts;
+  assert.deepEqual(await cloud.upkeep(back + 1.4 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(bucket.puts, puts, "nothing sent again");
+  await cloud.transcripts([key]);
+  assert.equal(readFileSync(existsSync(transcript) ? transcript : packed(transcript)).length > 0, true);
+  await r.close();
+});
+
+test("partly back with a file sent in its chat its archive does not hold: marked stale, then sealed anew and let go once", async () => {
+  const { r, cloud, at } = rig();
+  const { key, workspace, back } = await partlyBack(r, cloud, at);
+  const first = receipts(r, key)[0]!;
+  const later = join(workspace, "uploads", "later.png");
+  mkdirSync(dirname(later), { recursive: true });
+  writeFileSync(later, "another picture");
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.ok(existsSync(later), "it stays on the disk");
+  assert.equal(hasTranscriptsOf(r, key), 0, "its evicted receipt no longer counts");
+  assert.deepEqual(await cloud.upkeep(back + 1.2 * DAY_MS), { sealed: 1, evicted: 1 }, "brought back whole, sealed anew, let go");
+  assert.ok(!existsSync(later));
+  assert.notEqual(receipts(r, key)[0]!.archiveId, first.archiveId);
+  assert.deepEqual(await cloud.upkeep(back + 1.3 * DAY_MS), { sealed: 0, evicted: 0 }, "nothing more to do");
+  await cloud.transcripts([key]);
+  assert.equal(readFileSync(later, "utf8"), "another picture", "what was sent since comes back");
+  await r.close();
+});
+
+test("a piece of a let go conversation's archive gone from the bucket: its evicted receipt still counts; one not evicted is sealed again", async () => {
+  const { r, bucket, cloud, at } = rig();
+  const { key, back } = await partlyBack(r, cloud, at);
+  const { catalog, manifest } = await published(bucket, receipts(r, key)[0]!);
+  const chunk = await archivedObject(catalog, manifest.transcripts[0]!.chunks[0]!.key);
+  bucket.missing.add(chunk);
+  assert.deepEqual(await cloud.upkeep(back + 1.1 * DAY_MS), { sealed: 0, evicted: 0 });
+  assert.equal(hasTranscriptsOf(r, key), 1, "the only archive of what was let go is not given up for a miss");
+  // Wholly back, not evicted: a miss marks it to be sealed again.
+  bucket.missing.delete(chunk);
+  await cloud.transcripts([key]);
+  assert.equal(receipts(r, key)[0]!.evictedAt, null);
+  bucket.missing.add(chunk);
+  assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false);
+  assert.equal(hasTranscriptsOf(r, key), 0);
+  await r.close();
+});
+
 test("a platform's thread that goes on while it is in its archive: numbered on, never over an archived message; sealed again before it goes again", async () => {
   const { r, cloud } = rig();
   const { m, key, thread } = await archivedSession(r);
@@ -467,27 +558,36 @@ test("a platform's thread that goes on while it is in its archive: numbered on, 
 });
 
 test("shown again while its upkeep lets it go: one after the other, never both at once", async () => {
-  const { r, bucket, cloud } = rig();
+  const { r, bucket, cloud, cloudOf, at } = rig();
   const { key, transcript, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
   const entries = entriesOf(r, thread);
   assert.equal((await cloud.upkeep(archivedAt + 2 * DAY_MS)).sealed, 1);
-  // Its target answers the eviction's HEAD only when the test says.
-  let answer!: () => void;
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  const client = bucket.client();
-  const head = client.headObject.bind(client);
-  bucket.client = () => ({ ...client, headObject: async (k: string) => { await held; return head(k); } }) as ArchiveClient;
-  const raced = new CloudArchive({
-    store: r.store, config: () => r.config, backup: () => readBackupConfig({ backup: { s3: [{ id: "r2", name: "R2", endpoint: "https://s3.example.com", bucket: "kept", accessKeyId: "AK", secretAccessKey: "SK", encryptionKey: KEY }] } }),
-    home: () => "ws", origin: () => "st", now: () => archivedAt + 16 * DAY_MS, restoring: (k) => r.hub.restoring(k), transcriptCopy: (k) => transcriptCopy(r.hub, k), client: () => bucket.client(),
-  });
+  const entered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const clientFor = bucket.client.bind(bucket);
+  bucket.client = (target) => {
+    const client = clientFor(target);
+    return { ...client, getRange: async (...args) => {
+      entered.resolve();
+      await held.promise;
+      return client.getRange(...args);
+    } };
+  };
+  at(archivedAt + 16 * DAY_MS);
+  const raced = cloudOf();
   r.hub.cloudArchive = raced;
   const upkeep = raced.upkeep(archivedAt + 16 * DAY_MS);
-  await settle();
+  try {
+    await Promise.race([entered.promise, upkeep.then(() => assert.fail("eviction did not read the bundle"))]);
+  } catch (error) {
+    held.resolve();
+    await upkeep;
+    throw error;
+  }
   // Shown again while the eviction waits on its target.
   const shown = Promise.resolve(archive(r.hub, key, false));
-  answer();
+  held.resolve();
   const done = await upkeep;
   await shown;
   await r.hub.waitRestore(key);
@@ -551,7 +651,7 @@ test("archived by the station, let go, then said to again (no mention): all of i
 });
 
 test("a station restored from a copy, with no receipts, finds the archives of the station it replaced and reads them", async () => {
-  const { r, cloud, cloudOf, at } = rig();
+  const { r, cloud, cloudOf, at } = rig({ prefix: "team A/中文" });
   const { key, thread } = await archivedSession(r);
   const entries = entriesOf(r, thread);
   const archivedAt = r.session(key).archivedAt!;
@@ -559,12 +659,12 @@ test("a station restored from a copy, with no receipts, finds the archives of th
   assert.equal((await cloud.upkeep(archivedAt + 16 * DAY_MS)).evicted, 1);
   // (the rows came with the copy; the receipts did not)
   r.store.db.exec("DELETE FROM cloud_archives");
-  const restored = cloudOf({ origin: "st-new", formerly: ["st"] });
+  const restored = cloudOf({ origin: SUCCESSOR, formerly: [ORIGIN] });
   r.hub.cloudArchive = restored;
   await restored.chats([thread]);
   assert.deepEqual(entriesOf(r, thread), entries);
   const [found] = receipts(r, key);
-  assert.equal(found!.origin, "st", "by the station that sealed it");
+  assert.equal(found!.origin, ORIGIN, "by the station that sealed it");
   await r.close();
 });
 
@@ -585,14 +685,16 @@ test("its history read back before its chat: every turn comes back with the chat
   await r.close();
 });
 
-test("a chat in the archive cut short or another: refused, not a row of it written", async () => {
+test("a truncated, corrupt, or changed chat bundle leaves the chat evicted", async () => {
   const { r, bucket, cloud, at } = rig();
   const { key, thread } = await archivedSession(r);
   const archivedAt = r.session(key).archivedAt!;
   at(archivedAt + 16 * DAY_MS);
-  await cloud.upkeep(archivedAt + 16 * DAY_MS);
-  const chatKey = [...bucket.objects.keys()].find((k) => k.endsWith("/chat.jsonl.zst.enc"))!;
+  assert.equal((await cloud.upkeep(archivedAt + 16 * DAY_MS)).evicted, 1);
+  const { catalog, manifest } = await published(bucket, receipts(r, key)[0]!);
+  const chatKey = await archivedObject(catalog, manifest.chatBlob.key);
   const whole = bucket.objects.get(chatKey)!;
+  bucket.requireRangeKey = chatKey;
   for (const broken of [whole.subarray(0, whole.length - 40), Buffer.concat([whole.subarray(0, 30), Buffer.alloc(whole.length - 30)])]) {
     bucket.objects.set(chatKey, broken);
     await assert.rejects(cloud.chats([thread]));
@@ -600,7 +702,25 @@ test("a chat in the archive cut short or another: refused, not a row of it writt
     assert.notEqual(evictedAt(r, thread), null);
   }
   bucket.objects.set(chatKey, whole);
+  let changed = false;
+  bucket.beforeRange = (key, etag) => {
+    if (key === chatKey && etag !== undefined && !changed) {
+      const updated = Buffer.from(whole);
+      updated[0] = updated[0]! ^ 1;
+      bucket.objects.set(chatKey, updated);
+      changed = true;
+    }
+  };
+  await assert.rejects(cloud.chats([thread]), /412/);
+  assert.equal(changed, true, "the second range carries the original version");
+  assert.equal(entriesOf(r, thread).length, 1);
+  assert.notEqual(evictedAt(r, thread), null);
+  bucket.objects.set(chatKey, whole);
+  delete bucket.beforeRange;
+  const before = bucket.ranges.length;
   await cloud.chats([thread]);
+  const ranges = bucket.ranges.slice(before).filter((range) => range.key === chatKey);
+  assert.ok(ranges.length > 1 && ranges.every((range) => range.length < whole.length), "the bundle is read in bounded ranges");
   assert.equal(evictedAt(r, thread), null);
   await r.close();
 });
@@ -611,7 +731,9 @@ test("a piece of its archive gone from the bucket: nothing let go, never taken f
   const archivedAt = r.session(key).archivedAt!;
   at(archivedAt + 16 * DAY_MS);
   assert.equal((await cloud.upkeep(archivedAt + 2 * DAY_MS)).sealed, 1);
-  const chunk = [...bucket.objects.keys()].find((k) => k.includes("/chunks/"))!;
+  const first = await published(bucket, receipts(r, key)[0]!);
+  const chunkRef = first.manifest.transcripts[0]!.chunks[0]!.key;
+  const chunk = await archivedObject(first.catalog, chunkRef);
   bucket.missing.add(chunk);
   assert.equal(await cloud.evictNow(r.store.conversationOf(key)), false);
   assert.ok(onDisk(transcript));
@@ -621,7 +743,11 @@ test("a piece of its archive gone from the bucket: nothing let go, never taken f
   bucket.objects.delete(chunk);
   const puts = bucket.puts;
   assert.equal((await cloud.upkeep(archivedAt + 3 * DAY_MS)).sealed, 1);
-  assert.ok(bucket.objects.has(chunk), "the missing piece sent again");
+  const repaired = await published(bucket, receipts(r, key)[0]!);
+  assert.equal(repaired.manifest.transcripts[0]!.chunks[0]!.key, chunkRef, "the same transcript content");
+  const replacement = await archivedObject(repaired.catalog, chunkRef);
+  assert.notEqual(replacement, chunk, "an immutable object gets a fresh key");
+  assert.ok(bucket.objects.has(replacement), "the missing piece sent again");
   assert.ok(bucket.puts > puts);
   // The same id at another bucket: nothing it holds is taken for held there.
   r.store.db.prepare("UPDATE cloud_archives SET has_transcripts = 0").run();
@@ -629,6 +755,9 @@ test("a piece of its archive gone from the bucket: nothing let go, never taken f
   const before = bucket.puts;
   await moved.seal(r.store.conversationOf(key), "r2");
   assert.ok(bucket.puts - before >= 3, "chunks, chat and manifest sent again for the other bucket");
+  const elsewhere = await published(bucket, receipts(r, key)[0]!, readBackupConfig(targetConfig({ bucket: "elsewhere" })).s3[0]!);
+  const movedChunk = await archivedObject(elsewhere.catalog, elsewhere.manifest.transcripts[0]!.chunks[0]!.key);
+  assert.ok(bucket.objectsFor("elsewhere").has(movedChunk), "the other bucket has the transcript");
   await r.close();
 });
 
@@ -684,30 +813,53 @@ test("the files sent in a chat working in a person's own directory are neither a
 test("its upkeep is started on the archive's beat, never waited on there, and stopped with the station", async () => {
   const { r, bucket, cloud } = rig();
   const { key } = await archivedSession(r);
-  let answer!: () => void;
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  const client = bucket.client();
-  bucket.client = () => ({ ...client, putObject: async (k: string, b: Buffer) => { await held; return client.putObject(k, b); } }) as ArchiveClient;
-  cloud.kick(r.session(key).archivedAt! + 2 * DAY_MS);
-  cloud.kick(r.session(key).archivedAt! + 2 * DAY_MS);
-  // (returned at once; the round waits on its target)
-  const stopped = cloud.stop();
-  answer();
-  await stopped;
-  assert.ok(true);
+  const entered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  bucket.beforePut = async () => {
+    entered.resolve();
+    await held.promise;
+  };
+  const upkeep = cloud.upkeep.bind(cloud);
+  const rounds: ReturnType<typeof upkeep>[] = [];
+  cloud.upkeep = (now) => {
+    const round = upkeep(now);
+    rounds.push(round);
+    return round;
+  };
+  try {
+    cloud.kick(r.session(key).archivedAt! + 2 * DAY_MS);
+    cloud.kick(r.session(key).archivedAt! + 2 * DAY_MS);
+    assert.equal(rounds.length, 1);
+    await Promise.race([entered.promise, rounds[0]!.then(() => assert.fail("upkeep did not write its target"))]);
+    const stopped = cloud.stop();
+    held.resolve();
+    await stopped;
+    assert.equal(receipts(r, key).length, 0, "the stopped round publishes no receipt");
+  } finally {
+    held.resolve();
+    delete bucket.beforePut;
+  }
   await r.close();
 });
 
 test("a station stopping while a conversation's chat is sent: its seal refused, nothing thrown out of the station", async () => {
   const { r, bucket, cloud, cloudOf } = rig();
-  const { key } = await archivedSession(r);
+  const { key, thread } = await archivedSession(r);
   const anchor = r.store.conversationOf(key);
-  const client = bucket.client();
-  // (the station stops as the chat's upload begins: the rows' stream throws as it is first read)
-  bucket.client = () => ({ ...client, putStream: (k: string, s: AsyncIterable<Buffer>) => {
-    if (k.endsWith("/chat.jsonl.zst.enc")) void cloud.stop();
-    return client.putStream(k, s);
-  } }) as ArchiveClient;
+  const entry = r.store.db.prepare("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (?, ?, 'message', ?, 'person', 'lin@example.com', ?, ?)");
+  for (let n = 10; n < 10 + CLOUD_ROWS_PAGE + 1; n++) entry.run(thread, n, `more-${n}`, "x".repeat(1200), n);
+  const clientFor = bucket.client.bind(bucket);
+  let interrupted = false;
+  bucket.client = (target) => {
+    const client = clientFor(target);
+    return { ...client, putStream: (k, s) => {
+      if (k.includes("/objects/chat/")) {
+        interrupted = true;
+        void cloud.stop();
+      }
+      return client.putStream(k, s);
+    } };
+  };
   // (an `error` with no listener: thrown out of an event, it ended the station)
   const thrown: unknown[] = [];
   const heard = (e: unknown) => thrown.push(e);
@@ -720,10 +872,11 @@ test("a station stopping while a conversation's chat is sent: its seal refused, 
     process.off("uncaughtException", heard);
     process.off("unhandledRejection", heard);
   }
+  assert.equal(interrupted, true, "stopped in the streaming chat upload");
   assert.deepEqual(thrown, []);
   assert.equal(receipts(r, key).length, 0);
-  assert.ok(![...bucket.objects.keys()].some((k) => k.endsWith("/chat.jsonl.zst.enc")), "no chat object left");
-  bucket.client = () => client;
+  assert.ok(![...bucket.objects.keys()].some((k) => k.includes("/objects/chat/")), "no partial chat object left");
+  bucket.client = clientFor;
   await cloudOf().seal(anchor, "r2");
   assert.equal(receipts(r, key).length, 1, "sealed whole by the next station");
   await r.close();
@@ -741,6 +894,237 @@ test("a round that stops at its bound goes on next round from the first conversa
   await r.close();
 });
 
+test("conversations are let go a round's worth at a time, the rounds between sealing as before; a round letting none go holds back none after it", async () => {
+  assert.equal(EVICT_MOST, 64);
+  assert.equal(EVICT_EVERY_MS, 2 * 60 * 60_000);
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { seal: 1, evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.deepEqual(await cloud.upkeep(t), { sealed: 1, evicted: 1 }, "the first round lets go at once");
+  assert.equal(r.store.cloudEvictedSession(one.key), true);
+  // Ten minutes on: the other is sealed, but none let go until the round's time has passed.
+  at(t + 10 * 60_000);
+  assert.deepEqual(await cloud.upkeep(t + 10 * 60_000), { sealed: 1, evicted: 0 });
+  assert.equal(receipts(r, two.key).length, 1, "sealed as before");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS - 1);
+  assert.equal((await cloud.upkeep(t + EVICT_EVERY_MS - 1)).evicted, 0, "not yet");
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await cloud.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a round letting none go holds back no round after it", async () => {
+  const { r, cloud, at } = rig();
+  const { key } = await archivedSession(r);
+  const archivedAt = r.session(key).archivedAt!;
+  // (sealed, not yet due: none let go)
+  at(archivedAt + 7 * DAY_MS - 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS - 30 * 60_000), { sealed: 1, evicted: 0 });
+  at(archivedAt + 7 * DAY_MS + 30 * 60_000);
+  assert.deepEqual(await cloud.upkeep(archivedAt + 7 * DAY_MS + 30 * 60_000), { sealed: 0, evicted: 1 }, "due within the hour, let go");
+  await r.close();
+});
+
+test("evictNow lets a conversation go while upkeep's rounds wait to", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.deepEqual(await cloud.upkeep(t), { sealed: 2, evicted: 1 });
+  const left = r.store.cloudEvictedSession(one.key) ? two.key : one.key;
+  at(t + 10 * 60_000);
+  assert.deepEqual(await cloud.upkeep(t + 10 * 60_000), { sealed: 0, evicted: 0 }, "the round waits");
+  assert.equal(await cloud.evictNow(r.store.conversationOf(left)), true, "asked by hand, at once");
+  assert.equal(r.store.cloudEvictedSession(left), true);
+  await r.close();
+});
+
+test("a clock set back holds back no round's letting go", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 17 * DAY_MS;
+  at(t);
+  assert.equal((await cloud.upkeep(t)).evicted, 1);
+  at(t - 60 * 60_000);
+  assert.equal((await cloud.upkeep(t - 60 * 60_000)).evicted, 1, "an hour back: not held back");
+  await r.close();
+});
+
+test("evictEveryMs 0: every round may let conversations go", async () => {
+  const { r, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const cloud = cloudOf({ most: { evict: 1, evictEveryMs: 0 } });
+  r.hub.cloudArchive = cloud;
+  const t = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(t);
+  assert.equal((await cloud.upkeep(t)).evicted, 1);
+  at(t + 10 * 60_000);
+  assert.equal((await cloud.upkeep(t + 10 * 60_000)).evicted, 1);
+  await r.close();
+});
+
+/// A station whose store and rounds read one clock (as a station's do), two conversations archived, one let go by a
+/// first `CloudArchive` at `t`; `again` makes another over the same store, as the station started again makes.
+async function restarted(most: { evictEveryMs?: number } = {}) {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const first = cloudOf({ most: { seal: 1, evict: 1 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  assert.deepEqual(await first.upkeep(t), { sealed: 1, evicted: 1 }, "the first round lets go at once");
+  assert.equal(r.store.cloudLastEvictAt(), t, "kept");
+  await first.stop();
+  const again = () => {
+    const next = cloudOf({ most: { seal: 1, evict: 1, ...most } });
+    r.hub.cloudArchive = next;
+    return next;
+  };
+  return { r, one, two, t, at, again, first };
+}
+
+test("a station started again keeps the time between rounds letting conversations go: sealing goes on, none let go until it passed", async () => {
+  const { r, one, two, t, at, again } = await restarted();
+  assert.equal(r.store.cloudEvictedSession(one.key), true);
+  const next = again();
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 0 }, "five minutes after: the other sealed, none let go");
+  assert.equal(receipts(r, two.key).length, 1, "sealed as before");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS - 1);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS - 1)).evicted, 0, "not yet");
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a station started again with its clock set back, or no time between rounds, holds back nothing", async () => {
+  {
+    const { r, two, t, at, again } = await restarted();
+    const next = again();
+    at(t - 1000);
+    assert.deepEqual(await next.upkeep(t - 1000), { sealed: 1, evicted: 1 }, "a clock set back: not held back");
+    assert.equal(r.store.cloudEvictedSession(two.key), true);
+    await r.close();
+  }
+  {
+    const { r, two, t, at, again } = await restarted({ evictEveryMs: 0 });
+    const next = again();
+    at(t + 5 * 60_000);
+    assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 1 }, "evictEveryMs 0: not held back");
+    assert.equal(r.store.cloudEvictedSession(two.key), true);
+    await r.close();
+  }
+});
+
+test("a station started again keeps the time between rounds though the one let go came back whole since", async () => {
+  const { r, one, two, t, at, again, first } = await restarted();
+  at(t + 60_000);
+  await first.chats([one.thread]);
+  await first.transcripts([one.key]);
+  assert.equal(r.store.cloudEvictedSession(one.key), false, "back on the disk");
+  assert.equal((r.store.db.prepare("SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL").get() as { c: number }).c, 0, "no receipt says any was let go");
+  assert.equal(r.store.cloudLastEvictAt(), t, "the round's time kept");
+  const next = again();
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 1, evicted: 0 }, "five minutes after: the other sealed, none let go");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  at(t + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("evictNow keeps no time between rounds: a station started again lets the rest go at once", async () => {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const first = cloudOf({ most: { evict: 0 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  assert.deepEqual(await first.upkeep(t), { sealed: 2, evicted: 0 }, "sealed, none let go by the round");
+  assert.equal(await first.evictNow(r.store.conversationOf(one.key)), true, "asked by hand");
+  assert.equal(r.store.cloudLastEvictAt(), null, "no round let any go");
+  await first.stop();
+  const next = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = next;
+  at(t + 5 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 5 * 60_000), { sealed: 0, evicted: 1 }, "not held back");
+  assert.equal(r.store.cloudEvictedSession(two.key), true);
+  await r.close();
+});
+
+test("a round's time is kept with its eviction, in one transaction: refused, the conversation stays; evictNow keeps none", async () => {
+  const timer = testClock();
+  await timer.adjust(1000);
+  const { r, cloudOf, at } = rig({}, timer.clock);
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const three = await archivedSession(r, "1700000004.000100");
+  const first = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = first;
+  await timer.adjust(16 * DAY_MS);
+  const t = r.store.now();
+  at(t);
+  r.store.db.exec(`CREATE TRIGGER no_cooldown_in BEFORE INSERT ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END;
+    CREATE TRIGGER no_cooldown_up BEFORE UPDATE ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END;`);
+  assert.deepEqual(await first.upkeep(t), { sealed: 3, evicted: 0 }, "its time refused: none let go");
+  for (const s of [one, two, three]) assert.equal(r.store.cloudEvictedSession(s.key), false, "each still on the disk");
+  assert.equal((r.store.db.prepare("SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL").get() as { c: number }).c, 0, "no receipt says any was let go");
+  assert.equal(await first.evictNow(r.store.conversationOf(one.key)), true, "by hand: no time written, so not refused");
+  assert.equal(r.store.cloudLastEvictAt(), null);
+  r.store.db.exec("DROP TRIGGER no_cooldown_in; DROP TRIGGER no_cooldown_up");
+  at(t + 60_000);
+  assert.deepEqual(await first.upkeep(t + 60_000), { sealed: 0, evicted: 1 }, "let go once it may be kept");
+  assert.equal(r.store.cloudLastEvictAt(), t + 60_000, "kept with it");
+  await first.stop();
+  const next = cloudOf({ most: { evict: 1 } });
+  r.hub.cloudArchive = next;
+  at(t + 6 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 6 * 60_000), { sealed: 0, evicted: 0 }, "started again within the time: held");
+  assert.equal([two, three].filter((s) => r.store.cloudEvictedSession(s.key)).length, 1, "one still on the disk");
+  at(t + 60_000 + EVICT_EVERY_MS);
+  assert.equal((await next.upkeep(t + 60_000 + EVICT_EVERY_MS)).evicted, 1, "let go once the time passed");
+  for (const s of [two, three]) assert.equal(r.store.cloudEvictedSession(s.key), true);
+  await r.close();
+});
+
+test("a station started again whose first read of the time between rounds fails reads it again in the next round", async () => {
+  const { r, two, t, at, again } = await restarted();
+  r.store.db.exec("DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY)");
+  const next = again();
+  at(t + 5 * 60_000);
+  await assert.rejects(next.upkeep(t + 5 * 60_000), /no such column/, "the round ends");
+  r.store.db.exec("DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID");
+  setCloudLastEvictAt(r.store.db, t);
+  at(t + 6 * 60_000);
+  assert.deepEqual(await next.upkeep(t + 6 * 60_000), { sealed: 1, evicted: 0 }, "read again: none let go");
+  assert.equal(r.store.cloudEvictedSession(two.key), false);
+  await r.close();
+});
+
 test("a restored station with many conversations away and some archives nowhere: every one found in one search, a bucket not searched again soon", async () => {
   const { r, bucket, cloud, cloudOf, at } = rig();
   const one = await archivedSession(r, "1700000000.000100");
@@ -752,7 +1136,7 @@ test("a restored station with many conversations away and some archives nowhere:
   const fake = r.store.db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, cloud_evicted_at) VALUES (?, 'cl', 'thread', 'claude', 'cc', '/nowhere', ?, 1, 1, 1, 1)");
   for (let i = 0; i < 70; i++) fake.run(`aaa-${i}`, `tok-gone-${i}`);
   r.store.db.exec("DELETE FROM cloud_archives");
-  const restored = cloudOf({ origin: "st-new", formerly: ["st"] });
+  const restored = cloudOf({ origin: SUCCESSOR, formerly: [ORIGIN] });
   r.hub.cloudArchive = restored;
   await restored.chats([one.thread]);
   assert.equal(receipts(r, two.key).length, 1, "the other found in the same search");
@@ -781,3 +1165,173 @@ test("a round that sealed all it may leaves the next conversation to be sealed f
   }
   await r.close();
 });
+
+test("eviction verifies each unversioned object and never trusts a dense listing", async () => {
+  const { r, bucket, cloud } = rig();
+  const { key, workspace, transcript } = await archivedSession(r);
+  for (let i = 0; i < 20; i++) writeFileSync(join(workspace, "uploads", i + ".bin"), Buffer.alloc(512 << 10, i));
+  bucket.pageSize = 1000;
+  const at = r.session(key).archivedAt!;
+  assert.equal((await cloud.upkeep(at + 2 * DAY_MS)).sealed, 1);
+  const anchor = r.store.conversationOf(key);
+  bucket.heads = bucket.lists = 0;
+  const object = [...bucket.objects.keys()].find((k) => k.includes("/blobs/") || k.includes("/cas/"))!;
+  assert.ok(object);
+  bucket.missing.add(object);
+  assert.equal(await cloud.evictNow(anchor), false);
+  assert.ok(onDisk(transcript));
+  assert.equal(bucket.heads, 0);
+  assert.equal(bucket.lists, 0);
+  assert.ok(bucket.gets.has(object));
+  assert.equal(receipts(r, key)[0]!.hasTranscripts, false);
+  await r.close();
+});
+
+test("a cloud 4K PNG serves a WebP preview and rechecks the fence for each part", async t => {
+  const options: Opts = {};
+  const { r, cloud, at, bucket } = rig(options);
+  const readers = new Readers(r.dir, 1);
+  const client = bucket.client.bind(bucket);
+  let atFence: (() => void) | undefined;
+  t.mock.method(bucket, "client", (...args: Parameters<typeof client>) => {
+    const s3 = client(...args);
+    const get = s3.getVersioned;
+    s3.getVersioned = async (key, max) => {
+      const object = await get(key, max);
+      if (key.endsWith("/fence.enc")) {
+        const hook = atFence;
+        atFence = undefined;
+        hook?.();
+      }
+      return object;
+    };
+    return s3;
+  });
+  try {
+    const { key, workspace } = await archivedSession(r);
+    const path = join(workspace, "uploads", "shot.png");
+    const original = png4k();
+    writeFileSync(path, original);
+    const now = r.session(key).archivedAt! + 16 * DAY_MS;
+    at(now);
+    assert.deepEqual(await cloud.upkeep(now), { sealed: 1, evicted: 1 });
+    assert.ok(!existsSync(path));
+    const admin = new Admin(readers, { store: r.store, agents: { hub: r.hub } as any });
+    const viewer = { sub: "u", email: "a@example.com", name: "A", role: "member", workspace: "ws", device: "d" };
+    const ask = (route: string, thumb: string, offset: number, name = "shot.png") => admin.handle({
+      method: "GET", path: `/sessions/${encodeURIComponent(key)}/${route}`,
+      query: [["name",name],["thumb",thumb],["offset",String(offset)],["length","8"]],
+      headers: {}, body: Buffer.alloc(0), viewer, lang: "en",
+    });
+    const readBody = async (body: unknown) => {
+      if (Buffer.isBuffer(body)) return body;
+      const chunks: Buffer[] = [];
+      for await (const part of body as AsyncIterable<Buffer>) chunks.push(part);
+      return Buffer.concat(chunks);
+    };
+    const [receipt] = receipts(r, key);
+    const { fence } = await archiveCatalog(bucket, receipt!);
+    const fenceKey = fence.base + "/fence.enc";
+    const originalFence = bucket.objects.get(fenceKey)!;
+    const config = readBackupConfig(targetConfig());
+    const access = () => catalogAccess(r.store, config.s3[0]!, receipt!.ws, ORIGIN, ORIGIN, [], () => config);
+    const reads = () => [...bucket.gets];
+    const state = await fence.read(null, async () => {});
+    assert.ok(state);
+    assert.deepEqual(access().pin, state.pin);
+    bucket.gets.clear();
+
+    const whole = await ask("files","1",0);
+    assert.equal(whole.status,200);
+    assert.equal(whole.headers["content-type"],"image/webp");
+    const bytes = await readBody(whole.body);
+    assert.equal(bytes.toString("ascii",8,12),"WEBP");
+    assert.ok(reads().some(([k]) => k.includes("/idx/")));
+    assert.ok(reads().some(([k]) => k.includes("/objects/")));
+    bucket.gets.clear();
+    const a = await ask("parts","2",0);
+    const b = await ask("parts","2",8);
+    assert.equal(a.status,200);
+    assert.equal(b.headers["content-type"],"image/webp");
+    assert.equal(a.headers["stillfail-total"],String(bytes.length));
+    assert.ok(Number(a.headers["stillfail-preview"]) > 0);
+    assert.equal(a.headers["stillfail-preview"],b.headers["stillfail-preview"]);
+    assert.deepEqual(Buffer.concat([a.body as Buffer,b.body as Buffer]),bytes.subarray(0,16));
+    assert.ok(!existsSync(path) && r.store.cloudEvictedSession(key));
+    assert.deepEqual(reads(), [[fenceKey, 2]]);
+
+    bucket.gets.clear();
+    const raw = await ask("files","0",0);
+    assert.equal(raw.status, 200);
+    assert.deepEqual(await readBody(raw.body), original);
+    assert.ok(reads().some(([k]) => k.includes("/idx/")));
+    assert.ok(reads().some(([k]) => k.includes("/objects/")));
+    assert.equal((await ask("files","1",0,"different.png")).status, 404);
+    assert.ok(r.store.cloudEvictedSession(key));
+
+    const assertRefused = async (pattern: RegExp) => {
+      const answer = await ask("parts","2",8);
+      assert.equal(answer.status, 502);
+      assert.equal(answer.headers["stillfail-preview"], undefined);
+      assert.match((await readBody(answer.body)).toString(), pattern);
+    };
+    bucket.gets.clear();
+    bucket.objects.delete(fenceKey);
+    await assertRefused(/404|missing/i);
+    assert.deepEqual(reads(), [[fenceKey, 1]]);
+    bucket.objects.set(fenceKey, originalFence);
+
+    atFence = () => r.store.cloudDeleteQueueEnqueueOne(receipt!);
+    await assertRefused(/archive changed/i);
+    const [queued] = r.store.cloudDeleteQueueList();
+    assert.ok(queued);
+    r.store.cloudDeleteQueueDone(queued.id);
+
+    atFence = () => { options.prefix = "another"; };
+    await assertRefused(/backup target changed/i);
+    bucket.gets.clear();
+    await assertRefused(/not configured/i);
+    assert.deepEqual(reads(), []);
+    delete options.prefix;
+
+    atFence = () => r.store.db.prepare("UPDATE cloud_fence_pins SET hash=? WHERE ws=? AND origin=?")
+      .run("3".repeat(64), receipt!.ws, ORIGIN);
+    await assertRefused(/pin changed/i);
+    r.store.db.prepare("DELETE FROM cloud_fence_pins WHERE ws=? AND origin=?").run(receipt!.ws, ORIGIN);
+    bucket.gets.clear();
+    assert.equal((await ask("parts","2",8)).status, 200);
+    assert.ok(reads().some(([k]) => k.includes("/idx/")));
+    assert.equal(access().pin, null);
+    await access().save(state.pin, false);
+    assert.equal((await ask("parts","2",8)).status, 200);
+
+    const next = await fence.commit(state, ORIGIN, state.root, []);
+    const nextFence = bucket.objects.get(fenceKey)!;
+    bucket.gets.clear();
+    assert.equal((await ask("parts","2",8)).status, 200);
+    assert.equal(bucket.gets.get(fenceKey), 2);
+    assert.ok(reads().some(([k]) => k.includes("/idx/")));
+    assert.deepEqual(access().pin, state.pin);
+
+    await access().save(next.pin, false);
+    assert.equal((await ask("parts","2",8)).status, 200);
+    bucket.gets.clear();
+    bucket.objects.set(fenceKey, originalFence);
+    await assertRefused(/rollback/i);
+    assert.equal(bucket.gets.get(fenceKey), 2);
+    bucket.objects.set(fenceKey, nextFence);
+    assert.equal((await ask("parts","2",8)).status, 200);
+
+    await fence.commit(next, ORIGIN, next.root, [{
+      sessionTag: fence.sessionTag(key, r.session(key).createdAt), archiveId: null, deletedAt: now,
+    }]);
+    await assertRefused(/deleted session/i);
+    assert.deepEqual(access().pin, next.pin);
+    assert.ok(r.store.cloudEvictedSession(key));
+
+    bucket.objects.set(fenceKey, nextFence);
+    await cloud.transcripts([key]);
+    assert.deepEqual(readFileSync(path),original);
+  } finally { readers.close(); await r.close(); }
+});
+

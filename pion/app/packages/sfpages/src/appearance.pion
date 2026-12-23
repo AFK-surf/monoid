@@ -1,3 +1,4 @@
+import "dmath"
 import "codec"
 import "collections"
 import "settings"
@@ -25,11 +26,12 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   // this device offers: its window zoomed, files dropped in; the rail changed where it is beside the page)
   let card_keys = fn(card : String) -> Array[String] {
     match card {
-      "color" => ["theme", "accent", "tint"]
+      "color" => if sf::comma_look() { ["comma-theme"] } else { ["theme", "accent", "tint"] }
       // (what is shown and how it moves, one card: its language and dropped files gone to 通用, the feel's two alone
       // would be a card too short to stand at a panel's foot)
       "display" => {
-        let k = ["fonts", "glass"]
+        // (no glass row in Comma's look: its frame is solid whatever the row says, so the row would change nothing)
+        let k = if sf::comma_look() { ["fonts"] } else { ["fonts", "glass"] }
         if ui::window_zoom_supported() {
           k.push("zoom")
         }
@@ -58,7 +60,10 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   let page_active = signals::ref_new(false)
   let lang_presented = signals::ref_new(0)
   let zoom_presented = signals::ref_new(0)
+  let comma_presented = signals::ref_new(0)
   let close_popups = fn() {
+    if comma_presented.v != 0 { sf::close_presented_of(comma_presented.v) }
+    sfbase::comma_theme_preview_by(me, None)
     if lang_presented.v != 0 && sf::presented_open_of(lang_presented.v) {
       sf::close_presented_of(lang_presented.v)
     }
@@ -88,7 +93,11 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
         if !laid_wide {
           r.show(fn() { card_keys(card)[0] != key }, fn(l) { sf::card_rule_node(l) })
         }
-        appearance_setting(r, core, key, me, page_active, lang_presented, zoom_presented)
+        if key == "comma-theme" {
+          comma_appearance_node(r, core, fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }, me, comma_presented)
+        } else {
+          appearance_setting(r, core, key, me, page_active, lang_presented, zoom_presented)
+        }
       })
     }
     if laid_wide {
@@ -120,23 +129,26 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
       let cur = now()
       collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
     }, fn(i) {
-      // another theme picked: it spreads from where it was picked (mbui reveal.mbt)
+      // another theme picked: it spreads from where it was picked (Invar's ui/reveal.pion); one drawn as the window is now
+      // (the one shown picked again, 跟随系统 where the system's is the one shown) spreads nothing and lets go of none
+      // spreading
       if key == "theme" {
-        let (x, y) = signals::untracked(fn() { v.window_down_point() })
-        ui::reveal_from(x, y, dark=fn() { sf::theme().dark })
+        let next_dark = match options[i].0 {
+          "dark" => true
+          "light" => false
+          _ => signals::untracked(fn() { ui::system_dark() })
+        }
+        if next_dark != signals::untracked(fn() { sf::theme().dark }) {
+          let (x, y) = signals::untracked(fn() { v.window_down_point() })
+          ui::reveal_from(x, y, dark=fn() { sf::theme().dark })
+        }
       }
       let pref = match key {
         "theme" => "appearance"
         "drop" => "dropAs"
         _ => key
       }
-      // (with the glass, the frost an older app set let go of in the same prefs.set, so it no longer stands for it:
-      // glass_chosen)
-      if key == "glass" && signals::untracked(fn() { settings::pref(core, "glassFrost") }) != "" {
-        settings::set_prefs(core, [(pref, options[i].0), ("glassFrost", "")])
-      } else {
-        settings::set_pref(core, pref, options[i].0)
-      }
+      settings::set_pref(core, pref, options[i].0)
     }, note=fn() { if note == "" { "" } else { sf::t(note) } }, loc="src/sfpages/appearance.pion@stillfail")
   }
   match key {
@@ -173,10 +185,10 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     "fonts" =>
     sf::card_link_node(v, fn() { sf::t("web-pages.appearance.fonts.title") }, fn() { fonts_said(prefs()) }, fn() { (core.push)(.Fonts) }, note=fn() { sf::t("web-pages.appearance.fonts.description") }, loc="src/sfpages/appearance.pion@stillfail")
-    // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
-    // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
+    // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
+    // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
     "glass" =>
-    choice("web-pages.appearance.glass.title", "web-pages.appearance.glass.description", [("", "web-pages.appearance.glass.liquid"), ("frosted", "web-pages.appearance.glass.frosted"), ("solid", "web-pages.appearance.glass.solid")], fn() { sfbase::glass_chosen(settings::pref(core, "glass"), settings::pref(core, "glassFrost")) })
+    choice("web-pages.appearance.glass.title", "web-pages.appearance.glass.description", [("", "web-pages.appearance.glass.liquid"), ("frosted", "web-pages.appearance.glass.frosted"), ("solid", "web-pages.appearance.glass.solid")], fn() { sfbase::glass_chosen(settings::pref(core, "glass")) })
     "motion" =>
     choice("web-pages.appearance.motion.title", "web-pages.appearance.motion.description", [("", "web-pages.appearance.motion.system"), ("reduce", "web-pages.appearance.motion.reduce"), ("full", "web-pages.appearance.motion.full")], fn() { settings::pref(core, "motion") })
     // haptics, all of them (on unless turned off: @ui.set_haptics, app_frame.mbt)
@@ -301,3 +313,52 @@ pub fn fonts_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
 /// The accents' names, as @sf.accents has them.
 // kept across runs: a value (no element of it changes)
 // moved to 00_init_order.pion: accent_names
+
+// Keep tiny gains in plain decimal form too. Studio never stores an exponent.
+fn studio_number(value : Double) -> String {
+  if value <= 0.0 { return "0" }
+  let s = dmath::format_double_shortest(value)
+  if !s.contains("e") && !s.contains("E") { return s }
+  let n = (value * 1000000000000000.0).round().to_int64().to_string()
+  let mut digits = n
+  while digits.length() < 15 { digits = "0" + digits }
+  "0." + digits
+}
+
+fn comma_appearance_node(v : view::View, core : settings::Core, prefs : () -> Option[codec::Json], me : Int, presented : signals::Ref[Int]) -> Unit {
+  let studio = fn() { sfbase::comma_studio_from(prefs()) }
+  let choice = fn() -> sf::CommaThemeChoice {
+    match sf::comma_theme_choice_of(settings::pref_from(prefs(), "commaTheme")) {
+      Some(k) => k
+      None => if sf::theme().dark { .Dark } else { .Default }
+    }
+  }
+  let save = fn(k : sf::CommaThemeChoice, edited : Option[sf::CommaStudio]) {
+    let st = edited.unwrap_or(signals::untracked(studio))
+    let flipped = sf::comma_theme_is_dark(k, st, ui::system_dark_now()) != signals::untracked(fn() { sf::theme().dark })
+    if flipped || (edited.is_none() && k != signals::untracked(choice)) {
+      let (x, y) = signals::untracked(fn() { v.window_down_point() })
+      ui::reveal_from(x, y, dark=fn() { sf::theme().dark }, tag=sf::comma_theme_tag)
+    }
+    let patch = [("commaTheme", k.pref_id())]
+    if edited.is_some() {
+      patch.push(("commaCustomHue", studio_number(st.hue)))
+      patch.push(("commaCustomChroma", studio_number(st.chroma)))
+      patch.push(("commaCustomLightness", studio_number(st.lightness)))
+      patch.push(("commaCustomScheme", st.scheme.pref_id()))
+    }
+    settings::set_prefs(core, patch)
+    sfbase::apply_comma_theme(prefs(), ui::system_dark_now(), settings::dark(prefs(), ui::system_dark_now())) |> ignore
+  }
+  // (its cards as wide as the setting, under its title and note: a theme is chosen by how it looks)
+  sf::block_node(v, fn(b) {
+    sf::setting_head_node(b, fn() { sf::t("web-pages.appearance.theme.title") }, fn() { sf::t("web-pages.appearance.commaTheme.description") })
+    b.box(fn(r) { sf::comma_theme_gallery_node(r, choice, studio, fn(k) { save(k, None) }, fn(st) {
+      sfbase::comma_theme_preview_by(me, st)
+      if sf::comma_look_now() {
+        let sys = ui::system_dark_now()
+        sfbase::apply_comma_theme(prefs(), sys, settings::dark(prefs(), sys)) |> ignore
+      }
+    }, fn(st) { save(.Custom, Some(st)) }, presented) }) |> ignore
+  }, loc="src/sfpages/appearance.pion@stillfail")
+}

@@ -246,7 +246,7 @@ fn group_fetch_history(
   Ok(base_codec::json_stringify(base_codec::json_arr(sliced)))
 }
 
-fn drain_fail_group_out(ch : Channel[GroupOutboundCmd], reason : String) -> Unit {
+fn drain_fail_group_out(ch : host_runtime::BoundedChan[GroupOutboundCmd], reason : String) -> Unit {
   while true {
     match ch.try_recv() {
       Ok(Some(cmd)) => fail_group_cmd(cmd, reason)

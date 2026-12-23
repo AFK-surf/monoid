@@ -86,3 +86,36 @@ test("who asked is said by the names of the functions past the wrappers and the 
   assert.equal(askedBy(stack), "Store.listSessions < ColdRooms.archiveRoom < expireArchived");
   assert.equal(askedBy(undefined), "");
 });
+
+test("monkey-patching db.exec and db.prepare after timed() still runs the patches with db as this and times calls", () => {
+  const raw = new DatabaseSync(":memory:");
+  const said: [string, number, string][] = [];
+  let takes = 0;
+  let at = 0;
+  const db = timed(raw, (sql, ms, _rows, who) => void said.push([sql, ms, who]), () => (at += takes));
+  const execCalls: [string, boolean][] = [];
+  const prepareCalls: [string, boolean][] = [];
+  const origExec = DatabaseSync.prototype.exec;
+  const origPrepare = DatabaseSync.prototype.prepare;
+  raw.exec = function (this: DatabaseSync, sql: string) {
+    execCalls.push([sql, this === raw]);
+    return origExec.call(this, sql);
+  };
+  raw.prepare = function (this: DatabaseSync, sql: string) {
+    prepareCalls.push([sql, this === raw]);
+    return origPrepare.call(this, sql);
+  };
+  takes = SLOW_MS;
+  const runPatchedExec = () => db.exec("CREATE TABLE p (a TEXT)");
+  runPatchedExec();
+  const readPatched = () => db.prepare("SELECT a FROM p").all();
+  assert.deepEqual(readPatched(), []);
+  assert.deepEqual(execCalls, [["CREATE TABLE p (a TEXT)", true]]);
+  assert.deepEqual(prepareCalls, [["SELECT a FROM p", true]]);
+  assert.equal(said.length, 2);
+  assert.equal(said[0]![0], "CREATE TABLE p (a TEXT)");
+  assert.ok(said[0]![2].startsWith("runPatchedExec"), said[0]![2]);
+  assert.equal(said[1]![0], "SELECT a FROM p");
+  assert.ok(said[1]![2].startsWith("readPatched"), said[1]![2]);
+  db.close();
+});

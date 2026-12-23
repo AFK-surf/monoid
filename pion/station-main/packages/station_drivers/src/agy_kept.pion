@@ -7,7 +7,7 @@
 import "nodepath"
 
 /// What SQLite keeps beside a conversation's database.
-pub let AGY_DB_SUFFIXES : Array[String] = ["", "-wal", "-shm", "-journal"]
+pub let AGY_DB_SUFFIXES : ImmArray[String] = ["", "-wal", "-shm", "-journal"]
 
 /// A conversation's files in one home: the database then its `-wal`, `-shm` and `-journal`; its annotations; its brain;
 /// the parts of its brain no copy keeps (`derived`, its scratch with them) and those the CLI makes again itself

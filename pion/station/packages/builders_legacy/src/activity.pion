@@ -788,6 +788,8 @@ let SHARE_VERSION : Int = 1
 
 let XSHARE_IDLE_MS : Double = 21600000.0
 
+let NO_EXPIRY_USED : Double = 9000000000000000.0
+
 fn share_schema_stmts() -> Array[String] {
   [
     "CREATE TABLE chat_share_index_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, phase INTEGER NOT NULL, cursor TEXT, end_session TEXT) WITHOUT ROWID;",
@@ -893,10 +895,30 @@ pub fn parse_share_values(shared : String, at_opt : Option[Double]) -> Option[Ar
       Some(v) => v
       None => return None
     }
-    if !js_json::is_safe_integer(u) || !js_json::is_safe_integer(u + XSHARE_IDLE_MS) {
+    let idle_ms = match item.get("idleMs") {
+      None | Some(js_json::JValue::Null) => XSHARE_IDLE_MS
+      Some(js_json::JValue::Num(v)) => {
+        if !js_json::is_safe_integer(v) || v < 0.0 {
+          return None
+        }
+        v
+      }
+      _ => return None
+    }
+    if !js_json::is_safe_integer(u) {
       return None
     }
-    values.push((ws, u))
+    let eff = if idle_ms == 0.0 {
+      NO_EXPIRY_USED
+    } else {
+      let end = u + idle_ms
+      let e = end - XSHARE_IDLE_MS
+      if !js_json::is_safe_integer(end) || !js_json::is_safe_integer(e) || e >= NO_EXPIRY_USED {
+        return None
+      }
+      e
+    }
+    values.push((ws, eff))
   }
   if values.length() > 16 {
     return None

@@ -1,0 +1,286 @@
+// Dual-binary AB/BA benchmark for Wave 199 on real 4 KiB WAL disk SQLite.
+// Gated on `W199_BENCH_BIN` (returns in 0ms when unset).
+// Compile identical copy against BASE and HEAD with `--release` and run alternating rounds.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+extern "C" fn w199b_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w199b_puts(line : Ptr) -> Int = "puts"
+extern "C" fn w199b_unlink(path : Ptr) -> Int = "unlink"
+
+fn w199b_env(name : String) -> String {
+  let held = name + "\u{0}"
+  let p = w199b_getenv(str_data_ptr(held))
+  if ptr_is_null(p) { "" } else { cstr_to_str(p) }
+}
+
+fn w199b_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = w199b_puts(str_data_ptr(held))
+}
+
+fn w199b_unlink_db(path : String) -> Unit {
+  for suf in ["", "-wal", "-shm"] {
+    let held = path + suf + "\u{0}"
+    let _ = w199b_unlink(str_data_ptr(held))
+  }
+}
+
+fn w199b_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn w199b_mid(xs : Array[Int64]) -> Int64 {
+  let a = xs.copy()
+  for i in 1..<a.length() {
+    let mut j = i
+    while j > 0 && a[j - 1] > a[j] {
+      let t = a[j]
+      a[j] = a[j - 1]
+      a[j - 1] = t
+      j -= 1
+    }
+  }
+  a[a.length() / 2]
+}
+
+fn w199b_fnv1a64(s : String) -> Int64 {
+  let b = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L // 0xcbf29ce484222325
+  let prime : Int64 = 1099511628211L
+  for i in 0..<b.length() {
+    h = (h ^ (b[i].to_int() & 0xFF).to_int64()) * prime
+  }
+  h
+}
+
+fn w199b_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    let nib = ((v >> shift) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w199b_serialize(rows : Array[store::ChatWindowRow]) -> String {
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(r.station)
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.archived.to_string())
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.id)
+    sb.write_byte(9 as Byte)
+    match r.pinned_at { Some(p) => sb.write_string(p.to_string()); None => sb.write_byte(45 as Byte) }
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.last_active.to_string())
+    sb.write_byte(9 as Byte)
+    sb.write_string(r.ord.to_string())
+    sb.write_byte(10 as Byte)
+  }
+  sb.to_string()
+}
+
+fn w199b_steps(db : sql::Sql) -> Int64 {
+  let m = w199b_ok(sql::meter(db.shell, take=true))
+  let mut steps = 0L
+  match base_codec::json_get(m, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for e in entries {
+        steps = steps + sql::col_int64([base_codec::json_get(e, "steps").unwrap_or(base_codec::json_null())], 0)
+      }
+    }
+    _ => panic("missing meter entries")
+  }
+  steps
+}
+
+fn w199b_open_wal(name : String, dir : String, label : String) -> (SqliteShell, sql::Sql, String) {
+  let path = dir + "/w199-" + name + "-" + label + ".db"
+  w199b_unlink_db(path)
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.keep_wal_file(name, path)
+  let db = w199b_ok(store::open_account_db(s.sh, name)).db
+  let ps = sql::col_int(w199b_ok(db.all("PRAGMA page_size"))[0], 0)
+  let jm = sql::col_text(w199b_ok(db.all("PRAGMA journal_mode"))[0], 0)
+  must(ps == 4096, "page_size=" + ps.to_string())
+  must(jm == "wal", "journal_mode=" + jm)
+  w199b_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  (s, db, path)
+}
+
+fn w199b_measure(
+  s : SqliteShell, db : sql::Sql, label : String, round : String, scene : String,
+  q : store::ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], sparse : Bool,
+) -> Unit {
+  let f = store::chat_list_filter_none()
+  let make_d = fn() -> Option[store::WindowDensity] {
+    let d = store::WindowDensity::new()
+    d.sparse = sparse
+    Some(d)
+  }
+  // Warmup
+  for _ in 0..<20 {
+    let _ = w199b_ok(store::query_chat_window_filtered(db, q, f, counts=counts, density=make_d()))
+  }
+  // Timing loop includes SqliteShell SQL/params/meter recording (matches sqlite_shell bench convention).
+  let samples : Array[Int64] = []
+  let mut sum = 0L
+  for _ in 0..<80 {
+    let t0 = clock_monotonic_us()
+    let _ = w199b_ok(store::query_chat_window_filtered(db, q, f, counts=counts, density=make_d()))
+    let dt = clock_monotonic_us() - t0
+    samples.push(dt)
+    sum = sum + dt
+  }
+  // Single metered + hashed run
+  let _ = w199b_ok(sql::meter(db.shell, take=true))
+  s.ran.clear()
+  let got = w199b_ok(store::query_chat_window_filtered(db, q, f, counts=counts, density=make_d()))
+  let sql_count = s.ran.length()
+  let steps = w199b_steps(db)
+  let ser = w199b_serialize(got)
+  let fnv = w199b_hex64(w199b_fnv1a64(ser))
+  let med = w199b_mid(samples)
+  let mean = sum / samples.length().to_int64()
+  w199b_say(
+    "W199BENCH label=" + label + " round=" + round + " scene=" + scene +
+    " us=" + med.to_string() + " mean_us=" + mean.to_string() +
+    " sql=" + sql_count.to_string() + " steps=" + steps.to_string() +
+    " bytes=" + ser.length().to_string() + " fnv=" + fnv +
+    " page_size=4096 journal=wal",
+  )
+}
+
+fn w199b_stations(n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n { out.push("s" + ((i * 5 + 1) % n).to_string()) }
+  out
+}
+
+test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
+  let label = w199b_env("W199_BENCH_BIN")
+  if label.length() == 0 { return }
+  let dir = w199b_env("W199_BENCH_DIR")
+  must(dir.length() > 0, "W199_BENCH_DIR must be set when W199_BENCH_BIN is set")
+  let round = w199b_env("W199_BENCH_ROUND")
+  let f = store::chat_list_filter_none()
+
+  // S1: mine=false, apart=false, 12 stations x 200 rows (2,400 rows), limit=40, sparse=true
+  let (s1, db1, p1) = w199b_open_wal("s1", dir, label + "-r" + round)
+  w199b_ok(db1.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<11), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<199) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 's' || st.k, printf('%02d_%04d', st.k, seq.i), 0, (seq.i % 13) / 3.0 - 2.0, " +
+    "st.k * 10000 + seq.i, 'sess_' || st.k || '_' || seq.i, " +
+    "CASE WHEN seq.i = 199 THEN 9000000 - st.k END, 1000000 + seq.i * 10 + st.k, seq.i % 2, '{}' " +
+    "FROM st CROSS JOIN seq",
+  ))
+  let q1 = store::ChatWindowQuery::{ stations: w199b_stations(12), mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 40 }
+  let c1 : Map[String, (Int, Int)] = Map::new()
+  w199b_ok(store::read_chat_counts(db1, q1, f, c1))
+  w199b_measure(s1, db1, label, round, "S1_merge_visible_12st", q1, Some(c1), true)
+  db1.close()
+  s1.dispose()
+  w199b_unlink_db(p1)
+
+  // S2: mine=false, apart=true (30 threads + 60 sessions), 12 stations (1 hot 300 newest + 11 x 150), limit=80, sparse=true
+  let (s2, db2, p2) = w199b_open_wal("s2", dir, label + "-r" + round)
+  w199b_ok(db2.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 's0', printf('00_%04d', seq.i), 0, (seq.i % 7) / 3.0, seq.i, 'sess_0_' || seq.i, " +
+    "NULL, 2000000 + seq.i * 10, seq.i % 2, '{}' FROM seq; " +
+    "WITH RECURSIVE st(k) AS (VALUES(1) UNION ALL SELECT k+1 FROM st WHERE k<11), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<149) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 's' || st.k, printf('%02d_%04d', st.k, seq.i), 0, (seq.i % 11) / 3.0, st.k * 10000 + seq.i, " +
+    "'sess_' || st.k || '_' || seq.i, NULL, 1000000 + seq.i * 10 + st.k, seq.i % 2, '{}' FROM st CROSS JOIN seq",
+  ))
+  let at2 : Array[String] = []
+  let as2 : Array[String] = []
+  for i in 0..<30 { at2.push("s0\u{1}" + (290 - i * 3).to_string()) }
+  for i in 0..<60 { as2.push("s0\u{1}sess_0_" + (289 - i * 3).to_string()) }
+  let q2 = store::ChatWindowQuery::{ stations: w199b_stations(12), mine: false, hidden: 0, watching: false, apart_threads: at2, apart_sessions: as2, limit: 80 }
+  let c2 : Map[String, (Int, Int)] = Map::new()
+  w199b_ok(store::read_chat_counts(db2, q2, f, c2))
+  w199b_measure(s2, db2, label, round, "S2_merge_visible_12st_skew_apart", q2, Some(c2), true)
+  db2.close()
+  s2.dispose()
+  w199b_unlink_db(p2)
+
+  // S3: mine=true, apart=true (40 threads + 80 sessions), 8 stations x 300 rows, warm=false, limit=80
+  let (s3, db3, p3) = w199b_open_wal("s3", dir, label + "-r" + round)
+  w199b_ok(db3.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<7), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 's' || st.k, printf('%02d_%04d', st.k, seq.i), 0, (seq.i % 9) / 3.0, " +
+    "st.k * 10000 + seq.i, 'sess_' || st.k || '_' || seq.i, NULL, " +
+    "1000000 + seq.i * 100 + st.k, 1, '{}' FROM st CROSS JOIN seq",
+  ))
+  let at3 : Array[String] = []
+  let as3 : Array[String] = []
+  for i in 0..<40 {
+    let st = i % 8
+    at3.push("s" + st.to_string() + "\u{1}" + (st * 10000 + (i / 8) * 3).to_string())
+  }
+  for i in 0..<80 {
+    let st = i % 8
+    as3.push("s" + st.to_string() + "\u{1}sess_" + st.to_string() + "_" + (10 + (i / 8) * 3).to_string())
+  }
+  let q3 = store::ChatWindowQuery::{ stations: w199b_stations(8), mine: true, hidden: 0, watching: false, apart_threads: at3, apart_sessions: as3, limit: 80 }
+  w199b_measure(s3, db3, label, round, "S3_visible_prefix_cold_mine_apart", q3, None, false)
+  db3.close()
+  s3.dispose()
+  w199b_unlink_db(p3)
+
+  // S3b: same as S3 (mine=true, apart=true 40t+80s, 8x300, warm=false, limit=80),
+  // with 20 distinct exclusions hitting the newest 80 rows (25% top-screen hit rate).
+  let (s3b, db3b, p3b) = w199b_open_wal("s3b", dir, label + "-r" + round)
+  w199b_ok(db3b.exec(
+    "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<7), " +
+    "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +
+    "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
+    "SELECT 's' || st.k, printf('%02d_%04d', st.k, seq.i), 0, (seq.i % 9) / 3.0, " +
+    "st.k * 10000 + seq.i, 'sess_' || st.k || '_' || seq.i, NULL, " +
+    "1000000 + seq.i * 100 + st.k, 1, '{}' FROM st CROSS JOIN seq",
+  ))
+  let at3b : Array[String] = []
+  let as3b : Array[String] = []
+  for i in 0..<10 {
+    let st = i % 8
+    let seq = 299 - i
+    at3b.push("s" + st.to_string() + "\u{1}" + (st * 10000 + seq).to_string())
+  }
+  for i in 10..<40 {
+    let st = i % 8
+    let seq = i - 10
+    at3b.push("s" + st.to_string() + "\u{1}" + (st * 10000 + seq).to_string())
+  }
+  for i in 0..<10 {
+    let st = (i + 4) % 8
+    let seq = 299 - i
+    as3b.push("s" + st.to_string() + "\u{1}sess_" + st.to_string() + "_" + seq.to_string())
+  }
+  for i in 10..<80 {
+    let st = i % 8
+    let seq = 30 + (i - 10)
+    as3b.push("s" + st.to_string() + "\u{1}sess_" + st.to_string() + "_" + seq.to_string())
+  }
+  let q3b = store::ChatWindowQuery::{ stations: w199b_stations(8), mine: true, hidden: 0, watching: false, apart_threads: at3b, apart_sessions: as3b, limit: 80 }
+  w199b_measure(s3b, db3b, label, round, "S3b_visible_prefix_cold_mine_apart_tophits", q3b, None, false)
+  db3b.close()
+  s3b.dispose()
+  w199b_unlink_db(p3b)
+}

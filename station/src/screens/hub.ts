@@ -7,6 +7,11 @@ import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
 
+/// What opens a sibling of an account's own Chrome's sign-in tab (browser/account-browsers.ts).
+export type AccountSiblings = { openLoginSiblingTab(fromScreen: string, url: string, workspace: string | null): Promise<string | null> };
+/// The prefix of an account's own Chrome's screens (browser/account-browsers.ts ACCOUNT_SCREEN_PREFIX).
+const ACCOUNT_SCREEN_PREFIX = "acct-";
+
 /// One view open now: whose, whether its input is taken, and how it is told its people changed. `device`: the member's
 /// device it came over (the credential's, so to be believed); `client`, `app`: the name and kind of app that device says
 /// it is (shown only; none from a client before them). `self`: the device's own main id as it says it, which its link's
@@ -74,10 +79,24 @@ export type HubOptions = {
   drop?: () => string | null;
 };
 
+/// How long and for whom a finder waits (`ScreenHub.find`).
+export type FindOptions = { signal?: AbortSignal; by?: number };
+
+/// A source's owner that looks for its screens only while they are asked for, as members are told the screens
+/// (`ScreenHub.teller`).
+export type Teller = {
+  /// Members are told the screens, or go on from what they were told: they read the list no more, so it begins to look.
+  told(): void;
+  /// What is waited for before the screens are told: its first look, a little; null: nothing.
+  first(signal: AbortSignal): Promise<void> | null;
+};
+
 export class ScreenHub implements Screens {
   readonly #sources = makeScreens();
   readonly #o: HubOptions;
   readonly #views = new Map<string, Map<string, Watcher & { at: number }>>();
+  readonly #humanControl = new Map<string, { gen: number; by: string }>();
+  #nextHumanGen = 1;
   #viewCount = 0;
   /// Until when a device's views of a screen are held to only looking (`watchOnly`), by device and screen.
   readonly #held = new Map<string, number>();
@@ -85,8 +104,11 @@ export class ScreenHub implements Screens {
   readonly #taking = new Map<symbol, string>();
   readonly #listeners = new Set<() => void>();
   readonly #refreshers = new Set<() => Promise<void>>();
+  readonly #tellers = new Set<Teller>();
+  readonly #finders = new Set<(id: string, o: FindOptions) => Promise<void> | undefined>();
   readonly #stopping = new Set<() => void>();
   #browser: ScreenBrowser | null = null;
+  #accounts: AccountSiblings | null = null;
 
   constructor(options: HubOptions = {}) {
     this.#o = options;
@@ -99,8 +121,19 @@ export class ScreenHub implements Screens {
     this.#changed();
   }
 
+  /// The local accounts' own Chromes (browser/account-browsers.ts): a sibling of a sign-in tab of one is opened there.
+  setAccountBrowsers(accounts: AccountSiblings | null) {
+    this.#accounts = accounts;
+  }
+
   add(source: ScreenSource): () => void {
-    return this.#sources.add(source);
+    const prev = this.#sources.get(source.id);
+    if (prev !== undefined && prev !== source) this.#humanControl.delete(source.id);
+    const remove = this.#sources.add(source);
+    return () => {
+      remove();
+      if (this.#sources.get(source.id) === undefined) this.#humanControl.delete(source.id);
+    };
   }
   list(): ScreenSource[] {
     return this.#sources.list();
@@ -130,6 +163,33 @@ export class ScreenHub implements Screens {
     await Promise.all([...this.#refreshers].map((f) => f().catch(() => {})));
   }
 
+  /// How a source's owner hears that members are told the screens, or go on from what they were told (`told`), and says what
+  /// a list told waits for (`first`; services.ts `tellScreens`). Who goes on from what they hold waits for nothing.
+  teller(teller: Teller): () => void {
+    this.#tellers.add(teller);
+    return () => this.#tellers.delete(teller);
+  }
+  told(): void {
+    for (const t of [...this.#tellers]) t.told();
+  }
+  /// The first looks that go on now, all over (or `signal` aborted); null: none goes on.
+  first(signal: AbortSignal): Promise<void> | null {
+    const looks = [...this.#tellers].flatMap((t) => t.first(signal) ?? []);
+    return looks.length === 0 ? null : Promise.allSettled(looks).then(() => {});
+  }
+
+  /// How a source's owner is asked for a screen before a view of it opens (an Android device away for the moment, or its
+  /// list not yet read, is waited for, a little): `find` returns a promise for a screen it owns, none for one it does not.
+  finder(find: (id: string, o: FindOptions) => Promise<void> | undefined): () => void {
+    this.#finders.add(find);
+    return () => this.#finders.delete(find);
+  }
+  /// `o.signal`: it aborts when the one who asked is gone (nothing is waited for then); `o.by`: the wall time the opening
+  /// it is part of gives up at.
+  async find(id: string, o: FindOptions = {}): Promise<void> {
+    await Promise.all([...this.#finders].map((f) => f(id, o)?.catch(() => {})));
+  }
+
   /// What members are told changed: a source came, went or changed, or someone opened or left a view.
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
@@ -157,6 +217,9 @@ export class ScreenHub implements Screens {
     const fromDrive = watcher.control && !watcher.agent && watcher.takenToken !== undefined && this.#taking.delete(watcher.takenToken);
     const taken = watcher.taken === true || fromDrive;
     on.set(view, Object.assign(watcher, { taken, at: wall.now() }));
+    if (watcher.control && !watcher.agent) {
+      this.#humanControl.set(id, { gen: this.#nextHumanGen++, by: watcher.name });
+    }
     this.#tellPeople(id);
     let left = false;
     return () => {
@@ -303,6 +366,8 @@ export class ScreenHub implements Screens {
       next: () => view.next(),
       keyframe: () => view.keyframe(),
       input: (event) => view.input(event),
+      ...(view.isEnded ? { isEnded: () => view.isEnded!() } : {}),
+      ...(view.freshFrame ? { freshFrame: () => view.freshFrame!() } : {}),
       close: () => {
         leave();
         view.close();
@@ -316,9 +381,15 @@ export class ScreenHub implements Screens {
     return () => this.#stopping.delete(stop);
   }
 
+  /// Monotonic human-control generation and last controller name for `id` (bumped only when a human joins with control).
+  humanControlState(id: string): { gen: number; by: string } {
+    return this.#humanControl.get(id) ?? { gen: 0, by: "" };
+  }
+
   /// The station stopping: every view ends, said so (`ended: "stopping"`).
   close() {
     for (const stop of [...this.#stopping]) stop();
+    this.#humanControl.clear();
   }
 
   /// POST /admin/api/screens/<id>/close: a screen closed from a person's app (a tab of the browser).
@@ -329,9 +400,25 @@ export class ScreenHub implements Screens {
     await source.discard();
   }
 
-  /// POST /admin/api/screens/browser: opens a persistent user tab in the station's browser (`{ url } -> screen id`).
-  async openBrowser(url: string, id?: string): Promise<string> {
+  /// POST /admin/api/screens/browser: opens a persistent user tab in the station's browser (`{ url } -> screen id`),
+  /// or when `from` is given, a sibling tab in the same isolated login BrowserContext (fail-closed 404 if not an active
+  /// login context of `from.workspace`).
+  async openBrowser(url: string, id?: string, from?: { screen: string; workspace: string | null }): Promise<string> {
+    // (an account's own Chrome's tab: its sibling there, never in the station's browser)
+    if (from !== undefined && from.screen.startsWith(`browser:${ACCOUNT_SCREEN_PREFIX}`)) {
+      const opened = (await this.#accounts?.openLoginSiblingTab(from.screen, url, from.workspace)) ?? null;
+      if (opened === null) throw new ScreenRefused(404, "station.screen.notFound");
+      return opened;
+    }
     if (this.#browser === null || !this.#browser.available()) throw new ScreenRefused(503, "station.screen.noBrowser");
+    if (from !== undefined) {
+      if (!from.screen.startsWith("browser:") || this.#browser.openLoginSiblingTab === undefined) {
+        throw new ScreenRefused(404, "station.screen.notFound");
+      }
+      const opened = await this.#browser.openLoginSiblingTab(from.screen.slice("browser:".length), url, from.workspace);
+      if (opened === null) throw new ScreenRefused(404, "station.screen.notFound");
+      return opened;
+    }
     return this.#browser.openUserTab(url, id);
   }
 

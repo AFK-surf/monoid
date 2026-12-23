@@ -1,0 +1,106 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+
+// What a press of a write a station alone answers shows on its way (check-structure.mjs rule 18): 核对安全码 kept open
+// while its code is checked and after a refusal; 结束会话 said where the station refuses it; a process's end matched by
+// its number on `doing`.
+
+///|
+fn r18_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn r18_str(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+test "rig.vouch: kept open and turning while it is checked; refused, kept open to be sent again; held, closed" {
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let said : Array[String] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, done) { calls.push((name, params, done)) }, say: fn(w) { said.push(w) } }
+  let busy = signals::signal(false)
+  let left = signals::signal(false)
+  let mut closed = 0
+  let close = fn() { closed += 1 }
+  // (no words: nothing asked)
+  rig_vouch_send(core, "ws1", "rig1", "  ", busy, left, close)
+  if calls.length() != 0 || busy.untracked() { panic("an empty code asks nothing") }
+  rig_vouch_send(core, "ws1", "rig1", " ABC-123 ", busy, left, close)
+  if calls.length() != 1 || calls[0].0 != "rig.vouch" { panic("the code is sent to rig.vouch") }
+  if settings::text(Some(calls[0].1), "code") != "ABC-123" { panic("the code is sent trimmed") }
+  if !busy.untracked() || closed != 0 { panic("open and turning while it is checked") }
+  // (pressed again meanwhile: not sent twice)
+  rig_vouch_send(core, "ws1", "rig1", "ABC-123", busy, left, close)
+  if calls.length() != 1 { panic("not sent again while one is on its way") }
+  // refused: said, still open, no longer turning
+  (calls[0].2)(Err(r18_obj([("code", r18_str("bad_code")), ("message", r18_str("wrong code"))])))
+  if busy.untracked() || closed != 0 { panic("a refusal keeps it open, turning no more") }
+  if said.length() == 0 { panic("a refusal is said") }
+  // put right and sent again: held, closed
+  rig_vouch_send(core, "ws1", "rig1", "ABC-124", busy, left, close)
+  if calls.length() != 2 { panic("sent again after a refusal") }
+  (calls[1].2)(Ok(r18_obj([])))
+  if busy.untracked() || closed != 1 { panic("held, closed once") }
+  // let go of by its person while it was checked: its answer closes nothing
+  rig_vouch_send(core, "ws1", "rig1", "ABC-125", busy, left, close)
+  left.set(true)
+  (calls[2].2)(Ok(r18_obj([])))
+  if closed != 1 || busy.untracked() { panic("a panel let go of is not closed again") }
+}
+
+///|
+test "process.end: a process is matched on doing by its number said as words, never another of the chat's" {
+  let doing : signals::Signal[settings::Read] = signals::signal(settings::Read::{ value: Option::None, error: Option::None, version: 0 })
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, topic: fn(name, params) {
+    if name == "doing" {
+      signals::computed(fn(_) { doing.get() }, loc="src/sfpages/rule18_writes_wbtest_test.pion:doing")
+    } else {
+      (base.topic)(name, params)
+    }
+  } }
+  let gv = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1"))]))
+  if rs_end_doing(core, gv, 4242.0) { panic("nothing on doing: not ending") }
+  let row = r18_obj([("call", r18_str("process.end")), ("stage", r18_str("running")), ("params", r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1")), ("pid", r18_str("4242"))]))])
+  doing.set(settings::Read::{ value: Some(r18_obj([("doing", codec::Json::Array([row]))])), error: Option::None, version: 1 })
+  if !rs_end_doing(core, gv, 4242.0) { panic("its own number matches") }
+  if rs_end_doing(core, gv, 4243.0) { panic("another process of the chat is not ending") }
+  let other = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s2"))]))
+  if rs_end_doing(core, other, 4242.0) { panic("the same number in another chat is not ending") }
+}
+
+///|
+test "terminal.end: refused, said; while it goes, its row's × is a ring and pressed again asks nothing" {
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let base = sffixture::fixture("settings")
+  let terms_val = r18_obj([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([r18_obj([("id", r18_str("term-1")), ("cwd", r18_str("/work")), ("ended", codec::Json::False)])]))])
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "terminals" {
+      sfbase::Topic::{ value: Some(terms_val), error: Option::None, version: 1 }
+    } else if name == "doing" {
+      sfbase::Topic::{ value: doing.get(), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) { calls.push((name, params, done)) } }
+  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "/work", machine: "", status: "", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false, last: true }
+  if remote_row_doing(src, row) { panic("nothing on doing: not ending") }
+  remote_row_close(src, "ws1", row)
+  if calls.length() != 1 || calls[0].0 != "terminal.end" { panic("terminal.end asked") }
+  let toasts = sfbase::app.toast.untracked().n
+  (calls[0].2)(Err(r18_obj([("code", r18_str("refused")), ("message", r18_str("no"))])))
+  if sfbase::app.toast.untracked().n != toasts + 1 { panic("a refused end is said") }
+  // (on its way: its × a ring, pressed again asks nothing)
+  doing.set(Some(r18_obj([("doing", codec::Json::Array([r18_obj([("call", r18_str("terminal.end")), ("stage", r18_str("running")), ("params", r18_obj([("station", r18_str("ws1/st1")), ("terminal", r18_str("term-1"))]))])]))])))
+  if !remote_row_doing(src, row) { panic("its end on its way is seen") }
+  remote_row_close(src, "ws1", row)
+  if calls.length() != 1 { panic("not asked again while it goes") }
+}

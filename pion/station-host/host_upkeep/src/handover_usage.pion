@@ -14,8 +14,11 @@ fn export_usage(db : sql_db::Db,workspace : String,home : String,key : String,ac
   let fail = fn(e : sql_db::SqlError) -> String { e.message }
   db.read_snapshot_err(fail,fn() -> Result[Unit,String] {
     let session = base_codec::json_str(key)
-    match db.first("SELECT 1 FROM sessions WHERE key=? AND COALESCE(ws,?)=?",[session,base_codec::json_str(home),base_codec::json_str(workspace)]) {
-      Ok(Some(_)) if workspace != "" => ()
+    if workspace == "" || workspace.starts_with("handed:") || workspace.starts_with("coming:") || workspace.starts_with("retired:") {
+      return Err("session is outside the handover workspace")
+    }
+    match db.first("SELECT 1 FROM sessions WHERE key=? AND COALESCE(NULLIF(ws,''),?)=?",[session,base_codec::json_str(home),base_codec::json_str(workspace)]) {
+      Ok(Some(_)) => ()
       Ok(_) => return Err("session is outside the handover workspace")
       Err(e) => return Err(e.message)
     }

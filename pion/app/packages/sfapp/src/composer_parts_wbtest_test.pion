@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "motion"
 import "paint"
 import "settings"
@@ -1420,5 +1421,430 @@ test "chat-move-failed card renders wrapped error with retry and dismiss across 
       }
     }
     _ => { { panic("abort: fail at composer_parts_wbtest.mbt:1405: retry button missing") } }
+  }
+}
+
+///|
+test "a phone can restore an archived chat from its page while the station is offline" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, tp) {
+    if name != "chat" { return tp }
+    match tp.value {
+      Some(codec::Json::Object(o)) => {
+        let edited = o.copy()
+        edited.set("archived", codec::Json::True)
+        edited.set("offline", codec::Json::True)
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(edited)) }
+      }
+      Option::None | Some(_) => tp
+    }
+  })
+  t.scroll_all_to_end() |> ignore
+  t.run_for(ui::move_most_ms)
+  let _ = t.try_click(.Button, label=sf::t("web-main.archived.restore"))
+  let asked = named(calls, "chat.archive")
+  if asked.length() != 1 {
+    panic("the phone restore action must ask the core once for the offline chat")
+  }
+  let params = Some(asked[0].params)
+  if settings::text(params, "station") != "ws1/st1" ||
+  settings::text(params, "session") != "s-c1" ||
+  settings::field(params, "archived") != Some(codec::Json::False) {
+    panic("the restore must unarchive the chat on its original station")
+  }
+}
+
+///|
+/// The prefs as the core says them with Comma's look turned on (实验性功能's `commaLook`).
+fn comma_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
+  match (name, tp.value) {
+    ("prefs", Some(.Object(m))) => {
+      let v = m.copy()
+      let features = match m.get("features") {
+        Some(.Object(f)) => f.copy()
+        _ => collections::ordered_map_new()
+      }
+      features.set("commaLook", codec::Json::True)
+      v.set("features", codec::Json::Object(features))
+      sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+    }
+    _ => tp
+  }
+}
+
+///|
+test "what waits in the composer is concentric with its corner where it stands, its ✕ on that curve: Comma's box 8 in (16 desk, 18 phone); the app's own, its standing corner's" {
+  for comma in [true, false] {
+    for platform in [2, 0] {
+      let calls : Array[Made] = []
+      let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      // (Comma's look breaks the app's corner ladder elsewhere on this page, its choices' card and its composer's own:
+      // 26 on phone, 24 on desk; what waits in the composer is held to its corner by where it is drawn, below)
+      let t = fake_core(calls, made=made, platform=platform, over=fn(name, tp) { if comma { comma_prefs(name, tp) } else { tp } }, corners_held=!comma)
+      let src = collections::opt_unwrap(made.v)
+      let w = sfbase::writing(src, "ws1/st1:s-c1")
+      sfbase::writing_add(src, w, "ws1/st1", "照片.png", png_head())
+      sfbase::writing_add(src, w, "ws1/st1", "build.log", utf16::encode_utf8("夜里的构建日志"))
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      if !(sf::comma_look_now() == comma) { panic("assertion failed: Comma's look \{comma} not on as asked (platform \{platform})") }
+      // (the corner it stands in: Comma's composer corner (26 phone, 24 desk), the app's the corner of its place; 8 in from it)
+      let want = if comma { paint::concentric(sf::composer_box_corner(sf::card_corner), sf::composer_pad) } else { sf::dmin(paint::concentric(sf::card_corner, sf::composer_pad), sf::row_corner) }
+      let tiles = collections::arr_filter_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) {
+        waiting_tile_at(t, "ws1/st1//draft:" + settings::text(Some(f), "id"))
+      })
+      if !(tiles.length() == 1) { panic("assert_eq failed: one picture waiting (comma \{comma}, platform \{platform})") }
+      let (fx, fy, fw, _, corner) = tiles[0]
+      if !((corner - want).abs() < 0.01) { panic("assertion failed: the picture \{dmath::format_double_shortest(corner)} round, not \{dmath::format_double_shortest(want)} (comma \{comma}, platform \{platform})") }
+      let m = paint::smooth_middle(want)
+      let (x, y, bw, bh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.file.remove", args=[("name", "照片.png")]))).rect
+      if !((x + bw / 2.0 - (fx + fw - m)).abs() < 0.01 && (y + bh / 2.0 - (fy + m)).abs() < 0.01) { panic("assertion failed: the ✕ off the picture's curve (comma \{comma}, platform \{platform})") }
+      // (the app's own look held to the corner rule whole; Comma's look is not yet: above)
+      let faults = if comma { [] } else { t.corner_faults() }
+      if !(faults == []) { panic("assertion failed: corner faults (comma \{comma}, platform \{platform}): \{faults.join("; ")}") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// The prefs as the core says them with voice input heard as `mode` says (设置 › 插件's: `speechMode`).
+fn speech_prefs(mode : String) -> (String, sfbase::Topic) -> sfbase::Topic {
+  fn(name, tp) {
+    match (name, tp.value) {
+      ("prefs", Some(.Object(m))) => {
+        let v = m.copy()
+        v.set("speechMode", codec::Json::String(mode))
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+      }
+      _ => tp
+    }
+  }
+}
+
+///|
+test "the composer offers no microphone till voice input is turned on in 设置 › 插件, though the device can hear" {
+  for mode in ["", "system"] {
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = fake_core(calls, made=made, over=speech_prefs(mode), begun=fn() {
+      let h = hostapi::host()
+      let said = h.app_said
+      h.app_said = fn(name) { if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { said(name) } }
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let mic = t.query(.Button, label=sf::t("web-main.composer.speech.label"))
+    if mode == "" && mic is Some(_) { panic("off: no microphone offered") }
+    if mode == "system" && mic is Option::None { panic("system dictation on: the microphone offered") }
+  }
+}
+
+///|
+/// The microphone held at the composer's foot (composer_speech_node.pion) over a made-up dictation that hears `words`
+/// as it is held (`drive`: how it is held), the draft's words after.
+fn speech_held(drive : String, words : String) -> (String, Array[String]) {
+  let calls : Array[Made] = []
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let told : Array[String] = []
+  let t = fake_core(calls, made=made, over=speech_prefs("system"), begun=fn() {
+    // (a host that hears: its microphone offered from the first frame)
+    let h = hostapi::host()
+    let said = h.app_said
+    h.app_said = fn(name) { if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true}" } else { said(name) } }
+  })
+  let src = collections::opt_unwrap(made.v)
+  let h = hostapi::host()
+  let was = h.app_tell
+  h.app_tell = fn(name, arg) {
+    if name.starts_with("speech.") {
+      told.push(name + " " + arg)
+      if name == "speech.stop" && arg.contains("commit") {
+        t.post("speech", "{\"event\":\"final\",\"text\":\"" + words + "\"}")
+        t.post("speech", "{\"event\":\"ended\"}")
+      }
+    } else {
+      was(name, arg)
+    }
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let _ = t.drive(drive, each=fn(t) {
+    if sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Starting {
+      t.post("speech", "{\"event\":\"partial\",\"text\":\"" + words + "\"}")
+    }
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  (sfbase::writing(src, "ws1/st1:s-c1").field.text(), told)
+}
+
+///|
+test "the microphone held hears into the draft, put in as it is let go; slid up, let go of" {
+  let (put, told) = speech_held("holdon 500 0 0 0 icon:mic", "帮我看一下构建")
+  if !(put == "帮我看一下构建") { panic("its words put in as it is let go: " + put) }
+  if !(told.length() == 2 && told[0].starts_with("speech.start") && told[1] == "speech.stop {\"reason\":\"commit\"}") { panic("asked and stopped with a commit: " + told.join(" | ")) }
+  let (gone, told2) = speech_held("holdon 400 0 -120 250 icon:mic", "不要了")
+  if !(gone == "") { panic("slid up: nothing put in: " + gone) }
+  if !(told2.length() == 2 && told2[1] == "speech.stop {\"reason\":\"cancel\"}") { panic("stopped with a cancel: " + told2.join(" | ")) }
+}
+
+///|
+/// What the composer's voice input is driven with: a host that hears (`speech.*` told kept), the source, the tester.
+struct SpeechRig {
+  t : ui::Tester
+  src : sfbase::Source
+  told : Array[String]
+}
+
+///|
+fn speech_rig(platform : Int) -> SpeechRig {
+  let calls : Array[Made] = []
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let told : Array[String] = []
+  let t = fake_core(calls, made=made, over=speech_prefs("system"), platform=platform, begun=fn() {
+    let h = hostapi::host()
+    let said = h.app_said
+    h.app_said = fn(name) { if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { said(name) } }
+  })
+  let src = collections::opt_unwrap(made.v)
+  let h = hostapi::host()
+  let was = h.app_tell
+  h.app_tell = fn(name, arg) {
+    if name.starts_with("speech.") {
+      told.push(name + " " + arg)
+    } else {
+      was(name, arg)
+    }
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  SpeechRig::{ t, src, told }
+}
+
+///|
+/// Liquid glass drawn over other liquid glass (lg's `audit_glass` own test, the app holding no `lg`).
+fn speech_nested_glass(t : ui::Tester) -> Array[String] {
+  let gs = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 })
+  let out : Array[String] = []
+  for i in 0..<gs.length() {
+    for j in (i + 1)..<gs.length() {
+      let a = gs[i]
+      let b = gs[j]
+      let ow = dmath::min(a.0 + a.2, b.0 + b.2) - dmath::max(a.0, b.0)
+      let oh = dmath::min(a.1 + a.3, b.1 + b.3) - dmath::max(a.1, b.1)
+      if ow > 0.5 && oh > 0.5 {
+        out.push(a.0.to_string() + "," + a.1.to_string() + " " + a.2.to_string() + "x" + a.3.to_string() + " over " + b.0.to_string() + "," + b.1.to_string() + " " + b.2.to_string() + "x" + b.3.to_string())
+      }
+    }
+  }
+  out
+}
+
+///|
+fn speech_draft(r : SpeechRig) -> String {
+  sfbase::writing(r.src, "ws1/st1:s-c1").field.text()
+}
+
+///|
+test "voice input in the composer's place: one liquid glass whatever it hears, its faults none more; tapped, ✓ puts in, × lets go" {
+  for platform in [2, 0] {
+    let r = speech_rig(platform)
+    let before = r.t.audit().length()
+    let _ = r.t.drive("tap icon:mic")
+    r.t.run_for(ui::move_most_ms)
+    if sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Idle { panic("tapped: listening (platform \{platform})") }
+    let nested0 = speech_nested_glass(r.t)
+    if !nested0.is_empty() { panic("recording: one glass (platform \{platform}): " + nested0.join("; ")) }
+    r.t.post("speech", "{\"event\":\"partial\",\"text\":\"hello\"}")
+    r.t.run_for(ui::move_most_ms)
+    let nested1 = speech_nested_glass(r.t)
+    if !nested1.is_empty() { panic("heard: one glass (platform \{platform}): " + nested1.join("; ")) }
+    if r.t.audit().length() > before { panic("heard: no faults more (platform \{platform}): " + r.t.audit().join("; ")) }
+    // (✓: its last words to come, a spinner meanwhile; then put in)
+    let _ = r.t.drive("tap icon:check")
+    r.t.run_for(ui::move_most_ms)
+    if !(r.told[r.told.length() - 1] == "speech.stop {\"reason\":\"commit\"}") { panic("✓ stops with a commit: " + r.told.join(" | ")) }
+    if !(sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Committing) { panic("its last words awaited") }
+    if !speech_nested_glass(r.t).is_empty() { panic("finishing: one glass") }
+    r.t.post("speech", "{\"event\":\"final\",\"text\":\"hello world\"}")
+    r.t.post("speech", "{\"event\":\"ended\"}")
+    r.t.run_for(ui::move_most_ms)
+    if !(speech_draft(r) == "hello world") { panic("put in as it ends (platform \{platform}): " + speech_draft(r)) }
+    // (tapped again, then ×: nothing put in)
+    let _ = r.t.drive("tap icon:mic")
+    r.t.run_for(ui::move_most_ms)
+    r.t.post("speech", "{\"event\":\"partial\",\"text\":\"drop\"}")
+    let _ = r.t.drive("tap icon:close")
+    r.t.run_for(ui::move_most_ms)
+    if !(r.told[r.told.length() - 1] == "speech.stop {\"reason\":\"cancel\"}" && sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Idle) { panic("× lets go: " + r.told.join(" | ")) }
+    if !(speech_draft(r) == "hello world") { panic("nothing more put in: " + speech_draft(r)) }
+  }
+}
+
+///|
+test "voice input with the keys: the field let go of as it begins, Escape lets it go, Enter puts in, nothing typed reaches the draft" {
+  let r = speech_rig(0)
+  let w = sfbase::writing(r.src, "ws1/st1:s-c1")
+  w.field.focus()
+  r.t.type_text("abc")
+  r.t.run_for(ui::move_most_ms)
+  let _ = r.t.drive("tap icon:mic")
+  r.t.run_for(ui::move_most_ms)
+  if w.field.focused() { panic("the field let go of as it begins") }
+  r.t.type_text("zz")
+  r.t.key(ui::key_escape)
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Idle && r.told[r.told.length() - 1] == "speech.stop {\"reason\":\"cancel\"}") { panic("Escape lets it go: " + r.told.join(" | ")) }
+  if !(speech_draft(r) == "abc") { panic("nothing typed reached the draft: " + speech_draft(r)) }
+  let _ = r.t.drive("tap icon:mic")
+  r.t.run_for(ui::move_most_ms)
+  r.t.key(ui::key_enter)
+  r.t.run_for(ui::move_most_ms)
+  if !(r.told[r.told.length() - 1] == "speech.stop {\"reason\":\"commit\"}") { panic("Enter puts in: " + r.told.join(" | ")) }
+  if !(speech_draft(r) == "abc") { panic("no old draft sent: " + speech_draft(r)) }
+}
+
+///|
+test "voice input refused: the composer as it was, a toast says why with the way to the plugin that hears" {
+  let r = speech_rig(2)
+  let _ = r.t.drive("tap icon:mic")
+  r.t.run_for(ui::move_most_ms)
+  r.t.post("speech", "{\"event\":\"error\",\"code\":\"denied\",\"message\":\"\"}")
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Idle) { panic("the composer as it was") }
+  if !(sfbase::toast_words() == sf::t("web-main.composer.speech.deniedHint")) { panic("why said: " + sfbase::toast_words()) }
+  let toast = sfbase::app.toast.untracked()
+  if !(toast.action == sf::t("web-main.composer.speech.settings")) { panic("the way to its settings offered") }
+  (toast.run)()
+  r.t.run_for(ui::move_most_ms)
+  match sfbase::app.nav.top() {
+    .Setting(.Plugin("speech-dictation")) => ()
+    _ => panic("opened the system dictation's page")
+  }
+}
+
+///|
+fn composer_shell_for_buttons(t : ui::Tester, a : (Double, Double, Double, Double), s : (Double, Double, Double, Double)) -> Option[ui::Laid] {
+  let mut best : Option[ui::Laid] = Option::None
+  let mut best_area = 1.0e18
+  for b in t.boxes_held() {
+    if b.radius > 0.0 &&
+    b.x <= a.0 + 0.5 &&
+    a.0 + a.2 <= b.x + b.w + 0.5 &&
+    b.y <= a.1 + 0.5 &&
+    a.1 + a.3 <= b.y + b.h + 0.5 &&
+    b.x <= s.0 + 0.5 &&
+    s.0 + s.2 <= b.x + b.w + 0.5 &&
+    b.y <= s.1 + 0.5 &&
+    s.1 + s.3 <= b.y + b.h + 0.5 {
+      let area = b.w * b.h
+      if area < best_area {
+        best_area = area
+        best = Some(b)
+      }
+    }
+  }
+  best
+}
+
+///|
+test "Comma look: collapsed and expanded composer corners are concentric with send and attach controls on phone and desk" {
+  let fails : Array[String] = []
+  for phone in [true, false] {
+    new_run()
+    let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() -> sfbase::Source {
+      match src_ref.v {
+        Some(s) => s
+        Option::None => {
+          let s = sffixture::fixture("chat")
+          sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+          src_ref.v = Some(s)
+          s
+        }
+      }
+    }
+    let w = if phone { 390.0 } else { 1280.0 }
+    let h = if phone { 844.0 } else { 800.0 }
+    let plat = if phone { 2 } else { 0 }
+    let pt : ui::Pointing = if phone { .Finger } else { .Mouse }
+    let want_side = if phone { 36.0 } else { 32.0 }
+    let want_r = if phone { 26.0 } else { 24.0 }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=plat, pointing=pt, native=pt, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/composer_parts_wbtest_test.pion:1@stillfail")
+    t.run_for(ui::move_most_ms)
+    let tag = if phone { "phone" } else { "desk" }
+    let send_q = t.query(.Button, label=sf::t("web-main.composer.send"))
+    let attach_q = t.query(.Button, label=sf::t("web-main.composer.attach"))
+    match (send_q, attach_q) {
+      (Some(sq), Some(aq)) =>
+      match composer_shell_for_buttons(t, aq.rect, sq.rect) {
+        Some(shell) => {
+          if phone && shell.h >= 60.0 {
+            fails.push("\{tag} expected collapsed capsule before focus, got h=\{shell.h}")
+          }
+          let collapsed_r = sf::dmin(shell.radius, shell.h / 2.0)
+          if (collapsed_r - want_r).abs() > 0.5 {
+            fails.push("\{tag} collapsed radius \{collapsed_r}, want \{want_r}")
+          }
+        }
+        Option::None => fails.push("\{tag} collapsed composer shell not found")
+      }
+      _ => fails.push("\{tag} collapsed send/attach button not found")
+    }
+    t.tap_text(if t.rect_of("发消息") is Some(_) { "发消息" } else { "按空格输入" })
+    t.type_text("第一行\n第二行")
+    t.run_for(sfpages::composer_shape_ms + ui::move_most_ms)
+    let send_e = t.query(.Button, label=sf::t("web-main.composer.send"))
+    let attach_e = t.query(.Button, label=sf::t("web-main.composer.attach"))
+    match (send_e, attach_e) {
+      (Some(sq), Some(aq)) => {
+        let s = sq.rect
+        let a = aq.rect
+        if (s.2 - want_side).abs() > 0.5 || (s.3 - want_side).abs() > 0.5 {
+          fails.push("\{tag} expanded send size \{s.2}x\{s.3}, want \{want_side}")
+        }
+        if (a.2 - want_side).abs() > 0.5 || (a.3 - want_side).abs() > 0.5 {
+          fails.push("\{tag} expanded attach size \{a.2}x\{a.3}, want \{want_side}")
+        }
+        match composer_shell_for_buttons(t, a, s) {
+          Some(shell) => {
+            if shell.h <= 70.0 {
+              fails.push("\{tag} expected expanded multiline composer, got h=\{shell.h}")
+            }
+            let r_outer = sf::dmin(shell.radius, shell.h / 2.0)
+            let s_r = s.2 / 2.0
+            let a_r = a.2 / 2.0
+            let s_dx = (shell.x + shell.w) - (s.0 + s.2)
+            let s_dy = (shell.y + shell.h) - (s.1 + s.3)
+            let a_dx = a.0 - shell.x
+            let a_dy = (shell.y + shell.h) - (a.1 + a.3)
+            if (r_outer - want_r).abs() > 0.5 {
+              fails.push("\{tag} expanded outer radius \{r_outer}, want \{want_r}")
+            }
+            if (s_dx - sf::composer_pad).abs() > 0.5 || (s_dy - sf::composer_pad).abs() > 0.5 {
+              fails.push("\{tag} send gaps (\{s_dx}, \{s_dy}), want \{sf::composer_pad}")
+            }
+            if (a_dx - sf::composer_pad).abs() > 0.5 || (a_dy - sf::composer_pad).abs() > 0.5 {
+              fails.push("\{tag} attach gaps (\{a_dx}, \{a_dy}), want \{sf::composer_pad}")
+            }
+            if (r_outer - (s_r + s_dx)).abs() > 0.5 || (r_outer - (s_r + s_dy)).abs() > 0.5 {
+              fails.push("\{tag} send not concentric: outer \{r_outer}, send_r \{s_r}, gaps (\{s_dx}, \{s_dy})")
+            }
+            if (r_outer - (a_r + a_dx)).abs() > 0.5 || (r_outer - (a_r + a_dy)).abs() > 0.5 {
+              fails.push("\{tag} attach not concentric: outer \{r_outer}, attach_r \{a_r}, gaps (\{a_dx}, \{a_dy})")
+            }
+          }
+          Option::None => fails.push("\{tag} expanded composer shell not found")
+        }
+      }
+      _ => fails.push("\{tag} expanded send/attach button not found")
+    }
+    sf::set_comma_look(false)
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 {
+    panic("Comma composer concentric check failed: " + fails.join("; "))
   }
 }

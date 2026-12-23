@@ -1,10 +1,13 @@
 // Native C11 host shim for Pion station workers (POSIX + _WIN32).
 // Mirrors station/mb/src/host/host.c with generation-guarded shell lifecycle and
 // strict single-threaded Pion ownership: foreign threads (stdin reader, Rust shell
-// tokio workers, sys threads) NEVER call Pion callbacks; they only enqueue native
-// events into the mutex-protected queue and signal the event loop condvar.
+// tokio workers, sys threads) never call Pion. They signal native waiters
+// or enqueue events for the owning loop under the same lock.
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #endif
 #ifdef __APPLE__
@@ -162,6 +165,20 @@ static size_t g_sys_queued = 0;
 static size_t g_sys_waiters = 0;
 static size_t g_queue_waiters = 0;
 
+// Only synchronous callers in the sessions host register here. The linked
+// nodes live on their callers' stacks, under g_lock until completion or stop.
+// This range is apart from the mux, held clients (1 << 62) and negative ids.
+#define STH_DIRECT_BASE UINT64_C(0x2000000000000000)
+typedef struct sth_direct {
+    struct sth_direct *next;
+    uint64_t id;
+    sth_event_t *event;
+    int done;
+} sth_direct_t;
+static sth_direct_t *g_direct = NULL;
+static uint64_t g_direct_next = STH_DIRECT_BASE;
+static sth_cond_t g_direct_cond = STH_COND_INIT;
+
 static void *g_shell = NULL;
 static int g_stopping = 0;
 static int g_in_flight = 0;
@@ -281,6 +298,22 @@ static void shell_completed(
     sth_lock(&g_lock);
     int live = (gen == 0) || (!g_stopping && g_shell != NULL && gen == g_gen);
     if (!live) {
+        sth_unlock(&g_lock);
+        free(e);
+        return;
+    }
+    if (id >= STH_DIRECT_BASE && id < STH_DIRECT_BASE * 2) {
+        for (sth_direct_t **p = &g_direct; *p; p = &(*p)->next) {
+            sth_direct_t *w = *p;
+            if (w->id != id) continue;
+            *p = w->next;
+            w->event = e;
+            w->done = 1;
+            sth_broadcast(&g_direct_cond);
+            sth_unlock(&g_lock);
+            return;
+        }
+        // Only a private waiter can own this id. Drop a duplicate completion.
         sth_unlock(&g_lock);
         free(e);
         return;
@@ -580,6 +613,11 @@ static void stop_shell_held(void) {
     ensure_queue_init();
     sth_lock(&g_lock);
     g_stopping = 1;
+    while (g_direct) {
+        g_direct->done = 1;
+        g_direct = g_direct->next;
+    }
+    sth_broadcast(&g_direct_cond);
     (void)next_gen_locked();
     g_stop_gen += 1;
     sth_event_t *dropped = drop_shell_events_locked();
@@ -687,6 +725,8 @@ int32_t sth_shell_active(void) {
     return active;
 }
 
+static void *take_event(sth_event_t *e, int64_t *out_len, int queued);
+
 static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
     sth_event_t **head = side ? &g_side_head : &g_head;
     sth_event_t **tail = side ? &g_side_tail : &g_tail;
@@ -785,7 +825,10 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
         }
     }
     sth_unlock(&g_lock);
+    return take_event(e, out_len, 1);
+}
 
+static void *take_event(sth_event_t *e, int64_t *out_len, int queued) {
     if (e == NULL) {
         if (out_len != NULL) {
             *out_len = 0;
@@ -800,7 +843,7 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
     }
     out[0] = e->kind;
     put_u64_le(out + 1, e->id);
-    g_last_event_at = e->at;
+    if (queued) g_last_event_at = e->at;
     if (e->len > 0) {
         memcpy(out + 9, e->data, e->len);
     }
@@ -888,6 +931,45 @@ void sth_shell_call(
     size_t blen = bytes_len > 0 ? (size_t)bytes_len : 0;
     sf_shell_call(sh, (uint64_t)id, cop, json, jlen, bytes, blen, has_bytes ? 1 : 0);
     shell_leave();
+}
+
+int32_t sth_shared_queue(void) {
+#ifdef STH_SHARED_QUEUE
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+void *sth_shell_call_wait(
+    const char *op,
+    const uint8_t *json,
+    int64_t json_len,
+    const uint8_t *bytes,
+    int64_t bytes_len,
+    int32_t has_bytes,
+    int64_t *out_len) {
+    sth_lock(&g_lock);
+    void *sh = g_shell;
+    if (sh == NULL || g_stopping) {
+        sth_unlock(&g_lock);
+        return take_event(NULL, out_len, 0);
+    }
+    if (g_direct_next == STH_DIRECT_BASE * 2) g_direct_next = STH_DIRECT_BASE;
+    sth_direct_t w = {g_direct, g_direct_next++, NULL, 0};
+    g_direct = &w;
+    ++g_in_flight;
+    sth_unlock(&g_lock);
+
+    sf_shell_call(sh, w.id, op ? op : "", json, json_len > 0 ? (size_t)json_len : 0,
+                  bytes, bytes_len > 0 ? (size_t)bytes_len : 0, has_bytes ? 1 : 0);
+    // Stop waits for the call into Rust, never for that call's completion.
+    // The callback can have run before sf_shell_call returned.
+    shell_leave();
+    sth_lock(&g_lock);
+    while (!w.done) sth_cond_wait(&g_direct_cond, &g_lock);
+    sth_unlock(&g_lock);
+    return take_event(w.event, out_len, 0);
 }
 
 void *sth_shell_sync(
@@ -1237,6 +1319,10 @@ void *sth_args(int64_t *out_len) {
     return all;
 }
 
+void sth_exit_now(int32_t code) {
+    _Exit((int)code);
+}
+
 int32_t sth_pid(void) {
 #ifdef _WIN32
     return (int32_t)GetCurrentProcessId();
@@ -1442,55 +1528,114 @@ void sth_malloc_trim(void) {
 #endif
 }
 
+#if defined(__linux__) && defined(__GLIBC__)
+// glibc's `struct mallinfo2` (2.33 on), laid out as its header has it, and the function bound weakly and under no
+// symbol version: a release links against glibc 2.28 (pion/station-host/scripts/build.sh), which lacks it, so the
+// call is taken only where the C library running the station has it, never asked of the one it was built against.
+struct sth_mallinfo2 {
+    size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+extern struct sth_mallinfo2 sth_glibc_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+#endif
+
+int32_t sth_malloc_stats(int64_t *out_arena, int64_t *out_uordblks, int64_t *out_fordblks, int64_t *out_hblkhd) {
+    int64_t arena = 0, used = 0, free_ = 0, mmapped = 0;
+    int32_t ok = 0;
+#if defined(__linux__) && defined(__GLIBC__)
+    if (sth_glibc_mallinfo2 != NULL) {
+        struct sth_mallinfo2 mi = sth_glibc_mallinfo2();
+        arena = (int64_t)mi.arena;
+        used = (int64_t)mi.uordblks;
+        free_ = (int64_t)mi.fordblks;
+        mmapped = (int64_t)mi.hblkhd;
+        ok = 1;
+    }
+#endif
+    if (out_arena != NULL) *out_arena = arena;
+    if (out_uordblks != NULL) *out_uordblks = used;
+    if (out_fordblks != NULL) *out_fordblks = free_;
+    if (out_hblkhd != NULL) *out_hblkhd = mmapped;
+    return ok;
+}
+
 void sth_free(void *ptr) {
     free(ptr);
 }
 
 #ifndef __APPLE__
-static const uint32_t sth_sha256_k[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-};
+#include "station_sha256.h"
 
-#define STH_ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+#if defined(__linux__) && defined(__x86_64__)
+#include <stdatomic.h>
+#include <immintrin.h>
+static int sd_has_sha(void) {
+    static atomic_int available = -1;
+    int ok = atomic_load_explicit(&available, memory_order_relaxed);
+    if (ok != -1) return ok;
+    unsigned a, b, c, d;
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0), "c"(0));
+    ok = 0;
+    if (a >= 7) {
+        __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+        unsigned required = (1u << 9) | (1u << 19); // SSSE3, SSE4.1
+        if ((c & required) == required) {
+            __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0));
+            ok = (b >> 29) & 1;
+        }
+    }
+    atomic_store_explicit(&available, ok, memory_order_relaxed);
+    return ok;
+}
 
-static void sth_sha256_block(uint32_t st[8], const uint8_t *p) {
-    uint32_t w[64];
-    for (int i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) | ((uint32_t)p[4 * i + 2] << 8) | (uint32_t)p[4 * i + 3];
+// SHA256RNDS2 uses ABEF/CDGH lanes. Rotate four message vectors in place.
+STH_SHA_OPT
+__attribute__((target("sha,ssse3,sse4.1")))
+static void sd_accel(uint32_t *st, const uint8_t *p, size_t blocks) {
+    __m128i x = _mm_set_epi32(st[0], st[1], st[4], st[5]);
+    __m128i y = _mm_set_epi32(st[2], st[3], st[6], st[7]);
+    const __m128i swap = _mm_set_epi8(12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3);
+    while (blocks--) {
+        __m128i a = x, b = y, msg[4];
+        // Keep the four schedule vectors in registers, with constant indices.
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#elif defined(__GNUC__)
+#pragma GCC unroll 16
+#endif
+        for (int i = 0; i < 16; ++i) {
+            int j = i & 3;
+            if (i < 4) {
+                msg[j] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)p), swap);
+                p += 16;
+            } else {
+                __m128i t = _mm_sha256msg1_epu32(msg[j], msg[(j+1)&3]);
+                __m128i last = msg[(j+3)&3];
+                t = _mm_add_epi32(t, _mm_alignr_epi8(last, msg[(j+2)&3], 4));
+                msg[j] = _mm_sha256msg2_epu32(t, last);
+            }
+            __m128i k = _mm_loadu_si128((const __m128i *)&sth_sha256_k[i*4]);
+            __m128i w = _mm_add_epi32(k, msg[j]);
+            y = _mm_sha256rnds2_epu32(y, x, w);
+            x = _mm_sha256rnds2_epu32(x, y, _mm_shuffle_epi32(w, 0x0e));
+        }
+        x = _mm_add_epi32(x, a);
+        y = _mm_add_epi32(y, b);
     }
-    for (int i = 16; i < 64; i++) {
-        uint32_t s0 = STH_ROTR(w[i - 15], 7) ^ STH_ROTR(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        uint32_t s1 = STH_ROTR(w[i - 2], 17) ^ STH_ROTR(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    _mm_storeu_si128((__m128i *)st, _mm_shuffle_epi32(_mm_unpackhi_epi64(y, x), 0x1b));
+    _mm_storeu_si128((__m128i *)(st+4), _mm_shuffle_epi32(_mm_unpacklo_epi64(y, x), 0x1b));
+}
+#endif
+
+#undef STH_SHA_OPT
+
+static void sth_sha256_blocks(uint32_t st[8], const uint8_t *p, size_t blocks) {
+#if defined(__linux__) && defined(__x86_64__)
+    if (sd_has_sha()) {
+        sd_accel(st, p, blocks);
+        return;
     }
-    uint32_t a = st[0], b = st[1], c = st[2], d = st[3], e = st[4], f = st[5], g = st[6], h = st[7];
-    for (int i = 0; i < 64; i++) {
-        uint32_t t1 = h + (STH_ROTR(e, 6) ^ STH_ROTR(e, 11) ^ STH_ROTR(e, 25)) + ((e & f) ^ (~e & g)) + sth_sha256_k[i] + w[i];
-        uint32_t t2 = (STH_ROTR(a, 2) ^ STH_ROTR(a, 13) ^ STH_ROTR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-        h = g;
-        g = f;
-        f = e;
-        e = d + t1;
-        d = c;
-        c = b;
-        b = a;
-        a = t1 + t2;
-    }
-    st[0] += a;
-    st[1] += b;
-    st[2] += c;
-    st[3] += d;
-    st[4] += e;
-    st[5] += f;
-    st[6] += g;
-    st[7] += h;
+#endif
+    for (size_t i = 0; i < blocks; ++i) sth_sha256_block(st, p + 64*i);
 }
 #endif
 
@@ -1511,10 +1656,10 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
 #else
     uint32_t st[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
     uint64_t bits = (uint64_t)n * 8u;
-    while (n >= 64) {
-        sth_sha256_block(st, data);
-        data += 64;
-        n -= 64;
+    if (n >= 64) {
+        sth_sha256_blocks(st, data, n / 64);
+        data += n - n % 64;
+        n %= 64;
     }
     uint8_t tail[128];
     memset(tail, 0, sizeof(tail));
@@ -1543,3 +1688,7 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
     }
     out_hex[64] = '\0';
 }
+
+#include "station_dedup.h"
+
+#include "station_power.h"

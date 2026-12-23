@@ -1,0 +1,314 @@
+// Adversarial regression tests for FB-192:
+// 1. Codex `willRetry: true` `serverOverloaded` notifications:
+//    - 1st retry emits no user notice;
+//    - real output resets `overload_retries` and `overload_first_ms`;
+//    - >= 2 retries or >= 45s without output emits `Request::OverloadNotice` exactly once per turn.
+// 2. Codex overload abort threshold (>= 5 retries or >= 120s without output):
+//    - triggers `turn/interrupt`, stops steering new `inbox` messages into the stuck turn;
+//    - finishes with `TurnFailKind::Overloaded` (never `"agent stopped"`) both on interrupted
+//      `turn/completed` and on 5s interrupt timeout;
+//    - explicit user cancel (`turn.request.stop`) still finishes as `"agent stopped"`.
+// 3. `handle_turn_ended_failover_with` for `TurnFailKind::Overloaded`:
+//    - 1st -> 15s `schedule_overloaded_wait` (releases slot, not spent, no account switch);
+//    - 2nd -> 30s `schedule_overloaded_wait`;
+//    - 3rd -> exhausts, clears counter, returns `false` so turn ends cleanly;
+//    - `note_turn_succeeded` / `cancel_waiting` / `after_session_configured_with` resets counter.
+
+import "base_codec"
+import "host_runtime"
+import "station_store"
+import "station_sys"
+
+fn fb192_overload_frame(tid : String) -> base_codec::Json {
+  cxd_parse("{\"method\":\"error\",\"params\":{\"threadId\":\"" + tid + "\",\"willRetry\":true,\"error\":{\"message\":\"Server overloaded\",\"codexErrorInfo\":\"serverOverloaded\"}}}")
+}
+
+fn fb192_count_overload_notices(reqs : Array[Request]) -> Int {
+  let mut n = 0
+  for r in reqs {
+    match r {
+      Request::OverloadNotice(_, _) => n = n + 1
+      _ => ()
+    }
+  }
+  n
+}
+
+fn fb192_drain_requests(box : host_runtime::Mailbox[Request]) -> Array[Request] {
+  let out : Array[Request] = []
+  while true {
+    match box.receive() {
+      Some(r) => out.push(r)
+      None => break
+    }
+  }
+  out
+}
+
+test "fb192: codex willRetry serverOverloaded deduplicates notice and resets counters on real output" (w : World) {
+  station_sys::set_world(w)
+  let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let turn = cxd_make_turn(sessions, stop)
+  turn.turn_id = "ct-1"
+  let state = CodexState::{
+    profile: "cx-prof",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true,
+  }
+  state.turns.set("chat:diag", turn)
+  let mut now = 1000L
+  let clock = fn() -> Int64 { now }
+  // 1st serverOverloaded -> no notice yet.
+  debug_assert(codex_handle_notification(state, fb192_overload_frame("thr-diag"), now_ms=clock), "1st handled")
+  debug_assert(turn.overload_retries == 1 && turn.overload_first_ms == 1000L && !turn.overload_notified, "1st tracked")
+  debug_assert(fb192_drain_requests(sessions).length() == 0, "no notice on 1st retry")
+  // Real output arrives -> resets overload_retries and overload_first_ms.
+  now = 10000L
+  let delta = cxd_parse("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"ct-1\",\"itemId\":\"m1\",\"delta\":\"hello\"}}")
+  let _ = codex_handle_notification(state, delta, now_ms=clock)
+  debug_assert(turn.overload_retries == 0 && turn.overload_first_ms == -1L, "real output reset counters")
+  // Another 1st serverOverloaded after output -> still no notice.
+  now = 20000L
+  debug_assert(codex_handle_notification(state, fb192_overload_frame("thr-diag"), now_ms=clock), "1st after output")
+  debug_assert(turn.overload_retries == 1 && !turn.overload_notified, "still 1 retry")
+  debug_assert(fb192_count_overload_notices(fb192_drain_requests(sessions)) == 0, "still no notice")
+  // 2nd consecutive serverOverloaded -> emits exactly one Request::OverloadNotice.
+  now = 25000L
+  debug_assert(codex_handle_notification(state, fb192_overload_frame("thr-diag"), now_ms=clock), "2nd handled")
+  debug_assert(turn.overload_retries == 2 && turn.overload_notified && !turn.overload_aborted, "notified once")
+  let reqs = fb192_drain_requests(sessions)
+  debug_assert(reqs.length() == 1, "exactly 1 OverloadNotice")
+  match reqs[0] {
+    Request::OverloadNotice(k, t) if k == "chat:diag" && t == "st-turn-1" => ()
+    _ => panic("expected Request::OverloadNotice")
+  }
+  // 3rd and 4th retries -> no duplicate OverloadNotice.
+  now = 30000L
+  let _ = codex_handle_notification(state, fb192_overload_frame("thr-diag"), now_ms=clock)
+  now = 35000L
+  let _ = codex_handle_notification(state, fb192_overload_frame("thr-diag"), now_ms=clock)
+  debug_assert(turn.overload_retries == 4 && !turn.overload_aborted, "still below abort threshold")
+  debug_assert(fb192_drain_requests(sessions).length() == 0, "no duplicate notice")
+}
+
+fn fb192_run_loop_case(mode : String) -> (Array[String], Array[Request]) {
+  let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let turn = cxd_make_turn(sessions, stop)
+  let inbox = turn.request.input.inbox
+  let acc_box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let acc_box = match acc_box_r { Ok(m) => m; Err(e) => panic(e) }
+  let acc_stop = host_runtime::CancelToken::new()
+  let account = AccountRunner::new(acc_box, acc_stop, Channel::new(1))
+  let state = CodexState::{
+    profile: "cx-prof",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: false,
+  }
+  let writes : Array[String] = []
+  let mut step = 0
+  let mut now = 1000L
+  let io = AgentIo::{
+    write: fn(s : String) -> Result[Unit, String] {
+      writes.push(s)
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput, String] {
+      step = step + 1
+      if step == 1 {
+        return Ok(Out("{\"id\":1,\"result\":{}}\n".to_bytes()))
+      }
+      if step == 2 {
+        return Ok(Out("{\"id\":2,\"result\":{\"thread\":{\"id\":\"thr-diag\",\"path\":\"\"}}}\n{\"id\":3,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\n".to_bytes()))
+      }
+      if step == 3 {
+        return Ok(Out("{\"id\":4,\"result\":{\"turn\":{\"id\":\"ct-1\"}}}\n".to_bytes()))
+      }
+      if mode == "five_retries_completed" {
+        if step >= 4 && step <= 8 {
+          now = now + 5000L
+          if step == 8 {
+            // Queue a user message right as the 5th overload hits; it must NOT be steered.
+            let _ = inbox.send(user_line("new user message"))
+          }
+          return Ok(Out("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":true,\"error\":{\"message\":\"Server overloaded\",\"codexErrorInfo\":\"serverOverloaded\"}}}\n".to_bytes()))
+        }
+        if step == 9 {
+          // One idle tick so loop runs interrupt + skips steer.
+          return Ok(Idle)
+        }
+        if step == 10 {
+          return Ok(Out("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-diag\",\"turn\":{\"id\":\"ct-1\",\"status\":\"interrupted\"}}}\n".to_bytes()))
+        }
+        host_runtime::cancel(acc_stop)
+        return Ok(Idle)
+      }
+      if mode == "duration_120s_timeout_5s" {
+        if step == 4 {
+          now = 2000L
+          return Ok(Out("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":true,\"error\":{\"message\":\"at capacity\",\"codexErrorInfo\":\"serverOverloaded\"}}}\n".to_bytes()))
+        }
+        if step == 5 {
+          // Advance virtual clock by 45s without another error frame -> notice fires.
+          now = 47000L
+          return Ok(Idle)
+        }
+        if step == 6 {
+          // Advance virtual clock to 122s -> overload_aborted + interrupt sent, cancel_at=122000.
+          now = 122000L
+          let _ = inbox.send(user_line("do not swallow me"))
+          return Ok(Idle)
+        }
+        if step == 7 {
+          // Advance 5000ms with no turn/completed -> 5s fallback ends turn as Overloaded.
+          now = 127000L
+          return Ok(Idle)
+        }
+        host_runtime::cancel(acc_stop)
+        return Ok(Idle)
+      }
+      if mode == "user_cancel_wins" {
+        if step >= 4 && step <= 8 {
+          now = now + 5000L
+          return Ok(Out("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":true,\"error\":{\"message\":\"Server overloaded\",\"codexErrorInfo\":\"serverOverloaded\"}}}\n".to_bytes()))
+        }
+        if step == 9 {
+          host_runtime::cancel(stop)
+          return Ok(Out("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-diag\",\"turn\":{\"id\":\"ct-1\",\"status\":\"interrupted\"}}}\n".to_bytes()))
+        }
+        host_runtime::cancel(acc_stop)
+        return Ok(Idle)
+      }
+      host_runtime::cancel(acc_stop)
+      Ok(Idle)
+    },
+    consumed: fn(_n : Int64) -> Unit { () },
+    pid: 0,
+  }
+  let _ = codex_actor_loop(io, account, state, turn.request, now_ms=fn() -> Int64 { now })
+  (writes, fb192_drain_requests(sessions))
+}
+
+test "fb192: codex overload aborts, stops turn/steer, and reports Overloaded on interrupt or 5s timeout" (w : World) {
+  station_sys::set_world(w)
+  // 1) 5 retries -> interrupt, no turn/steer, turn/completed interrupted -> TurnFailKind::Overloaded
+  {
+    let (writes, reqs) = fb192_run_loop_case("five_retries_completed")
+    let mut saw_interrupt = false
+    let mut saw_steer = false
+    for line in writes {
+      if line.contains("\"turn/interrupt\"") { saw_interrupt = true }
+      if line.contains("\"turn/steer\"") { saw_steer = true }
+    }
+    debug_assert(saw_interrupt && !saw_steer, "sent interrupt and refused turn/steer after overload abort")
+    let mut overload_notices = 0
+    let mut ended_ok = false
+    for r in reqs {
+      match r {
+        Request::OverloadNotice(_, _) => overload_notices = overload_notices + 1
+        Request::Ended(_, _, Some(why), TurnFailKind::Overloaded) if why != "agent stopped" => ended_ok = true
+        Request::Ended(_, _, why, _) => panic("unexpected end: " + why.unwrap_or("none"))
+        _ => ()
+      }
+    }
+    debug_assert(overload_notices == 1 && ended_ok, "1 notice + Overloaded end")
+  }
+  // 2) 120s elapsed without new error frame + 5s interrupt timeout -> Overloaded end
+  {
+    let (writes, reqs) = fb192_run_loop_case("duration_120s_timeout_5s")
+    let mut saw_interrupt = false
+    let mut saw_steer = false
+    for line in writes {
+      if line.contains("\"turn/interrupt\"") { saw_interrupt = true }
+      if line.contains("\"turn/steer\"") { saw_steer = true }
+    }
+    debug_assert(saw_interrupt && !saw_steer, "120s elapsed triggered interrupt and blocked steer")
+    let mut overload_notices = 0
+    let mut ended_ok = false
+    for r in reqs {
+      match r {
+        Request::OverloadNotice(_, _) => overload_notices = overload_notices + 1
+        Request::Ended(_, _, Some(why), TurnFailKind::Overloaded) if why != "agent stopped" => ended_ok = true
+        Request::Ended(_, _, why, _) => panic("unexpected 5s timeout end: " + why.unwrap_or("none"))
+        _ => ()
+      }
+    }
+    debug_assert(overload_notices == 1 && ended_ok, "45s notice once + 120s/5s Overloaded end")
+  }
+  // 3) User cancel still wins and reports "agent stopped"
+  {
+    let (_, reqs) = fb192_run_loop_case("user_cancel_wins")
+    let mut stopped_ok = false
+    for r in reqs {
+      match r {
+        Request::Ended(_, _, Some("agent stopped"), TurnFailKind::Other) => stopped_ok = true
+        Request::Ended(_, _, why, _) => panic("expected user stop, got: " + why.unwrap_or("none"))
+        _ => ()
+      }
+    }
+    debug_assert(stopped_ok, "explicit user cancel still reports agent stopped")
+  }
+}
+
+test "fb192: failover Overloaded backs off 15s then 30s without spent or switch, exhausts on 3rd, and resets" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example()
+  let db = store.db
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(owner.data, admin)
+  let _ = owner.active.remove("busy")
+  let now = 10000L
+  // 1st Overloaded -> 15s wait, releases slot, not spent, no profile switch.
+  r2_seed_turn(db, "chat", "t-ov-1", "cc", "message", now)
+  owner.borrow.slot_held.set("chat", "cc")
+  let h1 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-1", ["cc"]), "Server overloaded", now, 1000L, fail_kind=TurnFailKind::Overloaded)
+  debug_assert(h1, "1st overloaded scheduled wait")
+  debug_assert(!owner.borrow.slot_held.contains("chat"), "released borrowed slot")
+  debug_assert(!owner.failover.is_spent("cc", None, now), "did not mark spent")
+  debug_assert(text_column(cap_row(db), "profile") == "cc", "did not switch profile")
+  let w1 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 15s wait") }
+  debug_assert(w1.seconds == 15L && w1.due_mono_ms == 16000L, "1st wait is 15s")
+  // Simulate retry turn launch (`start_runner` / `pending_turns` calls `cancel_waiting`): must NOT clear `overloaded_retries`!
+  cancel_waiting(owner, "chat")
+  debug_assert(owner.failover.overloaded_retries.get("chat") == Some(1), "cancel_waiting preserves overloaded_retries across retry launch")
+  // 2nd Overloaded -> 30s wait.
+  r2_seed_turn(db, "chat", "t-ov-2", "cc", "message", now + 20000L)
+  let h2 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-2", ["cc"]), "Server overloaded", now + 20000L, 21000L, fail_kind=TurnFailKind::Overloaded)
+  debug_assert(h2, "2nd overloaded scheduled wait")
+  let w2 = match owner.waiting.get("chat") { Some(t) => t; None => panic("missing 30s wait") }
+  debug_assert(w2.seconds == 30L && w2.due_mono_ms == 51000L, "2nd wait is 30s")
+  // Simulate 2nd retry turn launch calling `cancel_waiting`: count stays 2 so 3rd failure exhausts.
+  cancel_waiting(owner, "chat")
+  debug_assert(owner.failover.overloaded_retries.get("chat") == Some(2), "cancel_waiting preserves count 2")
+  // 3rd Overloaded -> exhausts, clears counter, returns false.
+  r2_seed_turn(db, "chat", "t-ov-3", "cc", "message", now + 60000L)
+  let h3 = handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-3", ["cc"]), "Server overloaded", now + 60000L, 61000L, fail_kind=TurnFailKind::Overloaded)
+  debug_assert(!h3, "3rd overloaded exhausts and returns false")
+  debug_assert(!owner.failover.overloaded_retries.contains("chat"), "counter cleared on exhaustion")
+  // Verify reset on note_turn_succeeded and stop_waiting_session.
+  r2_seed_turn(db, "chat", "t-ov-4", "cc", "message", now + 70000L)
+  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-4", ["cc"]), "Server overloaded", now + 70000L, 71000L, fail_kind=TurnFailKind::Overloaded), "restarts at 15s")
+  debug_assert(owner.failover.overloaded_retries.get("chat") == Some(1), "count is 1")
+  owner.failover.note_turn_succeeded("cc", key="chat", now_ms=now + 80000L)
+  debug_assert(!owner.failover.overloaded_retries.contains("chat"), "note_turn_succeeded resets counter")
+  r2_seed_turn(db, "chat", "t-ov-5", "cc", "message", now + 90000L)
+  debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "chat", r2_make_run("cc", "t-ov-5", ["cc"]), "Server overloaded", now + 90000L, 91000L, fail_kind=TurnFailKind::Overloaded), "1st again")
+  let _ = stop_waiting_session(db, owner, "chat")
+  debug_assert(!owner.failover.overloaded_retries.contains("chat"), "stop_waiting_session resets counter")
+  engine.close()
+  cap_close(store, owner)
+}

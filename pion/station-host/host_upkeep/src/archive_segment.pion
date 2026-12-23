@@ -318,7 +318,7 @@ fn archived_session_transcripts(db : sql_db::Db, data : String, key : String) ->
   session_history_files(db, data, key, false)
 }
 
-pub let TRANSCRIPT_CHANGED_BACKOFF : Array[Int] = [100, 300]
+pub let TRANSCRIPT_CHANGED_BACKOFF : ImmArray[Int] = [100, 300]
 
 fn seg_wait_default(ms : Int) -> Bool {
   let ch : Channel[Bool] = Channel::new(1)
@@ -339,7 +339,7 @@ pub fn pack_transcript_file(
   still_ready : () -> Bool,
   do_wait : (Int) -> Bool = seg_wait_default,
   segment_bytes : Int = SEGMENT_BYTES_DEFAULT,
-  changed_backoff : Array[Int] = TRANSCRIPT_CHANGED_BACKOFF,
+  changed_backoff : ImmArray[Int] = TRANSCRIPT_CHANGED_BACKOFF,
   on_before_check : Option[(Int) -> Unit] = None,
   on_before_unlink : Option[(Int) -> Unit] = None,
 ) -> Result[Bool, String] {

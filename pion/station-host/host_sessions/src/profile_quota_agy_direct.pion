@@ -42,9 +42,9 @@ fn agy_json_line(stdout : String) -> Option[base_codec::Json] {
 }
 
 // A POST to Google's API as the CLI makes it; None for anything but a 2xx JSON answer (agy-quota.ts `agyPost`).
-fn agy_post(w : World, stop : host_runtime::CancelToken, data : String, base : String, path : String, token : String, body : base_codec::Json) -> Option[base_codec::Json] {
+fn agy_post(w : World, stop : host_runtime::CancelToken, data : String, base : String, path : String, token : String, body : base_codec::Json, profile_id~ : String = "") -> Option[base_codec::Json] {
   let hdrs = [("authorization", "Bearer " + token), ("content-type", "application/json"), ("accept", "application/json"), ("user-agent", AGY_USER_AGENT)]
-  match profile_http_request(w, stop, data, "POST", base + path, hdrs, base_codec::json_stringify(body), AGY_DIRECT_TIMEOUT_MS) {
+  match profile_http_request(w, stop, data, "POST", base + path, hdrs, base_codec::json_stringify(body), AGY_DIRECT_TIMEOUT_MS, profile_id=profile_id) {
     Ok((st, text, _)) if st >= 200 && st < 300 => match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None }
     _ => None
   }
@@ -54,24 +54,30 @@ struct AgyProject {
   token : String
   tier : Option[base_codec::Json]
   payload : base_codec::Json
+  has_project : Bool
 }
 
-// The sign-in's token, its tier and its Cloud AI Companion project by `loadCodeAssist` (agy-quota.ts `agyQuotaProject`).
-fn agy_quota_project(w : World, stop : host_runtime::CancelToken, data : String, home : String, base : String) -> Option[AgyProject] {
-  let token = match disk_json(w, agy_oauth_token_path(home)) { Ok(j) => field(prop(j, "token"), "access_token"); Err(_) => "" }
-  if token == "" { return None }
-  let loaded = match agy_post(w, stop, data, base, "/v1internal:loadCodeAssist", token, base_codec::json_obj([("metadata", base_codec::json_obj([("ideType", base_codec::json_str("ANTIGRAVITY"))]))])) {
-    Some(Obj(fs)) => base_codec::json_obj(fs)
-    _ => return None
-  }
-  // (neither a paid nor a current tier: Google sees no Google AI plan on the account)
+fn agy_project_of(token : String, loaded : base_codec::Json) -> AgyProject {
+  // (neither a paid nor a current tier: Google sees no Google AI plan on the account unless it still routed a project)
   let tier = match prop(loaded, "paidTier") {
     Obj(fs) => Some(base_codec::json_obj(fs))
     _ => match prop(loaded, "currentTier") { Obj(fs) => Some(base_codec::json_obj(fs)); _ => None }
   }
   let project = match prop(loaded, "cloudaicompanionProject") { Str(p) if p != "" => p; _ => "" }
-  let payload = if project != "" { base_codec::json_obj([("project", base_codec::json_str(project))]) } else { base_codec::json_obj([]) }
-  Some(AgyProject::{ token, tier, payload })
+  let has_project = project != ""
+  let payload = if has_project { base_codec::json_obj([("project", base_codec::json_str(project))]) } else { base_codec::json_obj([]) }
+  AgyProject::{ token, tier, payload, has_project }
+}
+
+// The sign-in's token, its tier and its Cloud AI Companion project by `loadCodeAssist` (agy-quota.ts `agyQuotaProject`).
+fn agy_quota_project(w : World, stop : host_runtime::CancelToken, data : String, home : String, base : String, profile_id~ : String = "") -> Option[AgyProject] {
+  let token = match disk_json(w, agy_oauth_token_path(home)) { Ok(j) => field(prop(j, "token"), "access_token"); Err(_) => "" }
+  if token == "" { return None }
+  let loaded = match agy_post(w, stop, data, base, "/v1internal:loadCodeAssist", token, base_codec::json_obj([("metadata", base_codec::json_obj([("ideType", base_codec::json_str("ANTIGRAVITY"))]))]), profile_id=profile_id) {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return None
+  }
+  Some(agy_project_of(token, loaded))
 }
 
 // `xs` with `x` put first (as `unshift`).
@@ -92,8 +98,8 @@ fn agy_find_gemini_weekly(windows : Array[base_codec::Json]) -> Option[base_code
 }
 
 // The shared Gemini week as `base` says it (agy-quota.ts `agyGeminiWeekly`).
-fn agy_gemini_weekly(w : World, stop : host_runtime::CancelToken, data : String, base : String, p : AgyProject) -> Option[base_codec::Json] {
-  match agy_post(w, stop, data, base, AGY_QUOTA_SUMMARY, p.token, p.payload) {
+fn agy_gemini_weekly(w : World, stop : host_runtime::CancelToken, data : String, base : String, p : AgyProject, profile_id~ : String = "") -> Option[base_codec::Json] {
+  match agy_post(w, stop, data, base, AGY_QUOTA_SUMMARY, p.token, p.payload, profile_id=profile_id) {
     Some(s) => agy_find_gemini_weekly(agy_allowance_of(s).0)
     None => None
   }
@@ -111,6 +117,8 @@ pub fn agy_plan_of_tier(tier : base_codec::Json) -> Option[String] {
     "gcp-ge-standard-tier" => "Enterprise"
     "gcp-ge-plus-tier" => "Enterprise Plus"
     "gcp-ge-ultra-tier" => "Enterprise Ultra"
+    "ws-gemini-teams-standard-tier" => "Team Standard"
+    "ws-gemini-teams-premium-tier" => "Team Premium"
     _ => ""
   }
   if known != "" { return Some(known) }
@@ -168,19 +176,22 @@ fn agy_windows_quota(windows : Array[base_codec::Json], scoped : Array[base_code
 }
 
 // An account the CLI refused for its free tier read from Google's API (agy-quota.ts `agyDirectQuota`): None where no
-// plan is told (`location`: the refusal was the location's, so no tier at all is an account with no plan).
-fn agy_direct_quota(w : World, stop : host_runtime::CancelToken, data : String, home : String, location : Bool, words : host_upkeep::Words, now : Int64) -> Option[base_codec::Json] {
-  let base = agy_daily_base(w)
-  let p = match agy_quota_project(w, stop, data, home, base) { Some(p) => p; None => return None }
-  let tier = match p.tier {
-    Some(t) => t
-    None => {
-      if !location { return None }
-      return Some(base_codec::json_obj(make_quota("blocked", [], Some(words.tr("station.quota.agyNoPlan", [])), now)))
-    }
+// plan is told (`location`: the refusal was the location's, so neither a tier nor a routed project means no plan).
+fn agy_direct_quota_with(
+  base : String,
+  production : String,
+  p : AgyProject,
+  location : Bool,
+  words : host_upkeep::Words,
+  now : Int64,
+  post : (String, String, String, base_codec::Json) -> Option[base_codec::Json],
+) -> Option[base_codec::Json] {
+  if p.tier.is_none() && !p.has_project {
+    if !location { return None }
+    return Some(base_codec::json_obj(make_quota("blocked", [], Some(words.tr("station.quota.agyNoPlan", [])), now)))
   }
-  let summary = agy_post(w, stop, data, base, AGY_QUOTA_SUMMARY, p.token, p.payload)
-  let models = agy_post(w, stop, data, base, "/v1internal:fetchAvailableModels", p.token, p.payload)
+  let summary = post(base, AGY_QUOTA_SUMMARY, p.token, p.payload)
+  let models = post(base, "/v1internal:fetchAvailableModels", p.token, p.payload)
   let (windows, scoped) = match summary { Some(s) => agy_allowance_of(s); None => ([], []) }
   let extra : Array[base_codec::Json] = []
   for m in agy_model_windows(models.unwrap_or(base_codec::json_null())) {
@@ -190,24 +201,48 @@ fn agy_direct_quota(w : World, stop : host_runtime::CancelToken, data : String, 
     }
     if !said { extra.push(m) }
   }
-  let production = agy_production_base(w)
   // (production only where daily answered cleanly and left the week out)
   if summary is Some(Obj(_)) && base != production && agy_find_gemini_weekly(windows).is_none() {
-    match agy_gemini_weekly(w, stop, data, production, p) { Some(week) => agy_put_first(windows, week); None => () }
+    match post(production, AGY_QUOTA_SUMMARY, p.token, p.payload) {
+      Some(s) => match agy_find_gemini_weekly(agy_allowance_of(s).0) { Some(week) => agy_put_first(windows, week); None => () }
+      None => ()
+    }
   }
   let merged : Array[base_codec::Json] = []
   for x in extra { if field(x, "scope") == "gemini" { merged.push(x) } }
   for x in windows { merged.push(x) }
   for x in extra { if field(x, "scope") != "gemini" { merged.push(x) } }
-  if merged.length() == 0 && scoped.length() == 0 { return None }
+  if merged.length() == 0 && scoped.length() == 0 {
+    match summary {
+      Some(s) if agy_admin_managed_quota(s) => {
+        let fs = make_quota("unsupported", [], Some(words.tr("station.quota.agyTeamManaged", [])), now)
+        match p.tier {
+          Some(tier) => match agy_plan_of_tier(tier) { Some(plan) => fs.push(("plan", base_codec::json_str(plan))); None => () }
+          None => ()
+        }
+        return Some(base_codec::json_obj(fs))
+      }
+      _ => return None
+    }
+  }
   let fs = agy_windows_quota(merged, scoped, words, now)
-  match agy_plan_of_tier(tier) { Some(plan) => fs.push(("plan", base_codec::json_str(plan))); None => () }
+  match p.tier {
+    Some(tier) => match agy_plan_of_tier(tier) { Some(plan) => fs.push(("plan", base_codec::json_str(plan))); None => () }
+    None => ()
+  }
   Some(base_codec::json_obj(fs))
+}
+
+fn agy_direct_quota(w : World, stop : host_runtime::CancelToken, data : String, home : String, location : Bool, words : host_upkeep::Words, now : Int64, profile_id~ : String = "") -> Option[base_codec::Json] {
+  let base = agy_daily_base(w)
+  let p = match agy_quota_project(w, stop, data, home, base, profile_id=profile_id) { Some(p) => p; None => return None }
+  let production = agy_production_base(w)
+  agy_direct_quota_with(base, production, p, location, words, now, fn(b, path, tok, body) { agy_post(w, stop, data, b, path, tok, body, profile_id=profile_id) })
 }
 
 // What a `directQuota` profile's `agy -p /usage` answer comes to with Google's API asked beside it; None where the
 // CLI's answer stands as it is (agy-quota.ts `agyQuota` with `direct`).
-fn agy_direct_read(w : World, stop : host_runtime::CancelToken, data : String, home : String, stdout : String, stderr : String, words : host_upkeep::Words, now : Int64) -> Option[base_codec::Json] {
+fn agy_direct_read(w : World, stop : host_runtime::CancelToken, data : String, home : String, stdout : String, stderr : String, words : host_upkeep::Words, now : Int64, profile_id~ : String = "") -> Option[base_codec::Json] {
   if agy_usage_stop_when(stdout, stderr) { return None }
   let parsed = agy_json_line(stdout)
   match parsed {
@@ -215,14 +250,14 @@ fn agy_direct_read(w : World, stop : host_runtime::CancelToken, data : String, h
       let (windows, scoped) = agy_allowance_of(j)
       if windows.length() == 0 || agy_find_gemini_weekly(windows).is_some() { return None }
       let daily = agy_daily_base(w)
-      match agy_quota_project(w, stop, data, home, daily) {
-        Some(p) if p.tier.is_some() => {
-          match agy_post(w, stop, data, daily, AGY_QUOTA_SUMMARY, p.token, p.payload) {
+      match agy_quota_project(w, stop, data, home, daily, profile_id=profile_id) {
+        Some(p) if p.tier.is_some() || p.has_project => {
+          match agy_post(w, stop, data, daily, AGY_QUOTA_SUMMARY, p.token, p.payload, profile_id=profile_id) {
             Some(Obj(fs)) => {
               let production = agy_production_base(w)
               let week = match agy_find_gemini_weekly(agy_allowance_of(base_codec::json_obj(fs)).0) {
                 Some(x) => Some(x)
-                None => if daily != production { agy_gemini_weekly(w, stop, data, production, p) } else { None }
+                None => if daily != production { agy_gemini_weekly(w, stop, data, production, p, profile_id=profile_id) } else { None }
               }
               match week { Some(x) => agy_put_first(windows, x); None => () }
             }
@@ -240,7 +275,7 @@ fn agy_direct_read(w : World, stop : host_runtime::CancelToken, data : String, h
       if agy_verify_url(said).is_some() { return None }
       let lower = station_common::ascii_lower(said)
       if !agy_location_ineligible(said) && !lower.contains("not eligible for antigravity") { return None }
-      agy_direct_quota(w, stop, data, home, agy_location_ineligible(said), words, now)
+      agy_direct_quota(w, stop, data, home, agy_location_ineligible(said), words, now, profile_id=profile_id)
     }
   }
 }

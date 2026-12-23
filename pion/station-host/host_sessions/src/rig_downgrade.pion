@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -19,29 +20,27 @@ extern "C" fn host_runner_read_timeout(fd : Int, buf : Ptr, cap : Int64, timeout
 
 fn rig_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
-    read_text: fn(p : String) -> Result[Option[String], String] {
-      match station_sys::read_file_strict(p) {
-        Ok(b) => Ok(Some(b.to_string()))
-        Err(NotFound) => Ok(None)
-        Err(_) => Err("cannot read " + p)
-      }
-    },
+    read_text: host_native::cloud_read_text,
     write_private_text: fn(p : String, content : String) -> Result[Unit, String] {
-      if station_sys::write_file_atomic(p, content.to_bytes()) { Ok(()) } else { Err("cannot write " + p) }
+      if !station_sys::write_file_atomic(p, content.to_bytes()) { return Err("cannot write " + p) }
+      host_native::cloud_changed(p)
+      Ok(())
     },
     remove_file: fn(p : String) -> Result[Unit, String] {
       let _ = unlink(p.as_cstr())
+      host_native::cloud_changed(p)
       Ok(())
     },
     rename_file: fn(src : String, dst : String) -> Result[Unit, String] {
-      if rename(src.as_cstr(), dst.as_cstr()) == 0 { Ok(()) } else { Err("cannot rename " + src) }
+      if rename(src.as_cstr(), dst.as_cstr()) != 0 { return Err("cannot rename " + src) }
+      host_native::cloud_changed(src)
+      host_native::cloud_changed(dst)
+      Ok(())
     },
     mkdir_p: fn(p : String) -> Result[Unit, String] {
       if station_sys::mkdir_p(p) { Ok(()) } else { Err("cannot mkdir " + p) }
     },
-    exists: fn(p : String) -> Bool {
-      match station_sys::read_file_strict(p) { Ok(_) => true; Err(NotFound) => false; Err(_) => true }
-    },
+    exists: host_native::cloud_exists_strict,
     with_lock: Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] { station_ops::with_file_lock(path, f) }),
   }
 }
@@ -459,6 +458,7 @@ fn clear_rig_grants_workspace(data : String, ws : String, person_override : Stri
     if !station_sys::write_file_atomic(path, (base_codec::json_stringify(base_codec::json_obj(next_fields)) + "\n").to_bytes()) {
       return Err("cannot write rig/grants.json")
     }
+    host_native::cloud_changed(path)
   }
   Ok(())
 }
@@ -472,16 +472,27 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
   for j in jobs.list(None) {
     if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
       match jobs.stop(j.id, now, true) {
-        Ok(_) => {
+        Ok(stopped_j) => {
           match j.pgid { Some(pg) if pg > 0 => pgids.push(pg); _ => () }
-          let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-          let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+          if !job_stop_already_persisted(db, stopped_j) {
+            let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+            let was_running = job_store_state(db, j.id) == "running"
+            match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+              Ok(true) => note_job_committed(jobs, j.id, prev_running=Some(was_running))
+              _ => ()
+            }
+          }
           let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
           ids.push(base_codec::json_str(j.id))
         }
         Err(e) => return Err("failed to stop job " + j.id + ": " + e)
       }
     }
+  }
+  // (every schedule, paused ones too: no process of their own, their command's run ended)
+  match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
+    Ok(rows) => { for r in rows { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } }
+    Err(_) => ()
   }
   if pgids.length() > 0 {
     let deadline = clock_monotonic_us() / 1000L + 5000L
@@ -538,6 +549,7 @@ fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel
       _ => { unconfirmed = true }
     }
   }
+  sync_owner_read_procs(owner)
   if unconfirmed {
     return Err("warm runner process exit unconfirmed or timed out")
   }
@@ -681,8 +693,8 @@ fn plan_rig_due_from_raw(raw : String) -> Option[RigDowngradePlan] {
 }
 
 fn plan_rig_due(data : String) -> Option[RigDowngradePlan] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => plan_rig_due_from_raw(b.to_string())
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => plan_rig_due_from_raw(b.raw)
     Err(_) => None
   }
 }
@@ -742,7 +754,7 @@ fn apply_rig_due_via_box(
       match plane {
         Some(p) => p.commit_rig_due(due_ws, rig_only_cleaned)
         None => {
-          let store = station_cloud::CloudStore::open(data, rig_cloud_fs())
+          let store = station_cloud::CloudStore::open(data, rig_cloud_fs(), load_person_chains=false)
           host_mesh::commit_rig_due_in_store(store, due_ws, rig_only_cleaned)
         }
       }

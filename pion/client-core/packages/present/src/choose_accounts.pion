@@ -1,0 +1,409 @@
+// A station catalog uses one profile in many options. Keep the decisions shared by these options for this build only.
+import "base_codec"
+
+fn catalog_key(keys : Map[String, String], name : String) -> String {
+  match keys.get(name) {
+    Some(k) => k
+    None => {
+      let k = model_key(name)
+      keys.set(name, k)
+      k
+    }
+  }
+}
+
+fn build_profile_line(
+  id_json : base_codec::Json,
+  name_json : base_codec::Json,
+  is_current : Bool,
+  spent_at : Option[Double],
+  efforts : base_codec::Json,
+  kind_json : base_codec::Json,
+  runtime_json : base_codec::Json,
+  quota : base_codec::Json,
+  mark_json : Option[base_codec::Json],
+  plan_text_json : Option[base_codec::Json],
+  now : Int64,
+  lang : String,
+) -> base_codec::Json {
+  let spent = match spent_at {
+    Some(at) => spent_view(at, now, lang)
+    None => base_codec::Json::Null
+  }
+  let line : Array[(String, base_codec::Json)] = [
+    ("id", id_json),
+    ("name", name_json),
+    ("current", base_codec::json_bool(is_current)),
+    ("spent", spent),
+    ("efforts", efforts),
+    ("kind", kind_json),
+    ("runtime", runtime_json),
+    ("quota", quota),
+    ("quotaLine", quota_line(quota, lang)),
+  ]
+  match mark_json {
+    Some(m) => line.push(("mark", m))
+    None => ()
+  }
+  match plan_text_json {
+    Some(pt) => line.push(("planText", pt))
+    None => ()
+  }
+  base_codec::json_obj(line)
+}
+
+fn profile_line(p : base_codec::Json, quota : base_codec::Json, efforts : base_codec::Json, current : Option[String], now : Int64, lang : String) -> base_codec::Json {
+  let id = match cj_string(p, "id") {
+    Some(s) => s
+    None => ""
+  }
+  let mark_json = match cj_string(p, "providerMark") {
+    Some(mark) => Some(base_codec::json_str(mark))
+    None => None
+  }
+  let plan = profile_plan_text(p, lang)
+  let plan_text_json = if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None }
+  build_profile_line(
+    base_codec::json_str(id),
+    base_codec::json_str(profile_name_of(p)),
+    Some(id) == current,
+    spent_until(quota),
+    efforts,
+    cj_opt_str(cj_string(cj_at(p, "access"), "kind")),
+    cj_opt_str(cj_text(p, "runtime")),
+    quota,
+    mark_json,
+    plan_text_json,
+    now,
+    lang,
+  )
+}
+
+/// The enabled profiles that run model `m` on `runtime` (`profilesRunning` before its lines are made).
+fn profiles_running_raw(overview : base_codec::Json, runtime : String, m : Option[String]) -> Array[base_codec::Json] {
+  let base = match m {
+    Some(id) =>
+    if runtime == "agy" {
+      match split_agy_tier(id) {
+        Some((b, _)) => Some(b)
+        None => Some(id)
+      }
+    } else if runtime == "devin" {
+      Some(devin_fusion_lead(id))
+    } else {
+      Some(id)
+    }
+    None => None
+  }
+  let id_key = match m {
+    Some(id) if runtime != "acp" => model_key(id)
+    _ => ""
+  }
+  let base_key : Option[String] = match (m, base) {
+    (Some(id), Some(b)) if runtime != "acp" && b != id => Some(model_key(b))
+    _ => None
+  }
+  let keys : Map[String, String] = Map::new()
+  let picked : Array[base_codec::Json] = []
+  let profiles = enabled_profiles_of(overview)
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    let p_rts = cj_arr(p, "runtimes")
+    let mut runs_rt = false
+    for r in 0..<p_rts.length() {
+      match p_rts[r] {
+        base_codec::Json::Str(s) if s == runtime => { runs_rt = true; break }
+        _ => ()
+      }
+    }
+    if !runs_rt {
+      continue
+    }
+    match m {
+      None => picked.push(p)
+      Some(id) => {
+        let xs = cj_arr(p, "models")
+        let mut any = false
+        for j in 0..<xs.length() {
+          match xs[j] {
+            base_codec::Json::Str(s) =>
+            if runtime == "acp" {
+              if s == id {
+                any = true
+                break
+              }
+            } else {
+              let sk = catalog_key(keys, s)
+              let b_ok = match base_key {
+                Some(bk) => sk == bk
+                None => false
+              }
+              if sk == id_key || b_ok {
+                any = true
+                break
+              }
+            }
+            _ => ()
+          }
+        }
+        if any {
+          picked.push(p)
+        }
+      }
+    }
+  }
+  picked
+}
+
+/// What `runnableOn` says of the account a session is on and how many could run it, with only that one line made:
+/// the first runnable profile whose id (`""` where it has none) is the session's.
+pub fn runnable_summary(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> (base_codec::Json, Int) {
+  let runtime = cj_string(session, "runtime").unwrap_or("")
+  let m = cj_string(session, "model")
+  let picked = profiles_running_raw(overview, runtime, m)
+  let current = cj_string(session, "profile")
+  if current.is_some() {
+    for p in picked {
+      if Some(cj_string(p, "id").unwrap_or("")) == current {
+        let model = match m { Some(x) => Some(x); None => cj_string(p, "model") }
+        let line = profile_line(p, quota_for(cj_at(p, "quota"), model), ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang)
+        return (line, picked.length())
+      }
+    }
+  }
+  (base_codec::Json::Null, picked.length())
+}
+
+/// What `runnableOn` names of a session's accounts: the id of the one it is on and each one's `(id, name)`, in order.
+pub fn runnable_names(overview : base_codec::Json, session : base_codec::Json) -> (Option[String], Array[(String, String)]) {
+  let picked = profiles_running_raw(overview, cj_string(session, "runtime").unwrap_or(""), cj_string(session, "model"))
+  let current = cj_string(session, "profile")
+  let mut was : Option[String] = None
+  let names : Array[(String, String)] = []
+  for p in picked {
+    let id = cj_string(p, "id").unwrap_or("")
+    if was.is_none() && Some(id) == current { was = Some(id) }
+    names.push((id, profile_name_of(p)))
+  }
+  (was, names)
+}
+
+struct ModelAccount {
+  profile : base_codec::Json
+  raw_quota : base_codec::Json
+  catalog : base_codec::Json
+  efforts : EffortIndex
+  rts : Array[String]
+  models : Array[String]
+  tier : Int
+  priority : Double
+  grouped : Bool
+  scopes : Array[Array[String]]
+  // Precomputed account-level invariants shared across every model line of this profile.
+  id_json : base_codec::Json
+  name_json : base_codec::Json
+  kind_json : base_codec::Json
+  runtime_json : base_codec::Json
+  mark_json : Option[base_codec::Json]
+  plan_text_json : Option[base_codec::Json]
+  default_efforts : Option[base_codec::Json]
+  // Lazily memoized (spent_until, quota_json, optional profile_line) buckets for this build only.
+  mut base : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  mut group_gemini : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  mut group_3p : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  scoped_cache : Map[String, (Option[Double], base_codec::Json, Option[base_codec::Json])]
+  scoped_base : Map[String, Bool]
+}
+
+fn model_account_order(a : ModelAccount, b : ModelAccount) -> Int {
+  if a.tier != b.tier { return a.tier - b.tier }
+  if a.priority == b.priority { 0 } else if a.priority < b.priority { -1 } else { 1 }
+}
+
+fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_at : Option[Double], now : Int64, lang : String) -> base_codec::Json {
+  build_profile_line(
+    self.id_json,
+    self.name_json,
+    false,
+    spent_at,
+    match self.default_efforts { Some(e) => e; None => base_codec::Json::Null },
+    self.kind_json,
+    self.runtime_json,
+    quota,
+    self.mark_json,
+    self.plan_text_json,
+    now,
+    lang,
+  )
+}
+
+fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
+  match self.base {
+    Some((spent_at, quota, Some(line))) => (spent_at, if lines { line } else { base_codec::Json::Null })
+    Some((spent_at, quota, None)) => {
+      if !lines { return (spent_at, base_codec::Json::Null) }
+      let line = self.make_line(quota, spent_at, now, lang)
+      self.base = Some((spent_at, quota, Some(line)))
+      (spent_at, line)
+    }
+    None => {
+      let quota = quota_for(self.raw_quota, None)
+      let spent_at = spent_until(quota)
+      if lines {
+        let line = self.make_line(quota, spent_at, now, lang)
+        self.base = Some((spent_at, quota, Some(line)))
+        (spent_at, line)
+      } else {
+        self.base = Some((spent_at, quota, None))
+        (spent_at, base_codec::Json::Null)
+      }
+    }
+  }
+}
+
+fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
+  let sub = models_subscription(p)
+  let q = cj_at(p, "quota")
+  let mut grouped = false
+  for w in cj_arr(q, "windows") {
+    let s = cj_string(w, "scope")
+    if s == Some("gemini") || s == Some("3p") { grouped = true }
+  }
+  let scopes : Array[Array[String]] = []
+  for w in cj_arr(q, "scoped") {
+    let words = model_words(cj_string(w, "scope").unwrap_or(""))
+    if words.length() > 0 { scopes.push(words) }
+  }
+  let id = match cj_string(p, "id") {
+    Some(s) => s
+    None => ""
+  }
+  let plan = profile_plan_text(p, lang)
+  ModelAccount::{
+    efforts: EffortIndex::{ keys, by_runtime: Map::new() },
+    profile: p, raw_quota: q, catalog: cj_at(cj_at(p, "check"), "modelEfforts"), rts, models,
+    tier: if sub { 0 } else { 1 }, priority: if sub { 0.0 } else { models_key_prio(p) },
+    grouped, scopes,
+    id_json: base_codec::json_str(id),
+    name_json: base_codec::json_str(profile_name_of(p)),
+    kind_json: cj_opt_str(cj_string(cj_at(p, "access"), "kind")),
+    runtime_json: cj_opt_str(cj_text(p, "runtime")),
+    mark_json: match cj_string(p, "providerMark") { Some(m) => Some(base_codec::json_str(m)); None => None },
+    plan_text_json: if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None },
+    default_efforts,
+    base: None,
+    group_gemini: None,
+    group_3p: None,
+    scoped_cache: Map::new(),
+    scoped_base: Map::new(),
+  }
+}
+
+/// Without a matching scope, quota_for returns the account windows alone. Efforts still depend on the runtime and model.
+fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, String], words : Map[String, Array[String]], now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
+  if self.scopes.length() == 0 {
+    if !self.grouped {
+      return self.base_allowance(now, lang, lines)
+    }
+    let k = catalog_key(keys, m)
+    let is_gemini = k.starts_with("gemini") || k.starts_with("gemma")
+    let cached = if is_gemini { self.group_gemini } else { self.group_3p }
+    match cached {
+      Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
+      Some((spent_at, quota, None)) => {
+        if !lines { return (spent_at, base_codec::Json::Null) }
+        let line = self.make_line(quota, spent_at, now, lang)
+        if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
+        return (spent_at, line)
+      }
+      None => {
+        let quota = quota_for(self.raw_quota, Some(m))
+        let spent_at = spent_until(quota)
+        if lines {
+          let line = self.make_line(quota, spent_at, now, lang)
+          if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
+          return (spent_at, line)
+        }
+        if is_gemini { self.group_gemini = Some((spent_at, quota, None)) } else { self.group_3p = Some((spent_at, quota, None)) }
+        return (spent_at, base_codec::Json::Null)
+      }
+    }
+  }
+  let k = catalog_key(keys, m)
+  if !self.grouped && self.scoped_base.contains(k) {
+    return self.base_allowance(now, lang, lines)
+  }
+  match self.scoped_cache.get(k) {
+    Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
+    Some((spent_at, quota, None)) => {
+      if !lines { return (spent_at, base_codec::Json::Null) }
+      let line = self.make_line(quota, spent_at, now, lang)
+      self.scoped_cache.set(k, (spent_at, quota, Some(line)))
+      return (spent_at, line)
+    }
+    None => ()
+  }
+  let mut matched = self.grouped
+  if !matched {
+    let parts = match words.get(k) {
+      Some(xs) => xs
+      None => {
+        let xs = model_words(k)
+        words.set(k, xs)
+        xs
+      }
+    }
+    for terms in self.scopes {
+      let mut all = true
+      for word in terms {
+        if !ch_has(parts, word) { all = false; break }
+      }
+      if all { matched = true; break }
+    }
+  }
+  if !matched {
+    self.scoped_base.set(k, true)
+    return self.base_allowance(now, lang, lines)
+  }
+  let quota = quota_for(self.raw_quota, Some(m))
+  let spent_at = spent_until(quota)
+  if lines {
+    let line = self.make_line(quota, spent_at, now, lang)
+    self.scoped_cache.set(k, (spent_at, quota, Some(line)))
+    (spent_at, line)
+  } else {
+    self.scoped_cache.set(k, (spent_at, quota, None))
+    (spent_at, base_codec::Json::Null)
+  }
+}
+
+/// Exact spellings still win. For aliases keep the first matching field in catalog order,
+/// including when both the full name and its base have aliases.
+struct EffortIndex {
+  keys : Map[String, String]
+  by_runtime : Map[String, Map[String, (Int, base_codec::Json)]]
+}
+
+fn EffortIndex::lookup(self : EffortIndex, runtime : String, models : base_codec::Json, id : String, base : String) -> Option[base_codec::Json] {
+  let entries = match self.by_runtime.get(runtime) {
+    Some(m) => m
+    None => {
+      let m : Map[String, (Int, base_codec::Json)] = Map::new()
+      let fields = cj_fields(models)
+      for i in 0..<fields.length() {
+        let k = catalog_key(self.keys, fields[i].0)
+        if !m.contains(k) { m.set(k, (i, fields[i].1)) }
+      }
+      self.by_runtime.set(runtime, m)
+      m
+    }
+  }
+  let first = entries.get(catalog_key(self.keys, id))
+  let second = if base == id { None } else { entries.get(catalog_key(self.keys, base)) }
+  match (first, second) {
+    (Some((i, a)), Some((j, b))) => if i < j { Some(a) } else { Some(b) }
+    (Some((_, a)), _) => Some(a)
+    (_, Some((_, b))) => Some(b)
+    _ => None
+  }
+}

@@ -1,0 +1,243 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn w115_typing_count(state : DbSearchTypingState) -> Int {
+  state.book.with_lock(fn(b) { b.going.length() })
+}
+
+test "db search typing: prefix and backspace preempt only matching scope" {
+  let state = DbSearchTypingState::new()
+  let v_home = UpkeepViewer::{ workspace: "ws-a", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let v_other_ws = UpkeepViewer::{ workspace: "ws-b", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let v_non_home = UpkeepViewer::{ workspace: "ws-a", home: false, scopes: ["write"], email: "", lang: "", manage: false }
+  let s_base = db_search_scope("dev-1", v_home, None, ["chat", "message"], false)
+  let s_same_kinds = db_search_scope("dev-1", v_home, None, ["chat", "message"], false)
+  let s_with_file = db_search_scope("dev-1", v_home, None, ["chat", "message"], true)
+  let s_diff_typist = db_search_scope("dev-2", v_home, None, ["chat", "message"], false)
+  let s_diff_ws = db_search_scope("dev-1", v_other_ws, None, ["chat", "message"], false)
+  let s_diff_home = db_search_scope("dev-1", v_non_home, None, ["chat", "message"], false)
+  let s_diff_arch = db_search_scope("dev-1", v_home, Some(true), ["chat", "message"], false)
+  let s_diff_kinds = db_search_scope("dev-1", v_home, None, ["chat"], false)
+  debug_assert(s_base == s_same_kinds, "same scope equal")
+  debug_assert(s_base != s_with_file, "has_file isolated")
+  debug_assert(s_base != s_diff_typist, "typist isolated")
+  debug_assert(s_base != s_diff_ws, "workspace isolated")
+  debug_assert(s_base != s_diff_home, "home isolated")
+  debug_assert(s_base != s_diff_arch, "archived isolated")
+  debug_assert(s_base != s_diff_kinds, "kinds isolated")
+
+  let (id1, tok1) = state.begin_typing(s_base, "hel")
+  let (id_with_file, tok_with_file) = state.begin_typing(s_with_file, "hel")
+  let (id_typist, tok_typist) = state.begin_typing(s_diff_typist, "hel")
+  let (id_ws, tok_ws) = state.begin_typing(s_diff_ws, "hel")
+  let (id_home, tok_home) = state.begin_typing(s_diff_home, "hel")
+  let (id_arch, tok_arch) = state.begin_typing(s_diff_arch, "hel")
+  let (id_kinds, tok_kinds) = state.begin_typing(s_diff_kinds, "hel")
+  let (id_other_word, tok_other_word) = state.begin_typing(s_base, "world")
+
+  // Extending prefix preempts only matching scope & prefix.
+  let (id2, tok2) = state.begin_typing(s_same_kinds, "hello")
+  debug_assert(host_runtime::cancelled(tok1), "prefix extension cancels old turn")
+  debug_assert(!host_runtime::cancelled(tok2), "new turn stays live")
+  debug_assert(!host_runtime::cancelled(tok_with_file), "has_file=true untouched by has_file=false")
+  debug_assert(!host_runtime::cancelled(tok_typist), "other typist untouched")
+  debug_assert(!host_runtime::cancelled(tok_ws), "other workspace untouched")
+  debug_assert(!host_runtime::cancelled(tok_home), "other home flag untouched")
+  debug_assert(!host_runtime::cancelled(tok_arch), "other archived view untouched")
+  debug_assert(!host_runtime::cancelled(tok_kinds), "other kinds untouched")
+  debug_assert(!host_runtime::cancelled(tok_other_word), "non-prefix query untouched")
+
+  // Backspacing preempts longer in-flight query in the same scope.
+  let (id3, tok3) = state.begin_typing(s_same_kinds, "he")
+  debug_assert(host_runtime::cancelled(tok2), "backspace cancels longer query")
+  debug_assert(!host_runtime::cancelled(tok3), "shorter query stays live")
+
+  for id in [id1, id2, id3, id_with_file, id_typist, id_ws, id_home, id_arch, id_kinds, id_other_word] {
+    state.end_typing(id)
+  }
+  debug_assert(w115_typing_count(state) == 0, "all entries cleaned up")
+
+  // Out-of-order seq: stale request arriving after a newer in-flight OR completed request self-cancels without cancelling newer.
+  let seq_old = state.next_seq()
+  let seq_new = state.next_seq()
+  debug_assert(seq_old > 0 && seq_new > seq_old, "monotonic seq")
+  let (id_new, tok_new) = state.begin_typing(s_base, "hello", seq=seq_new)
+  let (id_stale_live, tok_stale_live) = state.begin_typing(s_base, "hel", seq=seq_old)
+  debug_assert(id_stale_live == 0 && host_runtime::cancelled(tok_stale_live), "stale seq self-cancels against in-flight")
+  debug_assert(!host_runtime::cancelled(tok_new), "newer in-flight turn stays live")
+  state.end_typing(id_stale_live)
+  state.end_typing(id_new)
+  debug_assert(w115_typing_count(state) == 0, "going empty after stale-live")
+  let (id_stale_done, tok_stale_done) = state.begin_typing(s_base, "hel", seq=seq_old)
+  debug_assert(id_stale_done == 0 && host_runtime::cancelled(tok_stale_done), "stale seq self-cancels against latest record")
+  debug_assert(w115_typing_count(state) == 0, "going stays empty after stale-done")
+
+  // Kind normalization deduplicates, sorts, and reports has_file separately.
+  let (k_norm, f_norm) = db_search_kinds_info(upkeep_routes_wire::SearchQuery::{
+    query: "q",
+    kinds: Some(["message", "file", "chat", "message"]),
+    limit: None,
+  })
+  debug_assert(f_norm && k_norm.length() == 2 && k_norm[0] == "chat" && k_norm[1] == "message", "normalized db kinds with file")
+  let (k_file_only, f_only) = db_search_kinds_info(upkeep_routes_wire::SearchQuery::{
+    query: "q",
+    kinds: Some(["file"]),
+    limit: None,
+  })
+  debug_assert(f_only && k_file_only.length() == 0, "file-only has no db kinds")
+  let (k_msg_only, f_msg_only) = db_search_kinds_info(upkeep_routes_wire::SearchQuery::{
+    query: "q",
+    kinds: Some(["message"]),
+    limit: None,
+  })
+  debug_assert(!f_msg_only && k_msg_only.length() == 1 && k_msg_only[0] == "message", "message-only has_file=false")
+}
+
+test "db search typing: run_local_search_with returns empty 200 on preemption, Err on stop, skips guards" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("w115-typing")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  host_native::release_shell()
+  let db = spd_open_mem()
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','t1',1)").is_ok(), "thread")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','hello match',1)").is_ok(), "msg")
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let state = DbSearchTypingState::new()
+
+  // 1. Preemption inside run_local_search_with returns Ok empty groups, not Err.
+  let preempted = [false]
+  let raw1 = "{\"query\":\"hel\",\"kinds\":[\"message\",\"file\"],\"typist\":\"dev-1\",\"limit\":5}"
+  let raw2 = "{\"query\":\"hello\",\"kinds\":[\"file\",\"message\"],\"typist\":\"dev-1\",\"limit\":5}"
+  let res1 = run_local_search_with(
+    db,
+    dir,
+    host_runtime::CancelToken::new(),
+    viewer,
+    raw1,
+    noop_read,
+    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+      if !preempted[0] {
+        preempted[0] = true
+        let r2 = run_local_search_with(db, dir, host_runtime::CancelToken::new(), viewer, raw2, noop_read, noop_files, noop_log, typing_state=state)
+        debug_assert(r2.is_ok(), "preempting search succeeds")
+      }
+      Ok(None)
+    },
+    noop_log,
+    typing_state=state,
+  )
+  match res1 {
+    Ok(body) => debug_assert(body == "{\"groups\":[],\"building\":false}", "expected empty 200 JSON, got: " + body)
+    Err(e) => panic("preempted search must not return Err: " + e)
+  }
+  debug_assert(w115_typing_count(state) == 0, "going empty after preemption")
+
+  // 2. Out-of-order stale seq arriving during newer in-flight search AND after it finishes:
+  //    newer search stays alive and returns real hits; stale search returns empty 200 without reading cloud.json or running search_query.
+  let seq_old = state.next_seq()
+  let seq_new = state.next_seq()
+  let stale_read_called = [false]
+  let stale_during_res : Array[String] = []
+  let res_new = run_local_search_with(
+    db,
+    dir,
+    host_runtime::CancelToken::new(),
+    viewer,
+    raw2,
+    noop_read,
+    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+      let r_stale = run_local_search_with(
+        db,
+        dir,
+        host_runtime::CancelToken::new(),
+        viewer,
+        raw1,
+        fn(_p : String) -> Result[String, String] {
+          stale_read_called[0] = true
+          Err("missing")
+        },
+        noop_files,
+        noop_log,
+        typing_state=state,
+        typing_seq=seq_old,
+      )
+      match r_stale {
+        Ok(b) => stale_during_res.push(b)
+        Err(e) => panic("stale during newer must return empty 200, got Err: " + e)
+      }
+      debug_assert(!host_runtime::cancelled(t), "newer search must stay live when stale seq arrives")
+      Ok(None)
+    },
+    noop_log,
+    typing_state=state,
+    typing_seq=seq_new,
+  )
+  match res_new {
+    Ok(body) => debug_assert(body.contains("hello match"), "newer search returned real hit: " + body)
+    Err(e) => panic("newer search failed: " + e)
+  }
+  debug_assert(stale_during_res.length() == 1 && stale_during_res[0] == "{\"groups\":[],\"building\":false}", "stale during newer returned empty 200")
+  debug_assert(!stale_read_called[0], "stale search must short-circuit before read_file(cloud.json)")
+  let res_stale_after = run_local_search_with(
+    db,
+    dir,
+    host_runtime::CancelToken::new(),
+    viewer,
+    raw1,
+    fn(_p : String) -> Result[String, String] {
+      stale_read_called[0] = true
+      Err("missing")
+    },
+    noop_files,
+    noop_log,
+    typing_state=state,
+    typing_seq=seq_old,
+  )
+  match res_stale_after {
+    Ok(body) => debug_assert(body == "{\"groups\":[],\"building\":false}", "stale after newer returned empty 200: " + body)
+    Err(e) => panic("stale after newer must not return Err: " + e)
+  }
+  debug_assert(!stale_read_called[0], "stale search after completion must short-circuit before read_file")
+  debug_assert(w115_typing_count(state) == 0, "going empty after out-of-order seq")
+
+  // 3. External stop cancellation still returns Err("search cancelled").
+  let ext_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(ext_stop)
+  let res_stop = run_local_search_with(db, dir, ext_stop, viewer, raw1, noop_read, noop_files, noop_log, typing_state=state)
+  match res_stop {
+    Err(e) => debug_assert(e == "search cancelled", "unexpected stop err: " + e)
+    Ok(b) => panic("external stop must return Err, got: " + b)
+  }
+  debug_assert(w115_typing_count(state) == 0, "going empty after stop")
+
+  // 4. Guards: again=true, offset>0, empty typist, file-only, and differing has_file do not preempt an in-flight DB search.
+  let scope_msg = db_search_scope("dev-1", viewer, None, ["message"], false)
+  let (live_id, live_tok) = state.begin_typing(scope_msg, "hel")
+  for raw_skip in [
+    "{\"query\":\"hello\",\"kinds\":[\"message\"],\"typist\":\"dev-1\",\"again\":true}",
+    "{\"query\":\"hello\",\"kinds\":[\"message\"],\"typist\":\"dev-1\",\"offset\":5}",
+    "{\"query\":\"hello\",\"kinds\":[\"message\"],\"typist\":\"\"}",
+    "{\"query\":\"hello\",\"kinds\":[\"message\"]}",
+    "{\"query\":\"hello\",\"kinds\":[\"file\"],\"typist\":\"dev-1\"}",
+    "{\"query\":\"hello\",\"kinds\":[\"message\",\"file\"],\"typist\":\"dev-1\"}",
+  ] {
+    let r = run_local_search_with(db, dir, host_runtime::CancelToken::new(), viewer, raw_skip, noop_read, noop_files, noop_log, typing_state=state)
+    debug_assert(r.is_ok(), "guarded query failed: " + raw_skip)
+    debug_assert(!host_runtime::cancelled(live_tok), "guarded query must not preempt: " + raw_skip)
+  }
+  let r_empty = run_local_search_with(db, dir, host_runtime::CancelToken::new(), viewer, "{\"query\":\"   \",\"kinds\":[\"message\"],\"typist\":\"dev-1\"}", noop_read, noop_files, noop_log, typing_state=state)
+  debug_assert(r_empty.is_err() && !host_runtime::cancelled(live_tok), "empty query must not preempt")
+  state.end_typing(live_id)
+  debug_assert(w115_typing_count(state) == 0, "going empty after guards")
+
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

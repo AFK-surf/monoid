@@ -1,0 +1,183 @@
+// A station's overview decorated whole (`present::overview_shown`: `views.ts` `#stationShownOf`'s `full`), one derived
+// value as the TypeScript core's is: made once for what it is made of and the clock it is made for, and taken again by
+// the `station` page and every `stationPart` of the whole (`logins`, `updates`, …) while both are the same, so a
+// station's page, its parts and their refreshes in one minute decorate a ~400 KB overview once, not once each. What it
+// is made of is compared strictly (key order, each number's text), so what is taken again is byte for byte what would
+// be made. Kept a station each, at most `FULL_SHOWN_MOST` at once (past it the one taken least lately let go of, so
+// the stations made again in turn keep theirs), and let go of with the station's overview (`OverviewCache::drop_station`, `drop_stations`, `clear_entries`).
+
+import "base_codec"
+import "present"
+
+/// What one station's overview was decorated of and for, and what that made.
+struct OverviewFullShown {
+  raw : base_codec::Json
+  clock : present::PresentClock
+  shown : base_codec::Json
+  /// Each part of it a `stationPart` took, put through its field's shape (`present::station_part_from_shown`).
+  parts : Map[String, base_codec::Json]
+  /// It put through the station page's shape (`present::station_overview_from_overview`), once a page first took it.
+  mut station_overview : Option[Option[base_codec::Json]]
+  /// Its profiles' summary on the station's page (`present::station_profile_summary`), by what else that reads
+  /// (`present::station_profile_summary_key`), as a page last took it.
+  mut summary : Option[(String, (base_codec::Json, base_codec::Json))]
+  /// When it was last taken (`OverviewCache::full_shown_tick`): which is let go of first past `FULL_SHOWN_MOST`.
+  mut used : Int64
+}
+
+/// The most stations whose decorated overview is kept at once: a workspace's stations each made again in turn (twelve
+/// pages, a refresh each) find theirs kept. Past it the one taken least lately is let go of, never all: letting all go
+/// at once made a workspace of more than it held decorate every overview again each round.
+let FULL_SHOWN_MOST : Int = 32
+
+/// The most parts of one station's decorated overview kept (`protocol`'s `stationPart` parts are fewer).
+let FULL_SHOWN_PARTS_MOST : Int = 16
+
+/// Whether `a` and `b` are the same JSON, written the same: the same keys in the same order, each number of the same
+/// value and text (`physical_equal` taken first, at every level).
+fn full_shown_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match (a, b) {
+    (base_codec::Json::Null, base_codec::Json::Null) => true
+    (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) => x == y && rx == ry
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !full_shown_same(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (base_codec::Json::Obj(xs), base_codec::Json::Obj(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if xs[i].0 != ys[i].0 || !full_shown_same(xs[i].1, ys[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn ClientCore::full_shown_hit(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> Option[OverviewFullShown] {
+  match self.overview_cache.full_shown.get(station) {
+    Some(e) => if e.clock.now == c.now && e.clock.offset_min == c.offset_min && e.clock.lang == c.lang && e.clock.origin == c.origin &&
+    full_shown_same(e.raw, raw) {
+      self.overview_cache.full_shown_tick += 1L
+      e.used = self.overview_cache.full_shown_tick
+      return Some(e)
+    }
+    None => ()
+  }
+  None
+}
+
+/// `present::overview_shown(raw, c, station)`, made again only where what it was last made of or for moved.
+fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+  self.full_overview_entry(station, raw, c).shown
+}
+
+/// What `full_overview_shown` keeps of `raw` for `c`, made again only where what it was last made of or for moved.
+fn ClientCore::full_overview_entry(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> OverviewFullShown {
+  match self.full_shown_hit(station, raw, c) {
+    Some(e) => e
+    None => self.make_full_shown(station, raw, c)
+  }
+}
+
+/// `present::station_profile_summary` of what `e` decorated, for station `s` of `stations` said in `lang`: made again
+/// only where what else it reads moved.
+fn full_shown_summary(e : OverviewFullShown, s : present::StationInfo, stations : Array[present::StationInfo], lang : String) -> (base_codec::Json, base_codec::Json) {
+  let key = present::station_profile_summary_key(s, stations, lang)
+  match e.summary {
+    Some((k, made)) if k == key => made
+    _ => {
+      let made = present::station_profile_summary(e.shown, s, stations, lang)
+      e.summary = Some((key, made))
+      made
+    }
+  }
+}
+
+/// `present::station_overview_from_overview` of what `e` decorated, put through the page's shape once for it.
+fn full_shown_station_overview(e : OverviewFullShown) -> Option[base_codec::Json] {
+  match e.station_overview {
+    Some(o) => o
+    None => {
+      let o = present::station_overview_from_overview(e.shown)
+      e.station_overview = Some(o)
+      o
+    }
+  }
+}
+
+fn ClientCore::make_full_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> OverviewFullShown {
+  let kept = self.overview_cache.full_shown
+  self.overview_cache.overviews_decorated += 1
+  // (what it made last let go of first, so its room is taken again as this is made)
+  kept.remove(station)
+  if kept.length() >= FULL_SHOWN_MOST {
+    full_shown_let_go_least(kept)
+  }
+  let shown = present::overview_shown(raw, c, station)
+  self.overview_cache.full_shown_tick += 1L
+  let entry = OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), station_overview: None, summary: None, used: self.overview_cache.full_shown_tick }
+  kept.set(station, entry)
+  entry
+}
+
+/// The decorated overview taken least lately let go of.
+fn full_shown_let_go_least(kept : Map[String, OverviewFullShown]) -> Unit {
+  let mut oldest = ""
+  let mut at = 0L
+  for st in kept.keys() {
+    match kept.get(st) {
+      Some(e) => if oldest == "" || e.used < at {
+        oldest = st
+        at = e.used
+      }
+      None => ()
+    }
+  }
+  if oldest != "" {
+    kept.remove(oldest)
+  }
+}
+
+/// `present::station_part_from_shown` of `full_overview_shown`, each part put through its shape once for what that made.
+fn ClientCore::full_overview_part(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> base_codec::Json {
+  let entry = match self.full_shown_hit(station, raw, c) {
+    Some(e) => e
+    None => {
+      // The fit describes the stored row. Any pending edit or reading can change the shape of another field.
+      if (part == "updates" || part == "logins" || part == "copies") &&
+      self.profile_models.edits.length() == 0 && self.profile_models.login_steps.length() == 0 &&
+      self.puts.shown.length() == 0 && self.overview_readings.of(self.db.id, station).length() == 0 &&
+      self.overview_readable_cached(station) == Some(true) {
+        return present::readable_station_part(raw, part, c)
+      }
+      self.make_full_shown(station, raw, c)
+    }
+  }
+  match entry.parts.get(part) {
+    Some(v) => v
+    None => {
+      let v = present::station_part_from_shown(entry.shown, part, c)
+      if present::cj_is_obj(entry.shown) && !present::cj_none(v) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
+        entry.parts.set(part, v)
+      }
+      v
+    }
+  }
+}

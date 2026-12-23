@@ -61,11 +61,12 @@ export class FrameLink {
   readonly #lineParts: Buffer[] = [];
   #lineBytes = 0;
   /// The picture whose bytes come next, and who waits for it.
-  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; resolve: (f: { header: any; data: Buffer } | null) => void } | null = null;
-  readonly #asked: ((f: { header: any; data: Buffer } | null) => void)[] = [];
+  #pending: { header: any; bytes: number; left: number; parts: Buffer[]; url: string; resolve: (f: { header: any; data: Buffer; url: string } | null) => void } | null = null;
+  readonly #asked: ((f: { header: any; data: Buffer; url: string } | null) => void)[] = [];
   #closed = false;
   heard: (message: any) => void = () => {};
   ended: () => void = () => {};
+  pageUrl: () => string = () => "";
 
   constructor(port: number, socket: Socket = connect({ host: "127.0.0.1", port, noDelay: true })) {
     this.#socket = socket;
@@ -74,12 +75,40 @@ export class FrameLink {
     this.#socket.once("error", () => this.#end());
   }
 
+  get closed(): boolean {
+    return this.#closed || this.#socket.destroyed === true || this.#socket.writableEnded === true;
+  }
+
   send(message: object) {
     if (!this.#closed) this.#socket.write(`${JSON.stringify(message)}\n`);
   }
 
+  /// Farview frame-port input messages (`pointer`/`wheel`/`key`/`text`) are one-way unacknowledged JSON lines
+  /// (only `frame` is request-response). `sendAsync` rejects writes on already-closed links or OS socket errors;
+  /// peer disconnects after kernel-buffered writes are detected on the next `frame` request (marking `uncertain`),
+  /// and mid-burst peer drops under `screenshot: false` cannot be confirmed without a Farview protocol ACK (same in TS and Pion).
+  sendAsync(message: object): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("Farview frame link is closed"));
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        this.#socket.off("close", onClose);
+        this.#socket.off("error", onError);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onClose = () => done(new Error("Farview frame link closed"));
+      const onError = (err: Error) => done(err);
+      this.#socket.once("close", onClose);
+      this.#socket.once("error", onError);
+      this.#socket.write(`${JSON.stringify(message)}\n`, (err) => done(err));
+    });
+  }
+
   /// A picture of the tab now; null when the connection ended first.
-  picture(format: "jpeg" = "jpeg", quality: number = JPEG_QUALITY): Promise<{ header: any; data: Buffer } | null> {
+  picture(format: "jpeg" = "jpeg", quality: number = JPEG_QUALITY): Promise<{ header: any; data: Buffer; url: string } | null> {
     if (this.#closed) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.#asked.push(resolve);
@@ -108,7 +137,7 @@ export class FrameLink {
           data = part.length === chunk.length ? part : Buffer.from(part);
         }
         this.#pending = null;
-        pending.resolve({ header: pending.header, data });
+        pending.resolve({ header: pending.header, data, url: pending.url });
         continue;
       }
       const nl = chunk.indexOf(10, at);
@@ -156,11 +185,12 @@ export class FrameLink {
           return;
         }
         const finish = resolve ?? (() => {});
+        const url = this.pageUrl();
         if (bytes === 0) {
-          finish({ header, data: Buffer.alloc(0) });
+          finish({ header, data: Buffer.alloc(0), url });
           continue;
         }
-        this.#pending = { header, bytes, left: bytes, parts: [], resolve: finish };
+        this.#pending = { header, bytes, left: bytes, parts: [], url, resolve: finish };
         continue;
       }
       this.heard(message);
@@ -189,8 +219,10 @@ export class FrameLink {
 export function inputOf(e: ScreenInput, size: Size): object | null {
   const r = (n: number) => Math.round(n * 100) / 100;
   switch (e.t) {
-    case "pointer":
-      return { pointer: { type: e.kind, x: r(e.x * size.width * size.scale), y: r(e.y * size.height * size.scale), button: 0, buttons: e.buttons } };
+    case "pointer": {
+      const button = e.button === "right" ? 2 : e.button === "middle" ? 1 : e.button === "left" ? 0 : (e.buttons & 2) !== 0 ? 2 : (e.buttons & 4) !== 0 ? 1 : 0;
+      return { pointer: { type: e.kind, x: r(e.x * size.width * size.scale), y: r(e.y * size.height * size.scale), button, buttons: e.buttons } };
+    }
     case "wheel":
       return { wheel: { x: r(e.x * size.width), y: r(e.y * size.height), dx: e.dx, dy: e.dy } };
     case "key":
@@ -339,7 +371,8 @@ class FarviewView implements ScreenView {
   readonly #link: FrameLink;
   readonly #screen: FarviewScreen;
   readonly #gone: () => void;
-  readonly #encoder: BrowserVideoEncoder | null;
+  readonly #allowJpeg: boolean;
+  #encoder: BrowserVideoEncoder | null;
   readonly #now: () => number;
   #size: Size;
   /// Who hears what this view's person copies on the tab.
@@ -360,6 +393,7 @@ class FarviewView implements ScreenView {
   constructor(screen: FarviewScreen, link: FrameLink, o: ViewOptions, encoder: BrowserVideoEncoder | null, now: () => number, gone: () => void) {
     this.#screen = screen;
     this.#link = link;
+    this.#allowJpeg = o.codecs.includes("jpeg");
     this.#encoder = encoder;
     this.#now = now;
     this.#gone = gone;
@@ -390,6 +424,7 @@ class FarviewView implements ScreenView {
       this.#poke();
     };
     link.ended = () => this.close();
+    link.pageUrl = () => this.#lastUrl || screen.address();
     // A preview looks at the tab as it is laid out; a view lays it out for its viewer.
     if (!this.peek) link.send({ size: this.#size });
     if (this.#encoder !== null) void this.#pumpH264();
@@ -401,40 +436,80 @@ class FarviewView implements ScreenView {
     wake?.();
   }
 
+  #fallbackToJpeg(encoder: BrowserVideoEncoder) {
+    if (this.#closed || this.#encoder !== encoder) return;
+    this.#encoder = null;
+    this.#config = null;
+    try {
+      encoder.close();
+    } catch {}
+    if (this.#sent >= this.#seq) this.#sent = this.#seq - 1;
+    this.#poke();
+  }
+
   async #pumpH264() {
     const encoder = this.#encoder;
     if (encoder === null) return;
-    try {
-      while (!this.#closed) {
-        while (!this.#closed && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
-        if (this.#closed) break;
-        const asked = this.#seq;
-        const got = await this.#link.picture("jpeg", H264_JPEG_QUALITY);
-        if (got === null || this.#closed) break;
-        this.#sent = Math.max(asked, Number(got.header.seq) || asked);
-        this.#ts = Math.max(this.#ts + 1, Math.round(wall.now() * 1000));
+    while (!this.#closed && this.#encoder === encoder) {
+      while (!this.#closed && this.#encoder === encoder && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
+      if (this.#closed || this.#encoder !== encoder) break;
+      const asked = this.#seq;
+      const got = await this.#link.picture("jpeg", H264_JPEG_QUALITY);
+      if (got === null || this.#closed || this.#encoder !== encoder) break;
+      this.#sent = Math.max(asked, Number(got.header.seq) || asked);
+      this.#ts = Math.max(this.#ts + 1, Math.round(wall.now() * 1000));
+      try {
         encoder.pushJpeg(got.data, this.#ts);
+      } catch {
+        if (!this.#closed && this.#encoder === encoder) {
+          if (this.#allowJpeg) {
+            this.#fallbackToJpeg(encoder);
+            return;
+          }
+          this.close();
+        }
+        return;
       }
-    } catch {}
-    if (!this.#closed) this.close();
+    }
+    if (!this.#closed && this.#encoder === encoder) this.close();
   }
 
   async next(): Promise<Frame | null> {
-    if (this.#encoder !== null) return this.#encoder.next();
+    if (this.#closed) return null;
+    const encoder = this.#encoder;
+    if (encoder !== null) {
+      let frame: Frame | null = null;
+      try {
+        frame = await encoder.next();
+      } catch {
+        frame = null;
+      }
+      if (this.#closed) return null;
+      if (frame !== null) {
+        if (frame.ts > this.#ts) this.#ts = frame.ts;
+        return frame;
+      }
+      if (!this.#allowJpeg) {
+        this.close();
+        return null;
+      }
+      this.#fallbackToJpeg(encoder);
+    }
     while (!this.#closed && this.#seq <= this.#sent) await new Promise<void>((resolve) => (this.#wake = resolve));
     if (this.#closed) return null;
     const asked = this.#seq;
     const got = await this.#link.picture();
-    if (got === null) return null;
-    this.#sent = Math.max(asked, Number(got.header.seq) || asked);
+    if (got === null || this.#closed) return null;
+    const delivered = Number(got.header.seq) || asked;
+    if (delivered > this.#sent) this.#sent = delivered;
     const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
     let config: FrameConfig | undefined;
-    if (this.#config === null || this.#config.width !== width || this.#config.height !== height) {
+    if (got.data.byteLength > 0 && (this.#config === null || this.#config.width !== width || this.#config.height !== height)) {
       config = this.#config = { codec: "jpeg", width, height };
     }
     // ts in microseconds, rising: the order pictures were taken in is all a JPEG view goes by.
     this.#ts += 1;
-    return { ...(config ? { config } : {}), key: true, ts: this.#ts, data: got.data };
+    return { ...(config ? { config } : {}), key: true, ts: this.#ts, data: got.data, ...(got.url !== "" ? { pageUrl: got.url } : {}) };
   }
 
   rate(bps: number) {
@@ -442,12 +517,32 @@ class FarviewView implements ScreenView {
   }
 
   keyframe() {
+    if (this.#closed) return;
     if (this.#encoder !== null) {
       this.#encoder.requestKeyframe();
       return;
     }
     if (this.#sent >= this.#seq) this.#sent = this.#seq - 1;
     this.#poke();
+  }
+
+  isEnded(): boolean {
+    return this.#closed || this.#link.closed;
+  }
+
+  async freshFrame(): Promise<Frame | null> {
+    if (this.#closed || this.#link.closed) return null;
+    const asked = this.#seq;
+    const got = await this.#link.picture();
+    if (got === null || this.#closed) return null;
+    const delivered = Number(got.header.seq) || asked;
+    if (delivered > this.#sent) this.#sent = delivered;
+    if (this.#seq > this.#sent) this.#poke();
+    const width = Number(got.header.width) || 0, height = Number(got.header.height) || 0;
+    const config: FrameConfig = { codec: "jpeg", width, height };
+    if (got.data.byteLength > 0) this.#config = config;
+    this.#ts += 1;
+    return { config, key: true, ts: this.#ts, data: got.data, ...(got.url !== "" ? { pageUrl: got.url } : {}) };
   }
 
   async input(event: ScreenInput): Promise<void> {
@@ -466,22 +561,28 @@ class FarviewView implements ScreenView {
       } else if (event.kind === "down") {
         if (this.#at === null || this.#at.x !== event.x || this.#at.y !== event.y) {
           const pre = inputOf({ ...event, kind: "move", buttons: before }, this.#size);
-          if (pre !== null) this.#link.send(pre);
+          if (pre !== null) await this.#link.sendAsync(pre);
         }
         this.#at = { x: event.x, y: event.y };
         this.#buttons = event.buttons;
       } else {
         this.#at = { x: event.x, y: event.y };
         const released = before & ~event.buttons;
-        const clearBit = released !== 0 ? released : (before & -before) || (event.buttons & -event.buttons);
+        const button: "left" | "right" | "middle" = event.button ?? (
+          (released & 2) !== 0 ? "right" : (released & 4) !== 0 ? "middle" : (released & 1) !== 0 ? "left"
+          : (before & 2) !== 0 ? "right" : (before & 4) !== 0 ? "middle" : "left"
+        );
+        const clearBit = event.button !== undefined
+          ? (event.button === "left" ? 1 : event.button === "right" ? 2 : 4)
+          : (released !== 0 ? released : (before & -before) || (event.buttons & -event.buttons));
         this.#buttons = event.buttons & ~clearBit;
-        const m = inputOf({ ...event, buttons: this.#buttons }, this.#size);
-        if (m !== null) this.#link.send(m);
+        const m = inputOf({ ...event, button, buttons: this.#buttons }, this.#size);
+        if (m !== null) await this.#link.sendAsync(m);
         return;
       }
     }
     const m = inputOf(event, this.#size);
-    if (m !== null) this.#link.send(m);
+    if (m !== null) await this.#link.sendAsync(m);
   }
 
   /// A paste: the text put where the tab's focus is, as typed (the host has no clipboard of its own).
@@ -497,7 +598,7 @@ class FarviewView implements ScreenView {
   }
 
   bounds(maxWidth: number, maxHeight: number) {
-    if (this.peek) return;
+    if (this.#closed || this.peek) return;
     const size = sizeFor({ maxWidth, maxHeight, codecs: this.#encoder ? ["h264", "jpeg"] : ["jpeg"] });
     if (size.width === this.#size.width && size.height === this.#size.height && size.scale === this.#size.scale) return;
     this.#size = size;
@@ -516,7 +617,11 @@ class FarviewView implements ScreenView {
     if (this.#closed) return;
     this.#closed = true;
     this.#lastHumanActionAt = null;
-    this.#encoder?.close();
+    const encoder = this.#encoder;
+    this.#encoder = null;
+    try {
+      encoder?.close();
+    } catch {}
     this.#link.close();
     this.#gone();
     this.#poke();

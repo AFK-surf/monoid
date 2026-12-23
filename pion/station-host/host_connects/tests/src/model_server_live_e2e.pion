@@ -11,7 +11,7 @@ fn run_tail_e2e_flag(w : World, base : String, args : Array[String]) -> Option[I
   None
 }
 
-fn run_tail_e2e_suite(w : World, base : String) -> Int {
+fn run_tail_e2e_suite(w : World, base : String, include_x11 : Bool = true) -> Int {
   match test_wave10b_r_all(w, base) {
     Ok(_) => io_println(w, "PASS: wave10b_r_all")
     Err(e) => return fail(w, e)
@@ -21,6 +21,29 @@ fn run_tail_e2e_suite(w : World, base : String) -> Int {
     Err(e) => return fail(w, e)
   }
   if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
-  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
+  if let Err(e) = run_q_parity_all(w, base, include_x11~) { return fail(w, e) }
   0
+}
+
+fn fail(w : World, msg : String) -> Int {
+  io_eprintln(w, "FAIL: " + msg)
+  1
+}
+
+fn run_e2e_step(w : World, label : String, res : Result[Unit, String]) -> Result[Unit, String] {
+  match res {
+    Ok(_) => {
+      io_println(w, "PASS: " + label)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn count_char_x(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 88 { n = n + 1 }
+  }
+  n
 }

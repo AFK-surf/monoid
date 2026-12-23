@@ -32,7 +32,7 @@ fn session_admit(w : World, db : sql_db::Db, owner : TurnOwner, plane : Option[h
   let (here,_) = sched_here(owner.data)
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("chat_placement")),("explicitStation",base_codec::json_str(here)),("topK",base_codec::json_int(50))]
   let preset = optional(field(asked,"preset")).unwrap_or(field(prop(asked,"presetCopy"),"id"))
-  for kv in [("requester",requester),("runtime",runtime),("model",model.unwrap_or("")),("key",field(asked,"clientKey")),("presetId",preset),("placedTier",field(asked,"placedTier"))] {
+  for kv in [("requester",requester),("runtime",runtime),("model",model.unwrap_or("")),("speed",field(asked,"speed").trim()),("key",field(asked,"clientKey")),("presetId",preset),("placedTier",field(asked,"placedTier"))] {
     if kv.1 != "" { request.push((kv.0,base_codec::json_str(kv.1))) }
   }
   let request = base_codec::json_obj(request)
@@ -62,8 +62,8 @@ fn session_station(cfg : base_codec::Json, here : String, plane : Option[host_me
 // Those of `candidates` (full ones and those whose circuit is open among them, which a tier's reason reads) the rule
 // takes on this station, or why the
 // chat is not made here: one decision of pion/sched's, whose tiers and spillover it judges itself.
-fn SessionAdmit::admitted(self : SessionAdmit, here : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String,Bool], circuits~ : Map[String,AccountCircuit] = Map::new()) -> Result[Array[station_drivers::Profile],String] {
-  let (serving,world) = sched_route_world(self.station,here,raw,candidates,runtime,model,strict,signals,down,circuits~)
+fn SessionAdmit::admitted(self : SessionAdmit, here : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String,Bool], ultrafast~ : Map[String,Array[String]] = Map::new(), circuits~ : Map[String,AccountCircuit] = Map::new()) -> Result[Array[station_drivers::Profile],String] {
+  let (serving,world) = sched_route_world(self.station,here,raw,candidates,runtime,model,strict,signals,down,ultrafast~,circuits~)
   // (none runs the model: the pick says so as ever)
   if serving.length() == 0 { return Ok(candidates) }
   let out = sched_decide_actor_soft(self.soft,[("policy",self.policy),("world",world),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(signals.now_ms)))],self.request)

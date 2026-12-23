@@ -125,55 +125,58 @@ fn cached_mounts_soon(
   force : Bool = false,
 ) -> Array[String] {
   let snap = fn() -> Array[String] {
-    let m = mounts_slot.lock()
-    let out = m.copy()
-    mounts_slot.unlock()
+    let out : Array[String] = []
+    mounts_slot.with_lock(fn(m) { for p in m { out.push(p) } })
     out
   }
   let now = clock_monotonic_us() / 1000L
   if !force {
-    let at = at_slot.lock()
-    let fresh = now - at[0] <= HELPER_MOUNTS_FRESH_MS
-    at_slot.unlock()
+    let fresh = at_slot.with_lock(fn(at) {
+      let fresh = now - at[0] <= HELPER_MOUNTS_FRESH_MS
+      fresh
+    })
     if fresh { return snap() }
   }
-  let imap = flight_slot.lock()
-  if !force {
-    let at2 = at_slot.lock()
-    let fresh2 = (clock_monotonic_us() / 1000L) - at2[0] <= HELPER_MOUNTS_FRESH_MS
-    at_slot.unlock()
+  // (fresh: the snapshot; one asked already: its answer waited for; else this one asks)
+  let (fresh2, waiting) = flight_slot.with_lock(fn(imap) {
+    let fresh2 = !force && at_slot.with_lock(fn(at2) {
+      let fresh2 = (clock_monotonic_us() / 1000L) - at2[0] <= HELPER_MOUNTS_FRESH_MS
+      fresh2
+    })
     if fresh2 {
-      flight_slot.unlock()
-      return snap()
+      (true, None)
+    } else {
+      match imap.get("mounts") {
+        Some(chs) => {
+          let ch : Channel[Unit] = Channel::new(1)
+          chs.push(ch)
+          (false, Some(ch))
+        }
+        None => {
+          imap.set("mounts", [])
+          (false, None)
+        }
+      }
     }
-  }
-  match imap.get("mounts") {
-    Some(chs) => {
-      let ch : Channel[Unit] = Channel::new(1)
-      chs.push(ch)
-      flight_slot.unlock()
-      let _ = ch.recv()
-      return snap()
-    }
-    None => {
-      imap.set("mounts", [])
-      flight_slot.unlock()
-    }
+  })
+  if fresh2 { return snap() }
+  if let Some(ch) = waiting {
+    let _ = ch.recv()
+    return snap()
   }
   let res = fetch()
   let done_at = clock_monotonic_us() / 1000L
-  let imap2 = flight_slot.lock()
-  if let Some(ms) = res {
-    let _ = mounts_slot.lock()
-    mounts_slot.set(ms)
-    mounts_slot.unlock()
-  }
-  let at3 = at_slot.lock()
-  at3[0] = done_at
-  at_slot.unlock()
-  let wake = imap2.get("mounts").unwrap_or([])
-  imap2.remove("mounts")
-  flight_slot.unlock()
+  let wake : Array[Channel[Unit]] = []
+  flight_slot.with_lock(fn(imap2) {
+    if let Some(ms) = res {
+      mounts_slot.set(ms)
+    }
+    at_slot.with_lock(fn(at3) {
+      at3[0] = done_at
+    })
+    for ch in imap2.get("mounts").unwrap_or([]) { wake.push(ch) }
+    imap2.remove("mounts")
+  })
   for ch in wake { let _ = ch.send(()) }
   snap()
 }
@@ -408,9 +411,9 @@ fn places_probe_dir_isolated(
   ptr_free(out_buf)
   ptr_free(pid_ptr)
   if pid > 0 {
-    let pids = started_pids.lock()
-    pids.push(pid)
-    started_pids.unlock()
+    started_pids.with_lock(fn(pids) {
+      pids.push(pid)
+    })
   }
   if rc == -2 { return Err("timeout") }
   if rc < 0 { return Err("probe failed") }
@@ -435,9 +438,9 @@ fn places_probe_copy_isolated(
   ptr_free(out_buf)
   ptr_free(pid_ptr)
   if pid > 0 {
-    let pids = started_pids.lock()
-    pids.push(pid)
-    started_pids.unlock()
+    started_pids.with_lock(fn(pids) {
+      pids.push(pid)
+    })
   }
   if rc == -2 { return Err("timeout") }
   if rc < 0 { return Err("probe failed") }
@@ -609,24 +612,28 @@ pub fn Places::directory(self : Places, dir : String, asker : PlaceAsker) -> Res
     PlaceLook::LookDenied => Err(places_refused("denied", dir, asker, self.timeout_ms))
     PlaceLook::LookProtected(at_path, at_top, at_helper) => {
       let key = (if asker.self_read { "self" } else { "dir" }) + ":" + (if asker.agent { "agent" } else { asker.lang }) + ":" + at_path
-      let lmap = self.flight.looking.lock()
-      match lmap.get(key) {
-        Some(waiters) => {
-          let ch : Channel[Result[String, PlaceRefused]] = Channel::new(1)
-          waiters.push(ch)
-          self.flight.looking.unlock()
-          return match ch.recv() { Some(r) => r; None => Err(places_refused("error", dir, asker, self.timeout_ms)) }
+      let waiting = self.flight.looking.with_lock(fn(lmap) {
+        match lmap.get(key) {
+          Some(waiters) => {
+            let ch : Channel[Result[String, PlaceRefused]] = Channel::new(1)
+            waiters.push(ch)
+            Some(ch)
+          }
+          None => {
+            lmap.set(key, [])
+            None
+          }
         }
-        None => {
-          lmap.set(key, [])
-          self.flight.looking.unlock()
-        }
+      })
+      if let Some(ch) = waiting {
+        return match ch.recv() { Some(r) => r; None => Err(places_refused("error", dir, asker, self.timeout_ms)) }
       }
       let res = self.protected_dir(at_path, at_top, at_helper, dir, asker)
-      let lmap2 = self.flight.looking.lock()
-      let wake = lmap2.get(key).unwrap_or([])
-      lmap2.remove(key)
-      self.flight.looking.unlock()
+      let wake : Array[Channel[Result[String, PlaceRefused]]] = []
+      self.flight.looking.with_lock(fn(lmap2) {
+        for ch in lmap2.get(key).unwrap_or([]) { wake.push(ch) }
+        lmap2.remove(key)
+      })
       for ch in wake { let _ = ch.send(res) }
       res
     }

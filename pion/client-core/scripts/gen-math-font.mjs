@@ -1,106 +1,81 @@
 #!/usr/bin/env node
-// Writes `packages/views/src/math_font_gen.pion` from `client/core-ts/src/math-font.ts` (itself written by
-// client/core-ts/scripts/math-font.ts from @mathjax/mathjax-tex-font 4.1.3): each variant's glyphs as the TypeScript core
-// lays them out, a code point's outline id and its height, depth and width in thousandths of an em. The UIs hold the
-// outlines by id (`pion/ui/packages/sf_assets_data/src/math_glyphs.pion`, the same font's): every id written here must be
-// one of theirs, or `sf`'s `math_inline` draws the formula as its source. `--check` says whether it is current. Each
-// variant's glyphs go as strings of `cp,id,h,d,w` by `;` (read once, `math_drawing.pion` `md_font`), so the formatter
-// leaves the file as written.
-import { readFileSync, writeFileSync } from "node:fs";
+// Holds `packages/views/src/math_font_gen.pion` (MathJax's TeX font, @mathjax/mathjax-tex-font 4.1.3, each variant's
+// glyphs as the core lays formulas out: a code point's outline id and its height, depth and width in thousandths of an
+// em) to the outlines the UIs draw (`pion/ui/packages/sf_assets_data/src/math_glyphs.gz`, the same font's): every id
+// it names, and every part of a glyph made of others, must be one of theirs, or `sf`'s `math_inline` draws the formula
+// as its source. The table was written by the TypeScript core's (git show fc6fef1bae:client/core-ts/src/math-font.ts)
+// and is the source now: it changes only with the font, both files together. Each variant's glyphs go as strings of
+// `cp,id,h,d,w` by `;`, 64 a row (read once, `math_drawing.pion` `md_font`), so the formatter leaves the file as written.
+//   node pion/client-core/scripts/gen-math-font.mjs --check
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
-const source = join(root, "client/core-ts/src/math-font.ts");
-const glyphs = join(root, "pion/ui/packages/sf_assets_data/src/math_glyphs.pion");
+const glyphs = join(root, "pion/ui/packages/sf_assets_data/src/math_glyphs.gz");
 const target = join(here, "..", "packages/views/src/math_font_gen.pion");
 const PER_ROW = 64;
 
-const ts = readFileSync(source, "utf8");
-const m = /export const chars(?::[^=]+)? = (.*);/.exec(ts);
-if (m === null) throw new Error("math-font.ts: no chars");
-const chars = JSON.parse(m[1]);
-const font = /export const NAME = "([^"]+)";/.exec(ts);
-if (font === null) throw new Error("math-font.ts: no NAME");
+const faults = [];
+const fail = (what) => faults.push(what);
 
-// The UIs' outlines: math_glyphs.pion's gzipped table (u32 count, the ids sorted, then their offsets).
-const packed = [...readFileSync(glyphs, "utf8").matchAll(/sb\.write_string\("([A-Za-z0-9+/=]*)"\)/g)].map((x) => x[1]).join("");
-const table = gunzipSync(Buffer.from(packed, "base64"));
+// The UIs' outlines: math_glyphs.gz's gzipped table (u32 count, the ids sorted, then their offsets).
+const table = gunzipSync(readFileSync(glyphs));
 const count = table.readUInt32LE(0);
 const held = new Set();
 for (let i = 0; i < count; i++) held.add(table.readUInt32LE(4 + 4 * i));
-if (held.size !== count || count === 0) throw new Error("math_glyphs.pion: no outline table");
+if (held.size !== count || count === 0) throw new Error("math_glyphs.gz: no outline table");
 
-const thousandths = (x, what) => {
-  const n = Math.round(Number(x) * 1000);
-  if (!Number.isSafeInteger(n) || Math.abs(Number(x) * 1000 - n) > 1e-6) throw new Error(`math-font.ts: ${what} ${x}`);
-  return n;
-};
-const variants = Object.keys(chars);
+const text = readFileSync(target, "utf8");
+const variantsAt = /^let MD_VARIANTS : String = "([^"]*)"$/m.exec(text);
+const glyphsAt = /^let MD_GLYPHS : Int = (\d+)$/m.exec(text);
+const headAt = /never edit\. (\d+) glyphs, every id one of\n\/\/ pion\/ui\/packages\/sf_assets_data\/src\/math_glyphs\.pion's outlines, and (\d+) made of others\./.exec(text);
+if (variantsAt === null || glyphsAt === null || headAt === null) throw new Error("math_font_gen.pion: no MD_VARIANTS, MD_GLYPHS or head");
+const variants = variantsAt[1].split(",");
+
+const isId = (id) => /^[0-9a-f]{1,8}$/.test(id) && held.has(parseInt(id, 16));
+const isInt = (x) => /^-?\d+$/.test(x);
+const rows = new Map();
+for (const m of text.matchAll(/^ {4}\((\d+), (\d+)\) => "([^"]*)"$/gm)) rows.set(`${m[1]},${m[2]}`, m[3]);
 let glyphCount = 0;
 let composites = 0;
-const rows = [];
+let seen = 0;
 variants.forEach((variant, v) => {
-  const cps = Object.keys(chars[variant]).map(Number).sort((a, b) => a - b);
-  const entries = cps.map((cp) => {
-    const [h, d, w, extra] = chars[variant][cp];
-    let id = extra?.p ?? "";
-    // A glyph the font makes of others (`c`: a prime's doubles, a relation with U+0338 over it): `=` and each part's
-    // outline id and advance (thousandths of an em) by `+`, the variant's own part where it has one, else `normal`'s.
-    if (id === "" && typeof extra?.c === "string" && extra.c !== "") {
-      const parts = [...extra.c].map((x) => {
-        const part = x.codePointAt(0);
-        const of = chars[variant][part]?.[3]?.p ? chars[variant][part] : chars.normal[part];
-        const pid = of?.[3]?.p;
-        if (!pid || !held.has(parseInt(pid, 16))) throw new Error(`math-font.ts: ${variant} ${cp} is made of ${part}, which has no outline`);
-        return `${pid}:${thousandths(of[2], `${variant} ${cp} part ${part}`)}`;
-      });
-      composites++;
-      id = "=" + parts.join("+");
-    } else if (id !== "") {
-      if (!/^[0-9a-f]{1,8}$/.test(id)) throw new Error(`math-font.ts: ${variant} ${cp} id ${id}`);
-      if (!held.has(parseInt(id, 16))) throw new Error(`math-font.ts: ${variant} ${cp} id ${id} is no outline of math_glyphs.pion`);
-      glyphCount++;
+  let last = -1;
+  for (let k = 0; rows.has(`${v},${k}`); k++) {
+    seen++;
+    const entries = rows.get(`${v},${k}`).split(";");
+    const lastRow = !rows.has(`${v},${k + 1}`);
+    if (entries.length > PER_ROW || (!lastRow && entries.length !== PER_ROW)) fail(`${variant} row ${k}: ${entries.length} glyphs, not ${PER_ROW} a row`);
+    for (const entry of entries) {
+      const [cp, id, ...size] = entry.split(",");
+      const where = `${variant} ${cp}`;
+      if (!isInt(cp) || Number(cp) <= last) fail(`${where}: code points go up`);
+      last = Number(cp);
+      if (size.length !== 3 || !size.every(isInt)) fail(`${where}: height, depth and width in thousandths`);
+      if (id.startsWith("=")) {
+        composites++;
+        for (const part of id.slice(1).split("+")) {
+          const [pid, advance] = part.split(":");
+          if (!isId(pid) || !isInt(advance ?? "")) fail(`${where}: part ${part} is no outline of math_glyphs.gz`);
+        }
+      } else if (id !== "") {
+        glyphCount++;
+        if (!isId(id)) fail(`${where}: id ${id} is no outline of math_glyphs.gz`);
+      }
     }
-    const where = `${variant} ${cp}`;
-    return `${cp},${id},${thousandths(h, where)},${thousandths(d, where)},${thousandths(w, where)}`;
-  });
-  for (let k = 0; k * PER_ROW < entries.length; k++) rows.push(`    (${v}, ${k}) => "${entries.slice(k * PER_ROW, (k + 1) * PER_ROW).join(";")}"`);
+  }
+  if (!rows.has(`${v},0`)) fail(`${variant}: no glyphs`);
 });
+if (seen !== rows.size) fail(`${rows.size - seen} rows of no variant`);
+if (Number(glyphsAt[1]) !== glyphCount || Number(headAt[1]) !== glyphCount) fail(`MD_GLYPHS and the head say ${glyphsAt[1]} and ${headAt[1]} glyphs, the rows ${glyphCount}`);
+if (Number(headAt[2]) !== composites) fail(`the head says ${headAt[2]} made of others, the rows ${composites}`);
 
-const out = `// Generated by pion/client-core/scripts/gen-math-font.mjs from client/core-ts/src/math-font.ts (${font[1]},
-// @mathjax/mathjax-tex-font 4.1.3, client/math/LICENSE); never edit. ${glyphCount} glyphs, every id one of
-// pion/ui/packages/sf_assets_data/src/math_glyphs.pion's outlines, and ${composites} made of others.
-
-/// The variants, by \`,\`, in the order \`md_font_row\` numbers them.
-let MD_VARIANTS : String = "${variants.join(",")}"
-
-/// The glyphs with an outline of their own (every size below is in thousandths of an em).
-let MD_GLYPHS : Int = ${glyphCount}
-
-/// Variant \`v\`'s \`k\`th row of glyphs, each \`cp,id,h,d,w\` by \`;\` (an empty id draws nothing; one of \`=\` and
-/// \`id:advance\` parts by \`+\` draws those outlines one after another); "" past its last.
-fn md_font_row(v : Int, k : Int) -> String {
-  match (v, k) {
-${rows.join("\n")}
-    _ => ""
-  }
+if (!process.argv.includes("--check")) console.error("(math_font_gen.pion is the source now: checking it, nothing written)");
+if (faults.length > 0) {
+  console.error(`math_font_gen.pion does not hold to math_glyphs.gz's outlines:\n  ${faults.slice(0, 20).join("\n  ")}`);
+  process.exit(1);
 }
-`;
-
-if (process.argv.includes("--check")) {
-  let was = "";
-  try {
-    was = readFileSync(target, "utf8");
-  } catch {}
-  if (was !== out) {
-    console.error("math_font_gen.pion is not current: node pion/client-core/scripts/gen-math-font.mjs");
-    process.exit(1);
-  }
-  console.log(`math_font_gen.pion is current (${glyphCount} glyphs, all of math_glyphs.pion)`);
-} else {
-  writeFileSync(target, out);
-  console.log(`wrote ${target} (${glyphCount} glyphs, all of math_glyphs.pion)`);
-}
+console.log(`math_font_gen.pion holds (${glyphCount} glyphs and ${composites} made of others, all of math_glyphs.gz)`);

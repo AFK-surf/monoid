@@ -18,9 +18,12 @@ fn fsp_assert(cond : Bool, msg : String) -> Unit {
 }
 
 fn fsp_open(tag : String) -> (sql_db::Db, String) {
-  let path = "/tmp/stillfail-fresh-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-fresh-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
   match sql_db::Db::create(path) {
-    Ok(db) => (db, path)
+    Ok(db) => {
+      let _ = db.exec("PRAGMA synchronous = OFF;")
+      (db, path)
+    }
     Err(e) => panic("open " + path + ": " + e.message)
   }
 }
@@ -103,10 +106,10 @@ fn fsp_dump(db : sql_db::Db) -> String {
 }
 
 /// `init_schema` on `db`, with how many statements it ran.
-fn fsp_init(db : sql_db::Db, now_ms : Int64) -> Int {
+fn fsp_init(db : sql_db::Db, now_ms : Int64, wait_ms~ : Int = 5000) -> Int {
   let n : Array[Int] = [0]
   db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit { n[0] = n[0] + 1 }))
-  match station_store::init_schema(db, now_ms=now_ms) {
+  match station_store::init_schema(db, wait_ms=wait_ms, now_ms=now_ms) {
     Ok(v) => fsp_assert(v == station_store::SCHEMA_VERSION, "init_schema gave version " + v.to_string())
     Err(e) => panic("init_schema: " + e.message)
   }
@@ -157,7 +160,24 @@ fn fsp_first(db : sql_db::Db, kind : String) -> String {
   panic("the fresh store has no " + kind)
 }
 
-test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" {
+test "fresh schema: core tables have cloud eviction columns and usage defaults before upgrades" {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  fsp_assert(db.exec(station_store::core_schema_ddl()).is_ok(), "create core tables")
+  fsp_assert(db.exec("SELECT cloud_evicted_at FROM sessions").is_ok(), "sessions.cloud_evicted_at")
+  fsp_assert(db.exec("SELECT cloud_evicted_at FROM threads").is_ok(), "threads.cloud_evicted_at")
+  let insert = "INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output)" +
+  " VALUES ('u', 1, 's', 'claude', 0, 0, 0, 0, 0)"
+  fsp_assert(db.exec(insert).is_ok(), "insert usage")
+  let rows = db.all_rows("SELECT rollup_counted, gen_ms, gen_output FROM usage", []).unwrap_or([])
+  fsp_assert(rows.length() == 1 && fsp_row(rows[0]) == "0|0|0", "usage defaults")
+  db.close()
+}
+
+test "fresh schema: a store given what the steps made is the store the steps make, for each now_ms" (w : World) {
+  station_sys::set_world(w)
   // (now_ms no other test opens a store with)
   let first_ms = 1796955000001L
   let second_ms = 1796955000002L
@@ -202,7 +222,8 @@ test "fresh schema: a store given what the steps made is the store the steps mak
   fsp_close(d, d_path)
 }
 
-test "fresh schema: the comparison sees each kind of difference a store given could have" {
+test "fresh schema: the comparison sees each kind of difference a store given could have" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000003L
   let (a, a_path) = fsp_open("steps")
   let _ = fsp_init(a, now_ms)
@@ -227,7 +248,8 @@ test "fresh schema: the comparison sees each kind of difference a store given co
   fsp_close(a, a_path)
 }
 
-test "fresh schema: a store that is not empty, stamped 1..12, application_id != 0, or query_only is never given one" {
+test "fresh schema: a store that is not empty, stamped 1..12, application_id != 0, or query_only is never given one" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000004L
   let (a, a_path) = fsp_open("warm")
   let _ = fsp_init(a, now_ms)
@@ -316,7 +338,8 @@ test "fresh schema: a store that is not empty, stamped 1..12, application_id != 
   fsp_close(d, d_path)
 }
 
-test "fresh schema: backup_from clears cached prepared statements and refuses stepping cursors" {
+test "fresh schema: backup_from clears cached prepared statements and refuses stepping cursors" (w : World) {
+  station_sys::set_world(w)
   let (dst, dst_path) = fsp_open("stmt-dst")
   let (src, src_path) = fsp_open("stmt-src")
   fsp_assert(dst.exec("CREATE TABLE t (a INT); INSERT INTO t VALUES (1);").is_ok(), "setup dst")
@@ -359,7 +382,8 @@ test "fresh schema: backup_from clears cached prepared statements and refuses st
   fsp_close(src, src_path)
 }
 
-test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" {
+test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-committed objects and releases cleanly" (w : World) {
+  station_sys::set_world(w)
   let now_ms = 1796955000010L
   // 0. Direct bundled-SQLite WAL exclusive lock probe: after EXCLUSIVE + BEGIN IMMEDIATE + COMMIT on p0a, a second
   //    connection is blocked both while WAL EXCLUSIVE is held and after DELETE -> NORMAL (no intervening SELECT 1);
@@ -434,7 +458,8 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
     Ok(db) => db
     Err(e) => panic("open b2: " + e.message)
   }
-  let b1_ran = fsp_init(b1, now_ms)
+  // (b2 holds the file open throughout, so the lock is never free: a short wait reaches the same fallback)
+  let b1_ran = fsp_init(b1, now_ms, wait_ms=50)
   fsp_assert(fsp_by_steps(b1_ran), "WAL DB with second connection attached fell back to steps (" + b1_ran.to_string() + " statements)")
   let b1_jm = b1.all_rows("PRAGMA journal_mode", []).unwrap_or([])
   let b1_lm = b1.all_rows("PRAGMA locking_mode", []).unwrap_or([])
@@ -452,7 +477,8 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
     Err(e) => panic("open w2: " + e.message)
   }
   fsp_assert(w2.exec("CREATE VIEW sneaky_wal AS SELECT 1 AS one").is_ok(), "w2 creates view")
-  let w1_ran = fsp_init(w1, now_ms)
+  // (w2 holds the file open throughout: as above)
+  let w1_ran = fsp_init(w1, now_ms, wait_ms=50)
   fsp_assert(fsp_by_steps(w1_ran), "WAL DB with pre-committed view fell back to steps (" + w1_ran.to_string() + " statements)")
   fsp_assert(w1.has_schema("view", "sneaky_wal").unwrap_or(false), "w1 kept sneaky_wal")
   fsp_assert(w2.has_schema("table", "sessions").unwrap_or(false), "w2 sees sessions and is not locked out")
@@ -474,12 +500,16 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_close(d1, dp)
 }
 
-test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" {
+test "fresh schema: template pool is bounded at 16 entries and closes evicted handles" (w : World) {
+  station_sys::set_world(w)
   let base_ms = 1796955100000L
   for i in 0..<20 {
-    let (db, path) = fsp_open("cap-" + i.to_string())
+    let db = match sql_db::Db::create(":memory:") {
+      Ok(d) => d
+      Err(e) => panic("open cap-" + i.to_string() + ": " + e.message)
+    }
     let _ = fsp_init(db, base_ms + i.to_int64())
-    fsp_close(db, path)
+    db.close()
   }
   let kept = station_store::fresh_schema_kept_count()
   fsp_assert(kept > 0 && kept <= 16, "template pool bounded at 16, got " + kept.to_string())
@@ -532,7 +562,8 @@ fn fsp_naming(root : String, dir : String, word : String, out : Array[String]) -
   }
 }
 
-test "fresh schema: nothing but tests turn the kept schemas on" {
+test "fresh schema: nothing but tests turn the kept schemas on" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() {
     Some(r) => r
     None => panic("the repository's root")

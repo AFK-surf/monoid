@@ -1,0 +1,117 @@
+// A chat list's openers and a chat's lineage read their columns of `chat_opened_named` once it keeps them, reading no
+// candidate of `chat`; a led chain reads only the cycle keys and opener, and what the links kept never takes the
+// opened list's record away.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clo_row(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(doc) => doc
+    _ => panic("invalid fixture row")
+  }
+}
+
+test "chat lineage: openers and an unled lineage read chat_opened_named once kept, a led chain its records" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-lineage-opened", 0)
+  // (sub-3 led by parent-0; kid led by sub-3: two parents up)
+  r5_first_chat_row(core, CO_ST, "{\"id\":\"sub-3\",\"session\":\"sub-3\",\"thread\":103,\"title\":\"子会话 3\",\"opener\":{\"session\":\"parent-0\",\"led\":true}}")
+  r5_first_chat_row(core, CO_ST, "{\"id\":\"kid\",\"session\":\"kid\",\"thread\":300,\"title\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}")
+  let _ = core.db.flush_soon()
+  let rows = fn() -> Array[base_codec::Json] {
+    [
+      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-1\"}}"),
+      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-2\",\"led\":true}}"),
+      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"parent-1\"}}"),
+    ]
+  }
+  let show = fn(xs : Array[base_codec::Json]) -> String { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  let cold_at = s.ran.length()
+  let cold = show(core.chat_list_openers(rows(), "en"))
+  co_must(co_ran(s, cold_at, store::sql_chat_named_many()) == 1, "cold: one batch of chat")
+  co_must(co_ran(s, cold_at, store::sql_chat_records_many()) == 0, "cold: no record")
+  co_must(cold.contains("子会话 1") && cold.contains("子会话 2"), "named: " + cold)
+  // (the unled lineage of one too, then kept after the view)
+  let plain = clo_row("{\"id\":\"x\",\"opener\":{\"session\":\"sub-1\"}}")
+  let unled = base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, plain, "en", None))
+  let _ = core.opened_meta.flush(core.db)
+  let warm_at = s.ran.length()
+  let warm = show(core.chat_list_openers(rows(), "en"))
+  let unled_warm = base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, plain, "en", None))
+  co_must(co_ran(s, warm_at, store::sql_chat_named_many()) == 0 && co_ran(s, warm_at, store::sql_chat_records_many()) == 0, "warm: no candidate or record of chat")
+  co_must(warm == cold, "openers byte for byte: " + warm + " / " + cold)
+  co_must(unled_warm == unled && !unled.contains("openers"), "the unled lineage byte for byte: " + unled_warm)
+  // (a led chain: each parent read once, its opener followed, kept links or not)
+  let led = core.with_chat_lineage(base_codec::json_obj([]), CO_ST, clo_row("{\"id\":\"kid\",\"session\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}"), "en", None)
+  let chain = present::cj_arr(led, "openers")
+  co_must(chain.length() == 2, "two parents up: " + base_codec::json_stringify(led))
+  co_must(present::cj_string(chain[0], "session") == Some("parent-0") && present::cj_string(chain[1], "session") == Some("sub-3"), "the root first: " + base_codec::json_stringify(led))
+  // (the links' rows never stand for the opened list's records: read of chat, kept whole over them)
+  let _ = core.chat_find_by_ids([(CO_ST, "sub-4")], columns_only=true)
+  let _ = core.opened_meta.flush(core.db)
+  let whole = store::OpenedMetaPending::new()
+  match store::chat_named_many(core.db, [(CO_ST, "sub-4")], false, opened_meta=Some(whole)) {
+    sql::SqlResult::Ok(m) => co_must(m.get(CO_ST + "\u{1}sub-4") is Some(n) && n.json.is_some(), "the opened list's record")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  co_must(whole.misses == 1, "read of chat, not of the links' row: " + whole.misses.to_string())
+  let _ = whole.flush(core.db)
+  let again = store::OpenedMetaPending::new()
+  match store::chat_named_many(core.db, [(CO_ST, "sub-4")], false, opened_meta=Some(again)) {
+    sql::SqlResult::Ok(m) => co_must(m.get(CO_ST + "\u{1}sub-4") is Some(n) && n.json.is_some(), "kept whole")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  co_must(again.hits == 1 && again.misses == 0, "kept whole read: " + again.hits.to_string())
+  s.dispose()
+}
+
+test "led lineage follows the same winners and cycles as full records with one statement per hop" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "lineage-one", 0)
+  let db = core.db
+  let add = fn(id : String, session : String, archived : Int, ord : Int, next : String) -> Unit {
+    let row = "{\"id\":\"" + id + "\",\"session\":\"" + session + "\"" +
+    (if next == "" { "" } else { ",\"opener\":{\"session\":\"" + next + "\",\"led\":true}" }) + "}"
+    let _ = dns_ok(db.run_typed(
+      "INSERT INTO chat(station,id,session,archived,ord,title,thread,archived_mark,mine,json) VALUES('ws/a',?1,?2,?3,?4,?1,100,1,1,?5)",
+      params=[sql::SqlParam::Text(id), sql::SqlParam::Text(session), sql::SqlParam::Int(archived), sql::SqlParam::Int(ord), sql::SqlParam::Text(row)],
+    ))
+  }
+  add("one", "alias", 0, 9, "two")
+  add("earlier", "one", 0, 0, "")
+  add("two", "two", 1, 0, "")
+  add("last", "two", 0, 4, "")
+  add("z", "two", 0, 2, "")
+  add("a", "two", 0, 2, "three")
+  add("three", "three", 1, 0, "alias")
+  add("root", "root", 0, 0, "")
+  add("bad", "bad", 0, 0, "")
+  // Keep the derived columns current so write triggers do not parse the damaged document.
+  om_run(db, "UPDATE chat SET made=8 WHERE id='bad'")
+  om_run(db, "UPDATE chat SET made=-8, json='{' WHERE id='bad'")
+  for test_case in [("one", 3), ("three", 3), ("root", 1), ("bad", 1), ("missing", 1)] {
+    let row = clo_row("{\"id\":\"kid\",\"opener\":{\"led\":true,\"session\":\"" + test_case.0 + "\"}}")
+    let old = DrawReads::new()
+    for req in ["one", "alias", "two", "three", "root", "bad", "missing"] {
+      let key = CO_ST + "\u{1}" + req
+      let found = dns_ok(store::chat_named_many(db, [(CO_ST, req)], true)).get(key)
+      old.lineage.set(core.drawn_named_seq, key, found)
+    }
+    let show = fn(memo : DrawReads) -> String { base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, row, "en", Some(memo))) }
+    let expected = show(old)
+    let fresh = DrawReads::new()
+    let at = s.ran.length()
+    co_must(show(fresh) == expected, "full record parity " + expected)
+    co_must(s.ran.length() - at == test_case.1 && co_ran(s, at, "json_each") == 0, "one statement per hop " + test_case.0)
+    let warm = s.ran.length()
+    co_must(show(fresh) == expected && s.ran.length() == warm, "lineage facts")
+  }
+  s.dispose()
+}

@@ -114,7 +114,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
 
   // 3) Live ClientCore write_held_station_usage_json updates usage_memo.docs in-place AND preserves profile_rows_memo/brief -> 0 SQLite station_doc reads!
   usage_sql_reads[0] = 0
-  core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 35.0, 5))
+  let _ = core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 35.0, 5))
   let v2 = core.usage_topic_value(topic, false)
   let doc_rev2 = match core.usage_memo.docs.get(st_addr) { Some(d) => d.rev; None => panic("usage_memo.docs missing after live write") }
   umc_must(doc_rev2 > doc_rev1, "live usage write must advance cached usage doc rev in-place")
@@ -124,7 +124,7 @@ test "usage memo skips SQLite usage reads on overview/quota updates, updates in-
   // 3b) Failed SQLite write (e.g. SQLITE_FULL) must NOT populate usage_memo with uncommitted doc; next read falls back to persisted DB ($35.00).
   usage_sql_reads[0] = 0
   sim.fail_sql_contains = store::sql_station_doc_put()
-  core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 999.0, 99))
+  let _ = core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 999.0, 99))
   sim.fail_sql_contains = ""
   let held_after_fail = core.read_held_station_usage_json(st_addr)
   let v2b = core.usage_topic_value(topic, false)
@@ -165,9 +165,9 @@ test "P2-9 & P2-12: read_station_usage_meta invalidates both caches on external 
   ch_overview(core, "st1", "{\"id\":\"st1\",\"name\":\"Station 1\",\"online\":true,\"profiles\":[]}")
   let _ = store::upsert_station_doc(core.db, st_addr, "usage", base_codec::json_stringify(umc_usage_doc(today, 5.0, 1)), confirmed=Some(now))
   let _ = ch_topic(core, 1, "{\"topic\":\"usage\",\"scope\":\"" + CH_WS + "\",\"days\":30}")
-  core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 10.0, 1))
+  let _ = core.write_held_station_usage_json(st_addr, umc_usage_doc(today, 10.0, 1))
   umc_must(core.usage_memo.docs.get(st_addr).is_some(), "docs warmed")
-  umc_must(core.usage_memo.rollups.get(st_addr).is_some(), "rollups warmed")
+  umc_must(core.usage_memo.get_rollup(st_addr, present::usage_rollup_key(core.utc_offset_min)).is_some() && core.usage_memo.get_rollup(st_addr, present::usage_rollup_key(core.utc_offset_min, days=30)).is_some(), "rollups warmed (7 and 30 days)")
 
   // P2-9: External raw SQLite write -> read_station_usage_meta detects generation change and clears BOTH docs and rollups!
   let _ = store::upsert_station_doc(core.db, st_addr, "usage", base_codec::json_stringify(umc_usage_doc(today, 99.0, 9)), confirmed=Some(now + 1000L))
@@ -215,9 +215,9 @@ test "P2-9 & P2-12: read_station_usage_meta invalidates both caches on external 
   for i in 0..<64 {
     memo.put_rollup("ws/r" + i.to_string(), "7:0", mk_entry(i))
   }
-  let _ = memo.get_rollup("ws/r0")
+  let _ = memo.get_rollup("ws/r0", "7:0")
   memo.put_rollup("ws/r64", "7:0", mk_entry(64))
   assert_lru_unique(memo.rollup_lru, 64, "rollup_lru after 65th insert")
-  umc_must(memo.rollups.get("ws/r0").is_some(), "P2-2: promoted r0 survived")
-  umc_must(memo.rollups.get("ws/r1").is_none(), "P2-2: oldest r1 evicted")
+  umc_must(memo.rollups.get(usage_rollup_memo_key("ws/r0", "7:0")).is_some(), "P2-2: promoted r0 survived")
+  umc_must(memo.rollups.get(usage_rollup_memo_key("ws/r1", "7:0")).is_none(), "P2-2: oldest r1 evicted")
 }

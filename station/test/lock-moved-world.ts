@@ -61,9 +61,10 @@ export class Log {
   say(kind: string, what: Record<string, unknown>, ws = WS): { body: any; h: string; entry: Entry } {
     const t = wsTag(ws, this.genesis);
     let prev: string | null = null;
+    // (a succession is a leaf beside the statements, pion/rules roster.pion: never another's `prev`)
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const e = this.entries[i]!;
-      if (e.kind === "ws" && e.body.t === t) {
+      if (e.kind === "ws" && e.body.t === t && this.bodies.get(e.body.h)?.kind !== "succeed") {
         prev = e.body.h;
         break;
       }

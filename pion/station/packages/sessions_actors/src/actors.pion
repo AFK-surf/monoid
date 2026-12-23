@@ -133,6 +133,13 @@ pub struct SteeredNotice {
   pub text : String
 }
 
+pub struct SteerBatch {
+  pub id : Int
+  pub unread_count : Int
+  pub steered_upto : Int
+  pub notices_upto : Int
+}
+
 pub struct Actor {
   pub key : String
   pub gen_epoch : Int
@@ -161,6 +168,16 @@ pub struct Actor {
   /// The turn a person's change of its run stopped (`changed` with `now`): taken up again on the new run as it ends
   /// stopped (`on_turn_ended_notices_k`).
   pub mut switch_after : Option[String]
+  /// The turn a person's afresh stopped (`clear` with `readBack` while it ran): its context rotated as it ends, kept
+  /// on the new conversation: its work taken up again there (GO_ON_AFTER_AFRESH) unless it said a state first
+  /// (`on_turn_ended_notices_k`). Never a stop: its jobs, its wait and what waits to be handed stay.
+  pub mut afresh_after : Option[String]
+  /// What was left of the wait of a turn that said it waits as a person's afresh stopped it (ms): its wait goes on
+  /// from there, not anew (`on_turn_ended_finalize_k`).
+  pub mut afresh_wait_ms : Option[Double]
+  /// A person's afresh whose context could not be rotated as its turn ended: rotated before its next turn starts, which
+  /// starts nothing in its old context while it cannot be (`start_turn_k`); let go by a rotation or a person's stop.
+  pub mut afresh_pending : Bool
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -176,8 +193,6 @@ pub struct Actor {
   pub mut nudges : Int
   pub asked_to_name : Array[String]
   pub mut overloads : Int
-  pub mut stall_retries : Int
-  pub mut stall_reopens : Int
   /// Turns in a row that could not reach the model service, each tried again by itself (`net_retry_of`).
   pub mut net_failures : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
@@ -205,8 +220,6 @@ pub struct Actor {
   pub mut saying : Option[(String, String)]
   pub mut last_said : String
   pub mut turn_text : String
-  pub mut turn_had_output : Bool
-  pub mut turn_stall_retries_start : Int
   pub mut posted : Bool
   pub mut stop_requested : Bool
   pub mut resume_lost : Bool
@@ -252,6 +265,17 @@ pub struct Actor {
   pub mut steered_unread : Array[SteeredUnread]
   pub mut steered_unread_preparing : Int
   pub mut steered_notices : Array[SteeredNotice]
+  // (the turn each job run its notices carried was handed to, till the next turn begins: what a notice taken back
+  // unread is unbound from, whenever that is; `hand_back_runs_k`)
+  pub mut run_turns : Map[String, String]
+  // (a turn's job runs whose binding the store refused, with when each was handed, bound as it ends: `endTurn`'s runs)
+  pub mut bind_owed : Map[String, Array[(String, Int64)]]
+  // (job runs whose handing back (with the turn they were bound to) or stop the store refused: asked again before the
+  // next binding or turn, `flush_owed_runs_k`)
+  pub mut unbind_owed : Array[(String, String)]
+  pub mut stop_owed : Array[String]
+  pub mut steer_batch_seq : Int
+  pub mut steer_batches : Array[SteerBatch]
   pub mut delivery_interruptions : Int
   pub mut recoveries : Int
   pub mut recovery_deferred : Bool
@@ -260,6 +284,8 @@ pub struct Actor {
   pub mut paused_cap : Bool
   pub mut force_session_cap : Bool
   pub mut cap_wait_notified : Bool
+  pub mut cap_account : String
+  pub mut cap_choice : Bool
   pub mut opening_rpc : Option[Int]
   /// Plain IDs of in-flight non-open RPCs for this actor (value-only; zero RC cycles).
   pub rpc_ids : Array[Int]
@@ -745,6 +771,9 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         turn: None,
         clear_after: None,
         switch_after: None,
+        afresh_after: None,
+        afresh_wait_ms: None,
+        afresh_pending: false,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -760,8 +789,6 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         nudges: 0,
         asked_to_name: [],
         overloads: 0,
-        stall_retries: 0,
-        stall_reopens: 0,
         net_failures: 0,
         net_waiting: false,
         net_words: "",
@@ -779,8 +806,6 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         saying: None,
         last_said: "",
         turn_text: "",
-        turn_had_output: false,
-        turn_stall_retries_start: 0,
         posted: false,
         stop_requested: false,
         resume_lost: false,
@@ -825,6 +850,12 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         steered_unread: [],
         steered_unread_preparing: 0,
         steered_notices: [],
+        run_turns: Map::new(),
+        bind_owed: Map::new(),
+        unbind_owed: [],
+        stop_owed: [],
+        steer_batch_seq: 0,
+        steer_batches: [],
         delivery_interruptions: 0,
         recoveries: 0,
         recovery_deferred: false,
@@ -833,6 +864,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         paused_cap: false,
         force_session_cap: false,
         cap_wait_notified: false,
+        cap_account: "",
+        cap_choice: false,
         opening_rpc: None,
         rpc_ids: [],
         timers: Map::new(),
@@ -898,10 +931,11 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     )
   }
   let start_failed = a.failed_handed != "" && !a.paused_cap
-  let state = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("queued", sessions_core::jint(a.queued)),
     ("seen", sessions_core::jint(a.seen)),
     ("turn", turn_json),
+    ("stale", sessions_core::jbool(a.stale)),
     ("warm", sessions_core::jbool(a.warm)),
     ("deferredEnd", sessions_core::jbool(is_some(a.deferred_end))),
     ("codexUpdate", sessions_core::jbool(is_some(a.codex_update))),
@@ -916,7 +950,16 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
     ("identity", a.running_identity),
     ("runtime", sessions_core::jstr(a.runtime)),
     ("closed", sessions_core::jbool(a.phase == "closed")),
-  ])
+  ]
+  // (an afresh owed is state the next station must have: mb-actor.ts `holdsState`)
+  if a.afresh_pending {
+    fields.push(("afreshPending", sessions_core::jbool(true)))
+  }
+  // Whether this turn wrote ordinary assistant text without posting to the chat (conversations.ts `chatState`).
+  if !a.posted && a.last_said != "" {
+    fields.push(("unpostedText", sessions_core::jbool(true)))
+  }
+  let state = base_codec::json_obj(fields)
   let said = base_codec::json_stringify(builders_core::normalize_json(state))
   if said == a.mirrored {
     return
@@ -1212,6 +1255,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   a.turn = None
   a.clear_after = None
   a.switch_after = None
+  a.afresh_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None
@@ -1403,8 +1447,37 @@ pub fn ActorsGen::remove_cap_wait(self : ActorsGen, key : String) -> Unit {
   }
 }
 
-/// Serially drain `cap_wait_queue` in strict FIFO order, skipping runtimes already known full
-/// in this pass (`actors.mbt:679-734`).
+/// Upper bound on earlier waiters that could take this account's slots. A pool-wide
+/// waiter on the same runtime might take one, so honor the explicit switch if unsure.
+/// Before recovery a saved choice may have no queue position and a drain cannot resume it.
+fn ActorsGen::cap_wait_ahead(self : ActorsGen, a : Actor) -> Int {
+  if a.cap_account == "" {
+    return -1
+  }
+  let q = self.gen.resources.cap_wait_queue
+  let mut ahead = 0
+  for i in 0..<q.length() {
+    if q[i] == a.key {
+      return ahead
+    }
+    match self.actors.get(q[i]) {
+      Some(other) => {
+        // A drain clears paused_cap before the wake has claimed a slot. Keep its place until a turn exists.
+        let waiting = other.paused_cap || other.cap_wait_notified
+        let pool_waiter = other.cap_account == "" && other.runtime == a.runtime
+        let may_claim = other.cap_account == a.cap_account || pool_waiter
+        if may_claim && waiting && other.phase != "closed" && !is_some(other.turn) {
+          ahead = ahead + 1
+        }
+      }
+      None => ()
+    }
+  }
+  -1
+}
+
+/// Drain in FIFO order. A returning chat can only speak for its own account. A start that tried
+/// the whole pool can block other such starts, but never a chat waiting for a specific account.
 pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   let gen = self.gen
   if gen.counters.sealed || gen.resources.cap_wait_queue.length() == 0 {
@@ -1416,7 +1489,7 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   }
   gen.counters.draining_cap = true
   self.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    let blocked_runtimes : Array[String] = []
+    let blocked : Array[String] = []
     let mut idx = 0
     let mut saw_interrupted = false
     sessions_core::iter_sync_k(
@@ -1442,7 +1515,8 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
             }
-            if array_contains_str(blocked_runtimes, actor.runtime) {
+            let group = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+            if array_contains_str(blocked, group) {
               idx = idx + 1
               sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
               return
@@ -1458,8 +1532,9 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
                 _ => ()
               }
               if actor.paused_cap {
-                if !array_contains_str(blocked_runtimes, actor.runtime) {
-                  blocked_runtimes.push(actor.runtime)
+                let full = if actor.cap_account == "" { actor.runtime } else { actor.cap_account }
+                if !array_contains_str(blocked, full) {
+                  blocked.push(full)
                 }
                 match array_index_of_str(gen.resources.cap_wait_queue, key) {
                   Some(pos) => idx = pos + 1

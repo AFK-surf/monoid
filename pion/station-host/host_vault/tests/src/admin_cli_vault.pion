@@ -141,9 +141,7 @@ fn admin_cli_vault_contract(w : World, base_dir : String, station_bin : String) 
                 Ok(tls_conn) => {
                   let raw = acv_read_tls_req(tls_conn)
                   let auth = acv_extract_auth(raw)
-                  let locked = seen_auth.lock()
-                  locked.push(auth)
-                  seen_auth.unlock()
+                  seen_auth.with_lock(fn(locked) { locked.push(auth) })
                   if raw.starts_with("GET /v1/admin/feedback/FB-99") {
                     let payload = "{\"item\":{\"id\":\"01JD3FB0000000000000000099\",\"number\":99,\"status\":\"new\",\"title\":\"Big\",\"body\":\"b\",\"logs\":\"" + big_logs + "\"}}"
                     acv_write_all(tls_conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
@@ -216,11 +214,11 @@ fn admin_cli_vault_contract(w : World, base_dir : String, station_bin : String) 
     debug_assert(used.length() == 2 && used[0] == "localhost" && used[1] == "localhost", "usedHosts must record [localhost, localhost], got len=" + used.length().to_string())
   }), "with_vault")
 
-  let auths = seen_auth.lock()
-  debug_assert(auths.length() == 2, "upstream must receive both requests, got " + auths.length().to_string())
-  debug_assert(auths[0] == "Bearer " + real_key, "whoami upstream auth mismatch: " + auths[0])
-  debug_assert(auths[1] == "Bearer " + real_key, "feedback upstream auth mismatch: " + auths[1])
-  seen_auth.unlock()
+  seen_auth.with_lock(fn(auths) {
+    debug_assert(auths.length() == 2, "upstream must receive both requests, got " + auths.length().to_string())
+    debug_assert(auths[0] == "Bearer " + real_key, "whoami upstream auth mismatch: " + auths[0])
+    debug_assert(auths[1] == "Bearer " + real_key, "feedback upstream auth mismatch: " + auths[1])
+  })
 
   let _ = acquired
   host_native::sock_listen_close(door_fd)

@@ -1,0 +1,386 @@
+// The live projects and tags kept for the process patched by what this process's commits named
+// (projects_live_cache.pion over `sql_db::projects_live_touched_since`): the writes a station makes as chats are opened,
+// joined, classified, archived, deleted and handed over read no answer whole, each step giving what a read from
+// nothing gives; everything else (a write naming nothing, too many named, a rollback, another process's commit, a commit
+// under way) reads it whole, as before.
+
+import "base_codec"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+let PLI_NOW : Int64 = 2000000L
+
+let PLI_FULL : String = "JOIN thread_sessions m INDEXED BY thread_sessions_session"
+
+fn pli_store(name : String) -> (station_store::Store, String) {
+  let root = station_sys::tmpdir() + "/sf-pli-" + name + "-" + station_sys::random_hex(6).unwrap_or("x")
+  let _ = station_sys::mkdir_p(root)
+  match station_store::Store::open(root + "/stillfail.db") {
+    Ok(st) => (st, root)
+    Err(e) => panic(e.message)
+  }
+}
+
+fn pli_ok[T](r : Result[T, sql_db::SqlError], what : String) -> T {
+  match r { Ok(v) => v; Err(e) => panic(what + ": " + e.message) }
+}
+
+fn pli_session(st : station_store::Store, key : String, ws : String) -> Unit {
+  let ns = station_store::new_session(key, "chat", "dm", "claude", "p", ".", "tok-" + key, 1000L, 0L)
+  pli_ok(st.insert_session(station_store::NewSession::{ ..ns, ws: Some(ws) }), "insert " + key)
+}
+
+/// A platform's thread, made as every one is (no project, no tags).
+fn pli_thread(st : station_store::Store, ts : String) -> Int64 {
+  pli_ok(station_store::open_thread(st.db, "slack", "C1", ts, None, 1000L), "open " + ts)
+}
+
+fn pli_join(st : station_store::Store, tid : Int64, key : String) -> Unit {
+  let _ = pli_ok(station_store::join_thread(st.db, tid, key, "slack", 1100L), "join")
+}
+
+fn pli_classify(st : station_store::Store, tid : Int64, project : String, tags : Array[String]) -> Unit {
+  let _ = pli_ok(st.update_thread_metadata(tid, None, Some(project), None, Some(tags)), "classify")
+}
+
+fn pli_names(items : Array[(String, Int)]) -> String {
+  let out : Array[String] = []
+  for it in items { out.push(it.0 + "=" + it.1.to_string()) }
+  out.join(",")
+}
+
+fn pli_answer(p : (Array[(String, Int)], Array[(String, Int)])) -> String { pli_names(p.0) + " | " + pli_names(p.1) }
+
+/// What the kept read answers on `db`, how many whole reads and reads by key it ran, and what a read from nothing
+/// answers.
+fn pli_ask_keyed(db : sql_db::Db, ws : String, now_ms : Int64 = PLI_NOW) -> (String, Int, Int, String) {
+  let mut full = 0
+  let mut keyed = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains(PLI_FULL) { full += 1 }
+    if s == OWNED_LIVE_PROJECT_ONE_THREAD_SQL || s == OWNED_LIVE_PROJECT_ONE_SESSION_SQL { keyed += 1 }
+  }))
+  let got = pli_ok(owned_live_project_and_tag_counts_at(db, ws, ws, now_ms), "kept read")
+  db.set_query_observer(None)
+  let want = pli_ok(owned_live_project_and_tag_counts_uncached(db, ws, ws), "read from nothing")
+  (pli_answer(got), full, keyed, pli_answer(want))
+}
+
+fn pli_ask(db : sql_db::Db, ws : String, now_ms : Int64 = PLI_NOW) -> (String, Int, String) {
+  let (got, full, _, want) = pli_ask_keyed(db, ws, now_ms=now_ms)
+  (got, full, want)
+}
+
+/// The kept read equals a read from nothing and read nothing whole.
+fn pli_patched(db : sql_db::Db, ws : String, what : String, want : String) -> Unit {
+  let (got, full, fresh) = pli_ask(db, ws)
+  debug_assert(got == fresh, what + ": kept " + got + ", from nothing " + fresh)
+  debug_assert(got == want, what + ": " + got + ", want " + want)
+  debug_assert(full == 0, what + ": read whole " + full.to_string() + " times")
+}
+
+/// The kept read equals a read from nothing, read whole once.
+fn pli_whole(db : sql_db::Db, ws : String, what : String, want : String) -> Unit {
+  let (got, full, fresh) = pli_ask(db, ws)
+  debug_assert(got == fresh && got == want, what + ": kept " + got + ", from nothing " + fresh + ", want " + want)
+  debug_assert(full == 1, what + ": read whole " + full.to_string() + " times, want 1")
+}
+
+test "projects-live incremental: T1 a thread made naming no project moves nothing; one naming one still does" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t1")
+  let ws = "ws-t1"
+  pli_session(st, "s1", ws)
+  let t1 = pli_thread(st, "1.1")
+  pli_join(st, t1, "s1")
+  pli_classify(st, t1, "alpha", ["bug"])
+  pli_whole(st.db, ws, "first ask", "alpha=1 | bug=1")
+  let gen = sql_db::projects_live_write_gen()
+  let mut ran = 0
+  st.db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { ran += 1 }))
+  let _ = owned_live_project_and_tag_counts_at(st.db, ws, ws, PLI_NOW)
+  st.db.set_query_observer(None)
+  debug_assert(ran == 0, "kept: no statement")
+  let _ = pli_thread(st, "1.2")
+  let _ = pli_thread(st, "1.3")
+  debug_assert(sql_db::projects_live_write_gen() == gen, "threads made with no project move no generation")
+  ran = 0
+  st.db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { ran += 1 }))
+  let _ = owned_live_project_and_tag_counts_at(st.db, ws, ws, PLI_NOW)
+  st.db.set_query_observer(None)
+  debug_assert(ran == 0, "still kept, no statement: " + ran.to_string())
+  // One naming its project moves it, and is read whole (no thread named).
+  let g2 = sql_db::projects_live_write_gen()
+  plq_run(st.db, "INSERT INTO threads (id, surface, channel, thread_ts, created_at, project) VALUES (900, 'slack', 'C1', 'p-900', 1000, 'delta')", [])
+  debug_assert(sql_db::projects_live_write_gen() > g2, "a thread made with a project moves it")
+  pli_whole(st.db, ws, "after a classified thread made", "alpha=1 | bug=1")
+  st.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live incremental: T2 sessions made, joined, archived, unarchived and deleted are patched in" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t2")
+  let ws = "ws-t2"
+  pli_session(st, "a", ws)
+  pli_session(st, "b", ws)
+  let shared = pli_thread(st, "2.1")
+  pli_join(st, shared, "a")
+  pli_join(st, shared, "b")
+  pli_classify(st, shared, "alpha", ["bug", "ci"])
+  let plain = pli_thread(st, "2.2")
+  pli_join(st, plain, "a")
+  pli_whole(st.db, ws, "first ask", "alpha=1 | bug=1,ci=1")
+  // Unclassified and classified work, step by step.
+  pli_session(st, "c", ws)
+  pli_patched(st.db, ws, "a session made", "alpha=1 | bug=1,ci=1")
+  let t3 = pli_thread(st, "2.3")
+  pli_join(st, t3, "c")
+  pli_patched(st.db, ws, "an unclassified thread joined", "alpha=1 | bug=1,ci=1")
+  pli_classify(st, t3, "beta", ["ci"])
+  pli_patched(st.db, ws, "it classified", "alpha=1,beta=1 | bug=1,ci=2")
+  pli_join(st, shared, "c")
+  pli_patched(st.db, ws, "a third member of the shared thread", "alpha=1,beta=1 | bug=1,ci=2")
+  // A thread two sessions share stays while one of them is live.
+  let _ = pli_ok(station_store::archive_session(st.db, "a", 3000L), "archive a")
+  pli_patched(st.db, ws, "one member archived", "alpha=1,beta=1 | bug=1,ci=2")
+  let _ = pli_ok(station_store::archive_session(st.db, "b", 3001L), "archive b")
+  pli_patched(st.db, ws, "the second archived", "alpha=1,beta=1 | bug=1,ci=2")
+  let _ = pli_ok(station_store::archive_session(st.db, "c", 3002L), "archive c")
+  pli_patched(st.db, ws, "the last archived", " | ")
+  let _ = pli_ok(station_store::unarchive_session(st.db, "b"), "unarchive b")
+  pli_patched(st.db, ws, "one unarchived", "alpha=1 | bug=1,ci=1")
+  let _ = pli_ok(station_store::unarchive_session(st.db, "c"), "unarchive c")
+  pli_patched(st.db, ws, "another unarchived", "alpha=1,beta=1 | bug=1,ci=2")
+  // Deleted: its threads left with no member go, the shared one stays.
+  let _ = pli_ok(st.delete_session("c", now=4000L), "delete c")
+  pli_patched(st.db, ws, "c deleted", "alpha=1 | bug=1,ci=1")
+  let _ = pli_ok(st.delete_session("b", now=4001L), "delete b")
+  pli_patched(st.db, ws, "b deleted", " | ")
+  st.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live incremental: T3 one thread classified, cleared, hidden, shown and handed over is patched in" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t3")
+  let ws = "ws-t3"
+  pli_session(st, "s1", ws)
+  pli_session(st, "s2", ws)
+  let t1 = pli_thread(st, "3.1")
+  pli_join(st, t1, "s1")
+  pli_classify(st, t1, "alpha", ["bug"])
+  let t2 = pli_thread(st, "3.2")
+  pli_join(st, t2, "s2")
+  pli_classify(st, t2, "beta", ["ci"])
+  pli_whole(st.db, ws, "first ask", "alpha=1,beta=1 | bug=1,ci=1")
+  pli_classify(st, t1, "gamma", ["ci", "x"])
+  pli_patched(st.db, ws, "project and tags changed", "beta=1,gamma=1 | ci=2,x=1")
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET project = NULL, tags = NULL WHERE id = ?1", [sql_db::int64_to_json(t1)], t1), "clear")
+  pli_patched(st.db, ws, "cleared", "beta=1 | ci=1")
+  pli_classify(st, t1, "alpha", ["bug"])
+  pli_patched(st.db, ws, "classified again", "alpha=1,beta=1 | bug=1,ci=1")
+  let _ = pli_ok(station_store::hide_thread(st.db, t2, 5000L), "hide")
+  pli_patched(st.db, ws, "hidden", "alpha=1 | bug=1")
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET hidden_at = NULL, hidden_by = NULL WHERE id = ?1", [sql_db::int64_to_json(t2)], t2), "show")
+  pli_patched(st.db, ws, "shown", "alpha=1,beta=1 | bug=1,ci=1")
+  pli_ok(station_store::record_handed_over(st.db, station_store::HandedRecord::{ session: "s1", station: "st-next", ws: Some(ws), thread: Some(t1), there: None, at: 6000L }), "hand over")
+  pli_patched(st.db, ws, "s1 handed over", "beta=1 | ci=1")
+  let _ = pli_ok(st.db.run_projects_live_session("DELETE FROM handed_over WHERE session = ?1", [base_codec::json_str("s1")], "s1"), "taken back")
+  pli_patched(st.db, ws, "s1 taken back", "alpha=1,beta=1 | bug=1,ci=1")
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE thread_sessions SET left_at = 7000 WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(t2), base_codec::json_str("s2")], t2), "left")
+  pli_patched(st.db, ws, "s2 left", "alpha=1 | bug=1")
+  let _ = pli_ok(st.db.run_projects_live_session("UPDATE sessions SET ws = 'elsewhere' WHERE key = ?1", [base_codec::json_str("s1")], "s1"), "moved")
+  pli_patched(st.db, ws, "s1 moved to another workspace", " | ")
+  let _ = pli_ok(st.db.run_projects_live_session("UPDATE sessions SET ws = ?1 WHERE key = ?2", [base_codec::json_str(ws), base_codec::json_str("s1")], "s1"), "back")
+  pli_patched(st.db, ws, "s1 back", "alpha=1 | bug=1")
+  st.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live incremental: T4 what names nothing, too much, a rollback or another process reads it whole" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t4")
+  let ws = "ws-t4"
+  pli_session(st, "s1", ws)
+  let ids : Array[Int64] = []
+  for i in 0..<40 {
+    let tid = pli_thread(st, "4." + i.to_string())
+    pli_join(st, tid, "s1")
+    ids.push(tid)
+  }
+  pli_classify(st, ids[0], "alpha", [])
+  pli_whole(st.db, ws, "first ask", "alpha=1 | ")
+  // A plain write names nothing.
+  plq_run(st.db, "UPDATE threads SET project = 'beta' WHERE id = ?1", [sql_db::int64_to_json(ids[1])])
+  pli_whole(st.db, ws, "a write naming nothing", "alpha=1,beta=1 | ")
+  // More than PROJECTS_LIVE_MAX_DIRTY named since.
+  for i in 2..<35 {
+    let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET project = 'many' WHERE id = ?1", [sql_db::int64_to_json(ids[i])], ids[i]), "many")
+  }
+  pli_whole(st.db, ws, "33 threads named", "alpha=1,beta=1,many=33 | ")
+  // More commits than the ring keeps.
+  for i in 0..<270 {
+    let tid = ids[2 + i % 30]
+    let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET tags = ?1 WHERE id = ?2", [base_codec::json_str("[\"t" + (i % 3).to_string() + "\"]"), sql_db::int64_to_json(tid)], tid), "ring")
+  }
+  let fresh = pli_answer(pli_ok(owned_live_project_and_tag_counts_uncached(st.db, ws, ws), "from nothing"))
+  pli_whole(st.db, ws, "the ring let go", fresh)
+  // A rollback.
+  let r : Result[Unit, sql_db::SqlError] = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_projects_live_thread("UPDATE threads SET project = 'inside' WHERE id = ?1", [sql_db::int64_to_json(ids[0])], ids[0])?
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  debug_assert(r is Err(_), "rolled back")
+  pli_whole(st.db, ws, "a rollback", fresh)
+  // After everything was told only the answer is kept: one named write reads it whole once more, threads kept again.
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET tags = '[\"back\"]' WHERE id = ?1", [sql_db::int64_to_json(ids[38])], ids[38]), "back")
+  let fresh_b = pli_answer(pli_ok(owned_live_project_and_tag_counts_uncached(st.db, ws, ws), "from nothing"))
+  pli_whole(st.db, ws, "kept again after everything was told", fresh_b)
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET tags = NULL WHERE id = ?1", [sql_db::int64_to_json(ids[38])], ids[38]), "back off")
+  pli_patched(st.db, ws, "patched from then", fresh)
+  // Another process's commit inside the window, beside a named write of this one.
+  let raw = match sqlite_ffi::Db::open(st.path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec("UPDATE threads SET project = 'outside' WHERE id = " + ids[36].to_string()).is_ok(), "raw write")
+  let _ = raw.close()
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET project = 'named' WHERE id = ?1", [sql_db::int64_to_json(ids[37])], ids[37]), "named")
+  let (got, full, keyed, fresh2) = pli_ask_keyed(st.db, ws)
+  debug_assert(got == fresh2 && got.contains("outside=1") && got.contains("named=1"), "another process's commit read: " + got + " / " + fresh2)
+  debug_assert(full == 1, "read whole once: " + full.to_string())
+  debug_assert(keyed == 0, "nothing read by key once another process wrote: " + keyed.to_string())
+  // Patched again after it.
+  let _ = pli_ok(st.db.run_projects_live_thread("UPDATE threads SET project = NULL, tags = NULL WHERE id = ?1", [sql_db::int64_to_json(ids[37])], ids[37]), "unnamed")
+  let (got2, full2, fresh3) = pli_ask(st.db, ws)
+  debug_assert(got2 == fresh3 && !got2.contains("named=1") && full2 == 0, "patched after: " + got2 + " / " + fresh3 + " whole " + full2.to_string())
+  st.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live incremental: T5 nothing kept or patched while a commit is under way, and seen at once after it" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t5")
+  let ws = "ws-t5"
+  pli_session(st, "s1", ws)
+  let t1 = pli_thread(st, "5.1")
+  pli_join(st, t1, "s1")
+  pli_classify(st, t1, "alpha", [])
+  let file = st.path
+  let reader = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  pli_whole(reader, ws, "first ask", "alpha=1 | ")
+  // A real commit held up on SQLite's write lock (`blocker`'s open transaction of a write no answer reads, rolled back
+  // after so the waiting writer goes on): the writer's commit is marked before it steps, and stays so while it waits.
+  let blocker = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let wrote = AtomicInt::new(0)
+  let mut ok = false
+  scope(w, fn(s : Scope) -> Unit {
+    let r = blocker.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("UPDATE sessions SET last_active_at = 5000 WHERE key = 's1'", [])?
+      spawn(s, fn() -> Unit {
+        let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        match wr.run_projects_live_thread("UPDATE threads SET project = 'committing' WHERE id = ?1", [sql_db::int64_to_json(t1)], t1) {
+          Ok(_) => ()
+          Err(e) => panic(e.message)
+        }
+        wr.close()
+        wrote.store(1)
+      })
+      let end = clock_monotonic_us() + 5000000L
+      while !sql_db::projects_live_committing() && clock_monotonic_us() < end { () }
+      debug_assert(sql_db::projects_live_committing(), "the writer is committing")
+      debug_assert(sql_db::capture_projects_live_gens() == None, "no generation taken while it commits")
+      let kept = projects_live_kept_count()
+      for _ in 0..<3 {
+        let (got, full, _) = pli_ask(reader, ws)
+        debug_assert(got == "alpha=1 | " && full == 1, "read whole each time while it commits: " + got + " " + full.to_string())
+      }
+      debug_assert(projects_live_kept_count() == kept, "nothing more kept")
+      Err(sql_db::sql_error(1, "let the writer go"))
+    })
+    ok = r.is_err() && blocker.autocommit()
+  })
+  debug_assert(ok && wrote.load() == 1, "blocker let go, the writer committed")
+  debug_assert(!sql_db::projects_live_committing(), "the commit ended")
+  let (got, _, fresh) = pli_ask(reader, ws)
+  debug_assert(got == fresh && got == "committing=1 | ", "seen at once after it: " + got)
+  pli_patched(reader, ws, "kept again", "committing=1 | ")
+  blocker.close()
+  reader.close()
+  st.close()
+  clone_rm_rf(root)
+}
+
+fn pli_plan(db : sql_db::Db, sql : String, third : Option[base_codec::Json]) -> String {
+  let args = [base_codec::json_str("ws-t6"), base_codec::json_str("ws-t6")]
+  match third { Some(v) => args.push(v); None => () }
+  let rows = pli_ok(db.all("EXPLAIN QUERY PLAN " + sql, args), "plan")
+  let parts : Array[String] = []
+  for r in rows { parts.push(text_column(r, "detail")) }
+  parts.join(" | ")
+}
+
+test "projects-live incremental: T6 the whole read and both reads by key seek by key, before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t6")
+  let ws = "ws-t6"
+  for i in 0..<60 {
+    let k = "s" + i.to_string()
+    pli_session(st, k, ws)
+    let tid = pli_thread(st, "6." + i.to_string())
+    pli_join(st, tid, k)
+    if i % 3 == 0 { pli_classify(st, tid, "p" + (i % 5).to_string(), ["t"]) }
+    if i % 4 == 0 { let _ = pli_ok(station_store::archive_session(st.db, k, 9000L), "archive") }
+  }
+  for round in ["before ANALYZE", "after ANALYZE"] {
+    if round == "after ANALYZE" { let _ = pli_ok(st.db.exec("ANALYZE"), "analyze") }
+    let whole = pli_plan(st.db, OWNED_LIVE_PROJECT_THREADS_SQL, None)
+    let member = pli_plan(st.db, OWNED_LIVE_PROJECT_MEMBER_THREADS_SQL, None)
+    debug_assert(member.contains("SCAN s USING INDEX sessions_live") && member.contains("SEARCH m USING INDEX thread_sessions_session") && member.contains("SEARCH t USING INTEGER PRIMARY KEY") && !member.contains("TEMP B-TREE"), round + " whole with members: " + member)
+    debug_assert(whole.contains("SCAN s USING INDEX sessions_live") && whole.contains("SEARCH m USING INDEX thread_sessions_session") && whole.contains("SEARCH t USING INTEGER PRIMARY KEY") && !whole.contains("TEMP B-TREE"), round + " whole: " + whole)
+    let one_thread = pli_plan(st.db, OWNED_LIVE_PROJECT_ONE_THREAD_SQL, Some(sql_db::int64_to_json(3L)))
+    debug_assert(one_thread.contains("SEARCH t USING INTEGER PRIMARY KEY") && one_thread.contains("SEARCH tm USING") && one_thread.contains("SEARCH s USING") && one_thread.contains("SEARCH handed_over USING") && !one_thread.contains("SCAN") && !one_thread.contains("TEMP B-TREE"), round + " one thread: " + one_thread)
+    let one_session = pli_plan(st.db, OWNED_LIVE_PROJECT_ONE_SESSION_SQL, Some(base_codec::json_str("s3")))
+    debug_assert(one_session.contains("SEARCH s USING") && one_session.contains("SEARCH ts USING INDEX thread_sessions_session") && one_session.contains("SEARCH t USING INTEGER PRIMARY KEY") && one_session.contains("SEARCH handed_over USING") && !one_session.contains("SCAN") && !one_session.contains("TEMP B-TREE"), round + " one session: " + one_session)
+  }
+  st.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live incremental: T7 two workspaces of one store are kept apart; a store in memory keeps nothing" (w : World) {
+  station_sys::set_world(w)
+  let (st, root) = pli_store("t7")
+  pli_session(st, "a1", "ws1")
+  pli_session(st, "b1", "ws2")
+  let ta = pli_thread(st, "7.1")
+  pli_join(st, ta, "a1")
+  pli_classify(st, ta, "alpha", ["x"])
+  let tb = pli_thread(st, "7.2")
+  pli_join(st, tb, "b1")
+  pli_classify(st, tb, "beta", ["y"])
+  pli_whole(st.db, "ws1", "ws1 first", "alpha=1 | x=1")
+  pli_whole(st.db, "ws2", "ws2 first", "beta=1 | y=1")
+  pli_classify(st, ta, "gamma", ["x"])
+  pli_patched(st.db, "ws1", "ws1 after its thread changed", "gamma=1 | x=1")
+  pli_patched(st.db, "ws2", "ws2 after the other's thread changed", "beta=1 | y=1")
+  // b1's thread joined by a1: it counts in ws1 too, ws2 as it was.
+  pli_join(st, tb, "a1")
+  pli_patched(st.db, "ws1", "ws1 joined ws2's thread", "beta=1,gamma=1 | x=1,y=1")
+  pli_patched(st.db, "ws2", "ws2 unchanged", "beta=1 | y=1")
+  let _ = pli_ok(station_store::archive_session(st.db, "b1", 9000L), "archive b1")
+  pli_patched(st.db, "ws2", "ws2's member archived", " | ")
+  pli_patched(st.db, "ws1", "ws1 still has it", "beta=1,gamma=1 | x=1,y=1")
+  st.close()
+  clone_rm_rf(root)
+  let kept = projects_live_kept_count()
+  let m = plq_db(":memory:")
+  plq_session(m, "s1", Some("wm"))
+  plq_thread(m, 1, Some("mem"), None)
+  plq_member(m, 1, "s1")
+  let (got, full, _) = pli_ask(m, "wm")
+  debug_assert(got == "mem=1 | " && full == 1, "memory read: " + got)
+  let (_, again, _) = pli_ask(m, "wm")
+  debug_assert(again == 1, "read again: nothing kept")
+  debug_assert(projects_live_kept_count() == kept, "nothing kept of :memory:")
+  m.close()
+}

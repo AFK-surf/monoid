@@ -1,0 +1,45 @@
+extern "C" fn vault_private_base(tmpdir : Ptr) -> Ptr
+extern "C" fn getenv(name : Ptr) -> Ptr
+
+fn pd_base(tmpdir : Option[String]) -> String {
+  let p = match tmpdir {
+    Some(t) => vault_private_base(t.as_cstr())
+    None => vault_private_base(ptr_null())
+  }
+  if ptr_is_null(p) { panic("vault_private_base: out of memory") }
+  let s = bytes_from_ptr(p, strlen(p).to_int()).to_string()
+  ptr_free(p)
+  s
+}
+
+test "private directory base: a short absolute TMPDIR, its trailing slashes dropped; anything else /tmp" {
+  debug_assert(pd_base(Some("/dev/shm/ci-a1b2c3")) == "/dev/shm/ci-a1b2c3", "short TMPDIR taken")
+  debug_assert(pd_base(Some("/Volumes/t/")) == "/Volumes/t", "trailing slash dropped")
+  debug_assert(pd_base(Some("/Volumes/t///")) == "/Volumes/t", "trailing slashes dropped")
+  // 48 bytes is the most: <TMPDIR>/sf-vault-XXXXXX/agent.sock stays inside macOS's 104-byte sun_path.
+  let most = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  debug_assert(most.length() == 48, "48 bytes")
+  debug_assert(pd_base(Some(most)) == most, "48 bytes taken")
+  debug_assert(pd_base(Some(most + "/")) == most, "48 bytes and a slash taken")
+  debug_assert(pd_base(Some(most + "a")) == "/tmp", "49 bytes falls back to /tmp")
+  debug_assert(
+    pd_base(Some("/var/folders/zz/zyxvpxvq6csfxvn_n0000000000gn/T/")) == "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000gn/T",
+    "macOS's per-user TMPDIR (47 bytes) taken",
+  )
+  debug_assert(pd_base(None) == "/tmp", "unset")
+  debug_assert(pd_base(Some("")) == "/tmp", "empty")
+  debug_assert(pd_base(Some("/")) == "/tmp", "the root")
+  debug_assert(pd_base(Some("relative/tmp")) == "/tmp", "relative")
+}
+
+test "private directory: made under the base TMPDIR gives, its agent socket within sun_path" {
+  let env = getenv("TMPDIR".as_cstr())
+  let base = if ptr_is_null(env) { pd_base(None) } else { pd_base(Some(bytes_from_ptr(env, strlen(env).to_int()).to_string())) }
+  let dir = match private_directory() {
+    Ok(d) => d
+    Err(e) => panic(e)
+  }
+  debug_assert(dir.starts_with(base + "/sf-vault-") && dir.length() == base.length() + 16, "under the base: " + dir)
+  debug_assert((dir + "/agent.sock").length() < 104, "an agent socket fits sun_path: " + dir)
+  debug_assert(vault_remove_directory(dir.as_cstr()) == 0, "removed")
+}

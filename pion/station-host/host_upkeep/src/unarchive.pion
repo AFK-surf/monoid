@@ -1,6 +1,7 @@
 import "host_native"
 import "host_runtime"
 import "base_codec"
+import "station_common"
 import "station_ops"
 import "station_sys"
 
@@ -129,7 +130,7 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
                 let text = b.to_string().trim()
                 if text.starts_with("gitdir: ") {
                   let given = text.slice(8, text.length()).trim()
-                  let target = if given.starts_with("/") { given } else { dir + "/" + given }
+                  let target = station_sys::resolve_under(dir, given)
                   try_remove_admin(target)
                 }
               }
@@ -171,6 +172,18 @@ pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit 
   }
 }
 
+// The Node peer reader cached files under the first 12 hex digits of the station ID.
+fn is_legacy_peer_uploads_dir(name : String) -> Bool {
+  station_common::is_lower_hex_len(name, 12)
+}
+
+fn is_real_dir(path : String) -> Bool {
+  match station_sys::lstat_raw_err(path) {
+    Ok(raw) => raw.starts_with("dir|")
+    _ => false
+  }
+}
+
 // Whether an archived room still holds anything `empty_workspace` would remove (`archive.ts` `holdsMore`).
 pub fn holds_more(room : String) -> Bool {
   if stat(room + "/workspace.tar.zst").kind != 0 { return true }
@@ -182,24 +195,40 @@ pub fn holds_more(room : String) -> Bool {
     for entry in station_sys::read_dir(ws_dir).unwrap_or([]) {
       if entry != "uploads" { return true }
     }
+    let uploads = ws_dir + "/uploads"
+    if is_real_dir(uploads) {
+      for entry in station_sys::read_dir(uploads).unwrap_or([]) {
+        if is_legacy_peer_uploads_dir(entry) && is_real_dir(uploads + "/" + entry) { return true }
+      }
+    }
   }
   false
 }
 
+fn remove_workspace_entry(w : World, t : host_runtime::CancelToken, root : String, target : String) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  match check_mounts(w, t, target) {
+    Ok(_) => remove_tree_under_root(root, target)
+    Err(e) if e == "workspace contains a mount point" => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
 fn take_uploads_dir(from : String, workspace : String) -> Result[Unit, String] {
   let src_uploads = from + "/uploads"
-  match station_sys::stat_raw_err(src_uploads) {
+  match station_sys::lstat_raw_err(src_uploads) {
     Err(-2) => return Ok(())
     Err(_) => return Err("cannot stat " + src_uploads)
     Ok(raw) => if !raw.starts_with("dir|") { return Ok(()) }
   }
   let dst_uploads = workspace + "/uploads"
-  if !station_sys::mkdir_p(dst_uploads) { return Err("cannot create " + dst_uploads) }
+  if !station_sys::mkdir_p(dst_uploads) || !is_real_dir(dst_uploads) { return Err("cannot create " + dst_uploads) }
   let entries = match station_sys::read_dir(src_uploads) {
     Some(xs) => xs
     None => return Err("cannot read " + src_uploads)
   }
   for entry in entries {
+    if is_legacy_peer_uploads_dir(entry) && is_real_dir(src_uploads + "/" + entry) { continue }
     let dst = dst_uploads + "/" + entry
     match station_sys::lstat_raw_err(dst) {
       Err(-2) => {
@@ -322,14 +351,19 @@ pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, 
     }
     for entry in entries {
       if entry == "uploads" { continue }
-      if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
-      let target = ws_dir + "/" + entry
-      match check_mounts(w, t, target) {
-        Ok(_) => ()
-        Err(e) if e == "workspace contains a mount point" => continue
-        Err(e) => return Err(e)
+      remove_workspace_entry(w, t, rm_root, ws_dir + "/" + entry)?
+    }
+    let uploads = ws_dir + "/uploads"
+    if is_real_dir(uploads) {
+      let files = match station_sys::read_dir(uploads) {
+        Some(es) => es
+        None => return Err("cannot read " + uploads)
       }
-      remove_tree_under_root(rm_root, target)?
+      for entry in files {
+        if !is_legacy_peer_uploads_dir(entry) { continue }
+        let target = uploads + "/" + entry
+        if is_real_dir(target) { remove_workspace_entry(w, t, rm_root, target)? }
+      }
     }
   }
   for name in ["workspace.tar.zst.writing", "workspace-locks.json", "cold"] {
@@ -621,14 +655,49 @@ fn restore_transcript_body(path : String, decompress : (String, String) -> Resul
   result
 }
 
+fn decompress_transcript_native(
+  t : host_runtime::CancelToken,
+  source : String,
+  temp : String,
+) -> Result[Unit,String] {
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(source)),
+    ("into", base_codec::json_str(temp)),
+  ]
+  match seg_read_frames(source) {
+    Some(frames) if frames.length() > 0 => {
+      let tuples : Array[base_codec::Json] = []
+      for fr in frames {
+        let (frame_at, packed, raw_sz) = fr
+        tuples.push(base_codec::json_arr([
+          base_codec::json_int64(frame_at),
+          base_codec::json_int64(packed),
+          base_codec::json_int64(raw_sz),
+        ]))
+      }
+      fields.push(("frames", base_codec::json_arr(tuples)))
+    }
+    _ => ()
+  }
+  // Wait synchronously for the in-process Rust `zstd.check` blocking task to finish (wake=-1, ms=0)
+  // so cancellation never returns and unlinks `temp` or releases the archive lock while writes are still in flight.
+  let res = host_native::shell_run("zstd.check", base_codec::json_stringify(base_codec::json_obj(fields)), None, -1, 0)
+  if host_runtime::cancelled(t) { return Err("upkeep cancelled") }
+  match res {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
 // A transcript put away as `<file>.zst` written back whole where it was (archive.ts `restoreFile`): never over a newer
 // one the runtime wrote, its copy removed only once the transcript is in place. Whole zstd frames and Node's segmented
-// ones (a seek table in a skippable frame) alike, every frame's checksum checked.
+// ones (a seek table in a skippable frame) alike, every frame's checksum checked in process via `zstd.check` (no
+// external `zstd` binary needed).
 pub fn restore_transcript(w : World, t : host_runtime::CancelToken, path : String) -> Result[Unit,String] {
   with_file_lock(w,t,with_extension(path,"jsonl.archive-lock"),30000,fn() -> Result[Unit,String] {
     restore_transcript_body(path,fn(source : String, temp : String) -> Result[Unit,String] {
-      let _ = command(w,t,["zstd","-q","-d","-f","-o",temp,"--",source],600000)?
-      Ok(())
+      decompress_transcript_native(t,source,temp)
     })
   })
 }

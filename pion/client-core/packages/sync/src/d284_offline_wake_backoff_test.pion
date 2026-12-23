@@ -1,0 +1,186 @@
+// A station taken for offline (`LONG_MISSES` missed, or the cloud saying it offline) waits `OFFLINE_RETRY_MS` between
+// dials (`station_events_reconnect.pion`); a plain wake of the UI (`note_wake`'s `wake_offline` false: a window's focus,
+// no network change, no retry) leaves that wait be, so focusing the app does not dial every offline station again,
+// while a wake that says so and every word that the station is back (the cloud's, the Hub's, an answer) dials at once.
+// A station on its short backoff is still woken by any wake. Every check panics, so it holds in release builds alike.
+
+import "effect"
+import "outbox"
+
+let D284_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+
+struct D284Env {
+  rt : effect::Runtime
+  ev : StationEvents
+  // each stream asked, its end
+  chunks : Array[(Bytes) -> Unit]
+  streams : Array[(effect::Exit[Unit]) -> Unit]
+}
+
+fn d284_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d284 offline wake: " + msg)
+  }
+}
+
+/// A station's stream begun on a wire whose streams end only as the test ends them; `reach`: its first heard from
+/// (a ping), so the link was reached.
+fn d284_env(reach : Bool, cloud_offline : Bool = false) -> D284Env {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-d284") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let streams : Array[(effect::Exit[Unit]) -> Unit] = []
+  let chunks : Array[(Bytes) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      chunks.push(on_chunk)
+      streams.push(k)
+    },
+  }
+  let ev = StationEvents::new(D284_WS, D284_WS + "/st1", db, outbox::FrameOutbox::new(fn() -> Unit {}), tr)
+  if cloud_offline {
+    ev.set_cloud_online(false)
+  }
+  ev.start(rt)
+  let _ = rt.run_ready()
+  d284_must(streams.length() == 1, "opened at start")
+  if reach {
+    let f = chunks[0]
+    f(": ping\n\n".to_bytes())
+    let _ = rt.run_ready()
+  }
+  rt.advance(20)
+  D284Env::{ rt: rt, ev: ev, chunks: chunks, streams: streams }
+}
+
+/// The latest stream ended by a failure.
+fn d284_fail_last(env : D284Env) -> Unit {
+  let f = env.streams[env.streams.length() - 1]
+  f(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+  let _ = env.rt.run_ready()
+}
+
+fn d284_wait(env : D284Env) -> Int {
+  match env.ev.connection_state() {
+    ConnectionState::Reconnecting(d) => d
+    _ => -1
+  }
+}
+
+/// Failed dials until the stream waits `OFFLINE_RETRY_MS`, each shorter wait run out.
+fn d284_drive_offline(env : D284Env) -> Unit {
+  for _ in 0..<(LONG_MISSES + 4) {
+    d284_fail_last(env)
+    let d = d284_wait(env)
+    d284_must(d > 0, "waits after a failure")
+    if d == OFFLINE_RETRY_MS {
+      d284_must(env.ev.woke.waiting_offline, "its wait taken for offline")
+      return
+    }
+    let n = env.streams.length()
+    env.rt.advance(d)
+    d284_must(env.streams.length() == n + 1, "dialled again as its backoff ran out")
+  }
+  panic("d284 offline wake: never came to OFFLINE_RETRY_MS")
+}
+
+fn d284_plain_wake(env : D284Env, id : Int) -> Unit {
+  env.ev.note_wake(env.rt, id, true, wake_offline=false)
+  let _ = env.rt.run_ready()
+}
+
+test "d284: plain UI wakes leave a LONG_MISSES station's OFFLINE_RETRY_MS wait be, its time dials it once" {
+  let env = d284_env(true)
+  d284_drive_offline(env)
+  d284_must(env.ev.attempts >= LONG_MISSES, "LONG_MISSES missed: " + env.ev.attempts.to_string())
+  let n = env.streams.length()
+  // (focus back after 0.5 s, 30 s and 160 s away: none checks the network nor retries)
+  for id in [1, 2, 3] {
+    d284_plain_wake(env, id)
+    env.rt.advance(1000)
+  }
+  d284_must(env.streams.length() == n, "no dial on a plain wake: " + (env.streams.length() - n).to_string())
+  d284_must(d284_wait(env) == OFFLINE_RETRY_MS, "still waiting OFFLINE_RETRY_MS")
+  env.rt.advance(OFFLINE_RETRY_MS - 3000 - 1)
+  d284_must(env.streams.length() == n, "nothing before its time")
+  env.rt.advance(1)
+  d284_must(env.streams.length() == n + 1, "dialled once as its time ran out: " + (env.streams.length() - n).to_string())
+}
+
+test "d284: a cloud-offline station's first miss waits OFFLINE_RETRY_MS through plain wakes" {
+  let env = d284_env(false, cloud_offline=true)
+  d284_fail_last(env)
+  d284_must(d284_wait(env) == OFFLINE_RETRY_MS, "the cloud's offline: the slow wait at once")
+  let n = env.streams.length()
+  for id in [1, 2, 3, 4] {
+    d284_plain_wake(env, id)
+  }
+  env.rt.advance(60000)
+  d284_must(env.streams.length() == n, "no dial on a plain wake")
+  env.ev.set_cloud_online(true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == n + 1, "the cloud saying it online dials at once")
+}
+
+test "d284: a wake that says so dials an offline station at once" {
+  let env = d284_env(true)
+  d284_drive_offline(env)
+  let n = env.streams.length()
+  d284_plain_wake(env, 1)
+  d284_must(env.streams.length() == n, "a plain wake leaves it")
+  env.ev.note_wake(env.rt, 2, true, wake_offline=true)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == n + 1, "a retry, network change, its own or long absence dials at once")
+  d284_must(!env.ev.woke.waiting_offline, "that wait let go of")
+}
+
+test "d284: the default wake (other callers) still dials an offline station at once" {
+  let env = d284_env(true)
+  d284_drive_offline(env)
+  let n = env.streams.length()
+  env.ev.note_wake(env.rt, 1, false)
+  let _ = env.rt.run_ready()
+  d284_must(env.streams.length() == n + 1, "note_wake without wake_offline as before")
+}
+
+test "d284: the Hub serving it again, the cloud's socket back or an answer dial an offline station at once" {
+  for which in [0, 1, 2] {
+    let env = d284_env(true)
+    d284_drive_offline(env)
+    let n = env.streams.length()
+    d284_plain_wake(env, 1)
+    match which {
+      0 => env.ev.note_hub_serves_again()
+      1 => env.ev.note_cloud_reconnected()
+      _ => env.ev.note_answered(env.rt.now())
+    }
+    let _ = env.rt.run_ready()
+    d284_must(env.streams.length() == n + 1, "recovery word " + which.to_string() + " dials at once")
+  }
+}
+
+test "d284: a station on its short backoff is still woken by a plain wake" {
+  let env = d284_env(true)
+  d284_fail_last(env)
+  d284_fail_last_after_backoff(env)
+  let d = d284_wait(env)
+  d284_must(d > 0 && d < OFFLINE_RETRY_MS, "a short backoff: " + d.to_string())
+  d284_must(!env.ev.woke.waiting_offline, "not taken for offline")
+  let n = env.streams.length()
+  d284_plain_wake(env, 1)
+  d284_must(env.streams.length() == n + 1, "dialled at once")
+}
+
+/// The short wait run out and the stream dialled then failed again (two misses).
+fn d284_fail_last_after_backoff(env : D284Env) -> Unit {
+  let d = d284_wait(env)
+  d284_must(d > 0, "waits after the first failure")
+  env.rt.advance(d)
+  d284_fail_last(env)
+}

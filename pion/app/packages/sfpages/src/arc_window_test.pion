@@ -1,0 +1,14 @@
+import "sfbase"
+
+test "Arc streams truncated groups without per-group links" {
+  let folder = hover_group("project:alpha", 70)
+  let unfiled = sfbase::ChatDay::{ ..hover_group("unclassified", 70), group_kind: "unclassified", group_folder: None }
+  let groups = [folder, unfiled]
+  let old = day_keys(groups)
+  let arc = day_keys(groups, arc=true)
+  for key in ["project:alpha", "unclassified"] {
+    if !old.contains("gmore/" + key) || arc.contains("gmore/" + key) || !arc.contains("r/s/" + key) {
+      panic("unexpected group link or missing chat " + key)
+    }
+  }
+}

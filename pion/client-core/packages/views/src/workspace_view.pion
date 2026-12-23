@@ -18,9 +18,168 @@ fn account_view_obj(sub : String, email : String, name : String, picture : Strin
   ])
 }
 
-/// Project the `workspaces` list topic (`workspace` table) as an account-grouped array
-/// `[{ account, workspaces, invitations, loaded }]` matching `apps/mbui/src/sfbase/model.mbt:654`
-/// (`AccountWorkspaces`) and `app_frame.mbt:458`.
+fn ws_stations_count_opt(j : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(j, "stations") {
+    Some(base_codec::Json::Arr(xs)) => Some(xs.length())
+    Some(base_codec::Json::Num(n, _)) => Some(if n >= 0.0 { n.to_int() } else { 0 })
+    _ => None
+  }
+}
+
+fn project_workspace_summary_item(
+  wid : String,
+  primary : base_codec::Json,
+  detail : Option[base_codec::Json],
+) -> base_codec::Json {
+  let name = match j_opt_str(primary, "name") {
+    Some(n) => n
+    None => match detail {
+      Some(d) => j_opt_str(d, "name").unwrap_or(wid)
+      None => wid
+    }
+  }
+  let role_s = match j_opt_str(primary, "role") {
+    Some(s) => s
+    None => match detail {
+      Some(d) => j_opt_str(d, "role").unwrap_or("member")
+      None => "member"
+    }
+  }
+  let stations_n = match ws_stations_count_opt(primary) {
+    Some(n) => n
+    None => match detail {
+      Some(d) => ws_stations_count_opt(d).unwrap_or(0)
+      None => 0
+    }
+  }
+  let emoji = match j_opt_str(primary, "emoji") {
+    Some(e) => Some(e)
+    None => match detail {
+      Some(d) => j_opt_str(d, "emoji")
+      None => None
+    }
+  }
+  let icon = match j_opt_str(primary, "icon") {
+    Some(ic) => Some(ic)
+    None => match detail {
+      Some(d) => j_opt_str(d, "icon")
+      None => None
+    }
+  }
+  let locked = match j_opt_bool(primary, "locked") {
+    Some(l) => Some(l)
+    None => match detail {
+      Some(d) => j_opt_bool(d, "locked")
+      None => None
+    }
+  }
+  let item : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(wid)),
+    ("name", base_codec::json_str(name)),
+    ("role", base_codec::json_str(role_s)),
+    ("stations", base_codec::json_int(stations_n)),
+  ]
+  push_opt_str(item, "emoji", emoji)
+  push_opt_str(item, "icon", icon)
+  push_opt_bool(item, "locked", locked)
+  let org = match base_codec::json_get(primary, "org") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "org")
+      None => None
+    }
+  }
+  if org is Some(o) {
+    let id = j_str(o, "id")
+    let org_name = j_str(o, "name")
+    if id != "" && org_name != "" {
+      let of : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("name", base_codec::json_str(org_name))]
+      // (what the org's guardrails let the workspace do now, said only where a cloud says them: one from before says
+      // none, and the app takes each as allowed)
+      push_opt_bool(of, "allow_guests", j_opt_bool(o, "allow_guests"))
+      push_opt_bool(of, "allow_byod_station", j_opt_bool(o, "allow_byod_station"))
+      push_opt_bool(of, "allow_external_xshare", j_opt_bool(o, "allow_external_xshare"))
+      item.push(("org", base_codec::json_obj(of)))
+    }
+  }
+  // (what the operator turned off of its app, only where a switch this core knows is on: a workspace of none says
+  // nothing, as before there was any)
+  let ui_config = match base_codec::json_get(primary, "ui_config") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "ui_config")
+      None => None
+    }
+  }
+  // (`chats_mine_only` holds members alone: an owner's or admin's row a cloud from before told it keeps it, unsaid;
+  // `hidden` holds everyone it is said to, an org's policy turning a feature off for its admins too)
+  let is_manager = role_s == "owner" || role_s == "admin"
+  if ui_config is Some(c) {
+    let uc : Array[(String, base_codec::Json)] = []
+    if !is_manager && base_codec::json_get(c, "chats_mine_only") is Some(base_codec::Json::Bool(true)) {
+      uc.push(("chats_mine_only", base_codec::json_bool(true)))
+    }
+    let hidden = ui_config_hidden_of(c)
+    if hidden.length() > 0 {
+      let hs : Array[base_codec::Json] = []
+      for k in hidden {
+        hs.push(base_codec::json_str(k))
+      }
+      uc.push(("hidden", base_codec::json_arr(hs)))
+    }
+    if uc.length() > 0 {
+      item.push(("ui_config", base_codec::json_obj(uc)))
+    }
+  }
+  base_codec::json_obj(item)
+}
+
+/// The features a workspace's `ui_config` says are hidden from the reader (`hidden`), each a non-empty string once in the
+/// order said; anything else in it is let go of, as a cloud from after may say more.
+pub fn ui_config_hidden_of(c : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(c, "hidden") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(k) if k.length() > 0 && !out.contains(k) => out.push(k)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn project_me_invitations(me_doc : base_codec::Json) -> Array[base_codec::Json] {
+  let raw = j_arr(me_doc, "invitations")
+  let out : Array[base_codec::Json] = []
+  for i in 0..<raw.length() {
+    let inv = raw[i]
+    let id = j_str(inv, "id")
+    if id.length() == 0 {
+      continue
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("workspace", base_codec::json_str(j_str(inv, "workspace"))),
+      ("name", base_codec::json_str(j_str(inv, "name"))),
+      ("role", base_codec::json_str(j_opt_str(inv, "role").unwrap_or("member"))),
+      ("inviter", base_codec::json_str(j_str(inv, "inviter"))),
+    ]
+    push_opt_int64(fields, "expires_at", j_opt_int64(inv, "expires_at"))
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// Project the `workspaces` list topic as an account-grouped array
+/// `[{ account, workspaces, invitations, loaded }]` matching `sfbase/model.pion` (`AccountWorkspaces`).
+/// Uses the effective `/v1/me` document (`me_doc_override` -> `account_doc("me")`) as the single source
+/// of truth for workspace membership, server order, station counts, and pending invitations, joining
+/// optional detail fields (`emoji`, `icon`, `locked`) from the `workspace` table and falling back to
+/// `workspace` rows only when no `/v1/me` document has been stored yet.
 /// Strips internal fields (`cloud_keys`, `lock_chain`, full `members`, `secrets`).
 pub fn project_workspaces(
   db : sql::Sql,
@@ -30,42 +189,20 @@ pub fn project_workspaces(
   allow_workspace : Option[(String) -> Bool] = None,
   active_sub : String = "",
   active_me_loaded : Bool = true,
+  me_doc_override : Option[base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let rows = match store::list_workspaces(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
-  }
-  let ws_items : Array[base_codec::Json] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    match allow_workspace {
-      Some(pred) => if !pred(r.id) { continue }
-      None => ()
+  let mut me_tombstone = false
+  let effective_me : Option[base_codec::Json] = match me_doc_override {
+    Some(base_codec::Json::Null) => {
+      me_tombstone = true
+      None
     }
-    let j = parse_json_or_null(r.json)
-    let name = match j_opt_str(j, "name") {
-      Some(n) => n
-      None => r.id
+    Some(doc) => Some(doc)
+    None => match store::get_account_doc(db, "me") {
+      sql::SqlResult::Ok(Some(me_raw)) => Some(parse_json_or_null(me_raw))
+      sql::SqlResult::Ok(None) => None
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
-    let role_s = match j_opt_str(j, "role") {
-      Some(s) => s
-      None => "member"
-    }
-    let stations_n = match base_codec::json_get(j, "stations") {
-      Some(base_codec::Json::Arr(xs)) => xs.length()
-      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 { n.to_int() } else { 0 }
-      _ => 0
-    }
-    let item : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(r.id)),
-      ("name", base_codec::json_str(name)),
-      ("role", base_codec::json_str(role_s)),
-      ("stationsCount", base_codec::json_int(stations_n)),
-    ]
-    push_opt_str(item, "emoji", j_opt_str(j, "emoji"))
-    push_opt_str(item, "icon", j_opt_str(j, "icon"))
-    push_opt_bool(item, "locked", j_opt_bool(j, "locked"))
-    ws_items.push(base_codec::json_obj(item))
   }
   let mut me_sub = ""
   let mut me_email = ""
@@ -74,11 +211,11 @@ pub fn project_workspaces(
   let mut me_own_pic = false
   let mut me_beta = false
   let mut has_me_doc = false
-  match store::get_account_doc(db, "me") {
-    sql::SqlResult::Ok(Some(me_raw)) => {
-      let me_doc = parse_json_or_null(me_raw)
+  match effective_me {
+    Some(me_doc) => {
       match base_codec::json_get(me_doc, "user") {
-        Some(u) => {
+        Some(base_codec::Json::Obj(fs)) => {
+          let u = base_codec::json_obj(fs)
           has_me_doc = true
           me_sub = match j_opt_str(u, "sub") {
             Some(s) => s
@@ -90,12 +227,76 @@ pub fn project_workspaces(
           me_own_pic = j_bool(u, "own_picture")
           me_beta = j_bool(u, "beta")
         }
-        None => ()
+        _ => {
+          let top_sub = j_str(me_doc, "sub")
+          if top_sub.length() > 0 {
+            me_sub = top_sub
+          }
+        }
       }
     }
-    _ => ()
+    None => ()
   }
   let eff_active = if active_sub.length() > 0 { active_sub } else if viewer_sub.length() > 0 { viewer_sub } else { me_sub }
+  let me_sub_mismatch = effective_me.is_some() && me_sub.length() > 0 && eff_active.length() > 0 && me_sub != eff_active
+  let me_matches_active = !me_sub_mismatch
+  let inv_items : Array[base_codec::Json] = if me_matches_active {
+    match effective_me {
+      Some(me_doc) => project_me_invitations(me_doc)
+      None => []
+    }
+  } else {
+    []
+  }
+  let ws_items : Array[base_codec::Json] = []
+  let mut used_me_workspaces = false
+  if me_tombstone || me_sub_mismatch {
+    used_me_workspaces = true
+  } else {
+    let rows = match store::list_workspaces(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    let detail_by_id : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<rows.length() {
+      let r = rows[i]
+      detail_by_id.set(r.id, parse_json_or_null(r.json))
+    }
+    match effective_me {
+      Some(me_doc) => match base_codec::json_get(me_doc, "workspaces") {
+        Some(base_codec::Json::Arr(me_ws)) => {
+          used_me_workspaces = true
+          let seen : Map[String, Bool] = Map::new()
+          for i in 0..<me_ws.length() {
+            let w = me_ws[i]
+            let wid = j_str(w, "id")
+            if wid.length() == 0 || seen.contains(wid) {
+              continue
+            }
+            seen.set(wid, true)
+            match allow_workspace {
+              Some(pred) => if !pred(wid) { continue }
+              None => ()
+            }
+            ws_items.push(project_workspace_summary_item(wid, w, detail_by_id.get(wid)))
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    if !used_me_workspaces {
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        match allow_workspace {
+          Some(pred) => if !pred(r.id) { continue }
+          None => ()
+        }
+        let j = detail_by_id.get(r.id).unwrap_or(base_codec::json_null())
+        ws_items.push(project_workspace_summary_item(r.id, j, None))
+      }
+    }
+  }
   if accounts.length() > 0 {
     let mut owner_idx = -1
     if eff_active.length() > 0 {
@@ -113,13 +314,14 @@ pub fn project_workspaces(
     for i in 0..<accounts.length() {
       let a = accounts[i]
       let wss = if i == owner_idx { ws_items } else { [] }
+      let invs = if i == owner_idx && (me_sub.length() == 0 || a.sub == me_sub) { inv_items } else { [] }
       let is_me_entry = has_me_doc && (a.sub == me_sub || (me_sub.length() == 0 && i == owner_idx))
       let pic = if is_me_entry && has_me_doc { me_pic } else { a.picture }
       let nm = if is_me_entry && me_name.length() > 0 { me_name } else { a.name }
       let entry_fields : Array[(String, base_codec::Json)] = [
         ("account", account_view_obj(a.sub, a.email, nm, pic)),
         ("workspaces", base_codec::json_arr(wss)),
-        ("invitations", base_codec::json_arr([])),
+        ("invitations", base_codec::json_arr(invs)),
         ("loaded", base_codec::json_bool(i == owner_idx && active_me_loaded)),
       ]
       if is_me_entry && me_own_pic {
@@ -176,6 +378,7 @@ pub fn project_workspaces(
         Some(s) => s
         None => j_opt_str(sa, "id").unwrap_or("")
       }
+      let invs = if i == owner_idx && (me_sub.length() == 0 || sa_sub == me_sub) { inv_items } else { [] }
       let is_me_entry = has_me_doc && (sa_sub == me_sub || (me_sub.length() == 0 && i == owner_idx))
       let acct_json = if is_me_entry {
         account_view_obj(
@@ -190,7 +393,7 @@ pub fn project_workspaces(
       let entry_fields : Array[(String, base_codec::Json)] = [
         ("account", acct_json),
         ("workspaces", base_codec::json_arr(wss)),
-        ("invitations", base_codec::json_arr([])),
+        ("invitations", base_codec::json_arr(invs)),
         ("loaded", base_codec::json_bool(i == owner_idx && active_me_loaded)),
       ]
       if is_me_entry && me_own_pic {
@@ -203,7 +406,7 @@ pub fn project_workspaces(
     }
     return sql::SqlResult::Ok(base_codec::json_arr(grouped))
   }
-  if ws_items.length() == 0 && !has_me_doc && viewer_sub.length() == 0 {
+  if ws_items.length() == 0 && inv_items.length() == 0 && !has_me_doc && viewer_sub.length() == 0 {
     return sql::SqlResult::Ok(base_codec::json_arr([]))
   }
   let fallback_sub = if viewer_sub.length() > 0 { viewer_sub } else { me_sub }
@@ -212,7 +415,7 @@ pub fn project_workspaces(
   let fallback_fields : Array[(String, base_codec::Json)] = [
     ("account", account_view_obj(fallback_sub, fallback_em, fallback_nm, me_pic)),
     ("workspaces", base_codec::json_arr(ws_items)),
-    ("invitations", base_codec::json_arr([])),
+    ("invitations", base_codec::json_arr(inv_items)),
     ("loaded", base_codec::json_bool(active_me_loaded)),
   ]
   if me_own_pic {
@@ -433,6 +636,8 @@ pub fn project_stations(
       sf.push(("osIcon", base_codec::json_bool(true)))
     }
     push_opt_str(sf, "face", j_opt_str(j, "face"))
+    // (`org` where the workspace's org owns it, as the cloud's roster says: the app offers no way to rename or take it out)
+    push_opt_str(sf, "managed", j_opt_str(j, "managed"))
     push_opt_str(sf, "line", if incompatible { Some(summary) } else { j_opt_str(j, "line") })
     push_opt_str(sf, "blocked", j_opt_str(j, "blocked"))
     push_opt_bool(sf, "protect", j_opt_bool(j, "protect"))
@@ -468,7 +673,7 @@ pub fn project_stations(
 }
 
 /// Project `accounts` topic from `account_doc` as a JSON array `[{ sub, email, name, picture }]`
-/// matching `apps/mbui/src/sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
+/// matching `sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
 pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   let raw_accounts = match store::get_account_doc(db, "accounts") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

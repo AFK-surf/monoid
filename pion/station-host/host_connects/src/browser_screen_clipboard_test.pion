@@ -37,3 +37,110 @@ test "browser paste sends only flagged text from the driver" {
   clip.copied("private fixture",20L)
   debug_assert(clip.take() == "","an echo of private pasted text never becomes a public copy")
 }
+
+test "ChromeScreencast pipelines immediate ack, serves pushed frames, and falls back to captureScreenshot on failure" {
+  // Minimal 1x1 JPEG header + EOI with SOF0 dimensions (16x16) so media_facts_bytes succeeds.
+  let jpeg = "\xff\xd8\xff\xc0\x00\x0b\x08\x00\x10\x00\x10\x01\x01\x11\x00\xff\xd9".to_bytes()
+  let b64 = base_codec::base64_encode(jpeg)
+  let sc = ChromeScreencast::new(1280, 900)
+  let acked : Array[Int] = []
+  let mut seq = 10
+  let enq = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
+    seq += 1
+    if method == "Page.screencastFrameAck" {
+      let obj = base_codec::json_obj(params)
+      if let Some(id) = station_common::json_int_field(obj, "sessionId") { acked.push(id) }
+    }
+    seq
+  }
+  let frame_event = base_codec::json_obj([
+    input_word("sessionId", "sid-sc"),
+    input_word("method", "Page.screencastFrame"),
+    ("params", base_codec::json_obj([
+      input_int("sessionId", 42),
+      input_word("data", b64),
+      ("metadata", base_codec::json_obj([input_int("deviceWidth", 1440), input_int("deviceHeight", 900)])),
+    ])),
+  ])
+  debug_assert(sc.hear("sid-sc", frame_event, enq, false), "screencast event handled")
+  debug_assert(acked == [42], "Page.screencastFrameAck pipelined immediately")
+  debug_assert(sc.pending.is_some() && sc.last_raw.is_some(), "decoded frame stored in pending and last_raw")
+  debug_assert(sc.viewport_w == 1440 && sc.viewport_h == 900, "viewport updated from metadata")
+
+  // Static keyframe re-emit generates strictly increasing 8-byte timestamps so pacer never drops duplicate ACK(T).
+  let r1 = match sc.remake_last() { Some(v) => v; None => { debug_assert(false, "remake_last 1"); return } }
+  let r2 = match sc.remake_last() { Some(v) => v; None => { debug_assert(false, "remake_last 2"); return } }
+  let b1 = r1.payload.to_bytes()
+  let b2 = r2.payload.to_bytes()
+  let ts1 = (screen_u32(b1, 1) << 32) | screen_u32(b1, 5)
+  let ts2 = (screen_u32(b2, 1) << 32) | screen_u32(b2, 5)
+  debug_assert(ts2 > ts1, "static re-emit must produce strictly monotonic timestamps")
+
+  // Fallback screenshot after a pushed frame advances timestamp monotonically and clears stale pending frame.
+  let p_before = match sc.pending { Some(v) => v.payload.to_bytes(); None => { debug_assert(false, "pending before screenshot"); return } }
+  let ts_pushed = (screen_u32(p_before, 1) << 32) | screen_u32(p_before, 5)
+  let shot = sc.record_screenshot(16, 16, jpeg)
+  let b_shot = shot.payload.to_bytes()
+  let ts_shot = (screen_u32(b_shot, 1) << 32) | screen_u32(b_shot, 5)
+  debug_assert(ts_shot > ts_pushed && ts_shot > ts2, "screenshot timestamp strictly advances past pushed frame")
+  debug_assert(sc.pending.is_none(), "record_screenshot clears stale pending pushed frame")
+}
+
+test "ChromeMouseCoalescer enqueues mouseMoved asynchronously and coalesces tail moves while in flight" {
+  let sent_sync : Array[String] = []
+  let sent_async : Array[(Int,String,Double)] = []
+  let mut next_id = 100
+  let req = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    let t = tab_string(base_codec::json_obj(params), "type")
+    sent_sync.push(method + ":" + t)
+    Ok(base_codec::json_obj([]))
+  }
+  let enq = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
+    next_id += 1
+    let obj = base_codec::json_obj(params)
+    sent_async.push((next_id, method + ":" + tab_string(obj, "type"), member_num(obj, "x").unwrap_or(-1.0)))
+    next_id
+  }
+  let mouse = ChromeMouseCoalescer::new()
+  // 1st move -> sent immediately via async enqueue (never sync request)
+  let p1 = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","move"),input_num("x",0.1),input_num("y",0.2),input_int("buttons",0)]), 1000, 1000, None, enqueue=Some(enq), mouse=Some(mouse))
+  debug_assert(p1.is_ok() && sent_sync.length() == 0 && sent_async.length() == 1 && sent_async[0].2 == 100.0, "first move enqueued immediately")
+  // 2nd and 3rd moves while 1st is in flight -> coalesced to tail (0.5 -> x=500)
+  let p2 = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","move"),input_num("x",0.3),input_num("y",0.2),input_int("buttons",0)]), 1000, 1000, p1.unwrap_or(None), enqueue=Some(enq), mouse=Some(mouse))
+  let p3 = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","move"),input_num("x",0.5),input_num("y",0.2),input_int("buttons",0)]), 1000, 1000, p2.unwrap_or(None), enqueue=Some(enq), mouse=Some(mouse))
+  debug_assert(p3.is_ok() && sent_async.length() == 1, "in-flight moves coalesced without flooding CDP")
+  // CDP reply for first move flushes the single coalesced tail move (x=500)
+  mouse.hear(base_codec::json_obj([input_int("id", sent_async[0].0), ("result", base_codec::json_obj([]))]), enq)
+  debug_assert(sent_async.length() == 2 && sent_async[1].2 == 500.0, "tail move flushed on ack")
+  // Pointer down at new position sends synthetic hover via async enqueue before sync mousePressed
+  let _ = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","down"),input_num("x",0.8),input_num("y",0.4),input_int("button",0),input_int("buttons",1)]), 1000, 1000, p3.unwrap_or(None), enqueue=Some(enq), mouse=Some(mouse))
+  debug_assert(sent_async.length() == 3 && sent_async[2].1 == "Input.dispatchMouseEvent:mouseMoved" && sent_async[2].2 == 800.0, "synthetic hover enqueued async")
+  debug_assert(sent_sync == ["Input.dispatchMouseEvent:mousePressed"], "mousePressed sent sync without hover double-RTT")
+
+  // move(A) in flight -> move(B) queued in pending -> down(B) MUST still dispatch hover move(B) before mousePressed
+  let p_a = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","move"),input_num("x",0.2),input_num("y",0.2),input_int("buttons",0)]), 1000, 1000, Some((800.0, 400.0)), enqueue=Some(enq), mouse=Some(mouse))
+  let p_b = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","move"),input_num("x",0.6),input_num("y",0.6),input_int("buttons",0)]), 1000, 1000, p_a.unwrap_or(None), enqueue=Some(enq), mouse=Some(mouse))
+  let before_down_async = sent_async.length()
+  let _ = chrome_screen_input(req, base_codec::json_obj([input_word("t","pointer"),input_word("kind","down"),input_num("x",0.6),input_num("y",0.6),input_int("button",0),input_int("buttons",1)]), 1000, 1000, p_b.unwrap_or(None), enqueue=Some(enq), mouse=Some(mouse))
+  debug_assert(sent_async.length() == before_down_async + 1 && sent_async[before_down_async].2 == 600.0, "down(B) flushes coalesced hover move(B) instead of dropping it")
+
+  // hear() retains pending move when enqueue fails (returns 0), and a subsequent send_move(C) supersedes stale B (no A->C->B replay)
+  let m2 = ChromeMouseCoalescer::new()
+  let m2_sent : Array[(Int,Double)] = []
+  let mut m2_id = 500
+  let m2_enq = fn(_ : String, params : Array[(String,base_codec::Json)]) -> Int {
+    m2_id += 1
+    let x = member_num(base_codec::json_obj(params), "x").unwrap_or(-1.0)
+    m2_sent.push((m2_id, x))
+    m2_id
+  }
+  let _ = m2.send_move(m2_enq, [input_word("type","mouseMoved"), input_num("x", 10.0)])
+  let _ = m2.send_move(m2_enq, [input_word("type","mouseMoved"), input_num("x", 20.0)])
+  let fail_enq = fn(_ : String, _ : Array[(String,base_codec::Json)]) -> Int { 0 }
+  m2.hear(base_codec::json_obj([input_int("id", m2.in_flight_id)]), fail_enq)
+  debug_assert(m2.pending.is_some(), "failed enqueue in hear() preserves pending tail move")
+  let _ = m2.send_move(m2_enq, [input_word("type","mouseMoved"), input_num("x", 30.0)])
+  debug_assert(m2.pending.is_none(), "new move C supersedes stale pending B")
+  m2.hear(base_codec::json_obj([input_int("id", m2.in_flight_id)]), m2_enq)
+  debug_assert(m2.pending.is_none() && m2_sent.length() == 2 && m2_sent[0].1 == 10.0 && m2_sent[1].1 == 30.0, "stale B is never replayed after C")
+}

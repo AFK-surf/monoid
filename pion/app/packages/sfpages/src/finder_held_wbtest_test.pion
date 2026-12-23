@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
 import "sfbase"
+import "signals"
+import "sf"
+import "ui"
 
 ///|
 test "the search read last is let go of as the next words are read and as the search closes" {
@@ -55,4 +58,175 @@ test "the latest chats keep the order the search opened with while agents at wor
   finder_cleared()
   if !(shown(["c", "a", "b"], "") == ["c", "a", "b"]) { panic("the next opening kept the last one's order") }
   finder_cleared()
+}
+
+test "finder search keeps resolved commands while an answer is pending and follows a reordered key" {
+  finder_reset()
+  let offer = Offered::{ id: "action", label: "", group: "global", words: "Shortcut", typed: false, version: "", station: "", icon: "", keys: "", run: fn() { } }
+  let listed = Listed::{ id: "action", label: "Settings", group: "global", heading: "Actions" }
+  finder.labels.push(listed)
+  for q in ["s", "SE", "Setti", "shoRT", "actION"] {
+    if finder_local_commands(q, [offer]).length() != 1 { panic("Blank command frame") }
+  }
+  if !finder_local_commands("unrelated", [offer]).is_empty() { panic("Unfiltered command") }
+  let old : Array[FindLine] = [.Head("Results"), .More("chat"), .Command(listed, offer)]
+  finder.picks.set([1, 2])
+  let next : Array[FindLine] = [.Head("Results"), .More("file"), .More("chat"), .Command(listed, offer)]
+  finder.chosen.set(0)
+  finder_relocate(old, 0, next, [1, 2, 3])
+  if finder.chosen.untracked() != 1 { panic("A late result stole the first selection") }
+  finder_relocate(old, 1, next, [1, 2, 3])
+  if finder.chosen.untracked() != 2 { panic("A late result stole the highlight") }
+  finder_reset()
+}
+
+test "finder effective scope masks dormant choices and More adds only its current tab" {
+  finder_cleared()
+  finder.archived.set(false)
+  finder.only_here.set(true)
+  finder.station.set("offline")
+  for k in ["file", "job", "station", "member", "command"] {
+    finder.kind.set(k)
+    let opts = finder_effective_filters(k, true)
+    if opts.archived || opts.here || opts.implied { panic("Unexpected filter on " + k) }
+    if finder_filter_count() != (if k == "command" { 0 } else { 1 }) { panic("Wrong effective count on " + k) }
+  }
+  for k in ["member", "station"] {
+    finder_go(.More(k), fn() { panic("More closed search") })
+    if !finder_tabs().contains(k) || finder_extra_tab() != k { panic("Missing current scope") }
+    if !finder_back() || finder_tabs().contains(k) { panic("Stale scope") }
+  }
+  let under = finder_effective_filters("", true)
+  if !under.implied || under.here || !under.archived { panic("Station must imply workspace") }
+  finder.station.set("")
+  if !finder_effective_filters("chat", true).here || !finder.only_here.get() || finder.archived.get() { panic("Dormant choices lost") }
+  finder_cleared()
+}
+
+test "finder effective filters keep long duplicate names and transient tabs within phone bounds" {
+  for width in [320.0, 390.0] {
+    reset()
+    sfbase::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let name = "Willow-同名项目与工作站-abcdefghijklmnopqrstuvwxyz-0123456789"
+    let ws = sfbase::Workspace::{ id: "w", name: "A", emoji: "", icon: "", email: "" }
+    let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+    let src = sfbase::made_source(topic=fn(k, _) {
+      match k {
+        "workspaces" => Some(.Array([obj([("workspaces", .Array([obj([("id", .String("w"))])])), ("loaded", .True)])]))
+        "prefs" => Some(obj([]))
+        "chats" => Some(obj([("projects", .True)]))
+        "stations" => Some(.Array(collections::arr_map(["a", "b", "c", "d", "e", "f", "g"], fn(id) { obj([("station", .String(id)), ("name", .String(name))]) })))
+        _ => None
+      }
+    })
+    finder_cleared()
+    finder_src.v = Some(src)
+    finder.only_here.set(true)
+    let options : Array[FindLine] = []
+    finder_broaden_lines(options)
+    if options.length() != 1 { panic("Single workspace has no other workspaces") }
+    finder.only_here.set(false)
+    finder.station.set("b")
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=width, h=720.0, platform=2, pointing=.Finger, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+    t.set_font_scale(1.3)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      finder_filters_node(root, src, fn() { Some(ws) }, fn() { [] }, .Whole, fn() { }, false)
+      let error = FindLine::Note(sf::t("android-chat.search.update"))
+      quiet_line_node(root, error, fn() { Some((error, 0)) }, .Whole)
+      sf::presented_nodes(root, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+    })
+    t.run_for(ui::move_most_ms)
+    if finder_filter_count() != 1 { panic("Expected only station") }
+    let clear = sf::t("web-main.projects.filter_clear")
+    if t.find(sf::t("android-chat.search.update")) is None || t.all(.Button, label=clear).length() != 1 { panic("Error note duplicated clear") }
+    let (edge, _, _, _) = t.get(.Button, label=clear).rect
+    let check = fn(label : String) {
+      let (x, _, w, _) = t.get(.Button, label=clear + " " + label).rect
+      if x < 16.0 || x + w > edge || w < 20.0 { panic("Clipped clear for " + label + " at " + x.to_string()) }
+    }
+    check(finder_tab_name("station") + " #2 " + name)
+    finder.station.set("")
+    t.run_for(ui::move_most_ms)
+    finder.station.set("deadbeef")
+    t.run_for(ui::move_most_ms)
+    check(finder_tab_name("station") + " " + sf::t("web-main.switcher.stationUnavailable"))
+    for k in ["member", "station"] {
+      finder_go(.More(k), fn() { })
+      t.run_for(ui::move_most_ms)
+      let (x, _, w, h) = t.get(.Tab, label=finder_tab_name(k), selected=true).rect
+      let funnel = collections::opt_unwrap(t.query(.Button, has=sf::t("web-main.attention.filter"))).rect
+      if x < 0.0 || x + w > funnel.0 || h < 44.0 { panic("Hidden tab " + k + " at " + x.to_string()) }
+      finder_back() |> ignore
+      t.run_for(ui::move_most_ms)
+    }
+    finder_cleared()
+  }
+}
+
+test "finder effective station-only scopes never present an empty filter panel" {
+  reset()
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let ids : signals::Signal[Array[String]] = signals::signal([])
+  let ws = sfbase::Workspace::{ id: "w", name: "A", emoji: "", icon: "", email: "" }
+  let src = sfbase::made_source(topic=fn(k, _) {
+    if k != "stations" { return None }
+    Some(.Array(collections::arr_map(ids.get(), fn(id) {
+      codec::Json::Object(collections::ordered_map_from_array([("station", .String(id)), ("name", .String("Station " + id))]))
+    })))
+  })
+  finder_cleared()
+  finder_src.v = Some(src)
+  let focused = signals::ref_new(false)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=760.0, h=720.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    finder_filters_node(root, src, fn() { Some(ws) }, fn() { [] }, .Side, fn() { focused.v = true }, false)
+    sf::presented_nodes(root, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
+  })
+  let settle = fn() { t.run_for(ui::move_most_ms) }
+  settle()
+  let label = sf::t("web-main.attention.filter")
+  for kind in ["file", "job", "member", "station"] {
+    finder.kind.set(kind)
+    for stations in [[], ["a"], ["a", "b"]] {
+      ids.set(stations)
+      settle()
+      if t.query(.Button, label=label).is_some() != (stations.length() > 1) { panic("Unexpected filter on " + kind + " with " + stations.length().to_string()) }
+    }
+    t.click(.Button, label=label)
+    settle()
+    if t.find("Station b") is None { panic("Missing options") }
+    focused.v = false
+    ids.set(["a"])
+    settle()
+    if sf::panel_depth() != 0 || !focused.v || t.query(.Button, label=label).is_some() { panic("Panel survived removal on " + kind) }
+    finder.station.set("gone")
+    settle()
+    let missing = sf::t("web-main.switcher.stationUnavailable")
+    let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, has=label)).rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    settle()
+    focused.v = false
+    let row = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(b) { b.0 == missing && b.2 > 80.0 }))
+    t.tap(row.1 + 4.0, row.2 + 5.0)
+    settle()
+    if sf::panel_depth() != 0 || !focused.v || finder.station.get() != "" || t.query(.Button, label=label).is_some() { panic("Stale option left an empty panel") }
+  }
+  finder_cleared()
+}
+
+test "search window reorder ignores headers and removals" {
+  let rows = match codec::parse_json("{\"items\":[{\"id\":\"a\",\"station\":\"s\",\"title\":\"A\"},{\"id\":\"b\",\"station\":\"s\",\"title\":\"B\"}]}") {
+    Ok(v) => sfbase::search_view(v).chats
+    Err(_) => panic("chat fixture")
+  }
+  let a = FindLine::Chat(rows[0])
+  let b = FindLine::Chat(rows[1])
+  if finder_late_delta([a, b], [.Head("Chats"), b]) != 0 { panic("Removed row") }
+  if finder_late_delta([a, b], [b, a]) != -1 { panic("Reordered rows") }
 }

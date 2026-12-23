@@ -1,0 +1,36 @@
+import "base_codec"
+import "host_runtime"
+import "host_vault"
+import "sql_db"
+
+// A vault request its agent withdrew (secret_cancel) closes its card as a member's decision does (secrets.ts `#settle`):
+// kept closed for its chat, told to the devices following it, nothing told to the agent that withdrew it.
+
+test "a withdrawn vault request's card is closed and told to the devices following its chat" {
+  let db = an_db()
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,7,'message','7.0','agent','s1','Use 「GitHub」',7,'{\"type\":\"options\",\"vault\":{\"request\":\"r_1\"}}')").is_ok(), "card")
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let withdrawn = host_vault::Decided::{ session: "s1", text: None, card: Some((1L, "7.0")) }
+  close_decided_card(db, box, withdrawn, 9000L)
+  let closed = match db.first("SELECT viewer, at FROM closed_cards WHERE thread=1 AND n=7", []) { Ok(Some(r)) => r; _ => panic("its card is closed") }
+  debug_assert(closed.get("viewer") is Some(Str("s1")) && int_column(closed, "at") == 9000L, "closed by its agent's session")
+  debug_assert(match box.try_recv() { Ok(Some(Request::Told("thread", said, _, _))) => said.contains("\"id\":1") && said.contains("\"closed\":7"); _ => false }, "the devices following its chat told which card closed")
+  tell_decided(box, "s1", withdrawn.text)
+  debug_assert(match box.try_recv() { Ok(Some(_)) => false; _ => true }, "the agent that withdrew it is told nothing")
+  db.close()
+}
+
+test "a vault card its decision's own transaction closed is told to the devices following its chat all the same" {
+  let db = an_db()
+  // (as POST /vault/saves closes it with its decision: grants.pion `enqueue_vault_outcome_in_tx`)
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,8,'message','8.0','agent','s1','Save 「Slack」',8,'{\"type\":\"options\",\"vault\":{\"request\":\"r_2\"}}'); INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,8,'',8000)").is_ok(), "card closed by its decision")
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  close_decided_card(db, box, host_vault::Decided::{ session: "s1", text: Some("Kept: 「Slack」"), card: Some((1L, "8.0")) }, 9000L)
+  debug_assert(match box.try_recv() { Ok(Some(Request::Told("thread", said, _, _))) => said.contains("\"id\":1") && said.contains("\"closed\":8"); _ => false }, "told which card, though closed before")
+  // A card still waiting elsewhere in the thread is not taken for it.
+  close_decided_card(db, box, host_vault::Decided::{ session: "s1", text: None, card: Some((1L, "9.0")) }, 9001L)
+  debug_assert(match box.try_recv() { Ok(Some(_)) => false; _ => true }, "no card there: nothing told")
+  db.close()
+}

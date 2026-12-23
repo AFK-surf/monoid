@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { acceptExtensionNavigation } from "../web/src/mbui/navigate.ts";
+import { acceptExtensionNavigation } from "../web/src/app/navigate.ts";
 
 const source = readFileSync(new URL("../apps/extension/background.js", import.meta.url), "utf8");
 const origin = "https://app.still.fail";

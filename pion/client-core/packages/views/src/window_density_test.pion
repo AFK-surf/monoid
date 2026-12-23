@@ -1,0 +1,59 @@
+// A list's window grown by its pages (`ListReads::window_rows` handed the rows it showed) reads many stations' rows
+// after them by key only where the read of its first rows did not find them sparse: learned again by each read from the
+// first row, never carried from one list read to another's growth.
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+fn wd_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic("window density: " + what) }
+}
+
+fn wd_keyset(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("AND pinned_at IS NULL AND last_active <= ?") && !sh.ran[i].contains("chat_visible") { n += 1 }
+  }
+  n
+}
+
+test "a list's growth reads on by key only where its first rows were not found sparse" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("window-density")
+  let db = cab_ok(store::open_account_db(sh.sh, "window-density")).db
+  // Six dense stations of this workspace, four thin ones (a row in 40) among other workspaces' rows.
+  let _ = cab_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4000) " +
+    "INSERT INTO chat(station,id,archived,ord,last_active,mine,json) " +
+    "SELECT CASE WHEN i%40=7 THEN 'thin/t'||((i/40)%4) WHEN i%2=0 THEN 'other/o'||(i%3) ELSE 'ws/s'||((i/2)%6) END," +
+    "printf('%05d',i),0,i%5,1000000-i*1000,i%3=0,'{}' FROM seq"
+  ))
+  let _ = cab_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  let f = store::chat_list_filter_none()
+  let list = ListReads::new()
+  let grow = fn(stations : Array[String], n : Int, prefix : Option[Array[store::ChatWindowRow]]) -> (Array[store::ChatWindowRow], Int) {
+    let q = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: n }
+    let _ = cab_ok(store::read_chat_counts(db, q, f, list.counts))
+    list.window = None
+    let from = sh.ran.length()
+    let rows = cab_ok(list.window_rows(db, q, f, 0, prefix))
+    let want = cab_ok(store::query_chat_window_filtered(db, q, f, counts=Some(list.counts)))
+    wd_check(rows.length() == want.length(), "length " + n.to_string())
+    for i in 0..<want.length() { wd_check(rows[i].station == want[i].station && rows[i].id == want[i].id, "row " + i.to_string()) }
+    (rows, wd_keyset(sh, from))
+  }
+  let thin = ["thin/t3", "thin/t1", "thin/t0", "thin/t2"]
+  let dense = ["ws/s4", "ws/s1", "ws/s5", "ws/s0", "ws/s3", "ws/s2"]
+  let (t30, _) = grow(thin, 30, None)
+  wd_check(list.density.sparse, "thin first rows found sparse")
+  let (t60, k60) = grow(thin, 60, Some(t30))
+  let (_, k90) = grow(thin, 90, Some(t60))
+  wd_check(k60 == 0 && k90 == 0, "a sparse list's pages merge at once")
+  let (d30, _) = grow(dense, 30, None)
+  wd_check(!list.density.sparse, "learned again from the first row")
+  let (d60, dk60) = grow(dense, 60, Some(d30))
+  let (_, dk90) = grow(dense, 90, Some(d60))
+  wd_check(dk60 == 1 && dk90 == 1 && !list.density.sparse, "a dense list's pages read on by key")
+  sh.dispose()
+}

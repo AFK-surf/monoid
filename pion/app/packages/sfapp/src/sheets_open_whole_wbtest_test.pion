@@ -79,7 +79,7 @@ test "大屏 往来 over a core that never answers its letters: its bones shown 
 }
 
 ///|
-test "小屏 任务 over a core that answers its jobs 40 ms late, MBUI_OPEN_WHOLE off: the sheet rising on their bones goes on from as tall as it is seen to as tall as its jobs make it, at their answer, never a step" {
+test "小屏 任务 over a core that answers its jobs 40 ms late, STILLFAIL_OPEN_WHOLE off: the sheet rising on their bones goes on from as tall as it is seen to as tall as its jobs make it, at their answer, never a step" {
   let jobs_whole = fn(name : String, params : collections::OrderedMap[String, codec::Json]) { name == "chatJobs" && !collections::ordered_map_contains_mapkey(params, "summary") }
   let on_chat = fn() { sfbase::app.nav.replace_above(0, [.Home, .Chat(layer_chat)]) }
   // (each frame on the way judged as it is drawn: sizes_steady's, at every rate)

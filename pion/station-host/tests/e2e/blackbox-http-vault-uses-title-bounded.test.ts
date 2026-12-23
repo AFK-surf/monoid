@@ -171,7 +171,7 @@ test("blackbox HTTP: GET /vault/uses names each use by its session's latest chat
     /// A Slack session (no chat of its own) in a first chat and `older` older ones, the first delivered to it, then the
     /// first of the older ones after.
     const slackSession = (key: string, older: number) => {
-      db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES(?,'slack','thread','claude','cc',?,?,1,1,'w1',?)").run(key, `/w/${key}`, `tok-${key}`, `${key} title`);
+      db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES(?,'slack','thread','claude','cc',?,?,?,?,'w1',?)").run(key, `/w/${key}`, `tok-${key}`, now, now, `${key} title`);
       const thread = (ts: string) => {
         db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES('slack','C',?,?,1)").run(`${key}-${ts}`, ts);
         const id = Number((db.prepare("SELECT id FROM threads WHERE thread_ts = ?").get(`${key}-${ts}`) as { id: number }).id);
@@ -218,7 +218,7 @@ test("blackbox HTTP: GET /vault/uses names each use by its session's latest chat
     // A latest-chat index of another version: the session's own title, nothing prepared.
     const s2 = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     try {
-      s2.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES('sv','slack','thread','claude','cc','/w/sv','tok-sv',1,1,'w1','Session title')").run();
+      s2.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) VALUES('sv','slack','thread','claude','cc','/w/sv','tok-sv',?,?,'w1','Session title')").run(now, now);
       for (const ts of ["a", "b"]) {
         s2.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES('slack','C',?,?,1)").run(`sv-${ts}`, `sv chat ${ts}`);
         const id = Number((s2.prepare("SELECT id FROM threads WHERE thread_ts = ?").get(`sv-${ts}`) as { id: number }).id);

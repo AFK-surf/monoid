@@ -200,6 +200,82 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
   /// A gathering's: the session's own repositories (a checkout's `.git` directory), walked whole once its room was: a
   /// linked worktree of one walked after it in the room fetches into it (`linked`).
   let ownGits: string[] = [];
+  let skipWhole = new Set<string>();
+  let currentRoom: { path: string; real: string } | null = null;
+  const pushUniqueOwnGit = (p: string) => {
+    if (!ownGits.includes(p)) ownGits.push(p);
+  };
+  const isBareGitMetaDir = (name: string): boolean =>
+    name === "objects" || name === "refs" || name === "hooks" || name === "info" || name === "logs" || name === "worktrees" || name === "branches";
+  const strictWithinDir = (p: string, dir: string): boolean => {
+    if (dir === "" || dir === "/" || p === dir) return false;
+    return within(p, dir);
+  };
+  const isBareWorktreeRepo = (dir: string, names: string[]): boolean => {
+    if (names.includes(".git") || !names.includes("HEAD") || !names.includes("objects") || !names.includes("worktrees")) return false;
+    try {
+      return lstatSync(join(dir, "HEAD")).isFile() && lstatSync(join(dir, "objects")).isDirectory() && lstatSync(join(dir, "worktrees")).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const resolveIntraRoomWorktree = (dir: string, gitdirRaw: string): CarriedGit | null => {
+    if (currentRoom === null || gitdirRaw === "" || gitdirRaw.includes("\0") || !isAbsolute(gitdirRaw)) return null;
+    let realAdmin: string;
+    try {
+      realAdmin = realpathSync(gitdirRaw);
+      if (!lstatSync(realAdmin).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    if (!strictWithinDir(realAdmin, currentRoom.real)) return null;
+    try {
+      if (!lstatSync(join(realAdmin, "HEAD")).isFile()) return null;
+    } catch {
+      return null;
+    }
+    const cdPath = join(realAdmin, "commondir");
+    let hasCommon = false;
+    let commondirIsAbs = false;
+    let commonCandidate = "";
+    try {
+      if (lstatSync(cdPath).isFile()) {
+        const rawCd = readFileSync(cdPath, "utf8").trim();
+        if (rawCd !== "") {
+          if (rawCd.includes("\0")) return null;
+          hasCommon = true;
+          commondirIsAbs = isAbsolute(rawCd);
+          commonCandidate = commondirIsAbs ? rawCd : resolve(realAdmin, rawCd);
+        }
+      }
+    } catch {}
+    if (!hasCommon) {
+      let hasGitdirFile = false;
+      try {
+        hasGitdirFile = lstatSync(join(realAdmin, "gitdir")).isFile();
+      } catch {}
+      if (basename(dirname(realAdmin)) !== "worktrees" || !hasGitdirFile) return null;
+      commonCandidate = dirname(dirname(realAdmin));
+    }
+    let realCommon: string;
+    try {
+      realCommon = realpathSync(commonCandidate);
+      if (!lstatSync(realCommon).isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    if (!strictWithinDir(realCommon, currentRoom.real)) return null;
+    const rebasedAdmin = moved(realAdmin, currentRoom.real, currentRoom.path);
+    const rebasedCommon = moved(realCommon, currentRoom.real, currentRoom.path);
+    if (!strictWithinDir(rebasedAdmin, currentRoom.path) || !strictWithinDir(rebasedCommon, currentRoom.path)) return null;
+    seen.add(join(rebasedAdmin, "gitdir"));
+    if (commondirIsAbs) seen.add(join(rebasedAdmin, "commondir"));
+    pushUniqueOwnGit(rebasedCommon);
+    if (!within(rebasedAdmin, rebasedCommon)) pushUniqueOwnGit(rebasedAdmin);
+    const entry: CarriedGit = { dir, remote: "", branch: null, head: "", bundle: null, localAdmin: rebasedAdmin };
+    if (commondirIsAbs) entry.localCommon = rebasedCommon;
+    return entry;
+  };
   /// Where what is added may be (the agent home's own files are under it, not the data directory's sessions).
   let under: (path: string) => boolean = (path) => carriedPlace(dataDir, path);
   const unreadable: string[] = [];
@@ -236,6 +312,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
   };
   /// Every file under `dir` as it is (a checkout's own repository).
   const whole = (dir: string) => {
+    if (skipWhole.has(dir)) return;
     step();
     let names: string[];
     try {
@@ -269,6 +346,24 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       return;
     }
     if (names.includes(".git") && checkout(dir, depth)) return;
+    if (isBareWorktreeRepo(dir, names)) {
+      for (const name of names.sort()) {
+        if (isBareGitMetaDir(name)) continue;
+        const sub = join(dir, name);
+        let st;
+        try {
+          st = lstatSync(sub);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          skipWhole.add(sub);
+          tree(sub, depth + 1);
+        }
+      }
+      pushUniqueOwnGit(dir);
+      return;
+    }
     if (depth <= ANY_NAME_DEPTH && rebuiltOfAnyName(dir, names)) return;
     const here = new Set(names);
     for (const name of names.sort()) {
@@ -339,9 +434,19 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       said = readFileSync(dotgit, "utf8").trim();
     } catch {}
     const gitdir = said.startsWith("gitdir:") ? said.slice("gitdir:".length).trim() : null;
-    const worktree = gitdir !== null && isAbsolute(gitdir) ? linked(dir) : null;
+    let isIntra = false;
+    let worktree: CarriedGit | null = null;
+    if (gitdir !== null && isAbsolute(gitdir)) {
+      const intra = resolveIntraRoomWorktree(dir, gitdir);
+      if (intra !== null) {
+        isIntra = true;
+        worktree = intra;
+      } else {
+        worktree = linked(dir);
+      }
+    }
     if (worktree === null) add(dotgit);
-    else gits.push(worktree);
+    else if (!isIntra || sizing === null) gits.push(worktree);
     take();
     return true;
   };
@@ -374,24 +479,37 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
   };
   /// A session's room, whole (an archived one's workspace packed in it).
   const roomWalk = (room: string) => {
-    let names: string[] = [];
+    const prev = currentRoom;
+    let roomReal = room;
     try {
-      names = readdirSync(room);
+      roomReal = realpathSync(room);
     } catch {}
-    const here = new Set(names);
-    for (const name of names.sort()) {
-      // (its lock, and what is being written as it is looked at, stay)
-      if (name === "archive.lock" || name.endsWith(".writing")) continue;
-      const path = join(room, name);
-      let st;
+    currentRoom = { path: room, real: roomReal };
+    try {
+      let names: string[] = [];
       try {
-        st = lstatSync(path);
-      } catch {
-        continue;
+        names = readdirSync(room);
+      } catch (e) {
+        if (denied(e)) cannotRead(room);
+        return;
       }
-      if (st.isDirectory()) {
-        if (rebuiltByName(name, here) === null) tree(path, 1);
-      } else add(path);
+      const here = new Set(names);
+      for (const name of names.sort()) {
+        // (its lock, and what is being written as it is looked at, stay)
+        if (name === "archive.lock" || name.endsWith(".writing")) continue;
+        const path = join(room, name);
+        let st;
+        try {
+          st = lstatSync(path);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          if (rebuiltByName(name, here) === null) tree(path, 1);
+        } else add(path);
+      }
+    } finally {
+      currentRoom = prev;
     }
   };
   const sized: Sized[] = [];
@@ -400,6 +518,8 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
     for (const p of sizing.places) {
       seen = new Set();
       walkedOf = 0;
+      ownGits = [];
+      skipWhole = new Set();
       const tally = new Tally();
       list = tally;
       let complete = true;
@@ -417,6 +537,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
         }
         trBytes = tally.bytes;
         if (p.room !== null) roomWalk(p.room);
+        for (const dotgit of ownGits) whole(dotgit);
       } catch (e) {
         if (e !== CUT) throw e;
         complete = false;
@@ -447,6 +568,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       seen = new Set();
       walkedOf = 0;
       ownGits = [];
+      skipWhole = new Set();
       list = sizing !== null ? new Tally() : new ListFile(at);
       let complete = true;
       /// (a sizing's: where its transcripts are, which the other station is asked to size of its own)
@@ -482,12 +604,21 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
         // Its room, whole (an archived one's workspace packed in it): one that is not the station's goes nowhere.
         const room = roomFor(dataDir, realData, s.workspace);
         if (room === null) skipped.push(s.key);
-        else roomWalk(room);
+        else {
+          let roomReal = room;
+          try {
+            roomReal = realpathSync(room);
+          } catch {}
+          currentRoom = { path: room, real: roomReal };
+          roomWalk(room);
+        }
         // (its own repositories last, as the fetches of its linked worktrees left them)
         for (const dotgit of ownGits) whole(dotgit);
       } catch (e) {
         if (e !== CUT) throw e;
         complete = false;
+      } finally {
+        currentRoom = null;
       }
       const done = list!;
       if (sizing !== null) {

@@ -23,6 +23,7 @@ import "view"
 /// ⌘F's bar in `parent` (a row it lies along in) for chat `r` (its thread `thread`, as the chat's view has it), the list
 /// it goes along `list`; its buttons' tips in `tips`. The bar's node.
 pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : () -> Option[Double], list : FindList, tips : sf::TipLayer) -> view::View {
+  let finding = findings.untracked()
   let key = chat_key(r)
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   // (what it shows of the find: as it is while it is open in this chat, held as it was once it closes, so the bar going
@@ -41,7 +42,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     bar.alpha(.By(motion::presence_in(bar, motion::tween(find_in_ms, ease=.Out))), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
     bar.reacts(fn() {
       if open_here() {
-        Some((finding.found.get(), find_position(), finding.bringing.get()))
+        Some((finding.found.get(), (finding.position.get(), finding.total.get()), finding.bringing.get()))
       } else {
         None
       }
@@ -80,7 +81,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     // (what is typed as it stands as the bar is made: looked for that much later, as an edit's is)
     finding.query = signals::untracked(fn() { finding.field.text() }).replace("\n", "")
     let due = signals::ref_new(fn() { })
-    let ask = fn(typed : String) {
+    let ask = fn(typed : String, at_once : Bool) {
       (due.v)()
       due.v = fn() { }
       guard typed != finding.asked.untracked() else { return }
@@ -88,18 +89,24 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
         // (closed meanwhile: nothing asked)
         guard finding.chat.untracked() == key else { return }
         match signals::untracked(thread) {
-          Some(th) => find_ask(src, r.station, th, key, list, typed)
+          Some(th) => find_ask(finding, src, r.station, th, key, list, typed)
           Option::None => ()
         }
       }
-      // (none typed: nothing found at once)
-      if utf16::str_is_empty(utf16::trim(typed, chars=" ")) {
+      // (none typed, or a search's words typed in for it: looked for at once, no key to wait for)
+      if at_once || utf16::str_is_empty(utf16::trim(typed, chars=" ")) {
         now()
       } else {
         due.v = bar.at_moment(bar.cause_at() + find_typing_ms, now, loc="src/sfpages/find_bar_node.pion@stillfail")
       }
     }
-    ask(finding.query)
+    // (asked at once, the core's answer may come as the bar is made: read as it stands)
+    signals::untracked(fn() { ask(finding.query, finding.start_words.length() > 0) })
+    // (a search's words typed in for it while it is open here: find_open_found)
+    bar.reacts(fn() { finding.typed_in.get() }, fn(_) {
+      guard finding.chat.untracked() == key else { return }
+      signals::untracked(fn() { ask(finding.query, true) })
+    }, at_start=false)
     // which of how many, or none (nothing found yet while the rest is read is not "nothing found"; nor before the core
     // has said where the reader is among them)
     let said = fn() {
@@ -116,7 +123,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     }
     // the library's find in a page (@sf.page_find_node): the field (finding's, the one Field the find keeps), what
     // was found, the one before and after and the find let go
-    sf::page_find_node(bar, said, fn(d) { find_move(src, key, list, d) }, fn(_) { place.get().1 > 0 }, fn() {
+    sf::page_find_node(bar, said, fn(d) { find_move(finding, src, key, list, d) }, fn(_) { place.get().1 > 0 }, fn() {
       (list.forget)()
       find_close()
     }, field=finding.field, placeholder_by=fn() { sf::t("web-main.find.placeholder") }, edited=fn(words) {
@@ -124,7 +131,10 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       // (a new line put in it otherwise: taken out)
       let typed = words.replace("\n", "")
       finding.query = typed
-      ask(typed)
+      // (typed by the reader: a search's go-to's words and message theirs no more)
+      finding.start = -1.0
+      finding.start_words = []
+      ask(typed, false)
     }, frame=fn(f) {
       sf::style_node(f, fn() { find_field_style() }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
       f.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").ground(.Is(0L), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore

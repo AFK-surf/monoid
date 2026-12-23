@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -54,7 +54,7 @@ jobs:
             pion/app/scripts/platform
             pion/station/scripts/ensure-pionc.sh
       # (the pin's toolchain, as ensure-pionc.sh keeps it: the Pion station's cache when the two pins are one)
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
@@ -87,6 +87,8 @@ jobs:
           sleep 1 & "$chk" logwait --pid $! --deadline 30
           rc=0; sleep 30 & p=$!; "$chk" logwait --pid $p --deadline 0.5 || rc=$?; kill $p; [ "$rc" = 2 ]
           "$chk" cache-prune --dry-run
+          # (the APK cache's directory, the one of before moved over: test-apk-cache.sh)
+          sh pion/tools/apptools/test-apk-cache.sh
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |

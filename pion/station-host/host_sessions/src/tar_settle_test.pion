@@ -9,20 +9,20 @@ fn tar_owner(d : String) -> TurnOwner {
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  TurnOwner::{signin_values:Map::new(),memory:None,moves:None,mcp:None,
+  TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:None,moves:None,mcp:None,
     opener: None,
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
-    notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
+    notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: Map::new(), box: req_box, data: d, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: Map::new(), box: req_box, data: d, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -36,8 +36,9 @@ fn lock_free(room : String) -> Bool {
   match station_sys::flock_try_nofollow(room + "/archive.lock", true) { Acquired(fh) => { let _ = fh.unlock(); true }; _ => false }
 }
 
-test "a stopping actor takes the completion of a tar.file under way: its caller told once, its .reading-* file gone, its lock let go" {
-  let room = "/tmp/sf-tar-settle-" + host_shim::wall_ms().to_string()
+test "a stopping actor takes the completion of a tar.file under way: its caller told once, its .reading-* file gone, its lock let go" (w : World) {
+  station_sys::set_world(w)
+  let room = station_sys::tmpdir() + "/sf-tar-settle-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(room)
   let _ = station_sys::write_file_atomic(room + "/archive.lock", "".to_bytes())
   let owner = tar_owner(room)
@@ -60,8 +61,9 @@ test "a stopping actor takes the completion of a tar.file under way: its caller 
   debug_assert(lock_free(room), "archive.lock let go")
 }
 
-test "a tar.file whose completion never comes by the deadline is ended all the same: no .reading-* left, lock let go" {
-  let room = "/tmp/sf-tar-settle-late-" + host_shim::wall_ms().to_string()
+test "a tar.file whose completion never comes by the deadline is ended all the same: no .reading-* left, lock let go" (w : World) {
+  station_sys::set_world(w)
+  let room = station_sys::tmpdir() + "/sf-tar-settle-late-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(room)
   let _ = station_sys::write_file_atomic(room + "/archive.lock", "".to_bytes())
   let owner = tar_owner(room)
@@ -76,4 +78,28 @@ test "a tar.file whose completion never comes by the deadline is ended all the s
   debug_assert(owner.tar_waiters.length() == 0, "none left waiting")
   debug_assert(station_sys::stat_raw(room + "/workspace.tar.zst.reading-b").is_none(), "0 .reading-* files left")
   debug_assert(lock_free(room), "archive.lock let go")
+}
+
+test "shared shutdown budget at zero releases every tar waiter without waiting" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-tar-expired-" + host_shim::wall_ms().to_string()
+  let owner = tar_owner(root)
+  let rooms = [root + "/a", root + "/b"]
+  let name = "workspace.tar.zst.reading-part"
+  let mut told = 0
+  for room in rooms {
+    let _ = station_sys::mkdir_p(room)
+    let _ = station_sys::write_file_atomic(room + "/archive.lock", "".to_bytes())
+    let id = owner.next_tar_id + owner.tar_waiters.length().to_int64()
+    owner.tar_waiters.set(id, tar_inflight(room, name, locked(room), "f.txt", 0L, fn(_r : Result[String, String]) -> Unit { told = told + 1 }))
+    let _ = station_sys::write_file_atomic(room + "/" + name, "partial".to_bytes())
+    debug_assert(!lock_free(room) && station_sys::stat_raw(room + "/" + name).is_some(), "partial file under lock")
+  }
+  drain_tar_waiters_stopping(owner)
+  settle_tar_waiters(owner, fn(_left : Int64) -> Option[host_shim::HostEvent] { panic("wait after deadline") }, fn() -> Int64 { 18000L }, 18000L)
+  debug_assert(owner.tar_waiters.length() == 0 && told == 2, "each caller answered once")
+  for room in rooms {
+    debug_assert(station_sys::stat_raw(room + "/" + name).is_none(), "partial file removed")
+    debug_assert(lock_free(room), "archive.lock released")
+  }
 }

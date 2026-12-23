@@ -63,6 +63,8 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
       const slackNames = JSON.parse(fs.readFileSync(path.join(dir, "slack-names.json"), "utf8"));
       const remoteConnects = JSON.parse(fs.readFileSync(path.join(dir, "remote-connects.json"), "utf8"));
       const cfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
+      const tgFile = path.join(dir, "telegram-names.json");
+      const tgName = fs.existsSync(tgFile) ? JSON.parse(fs.readFileSync(tgFile, "utf8"))["u:b:1"].person.name : "";
       const baseBody = {
         from: 1000,
         to: 2000,
@@ -70,6 +72,7 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
         people: { U1: slackNames.U1 },
         connectName: remoteConnects.c1?.name ?? "",
         cfgV: cfg.v,
+        tgName,
         nameCount: names.size,
       };
       const body = args.remoteRuns === false ? baseBody : { ...baseBody, remoteRuns: [{ at: 1500, session: "s1" }] };
@@ -134,8 +137,25 @@ test("GET /usage parses remoteRuns=0, emits deterministic ETag, pre-checks 304 w
   assert.notEqual(rSlack.headers.etag, etagBeforeSlack);
   assert.equal(JSON.parse((rSlack.body as Buffer).toString("utf8")).people.U1, "Alice New");
 
+  // 5b. The same for telegram-names.json: made, then edited to the same length (a stale 304 would show old names).
+  const etagBeforeTg = rSlack.headers.etag as string;
+  fs.writeFileSync(path.join(dir, "telegram-names.json"), JSON.stringify({ "u:b:1": { person: { name: "Eve" } } }));
+  const rTgMade = await route.handle(
+    req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": etagBeforeTg }),
+    [],
+  );
+  assert.equal(rTgMade.status, 200, "a new telegram-names.json must never return stale 304");
+  assert.notEqual(rTgMade.headers.etag, etagBeforeTg);
+  fs.writeFileSync(path.join(dir, "telegram-names.json"), JSON.stringify({ "u:b:1": { person: { name: "Eva" } } }));
+  const rTgEdit = await route.handle(
+    req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": rTgMade.headers.etag }),
+    [],
+  );
+  assert.equal(rTgEdit.status, 200, "a same-length telegram-names.json edit must never return stale 304");
+  assert.notEqual(rTgEdit.headers.etag, rTgMade.headers.etag);
+
   // 6. Modifying remote-connects.json invalidates pre-check and returns 200 + new connectName + new ETag.
-  const etagBeforeRemote = rSlack.headers.etag as string;
+  const etagBeforeRemote = rTgEdit.headers.etag as string;
   fs.writeFileSync(path.join(dir, "remote-connects.json"), JSON.stringify({ c1: { name: "New Conn" } }));
   const rRemote = await route.handle(
     req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], { "if-none-match": etagBeforeRemote }),
@@ -204,4 +224,89 @@ test("thread_sessions_thread_joined installs on small/new store without TEMP B-T
   t.after(() => reopened.close());
   const idx = reopened.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_sessions_thread_joined'").get();
   assert.equal(idx, undefined, "large legacy store (>64 thread_sessions) must skip synchronous index creation on open");
+});
+
+test("GET /usage/workload: ETag of the window and asker but its asOf, 304 on it; a sealed window asked again with nothing written answers with no read", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-workload-etag-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = Store.open(path.join(dir, "station.db"));
+  t.after(() => store.close());
+  let reads = 0;
+  let flushes = 0;
+  let agent = 1000;
+  let turnRunning = false;
+  const tools = {
+    data: dir,
+    store,
+    names: new Map<string, string>(),
+    read: async (_r: Request, op: string, args: Record<string, unknown>): Promise<Answer> => {
+      assert.equal(op, "usageWorkload");
+      reads++;
+      // (a turn under way counts up to asOf: the open bucket's agent time grows with it, nothing written)
+      const running = turnRunning ? Math.max(0, Number(args.asOf) - Number(args.from)) : 0;
+      return json(200, JSON.stringify({ from: Number(args.from), to: Number(args.to), stepMs: Number(args.stepMs), asOf: Number(args.asOf), buckets: [{ at: Number(args.from), agent: agent + running }] }));
+    },
+    host: { flushWorkload: async () => { flushes++; } },
+  } as unknown as Tools;
+  const route = usageRoutes(tools, () => false).find((r) => r.pattern.test("/usage/workload"))!;
+  const Q = 900_000;
+  const sealedTo = Math.floor(Date.now() / Q) * Q - 4 * Q;
+  const sealed = (asOf: number, headers: Record<string, string> = {}) =>
+    route.handle(req("/usage/workload", [["from", String(sealedTo - 8 * Q)], ["to", String(sealedTo)], ["stepMs", String(Q)], ["asOf", String(asOf)]], headers), []);
+
+  const first = await sealed(sealedTo);
+  assert.equal(first.status, 200);
+  const tag = first.headers?.etag as string;
+  assert.match(tag, /^"[0-9a-f]{32}"$/);
+  assert.equal(reads, 1);
+  assert.equal(flushes, 0, "a sealed window flushes nothing");
+
+  // Asked again holding it, nothing written: 304, no read.
+  const again = await sealed(sealedTo, { "if-none-match": tag });
+  assert.equal(again.status, 304);
+  assert.equal(again.headers?.["x-stillfail-as-of"], String(sealedTo), "a 304 says the asOf it stands for");
+  assert.equal(again.headers?.etag, tag);
+  assert.equal((again.body as Buffer).length, 0);
+  assert.equal(reads, 1, "answered with no read");
+  // Asked again not holding it: what was answered, no read.
+  const plain = await sealed(sealedTo);
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers?.etag, tag);
+  assert.equal(reads, 1);
+
+  // Another asker: another tag.
+  const other = await route.handle(req("/usage/workload", [["from", String(sealedTo - 8 * Q)], ["to", String(sealedTo)], ["stepMs", String(Q)]], {}, { role: "member" }), []);
+  assert.notEqual(other.headers?.etag, tag);
+
+  // Something written: read again; the same answer keeps its tag (304 on it), another answer another tag.
+  store.db.exec("CREATE TABLE IF NOT EXISTS etag_poke (x INTEGER); INSERT INTO etag_poke VALUES (1)");
+  const same = await sealed(sealedTo, { "if-none-match": tag });
+  assert.equal(same.status, 304, "read again, the same: 304");
+  const readsBefore = reads;
+  agent = 2000;
+  store.db.exec("INSERT INTO etag_poke VALUES (2)");
+  const moved = await sealed(sealedTo, { "if-none-match": tag });
+  assert.equal(moved.status, 200);
+  assert.notEqual(moved.headers?.etag, tag);
+  assert.equal(reads, readsBefore + 1);
+
+  // A window still running: flushed first; its asOf (the read's own clock) does not change its tag.
+  const now = Date.now();
+  const liveTo = Math.ceil(now / Q) * Q + Q;
+  const live = (asOf: number, headers: Record<string, string> = {}) =>
+    route.handle(req("/usage/workload", [["from", String(liveTo - 8 * Q)], ["to", String(liveTo)], ["stepMs", String(Q)], ["asOf", String(asOf)]], headers), []);
+  const l1 = await live(now - 5000);
+  assert.equal(l1.status, 200);
+  assert.ok(flushes >= 1, "a running window is flushed before it is read");
+  const readsLive = reads;
+  const l2 = await live(now - 1000, { "if-none-match": l1.headers?.etag as string });
+  assert.equal(l2.status, 304, "nothing written since, what it says unmoved: 304 whatever asOf says");
+  assert.equal(l2.headers?.["x-stillfail-as-of"], String(now - 1000), "a 304 says the asOf it stands for");
+  assert.equal(reads, readsLive + 1, "as of later: read again, never answered from what was kept of another asOf");
+  // A turn under way writes nothing until it ends, yet counts up to asOf: as of later, a new answer (200), not 304.
+  turnRunning = true;
+  const l3 = await live(now - 900, { "if-none-match": l1.headers?.etag as string });
+  const l4 = await live(now - 400, { "if-none-match": l3.headers?.etag as string });
+  assert.equal(l4.status, 200, "a turn under way: as of later is another answer");
+  assert.notEqual(l4.headers?.etag, l3.headers?.etag);
 });

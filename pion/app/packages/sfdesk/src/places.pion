@@ -161,6 +161,15 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
     }
     "profiles" => {
       let list : (String, collections::OrderedMap[String, codec::Json]) = ("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))
+      // (the overview, picked or by default, asked beside the list, never after its answer: whatever the list says
+      // but none, the overview is the page, and none listed shows no page whatever the overview says)
+      match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
+        Option::Some(.ProfilesOverview) | Option::Some(.Profiles("")) | Option::None => {
+          let overview_ask = ("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))
+          return sfbase::OpenReads::{ asks: [list, overview_ask], then: Option::None }
+        }
+        _ => ()
+      }
       sfbase::reads_then(sfbase::OpenReads::{ asks: [list], then: Option::None }, fn(read) {
         let all = settings::items(read(list), "items")
         let routes = collections::arr_map(all, fn(e) { profile_route(Some(e)) })
@@ -266,7 +275,10 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         let ws = here().workspace
         sfbase::place_pick.put(sfbase::place_key(ws, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()
-      }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
+      }, open_scheduling=fn() {
+        sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Scheduling)
+        sfbase::show_chosen()
+      }, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::Hub => sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width, open_station=fn(address) {
         sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()

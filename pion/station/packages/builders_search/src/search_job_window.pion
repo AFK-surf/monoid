@@ -1,0 +1,302 @@
+// Unscoped job search walks distinct keys in SQLite order, including keys with no session.
+import "base_codec"
+import "sql_db"
+
+struct JobWindow {
+  end : Map[String, base_codec::Json]
+  after : Map[String, base_codec::Json]
+  sessions : Array[(Map[String, base_codec::Json], SessionJobsState)]
+  version : Result[Int64, sql_db::SqlError]
+  changes : Int64
+}
+
+fn JobWindow::unchanged(self : JobWindow, db : sql_db::Db) -> Bool {
+  match (self.version, db.data_version()) {
+    (Ok(a), Ok(b)) => a == b && self.changes == db.total_changes()
+    _ => false
+  }
+}
+
+// A lossy UTF-8 conversion can make two different keys look the same.
+fn batch_key(row : Map[String, base_codec::Json]) -> Option[String] {
+  match (row_field(row, "session_key"), row_field(row, "bytes")) {
+    (Str(k), Arr(raw)) => {
+      let bytes = k.to_bytes()
+      if bytes.length() != raw.length() { return None }
+      for i in 0..<raw.length() {
+        if bytes[i].to_int() == 0 || bytes[i] != sql_db::json_blob_byte(raw[i]) { return None }
+      }
+      Some(k)
+    }
+    _ => None
+  }
+}
+
+fn ReadingStepper::job_window(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  end_row : Map[String, base_codec::Json],
+  after_opt : Option[Map[String, base_codec::Json]],
+) -> Result[Option[JobWindow], String] {
+  let version = db.data_version()
+  let changes = db.total_changes()
+  let bound = fn(row : Map[String, base_codec::Json], p : String) -> String {
+    if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
+      "CAST(" + p + " AS TEXT)"
+    } else {
+      p
+    }
+  }
+  let val_of = fn(row : Map[String, base_codec::Json]) -> base_codec::Json {
+    if json_val_eq(row_field(row, "storage"), base_codec::json_str("text")) {
+      row_field(row, "bytes")
+    } else {
+      row_field(row, "session_key")
+    }
+  }
+  let rows = match after_opt {
+    None => db.all(search_job_sessions_first_sql(bound(end_row, "?1")), [val_of(end_row)])
+    Some(a) => db.all(search_job_sessions_next_sql(bound(a, "?1"), bound(end_row, "?2")), [val_of(a), val_of(end_row)])
+  }
+  let keys = match rows { Ok(rs) => rs; Err(e) => return Err(e.message) }
+  if keys.length() == 0 { return Ok(None) }
+  let columns = session_columns_present(db)?
+  let texts : Array[base_codec::Json] = []
+  let names : Array[Option[String]] = []
+  for row in keys {
+    let name = batch_key(row)
+    names.push(name)
+    match name {
+      Some(_) => texts.push(row_field(row, "session_key"))
+      None => ()
+    }
+  }
+  let visible = if texts.length() == 0 { Map::new() } else { self.visible_jobs(db, texts, None, columns)? }
+  let win = JobWindow::{ end: end_row, after: keys[keys.length() - 1], sessions: [], version: version, changes: changes }
+  for i in 0..<keys.length() {
+    let row = keys[i]
+    let state = match names[i] {
+      Some(k) => visible.get(k)
+      None => {
+        let key = row_field(row, "session_key")
+        match read_job_session_with(db, key, columns)? {
+          Some(s) if self.session_visible(db, s.ws, key)? => init_session_jobs(db, key, s)?
+          _ => None
+        }
+      }
+    }
+    match state {
+      Some(st) => win.sessions.push((row, st))
+      None => ()
+    }
+  }
+  Ok(Some(win))
+}
+
+let BOUNDED_SESSION_CHANGED : String = "the session changed while searching; search again"
+
+fn same_rev(kept : Option[(Result[Int64, sql_db::SqlError], Int64)], now : (Result[Int64, sql_db::SqlError], Int64)) -> Bool {
+  match (kept, now) {
+    (Some((Ok(a), c)), (Ok(b), d)) => a == b && c == d
+    _ => false
+  }
+}
+
+/// One turn of a bounded job walk, in one snapshot of the store taken as it was before (`rev`): where the store changed
+/// since the last turn, every session found before is looked at again (any moved or gone fails the search); in time,
+/// the next page is read. `rev` is kept only once all of that holds, so every session found holds as of it. The next
+/// page's lowest rowid where it was full; none at the end, or out of time.
+fn ReadingStepper::step_bounded_jobs_turn(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  at : base_codec::Json,
+  first : Bool,
+  expired : Bool,
+) -> Result[Option[base_codec::Json], String] {
+  if expired && self.bounded_seen.length() == 0 { return Ok(None) }
+  let rev = (db.data_version(), db.total_changes())
+  let changed = self.bounded_seen.length() > 0 && !same_rev(self.bounded_rev, rev)
+  if expired && !changed { return Ok(None) }
+  let seen = self.bounded_seen
+  let asker = self.asker
+  let page = db.savepoint_swallow_err(
+    "search_bounded_jobs",
+    fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], String] {
+      if changed {
+        let columns = session_columns_present(tx)?
+        for one in seen {
+          let (text, value) = one
+          match exact_session_row(tx, value, text, columns)? {
+            Some(s) if sees(s.ws, None, asker) && !session_is_handed_over_in_db(tx, s.ws, value, text~)? => ()
+            _ => return Err(BOUNDED_SESSION_CHANGED)
+          }
+        }
+      }
+      if expired { Ok(None) } else { self.bounded_jobs_page(tx, at, first) }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )?
+  self.bounded_rev = Some(rev)
+  Ok(page)
+}
+
+/// Note the session of a job put in the pages, by its exact key.
+fn ReadingStepper::saw_bounded_session(self : ReadingStepper, text : Bool, value : base_codec::Json) -> Unit {
+  let id = (if text { "t:" } else { "v:" }) + sql_db::stringify_json(value)
+  if !self.bounded_seen_ids.contains(id) {
+    self.bounded_seen_ids.set(id, true)
+    self.bounded_seen.push((text, value))
+  }
+}
+
+fn exact_session_row(db : sql_db::Db, value : base_codec::Json, text : Bool, columns : (Bool, Bool)) -> Result[Option[JobSessionRow], String] {
+  let (ws, conv) = columns
+  let mut row : Option[JobSessionRow] = None
+  match db.each_row(job_session_sql(ws, conv, text~), [value], fn(c : sql_db::RowCursor) -> Unit {
+    if row.is_none() { row = Some(JobSessionRow::{ ws: c.opt_str(0), conv: c.json(1) }) }
+  }) {
+    Ok(_) => Ok(row)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// A session read by its exact key: `text` keys by their bytes (`bytes`), cast back to TEXT, so a lossy decoding never
+/// names another session; any other storage by its value. Its row and latest chat.
+fn exact_job_session(
+  db : sql_db::Db,
+  value : base_codec::Json,
+  text : Bool,
+  columns : (Bool, Bool),
+  asker : Asker,
+) -> Result[Option[(JobSessionRow, Option[base_codec::Json])], String] {
+  let s = match exact_session_row(db, value, text, columns)? {
+    Some(s) if sees(s.ws, None, asker) && !session_is_handed_over_in_db(db, s.ws, value, text~)? => s
+    _ => return Ok(None)
+  }
+  // Its latest chat as `jobs_window_chats_sql`'s reader takes it: the greatest (joined_at, rowid), no sort in SQLite.
+  let mut chat : Option[LatestChat] = None
+  match db.each_row(job_latest_chat_sql(text), [value], fn(c : sql_db::RowCursor) -> Unit {
+    let at = join_value(c, 1)
+    let rowid = c.raw_i64(2)
+    match chat {
+      Some(prev) => if compare_join(at, rowid, prev.joined_at, prev.rowid) <= 0 { return }
+      None => ()
+    }
+    chat = Some(LatestChat::{ id: c.json(0), joined_at: at, rowid: rowid })
+  }) {
+    Ok(_) => Ok(Some((s, match chat { Some(c) => Some(c.id); None => None })))
+    Err(e) => Err(e.message)
+  }
+}
+
+/// One page of a bounded search's jobs, newest first (`rowid <= at` on the first, `rowid < at` after): the matching
+/// ones of sessions the asker sees, with each session's latest chat, read for the page's sessions at once (one by one,
+/// by its exact bytes and storage, for a key a batch cannot name: not text, holding NUL, or lossy). The page's lowest
+/// rowid where it was full. Where words narrow the jobs, the page's lowest rowid is sought first (`OFFSET`, along the
+/// primary key) and only its matching rows are read out of SQLite; the caller's savepoint holds both in one snapshot.
+fn ReadingStepper::bounded_jobs_page(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  at : base_codec::Json,
+  first : Bool,
+) -> Result[Option[base_codec::Json], String] {
+  let job_words = if self.prefilter { self.words } else { [] }
+  let filtered = search_filter(job_words, true, 0).sql != ""
+  let mut boundary : Option[Int64] = None
+  if filtered {
+    match db.each_row(search_bounded_job_boundary_sql(first), [at, base_codec::json_int(SEARCH_BATCH - 1)], fn(c : sql_db::RowCursor) -> Unit {
+      boundary = Some(c.raw_i64(0))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let scan = bounded_job_scan(job_words, first, low=boundary.is_some())
+  let params = match boundary {
+    Some(lo) => [sql_db::int64_to_json(lo), at, base_codec::json_int(SEARCH_BATCH)]
+    None => [at, base_codec::json_int(SEARCH_BATCH)]
+  }
+  for arg in scan.args { params.push(arg) }
+  let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
+  // (row, key as read, its batch name, whether stored as TEXT, its exact value to bind)
+  // (… and its tie: where an unbounded walk, session key then rowid, would have added it)
+  let hits : Array[(Map[String, base_codec::Json], base_codec::Json, Option[String], Bool, base_codec::Json, RankTie)] = []
+  let mut count = 0
+  let mut last = 0L
+  match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    count = count + 1
+    last = c.raw_i64(0)
+    let row : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<cols.length() { row.set(cols[i], c.json(i + 2)) }
+    let key = c.json(1)
+    let bytes = c.json(9)
+    let named : Map[String, base_codec::Json] = Map::new()
+    named.set("session_key", key)
+    named.set("bytes", bytes)
+    let storage = c.opt_str(10).unwrap_or("null")
+    let text = storage == "text"
+    let rank = if storage == "integer" || storage == "real" { 1 } else if text { 2 } else if storage == "blob" { 3 } else { 0 }
+    let raw : Array[Int] = []
+    match bytes {
+      base_codec::Json::Arr(xs) => { for x in xs { raw.push(sql_db::json_blob_byte(x).to_int()) } }
+      _ => ()
+    }
+    let tie = RankTie::Job(rank, if rank == 1 { c.double(1) } else { 0.0 }, raw, c.raw_i64(0))
+    hits.push((row, key, batch_key(named), text, if text { bytes } else { key }, tie))
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if hits.length() > 0 {
+    let columns = session_columns_present(db)?
+    let texts : Array[base_codec::Json] = []
+    // Every key is known to have jobs: `visible_jobs` needs no ends read for them.
+    let ends : Map[String, base_codec::Json] = Map::new()
+    for hit in hits {
+      match hit {
+        (_, key, Some(k), _, _, _) => if !ends.contains(k) {
+          ends.set(k, base_codec::json_null())
+          texts.push(key)
+        }
+        _ => ()
+      }
+    }
+    let visible = if texts.length() == 0 { Map::new() } else { self.visible_jobs(db, texts, Some(ends), columns)? }
+    // Keyed by storage and exact value: two keys a lossy decoding makes alike stay apart.
+    let alone : Map[String, Option[(JobSessionRow, Option[base_codec::Json])]] = Map::new()
+    for hit in hits {
+      let (row, key, name, text, value, tie) = hit
+      match name {
+        Some(k) => match visible.get(k) {
+          Some(st) => {
+            self.saw_bounded_session(false, key)
+            self.pages.add(job_doc(row, st.key, st.current, st.thread), tie=Some(tie))
+          }
+          None => ()
+        }
+        None => {
+          let id = (if text { "t:" } else { "v:" }) + sql_db::stringify_json(value)
+          let found = match alone.get(id) {
+            Some(f) => f
+            None => {
+              let f = exact_job_session(db, value, text, columns, self.asker)?
+              alone.set(id, f)
+              f
+            }
+          }
+          match found {
+            Some((s, chat)) => {
+              self.saw_bounded_session(text, value)
+              self.pages.add(job_doc(row, key, s, chat), tie=Some(tie))
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  match boundary {
+    Some(lo) => Ok(Some(sql_db::int64_to_json(lo)))
+    None => if filtered || count < SEARCH_BATCH { Ok(None) } else { Ok(Some(sql_db::int64_to_json(last))) }
+  }
+}

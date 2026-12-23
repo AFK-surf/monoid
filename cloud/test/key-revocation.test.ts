@@ -38,7 +38,7 @@ const adminKeysOf = async (console: Console) => ((await (await console("GET", "/
 type AuditRow = { actor: string; action: string; target: string; detail: string };
 const auditOf = async (console: Console) => ((await (await console("GET", "/v1/admin/audit")).json()) as { audit: AuditRow[] }).audit;
 
-test("blocking an account revokes its admin API keys at once and stops its provisioning keys; letting it back gives the admin keys back no more", async () => {
+test("blocking an account revokes its admin API keys at once while workspace provisioning keys stay active until revoked", async () => {
   const h = await harness({ access: true });
   try {
     const aliceTokens = await h.login("alice");
@@ -74,11 +74,11 @@ test("blocking an account revokes its admin API keys at once and stops its provi
     assert.equal(listed.find((k) => k.id === alicesKey.id)!.revoked_at, null);
     assert.equal((await withKey(h, alicesKey.key, "GET", "/v1/admin/me")).status, 200);
 
-    // His provisioning key, though he still owns the workspace, verifies no more and enrolls nothing.
-    assert.equal((await withKey(h, provision.key, "GET", "/v1/provision/verify")).status, 401);
-    assert.equal((await withKey(h, provision.key, "POST", "/v1/provision/enrollments", { name: "m-002" })).status, 401);
+    // Workspace-level provisioning key keeps working even when its creator is blocked, until explicitly revoked.
+    assert.equal((await withKey(h, provision.key, "GET", "/v1/provision/verify")).status, 200);
+    assert.equal((await withKey(h, provision.key, "POST", "/v1/provision/enrollments", { name: "m-002" })).status, 200);
 
-    // Let back: the admin keys stay revoked (made again if wanted); the provisioning key, never revoked, works again.
+    // Let back: the admin keys stay revoked (made again if wanted); the provisioning key keeps working.
     assert.equal((await aliceConsole("POST", `/v1/admin/users/${bobTokens.subject}/block`, { on: false })).status, 200);
     assert.equal((await withKey(h, adminKey.key, "GET", "/v1/admin/me")).status, 401);
     assert.equal((await withKey(h, provision.key, "GET", "/v1/provision/verify")).status, 200);

@@ -21,6 +21,7 @@ import {
 } from "../src/agents/mb-program.ts";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { ActorsProgram } from "../src/sessions/mb-actor.ts";
+import { missing } from "./prereq.ts";
 
 const tempDirs: string[] = [];
 function makeTmp(prefix: string): string {
@@ -124,7 +125,7 @@ function requirePionOrSkip(t: { skip(msg?: string): void }): string | null {
   const pion = pionBinary();
   if (pion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI (native.ts run pion-reader)");
-    t.skip("stillfail-pion not given here (native.ts run pion-reader)");
+    missing(t, "stillfail-pion not given here (native.ts run pion-reader)");
     return null;
   }
   return pion;

@@ -1,0 +1,95 @@
+import "station_sys"
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+
+fn cfglog_field(fields : Array[(String, base_codec::Json)], name : String) -> Option[String] {
+  for pair in fields {
+    if pair.0 == name { return Some(base_codec::json_stringify(pair.1)) }
+  }
+  None
+}
+
+test "cfglog: configure_settings_db records operator email and pinned state on the single session changed log" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("cfglog-settings")
+  let key = "chat:cfglog-1"
+  let (db, owner) = cfgreg_setup(dir, key, "completed", "", "NULL")
+  let args = base_codec::json_obj([
+    ("profile", base_codec::json_str("cc2")),
+    ("model", base_codec::json_str("claude-sonnet-5-5")),
+  ])
+  let (_, eff) = match configure_settings_db(None, db, owner, key, args, 3000L, by="lin@example.com") {
+    Ok(v) => v
+    Err(e) => panic("configure_settings_db failed: " + e.message)
+  }
+  debug_assert(eff.updated && !eff.afresh_only && eff.by == "lin@example.com" && eff.after.pinned, "pinned effect carries operator")
+  let (msg, fields) = match session_configured_log(key, eff) {
+    Some(v) => v
+    None => panic("expected session changed log")
+  }
+  debug_assert(msg == "session changed", "message: " + msg)
+  debug_assert(cfglog_field(fields, "session") == Some("\"" + key + "\""), "session field")
+  debug_assert(cfglog_field(fields, "profile") == Some("\"cc2\""), "profile field")
+  debug_assert(cfglog_field(fields, "pinned") == Some("true"), "pinned field")
+  debug_assert(cfglog_field(fields, "model") == Some("\"claude-sonnet-5-5\""), "model field")
+  debug_assert(cfglog_field(fields, "by") == Some("\"lin@example.com\""), "by field")
+
+  // Clearing the pin records pinned=false with the operator email.
+  let (_, unpinned_eff) = match configure_settings_db(None, db, owner, key, base_codec::json_obj([("profile", base_codec::json_null())]), 4000L, by="lin@example.com") {
+    Ok(v) => v
+    Err(e) => panic("unpin failed: " + e.message)
+  }
+  let (umsg, ufields) = match session_configured_log(key, unpinned_eff) {
+    Some(v) => v
+    None => panic("expected unpin log")
+  }
+  debug_assert(umsg == "session changed", "unpin message")
+  debug_assert(cfglog_field(ufields, "pinned") == Some("false"), "unpinned field")
+  debug_assert(cfglog_field(ufields, "by") == Some("\"lin@example.com\""), "unpin by field")
+
+  // An afresh-only update logs by on the existing afresh line instead of emitting session changed.
+  let (_, afresh_eff) = match configure_settings_db(None, db, owner, key, base_codec::json_obj([("afresh", base_codec::json_bool(true))]), 5000L, by="lin@example.com") {
+    Ok(v) => v
+    Err(e) => panic("afresh failed: " + e.message)
+  }
+  let (amsg, afields) = match session_configured_log(key, afresh_eff) {
+    Some(v) => v
+    None => panic("expected afresh log")
+  }
+  debug_assert(amsg == "going on afresh once its cache is over set", "afresh message: " + amsg)
+  debug_assert(cfglog_field(afields, "afresh") == Some("true"), "afresh field")
+  debug_assert(cfglog_field(afields, "by") == Some("\"lin@example.com\""), "afresh by field")
+
+  // An empty settings write emits nothing.
+  let (_, noop_eff) = match configure_settings_db(None, db, owner, key, base_codec::json_obj([]), 6000L, by="lin@example.com") {
+    Ok(v) => v
+    Err(e) => panic("noop failed: " + e.message)
+  }
+  debug_assert(session_configured_log(key, noop_eff).is_none(), "noop emits no log")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cfglog: local and peer chat_configure attribute changes to the calling agent session" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("cfglog-agent")
+  let key = "chat:cfglog-2"
+  let (db, owner) = cfgreg_setup(dir, key, "completed", "", "NULL")
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("station", base_codec::json_str("st-local"))])
+  let picker = profile_picker_at(None, db, owner, "w1", 3000L)
+  let args = base_codec::json_obj([("chat", base_codec::json_str(key)), ("profile", base_codec::json_str("cc2"))])
+  let (_, _, _, eff) = match configure_here_with_effect(db, cloud, Some("w1"), "chat:caller-1", args, 3000L, fn() -> Array[base_codec::Json] { [] }, picker) {
+    Ok(v) => v
+    Err(e) => panic("configure_here_with_effect failed: " + e.message)
+  }
+  let (msg, fields) = match session_configured_log(key, eff) {
+    Some(v) => v
+    None => panic("expected local agent configure log")
+  }
+  debug_assert(msg == "session changed", "agent message")
+  debug_assert(cfglog_field(fields, "by") == Some("\"agent:chat:caller-1\""), "agent by")
+  debug_assert(cfglog_field(fields, "pinned") == Some("true"), "agent pinned")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

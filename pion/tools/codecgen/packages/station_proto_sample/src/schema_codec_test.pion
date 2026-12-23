@@ -100,7 +100,7 @@ test "SessionSummary roundtrip camelCase unicode escaping and deterministic map 
 }
 
 test "real Node Station ArchivePolicy and PolicyAuthor 1:1 fixture parity" {
-  // Exact wire shape from station/src/sessions/archive-policy.ts:10-13
+  // Exact wire shape from `git show c9115c5350e:station/src/sessions/archive-policy.ts`, lines 10-13 (the archive review, since deleted)
   let node_fixture = "{\"policy\":\"Archive finished chats.\",\"options\":[{\"id\":\"answered\",\"name\":\"Answered\",\"rubric\":\"Question answered.\",\"archive\":true},{\"id\":\"agent_work\",\"name\":\"Agent Work\",\"rubric\":\"Still running.\",\"archive\":false}]}"
   let decoded = match ArchivePolicy::from_json(node_fixture) {
     Ok(p) => p

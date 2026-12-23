@@ -1,0 +1,202 @@
+test "page_key_of_browser_url matches TS canonical page identity" {
+  debug_assert(page_key_of_browser_url("https://Example.COM:443/app/page?token=secret#frag") == "https://example.com/app/page", "https default port + query/hash stripped")
+  debug_assert(page_key_of_browser_url("http://Example.COM:80") == "http://example.com/", "http default port + empty path normalized")
+  debug_assert(page_key_of_browser_url("https://Example.COM:8443/app?a=1#b") == "https://example.com:8443/app", "non-default port kept")
+  debug_assert(page_key_of_browser_url("https://alice:hunter2@Example.COM/login?code=123") == "https://example.com/login", "userinfo stripped")
+  debug_assert(page_key_of_browser_url("  ABOUT:BLANK#hash?q=1  ") == "about:blank", "about:blank lowercased and trimmed")
+  debug_assert(page_key_of_browser_url("about:srcdoc") == "about:srcdoc", "about:srcdoc kept")
+  debug_assert(page_key_of_browser_url("data:text/html,hi") == "", "data URL rejected")
+  debug_assert(page_key_of_browser_url("chrome://settings") == "", "chrome URL rejected")
+  debug_assert(page_key_of_browser_url("   ") == "", "whitespace empty")
+  debug_assert(page_key_of_browser_url("") == "", "empty")
+}
+
+test "ScreenViews::human_control_state tracks human takeovers without creating input_gate (R11)" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T1"
+  debug_assert(views.human_control_state(screen) == (0, ""), "initial state is (0, empty)")
+  debug_assert(!views.has_input_gate(screen), "human_control_state must not create input_gate")
+
+  // Agent join does not bump human control.
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s1", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  debug_assert(views.human_control_state(screen) == (0, ""), "agent join does not bump")
+
+  // Watch-only human join does not bump human control.
+  let vic = ScreenReader::{ name: "Vic", device: "dev-vic", client: "web", app: "still.fail", self_id: "" }
+  let vv = views.join(screen, vic, false, false, 200L)
+  debug_assert(views.human_control_state(screen) == (0, ""), "watch-only join does not bump")
+  views.leave(vv.id)
+  debug_assert(views.human_control_state(screen) == (0, ""), "watch-only leave does not bump")
+  debug_assert(!views.has_input_gate(screen), "still no input_gate created")
+
+  // Controlling human join bumps; watch/take_control/leave do not bump.
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 300L)
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "controlling human join bumps to 1")
+  let _ = views.change_view(screen, pv.id, "watch", "agent")
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "watch-only downgrade does not bump")
+  views.leave(pv.id)
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "leave does not bump")
+  debug_assert(!views.has_input_gate(screen), "read-only checks never create input_gate")
+
+  // Handoff does NOT bump human_control_state (both without and with an existing input_gate).
+  let pipe = ScreenCapture::from_backend(
+    screen,
+    "Tab",
+    fn(_f : Bool, _k : Bool) -> Result[Option[ScreenVideo], String] { Ok(None) },
+    fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!views.has_input_gate(screen), "no gate before handoff")
+  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff without gate succeeds")
+  debug_assert(views.human_control_state(screen) == (1, "Pat"), "handoff without gate does not bump human_control_state")
+  debug_assert(!views.has_input_gate(screen), "handoff without gate does not create input_gate")
+
+  let _ = views.admit_agent_input(screen, view_id=av.id)
+  debug_assert(views.has_input_gate(screen), "admit creates input_gate")
+  let pat2 = views.join(screen, pat, true, true, 400L)
+  debug_assert(views.human_control_state(screen) == (2, "Pat"), "second controlling join bumps to 2")
+  debug_assert(views.handoff_agent_input(w, pipe).is_ok(), "handoff with gate succeeds")
+  debug_assert(views.human_control_state(screen) == (2, "Pat"), "handoff with gate does not bump human_control_state")
+  views.leave(pat2.id)
+  views.leave(av.id)
+}
+
+test "ScreenViews preserves unconfirmed held inputs across drop_input_gate and drains on recovery" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T2"
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s2", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 100L, agent=true)
+  let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  debug_assert(gen > 0, "admit_agent_input returns gen")
+  debug_assert(!views.has_held_inputs(screen), "starts with no held inputs")
+
+  // Hold mouse button 1.
+  let held = views.agent_input(
+    w,
+    screen,
+    "mouse:left",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=gen,
+    expected_view_id=av.id,
+  )
+  debug_assert(held.is_ok(), "mouse down recorded hold")
+  debug_assert(views.has_held_inputs(screen), "has_held_inputs true while held")
+
+  // Dead transport: release fails, then agent leaves -> gate MUST remain with unconfirmed hold.
+  let dead_rel = views.agent_release_holds(w, screen, fn(_m : String, _l : String, _p : String) -> Result[Unit, String] {
+    Err("socket closed")
+  })
+  debug_assert(dead_rel.is_err(), "release fails on dead transport")
+  views.leave(av.id)
+  debug_assert(views.has_input_gate(screen), "input_gate preserved while unconfirmed holds remain")
+  debug_assert(views.has_held_inputs(screen), "unconfirmed held inputs preserved after leave")
+
+  // Next live connection drains the unconfirmed hold.
+  let released : Mutex[Array[String]] = Mutex::new(Array::new())
+  let ok_rel = views.agent_release_holds(w, screen, fn(_m : String, _l : String, rp : String) -> Result[Unit, String] {
+    released.with_lock(fn(a) { a.push(rp) })
+    Ok(())
+  })
+  debug_assert(ok_rel.is_ok(), "recovery release succeeds")
+  debug_assert(released.with_lock(fn(a) { a.length() }) == 1, "exactly one unconfirmed hold drained")
+  debug_assert(!views.has_held_inputs(screen), "has_held_inputs false after recovery drain")
+}
+
+test "ScreenViews::forget_screen clears human_control, preserves active-view gate, evicts idle gate, and keeps epoch monotonic" (w : World) {
+  let views = ScreenViews::new()
+  let screen = "browser:T3"
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 100L)
+  let (g1, by1) = views.human_control_state(screen)
+  debug_assert(g1 > 0 && by1 == "Pat", "initial human control gen recorded")
+  views.leave(pv.id)
+
+  // Also record an unconfirmed hold while an active view is still open.
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s3", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 200L, agent=true)
+  let ag = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=ag,
+    expected_view_id=av.id,
+  )
+
+  // Single forget_screen call while an active view exists clears human_control_state and marks the gate forgotten;
+  // once the last view leaves, drop_input_gate_locked evicts the gate with NO second forget_screen call.
+  views.forget_screen(screen)
+  debug_assert(views.human_control_state(screen) == (0, ""), "forget_screen clears human_control_state")
+  debug_assert(views.has_held_inputs(screen), "forget_screen preserves gate while an active view remains")
+
+  views.leave(av.id)
+  debug_assert(!views.has_input_gate(screen), "leave evicts forgotten input_gate without a second forget_screen call")
+  debug_assert(!views.has_held_inputs(screen), "held inputs cleared once last view leaves a forgotten screen")
+
+  // Re-adding human control on the same screen ID must allocate a strictly higher monotonic generation (no ABA).
+  let pv2 = views.join(screen, pat, true, false, 300L)
+  let (g2, by2) = views.human_control_state(screen)
+  debug_assert(g2 > g1 && by2 == "Pat", "monotonic human_control_epoch prevents ABA reuse")
+  views.leave(pv2.id)
+}
+
+test "BrowserManager::stop_session triggers forget_screen and clears human_control and idle input_gate" (w : World) {
+  station_sys::set_world(w)
+  let views = ScreenViews::new()
+  let mgr = BrowserManager::new("/tmp/nonexistent-stillfail-test", "", None, views=views)
+  let tab_id = "fv_teststop01"
+  let screen = "browser:" + tab_id
+  let done : Channel[Bool] = Channel::new(1)
+  done.send(true)
+  let tab = FarviewTabProc::{
+    id: tab_id,
+    number: 0,
+    profile_id: "p1",
+    tab_dir: "/tmp/nonexistent-stillfail-test/tab",
+    url: "https://example.com/",
+    latest_page: Mutex::new(FarviewPageState::{ url: "https://example.com/", title: "Example" }),
+    has_passkeys: None,
+    agent_port: 0,
+    frame_port: 0,
+    token: host_runtime::CancelToken::new(),
+    exited: AtomicInt::new(1),
+    done,
+    retain: AtomicInt::new(0),
+    inherited: None,
+  }
+  mgr.tabs.set("s-stop", [tab])
+
+  // Record human control + an unconfirmed held gate, then end all views before permanent stop_session.
+  let pat = ScreenReader::{ name: "Pat", device: "dev-pat", client: "web", app: "still.fail", self_id: "" }
+  let pv = views.join(screen, pat, true, false, 100L)
+  views.leave(pv.id)
+  let agent = ScreenReader::{ name: "agent: chat", device: "agent:s-stop", client: "", app: "", self_id: "" }
+  let av = views.join(screen, agent, true, false, 200L, agent=true)
+  let ag = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+  let _ = views.agent_input(
+    w,
+    screen,
+    "mouse:0",
+    "",
+    fn() -> Result[Unit, String] { Ok(()) },
+    Some(("null", "null", "{\"t\":\"pointer\",\"kind\":\"up\"}")),
+    fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) },
+    expected_gen=ag,
+    expected_view_id=av.id,
+  )
+  views.leave(av.id)
+  debug_assert(views.human_control_state(screen).0 > 0, "human control set before stop_session")
+  debug_assert(views.has_input_gate(screen), "input_gate present before stop_session")
+
+  debug_assert(mgr.stop_session("s-stop").is_ok(), "stop_session succeeds")
+  debug_assert(views.human_control_state(screen) == (0, ""), "stop_session clears human_control_state")
+  debug_assert(!views.has_input_gate(screen), "stop_session evicts idle input_gate")
+}

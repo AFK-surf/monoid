@@ -1,3 +1,4 @@
+import "station_sys"
 // Top-level production parity tests for `station/test/xshare-caller.test.ts`:
 // Exercises `XShares::serve` across multi-workspace station write/move isolation,
 // missing caller/target workspace fail-closed checks, cross-workspace addressing refusal,
@@ -31,7 +32,8 @@ fn xsc_ask(x : XShares, plane : host_mesh::PlaneInbox, outside : Bool, ws : Stri
   Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("queued_xwork", base_codec::json_bool(true))]), None))
 }
 
-test "parity(xshare-caller): 12-case multi-workspace isolation, fail-closed headers, moved-chat refusal, and reply-grant scoping" {
+test "parity(xshare-caller): 12-case multi-workspace isolation, fail-closed headers, moved-chat refusal, and reply-grant scoping" (w : World) {
+  station_sys::set_world(w)
   let (_, x, plane, _) = xs_harness("caller-matrix")
   xs_session(x.db, "chat-w1", Some("w1"), "alice@example.com")
   xs_session(x.db, "chat-w2", Some("w2"), "bob@example.com")
@@ -143,7 +145,8 @@ test "parity(xshare-caller): 12-case multi-workspace isolation, fail-closed head
   x.db.close()
 }
 
-test "parity(xshare-caller): XShares::run actor loop dispatches XPeer(req) into serve and answers via plane" {
+test "parity(xshare-caller): XShares::run actor loop dispatches XPeer(req) into serve and answers via plane" (w : World) {
+  station_sys::set_world(w)
   let (_, x, plane, _) = xs_harness("run-dispatch")
   xs_session(x.db, "chat-run-1", Some("w1"), "alice@example.com")
   let th1 = xs_thread(x.db, "100.0", Some("chat-run-1"), ["chat-run-1"])

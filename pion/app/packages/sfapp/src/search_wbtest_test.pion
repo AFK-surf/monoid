@@ -1,4 +1,5 @@
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "motion"
@@ -96,7 +97,7 @@ test "what the words find: chats, messages, then each kind, the words bold in th
   // the messages: the line that has them, who said it and when
   if !(t.find("安装包的签名对上了") is Some(_)) { panic("assertion failed at search_wbtest.mbt:84: expected true") }
   // (who, a part of the line under it that leaves it before where it is is cut short; when)
-  if !(t.find("Claude ·") is Some(_) && t.find("5 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:86: expected true") }
+  if !(t.find("Claude") is Some(_) && t.find("Claude ·") is None && t.find("5 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:86: expected true") }
   if !(t.find("查看更多") is Some(_)) { panic("assertion failed at search_wbtest.mbt:87: expected true") }
   // a kind: its heading, what was found
   if !(t.find("文件") is Some(_)) { panic("assertion failed at search_wbtest.mbt:89: expected true") }
@@ -113,16 +114,17 @@ test "what the words find: chats, messages, then each kind, the words bold in th
 }
 
 ///|
-test "查看更多 lists that kind alone, from the top; 全部结果 and back go back to every kind" {
+test "查看更多 lists that kind alone, from the top; the 全部 tab and back go back to every kind" {
   let t = search_tester()
   t.type_text("签名")
   t.tap_text("查看更多")
   if !(sfpages::finder_kind() == "message") { panic("assert_eq failed at search_wbtest.mbt:107") }
   t.draw()
-  if !(t.find("全部结果") is Some(_)) { panic("assertion failed at search_wbtest.mbt:109: expected true") }
+  if !(t.find("全部结果") is None && board_words_at(t, "全部") is Some(_)) { panic("assertion failed at search_wbtest.mbt:109: expected true") }
   if !(t.find("我先把签名脚本跑一遍看看") is Some(_)) { panic("assertion failed at search_wbtest.mbt:110: expected true") }
   if !(t.find("签名说明.md") is Option::None) { panic("assertion failed at search_wbtest.mbt:111: expected true") }
-  t.tap_text("全部结果")
+  let all_tab = collections::opt_unwrap(board_words_at(t, "全部"))
+  t.tap(all_tab.0 + all_tab.2 / 2.0, all_tab.1 + all_tab.3 / 2.0)
   if !(sfpages::finder_kind() == "") { panic("assert_eq failed at search_wbtest.mbt:113") }
   t.draw()
   if !(t.find("签名说明.md") is Some(_)) { panic("assertion failed at search_wbtest.mbt:115: expected true") }
@@ -228,7 +230,7 @@ test "nothing found; still being looked for, what could not be, what the core sa
 ///|
 test "what was found opens where the core says (SearchItem.open): a file read, a service its chat and its page, a station its page" {
   fresh_app()
-  let base : sfbase::FoundItem = sfbase::FoundItem::{
+  let base : core_bus::TypedFoundItem = core_bus::TypedFoundItem::{
     kind: "file",
     key: "f",
     station: "s",
@@ -241,18 +243,18 @@ test "what was found opens where the core says (SearchItem.open): a file read, a
     chat_title: "那个对话",
     dir: false,
     ago: "",
-    open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a/b"), path: "c.txt", how: "read" }),
+    open: Some(core_bus::TypedFoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a/b"), path: "c.txt", how: "read" }),
   }
   sfbase::open_found(base)
   if !(sfbase::app.nav.top() == sfbase::Page::DriveRead(sfbase::DriveAt::{ station: "s", root: Some("/a/b"), path: "c.txt" })) { panic("assertion failed at search_wbtest.mbt:229: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Drive(sfbase::DriveAt::{ station: "s", root: Some("/a"), path: "b" })) { panic("assertion failed at search_wbtest.mbt:231: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Service("s", "j")) { panic("assertion failed at search_wbtest.mbt:233: expected true") }
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Some(sfbase::FoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Some(core_bus::TypedFoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) })
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s"))) { panic("assertion failed at search_wbtest.mbt:235: expected true") }
   // opening nowhere: where it was
-  sfbase::open_found(sfbase::FoundItem::{ ..base, open: Option::None })
+  sfbase::open_found(core_bus::TypedFoundItem::{ ..base, open: Option::None })
   if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s"))) { panic("assertion failed at search_wbtest.mbt:238: expected true") }
 }
 
@@ -293,7 +295,13 @@ test "a match low in a long message is brought into view" {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   sfbase::open_chat_found(r, 3.0, ["有问题随时说"])
   t.run_for(sfpages::found_draw_ms)
-  let line = collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.contains("有问题随时说") })
+  // (the line in the list: the lowest with the words, which ⌘F's bar over it has typed in too)
+  let mut line : Option[ui::TextRun] = Option::None
+  for r in t.text_runs() {
+    if r.text.contains("有问题随时说") && (match line { Some(l) => r.top > l.top, None => true }) {
+      line = Some(r)
+    }
+  }
   match line {
     Some(r) => {
       if !(r.top > 200.0 && r.bottom < 650.0) { panic("assertion failed at search_wbtest.mbt:281: the match was not brought near the middle: \{invar_dbg_text_run(r)}") }
@@ -329,19 +337,20 @@ test "as the Android app's SearchResultsTest: each kind, 查看更多 only where
   if !(t.find("Safari 17 上点了登录没有任何反应") is Some(_)) { panic("assertion failed at search_wbtest.mbt:311: expected true") }
   // two stations: each found thing says which it is on, with when
   // (which, a part of the line under it that leaves it before what was found is cut short; when)
-  if !(t.find("willow ·") is Some(_) && t.find("10 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:314: expected true") }
-  if !(t.find("mac ·") is Some(_) && t.find("80 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:315: expected true") }
+  if !(t.find("willow") is Some(_) && t.find("willow ·") is None && t.find("10 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:314: expected true") }
+  if !(t.find("mac") is Some(_) && t.find("mac ·") is None && t.find("80 分钟前") is Some(_)) { panic("assertion failed at search_wbtest.mbt:315: expected true") }
   // a member: no station
   if !(t.find("登录组 · 王五") is Some(_)) { panic("assertion failed at search_wbtest.mbt:317: expected true") }
   if !(t.find("mini 离线，其上的内容未搜索") is Some(_)) { panic("assertion failed at search_wbtest.mbt:318: expected true") }
   t.tap_text("查看更多")
   t.draw()
   if !(sfpages::finder_kind() == "job") { panic("assert_eq failed at search_wbtest.mbt:321") }
-  if !(t.find("全部结果") is Some(_)) { panic("assertion failed at search_wbtest.mbt:322: expected true") }
+  if !(t.find("全部结果") is None && board_words_at(t, "全部") is Some(_)) { panic("assertion failed at search_wbtest.mbt:322: expected true") }
   if !(t.find("node mock/登录.js :4000") is Some(_)) { panic("assertion failed at search_wbtest.mbt:323: expected true") }
   if !(t.find("成员") is Option::None) { panic("assertion failed at search_wbtest.mbt:324: expected true") }
   if !(t.find("查看更多") is Option::None) { panic("assertion failed at search_wbtest.mbt:325: expected true") }
-  t.tap_text("全部结果")
+  let all_tab = collections::opt_unwrap(board_words_at(t, "全部"))
+  t.tap(all_tab.0 + all_tab.2 / 2.0, all_tab.1 + all_tab.3 / 2.0)
   t.draw()
   if !(t.find("成员") is Some(_)) { panic("assertion failed at search_wbtest.mbt:328: expected true") }
   // a service: its chat, and its page over it
@@ -420,7 +429,7 @@ test "with a mouse too, the sidebar's list starts past its search; scrolled up i
 }
 
 ///|
-test "小屏: tucked home search emits zero hidden glass, pulled-down search and open search bar emit single-layer liquid glass, and MBUI_GLASS=solid degrades cleanly" {
+test "小屏: tucked home search emits zero hidden glass, pulled-down search and open search bar emit single-layer liquid glass, and INVAR_GLASS=solid degrades cleanly" {
   for solid in [false, true] {
     let t = tester("home")
     ui::set_glass_solid(if solid { Some(true) } else { Option::None })
@@ -438,4 +447,34 @@ test "小屏: tucked home search emits zero hidden glass, pulled-down search and
     if !(page_glass.length() == (if solid { 0 } else { 1 })) { panic("assert_eq failed at search_wbtest.mbt:415: search page glass solid=\{solid}") }
   }
   ui::set_glass_solid(Option::None)
+}
+
+test "phone search reopens while leaving and keeps the new field alive" {
+  let t = search_tester()
+  t.back()
+  t.run_for(30.0)
+  sfpages::search_pressed()
+  t.run_for(ui::move_most_ms)
+  if !sfpages::search_opened() || sfpages::search_leaving() { panic("Old exit closed the new search") }
+  t.type_text("签名")
+  t.run_for(ui::move_most_ms)
+  if t.find("签名证书续期") is None { panic("Reopened phone search did not receive text " + sfpages::finder_query() + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+}
+
+///|
+test "a chat opened from a found message, 小屏: ⌘F's bar open in its bar with the words; × lets every mark go" {
+  let t = search_tester()
+  t.type_text("虚拟列表")
+  t.tap_text("帮我把聊天页的列表做成")
+  t.run_for(sfpages::found_draw_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfpages::find_chat() != "" && sfpages::find_query() == "虚拟列表") { panic("assertion failed at search_wbtest: the find's bar not open with the words: \{sfpages::find_query()}") }
+  if !(t.query(.Button, label=sf::t("web-main.find.close")) is Some(_)) { panic("assertion failed at search_wbtest: no find's bar") }
+  if !(search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width)) { panic("assertion failed at search_wbtest: the words not stroked") }
+  t.click(.Button, label=sf::t("web-main.find.close"))
+  t.run_for(sfpages::find_in_ms)
+  t.run_for(ui::move_most_ms)
+  if !(sfpages::find_chat() == "") { panic("assertion failed at search_wbtest: the bar still open") }
+  if search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width) { panic("assertion failed at search_wbtest: a stroke left under the words once the bar was closed") }
+  if !(t.find("帮我把聊天页的列表做成虚拟列表") is Some(_)) { panic("abort: fail at search_wbtest: the message not drawn") }
 }

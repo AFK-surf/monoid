@@ -1,0 +1,159 @@
+// Run only under scripts/test-unix.sh in a private PID namespace.
+#include "../launcher/csrc/unix.c"
+#include <assert.h>
+static void capture_test(void) {
+    char out[65538];
+    char *ok[] = {"/bin/sh", "-c", "printf good; exec 1>&-; exit 0", NULL};
+    assert(sf_capture(ok, 1000, 0, out, 65536) == 4 && !memcmp(out, "good", 4));
+    char *bad[] = {"/bin/sh", "-c", "echo good; exit 1", NULL};
+    assert(sf_capture(bad, 1000, 0, out, 65536) == -3);
+    char *excess[] = {"/bin/sh", "-c", "printf 123456", NULL};
+    assert(sf_capture(excess, 1000, 0, out, 5) == -3);
+    char *hung[] = {"/bin/sh", "-c", "exec 1>&-; exec sleep 30", NULL};
+    pending[0] = 1;
+    assert(sf_capture(hung, 100, 0, out, 65536) == -1);
+    pending[0] = 0;
+    assert(sf_capture(hung, 100, 0, out, 65536) == -2);
+    char *front[] = {"/bin/sh", "-c", "echo ready; exec cat >/dev/null", NULL};
+    int id = sf_capture(front, 1000, 1, out, 65536);
+    assert(id > 1 && !strcmp(out, "ready\n"));
+    sf_end(id, sf_peer());
+    assert(waitpid(id, NULL, WNOHANG) == -1 && errno == ECHILD);
+}
+static void front_args_test(void) {
+    const char *path = "./front.sock";
+    const char normal[] = "--builder\0mesh\0--socket\0./front.sock";
+    const char reversed[] = "--socket\0./front.sock\0--builder\0mesh";
+    const char extra[] = "an-older-front\0\0--builder\0mesh\0--extra\0x\0--socket\0./front.sock";
+    const char missing[] = "--socket\0./front.sock";
+    const char wrong[] = "--builder\0other\0mesh\0--socket\0./front.sock";
+    const char duplicate[] = "--socket\0other\0--builder\0mesh\0--socket\0./front.sock";
+    const char env[] = "sh\0-c\0script\0--builder\0mesh\0--socket\0./front.sock";
+    assert(front_args_match(normal, sizeof normal, -1, path));
+    assert(front_args_match(reversed, sizeof reversed, 4, path));
+    assert(front_args_match(extra, sizeof extra, 8, path));
+    assert(front_args_match(extra, sizeof extra, -1, path));
+    assert(!front_args_match(missing, sizeof missing, -1, path));
+    assert(!front_args_match(wrong, sizeof wrong, -1, path));
+    assert(!front_args_match(normal, sizeof normal, -1, "./other.sock"));
+    assert(!front_args_match(duplicate, sizeof duplicate, -1, path));
+    assert(!front_args_match("--builder", sizeof "--builder", -1, path));
+    assert(!front_args_match(normal, sizeof normal - 1, -1, path));
+    assert(!front_args_match(normal, sizeof normal, 0, path));
+    assert(!front_args_match(extra, sizeof extra, 7, path));
+    assert(!front_args_match(env, sizeof env, 3, path));
+    assert(front_args_match(env, sizeof env, 7, path));
+}
+static void files_test(void) {
+    assert(symlink(".", "alias") == 0);
+    const char alias[] = "--builder\0mesh\0--socket\0alias/front.sock";
+    assert(front_args_match(alias, sizeof alias, 4, "./front.sock"));
+    assert(same_socket("alias/front.sock", "./front.sock"));
+    assert(!same_socket("alias/other.sock", "./front.sock"));
+    assert(unlink("alias") == 0);
+    int a = sf_lock("station.lock");
+    assert(a > 2 && sf_lock("station.lock") == -2);
+    assert(fcntl(a, F_GETFD) & FD_CLOEXEC);
+    assert(sf_put("a", "foo", 3) == 0 && sf_put("a", "bar", 3) == 0);
+    char buf[4] = {0};
+    int in = open("a", O_RDONLY);
+    assert(in >= 0 && read(in, buf, 3) == 3 && !strcmp(buf, "bar"));
+    close(in);
+    assert(sf_save("a", "b", "meta") == 0);
+    struct stat st, copy;
+    assert(!stat("a", &st) && !stat("b", &copy) && st.st_ino == copy.st_ino);
+    assert(sf_stamp("a")[0] && sf_image("b")[0]);
+    int fds[] = {a, sf_bind(0), sf_bind(0), open("b", O_RDONLY | O_CLOEXEC)};
+    assert(sf_port(fds[1]) > 0 && sf_bind(sf_port(fds[1])) == -2);
+    char *missing[] = {"/not/a/real/file", NULL};
+    assert(sf_exec(missing, a, fds[1], fds[2], fds[3], -1) == -1);
+    for (int i = 0; i < 4; i++) {
+        assert(fds[i] > 2 && (fcntl(fds[i], F_GETFD) & FD_CLOEXEC));
+        close(fds[i]);
+    }
+    sigset_t current;
+    assert(sigprocmask(SIG_BLOCK, NULL, &current) == 0 && !sigismember(&current, SIGUSR2));
+    unlink("station.lock");
+    unlink("a");
+    unlink("b");
+}
+static void full_socket_path_test(void) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    char path[sizeof a.sun_path + 2];
+    memset(path, 's', sizeof path);
+    path[sizeof a.sun_path] = 0;
+    memcpy(a.sun_path, path, sizeof a.sun_path);
+    int server = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(server >= 0 && !bind(server, (struct sockaddr *)&a, sizeof a));
+    assert(!listen(server, 1));
+    int client = sf_connect(path);
+    assert(client >= 0);
+    close(client);
+    close(server);
+    assert(!unlink(path));
+    path[sizeof a.sun_path] = 's';
+    path[sizeof a.sun_path + 1] = 0;
+    assert(sf_connect(path) == -1 && sf_connect("") == -1);
+}
+static void socket_test(void) {
+    int pair[2];
+    char buf[10];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    assert(sf_adopt(pair[0], 1) == 0);
+    assert(sf_read(pair[0], buf, sizeof buf) == -1);
+    assert(sf_send(pair[1], "data", 4) == 4);
+    sf_watch(pair[0], 0);
+    assert(!sf_poll(1000) && sf_read(pair[0], buf, sizeof buf) == 4 && !memcmp(buf, "data", 4));
+    close(pair[1]);
+    assert(sf_read(pair[0], buf, sizeof buf) == 0);
+    close(pair[0]);
+}
+#include <sys/inotify.h>
+
+static void install_env_test(void) {
+    int fd = inotify_init1(IN_CLOEXEC);
+    assert(fd >= 0 && inotify_add_watch(fd, ".", IN_MOVED_TO) >= 0);
+    assert(!setenv("STILLFAIL_ARCHIVE", "old", 1));
+    assert(!setenv("STILLFAIL_INSTALLER_HANDED", "1", 1));
+    assert(!setenv("STILLFAIL_RELEASE_BUILD", "old", 1));
+    assert(!setenv("STILLFAIL_CHANNEL", "beta", 1));
+    assert(!setenv("EXPECTED_PATH", getenv("PATH"), 1));
+    const char *script = "test \"$PATH\" = \"$EXPECTED_PATH\" && test \"$STILLFAIL_CHANNEL\" = stable && "
+                         "test -z \"${STILLFAIL_ARCHIVE+x}${STILLFAIL_INSTALLER_HANDED+x}${STILLFAIL_RELEASE_BUILD+x}\" "
+                         "&& echo installed\n";
+    assert(!sf_put("install.sh", script, strlen(script)));
+    char *overrides[] = {"STILLFAIL_CHANNEL=stable", NULL};
+    assert(!sf_install_env("./install.sh", ".", overrides));
+    struct pollfd p = {fd, POLLIN, 0};
+    while (access("update.exit", F_OK)) {
+        int n = poll(&p, 1, 3000);
+        if (n < 0 && errno == EINTR)
+            continue;
+        char events[4096];
+        assert(n == 1 && read(fd, events, sizeof events) > 0);
+    }
+    close(fd);
+    char line[16];
+    FILE *f = fopen("update.exit", "r");
+    assert(f && fgets(line, sizeof line, f) && !strcmp(line, "0\n"));
+    fclose(f);
+    f = fopen("update.log", "r");
+    assert(f && fgets(line, sizeof line, f) && !strcmp(line, "installed\n"));
+    fclose(f);
+    unlink("update.log");
+    unlink("update.exit");
+    unlink("install.sh");
+}
+
+int main(void) {
+    assert(getppid() == 1 && getpid() > 1);
+    assert(sf_init() == 0 && sf_adopt(1, 0) == -1);
+    assert(sf_kill(-2, 0) == -1 && sf_kill(0, 1) == -1 && sf_kill(1, 1) == -1);
+    front_args_test();
+    files_test();
+    full_socket_path_test();
+    socket_test();
+    capture_test();
+    install_env_test();
+    puts("unix launcher adapter ok");
+}

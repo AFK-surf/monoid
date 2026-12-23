@@ -173,7 +173,7 @@ test "chat.xshare: shown at once as asked, its station told, the workspace newly
   let sb2 = XsStation::new()
   core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
   xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\",\"creator\":{\"id\":\"lin@example.com\"}}")
-  sc_put_chat(core, OPS_WS + "/st1", "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
+  r5_first_chat_row(core, OPS_WS + "/st1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
   // nothing shared yet: the line says so, B offered (A, its own workspace, never), the viewer may change it
   let before = xs_chat_share(core, 1)
   xs_must(xs_s(before, "session") == "s-1" && xs_s(before, "text") == i18n::tr("zh", "core-views.xshare.none"), "none yet: " + base_codec::json_stringify(before))
@@ -289,7 +289,7 @@ test "chat.xshare: a workspace whose view is not read refuses before anything is
   }
 }
 
-test "chat.ref, chat.outsideRefs and chat.outsideShare: a chat of another workspace referred to is shared with the one written in" {
+test "chat move: chat.ref, chat.outsideRefs and chat.outsideShare: a chat of another workspace referred to is shared with the one written in" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()
   let core = xs_core(rt, st, b_role="admin")
@@ -321,7 +321,18 @@ test "chat.ref, chat.outsideRefs and chat.outsideShare: a chat of another worksp
     Some(v) => xs_must(xs_s(v, "chats").contains("\"title\":\"Beta plan\""), "its title once read")
     None => xs_must(false, "outsideRefs answered")
   }
-  let _ = xs_call(core, 5, "chat.outsideShare", text)
+  let foreign = XS_B + "/sb1"
+  let moving = "{\"move\":{\"chats\":[{\"sessions\":[\"s-b\"],\"to\":\"sb2\",\"held\":false}]}}"
+  let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(foreign), base_codec::json_str(moving)])
+  let _ = xs_call(core, 40, "chat.xshareAdd", "{\"station\":\"" + foreign + "\",\"id\":\"c b\",\"workspace\":\"" + OPS_WS + "\"}")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 40)) == "chat_moving", "the row id differs from the moving session")
+  let _ = xs_call(core, 41, "chat.outsideShare", text)
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 41)) == "chat_moving" && sb1.count("PUT", "/sessions/s-b/xshare") == 0, "outside share uses the same gate")
+  let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(foreign), base_codec::json_str("{}")])
+  let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(OPS_WS + "/st1"), base_codec::json_str(moving)])
+  let _ = xs_call(core, 5, "chat.outsideShare", "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"see " + mark + "\",\"draftKey\":\"old\",\"draftId\":\"old\",\"contentRev\":17}")
   let _ = rt.run_ready()
   match sb1.body_of("PUT", "/sessions/s-b/xshare") {
     // (one workspace more: the rest as its station keeps them, never as the row said)
@@ -541,7 +552,7 @@ test "workspace dropped: what was asked of its chats let go" {
   let _ = xs_call(core, 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
   let _ = rt.run_ready()
   xs_must(core.xshare.asked.get(OPS_WS + "/st1\ts-1").is_some(), "asked")
-  core.xshare.asked.set(XS_B + "/sb1\ts-9", XshareAsked::{ to: [], write: false, seq: 99 })
+  core.xshare.asked.set(XS_B + "/sb1\ts-9", XshareAsked::{ to: [], write: false, idle_ms: None, seq: 99 })
   core.purge_workspace_memory(OPS_WS, [OPS_WS + "/st1"])
   xs_must(core.xshare.asked.get(OPS_WS + "/st1\ts-1").is_none(), "let go with its workspace")
   xs_must(core.xshare.asked.get(XS_B + "/sb1\ts-9").is_some(), "another workspace's kept")
@@ -587,24 +598,17 @@ test "chat.xshare: a station with no chat by the key says so, never that it is f
   xs_must(!said.contains(i18n::tr("zh", "core-misc.xshare.oldStation")) && said.contains("no chat goes by s-1"), "its own words: " + said)
 }
 
-test "chat.xshare: a 409 of a station from before is said in the core's words; a coded one is kept as the station said it" {
-  let other = "{\"error\":\"another chat of this agent is shared: stop sharing that one first\"}"
-  let itself = "{\"error\":\"this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it\"}"
-  let update_app = "{\"error\":\"this chat's agent goes by more than one conversation: update the app to share it\"}"
+test "chat.xshare: a coded 409 is said in the reader's language; a moved 409 keeps the station's words" {
   let coded_other = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.otherShared\"}}"
   let coded_not_itself = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.notItself\"}}"
   let coded_update = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
   let coded_conflict = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.conflict\",\"args\":{\"status\":409}}}"
-  let shared_words = i18n::tr("zh", "core-misc.xshare.otherShared")
-  let itself_words = i18n::tr("zh", "core-misc.xshare.notItself")
-  // (a coded answer is the station's own words in the reader's language: kept, neither of the core's two)
   let station_other = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.otherShared"))]), "zh", "")
   let station_itself = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.notItself"))]), "zh", "")
   let update_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.updateApp"))]), "zh", "")
   let conflict_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.conflict")), ("args", base_codec::json_obj([("status", base_codec::json_int(409))]))]), "zh", "")
-  // (a chat that moved: its 409 says where, and is the station's own words, kept as it is)
   let moved_body = "{\"error\":\"this chat moved to another station\",\"moved\":{\"station\":\"st2\"}}"
-  let cases = [(moved_body, "this chat moved to another station", itself_words), (other, shared_words, itself_words), (itself, itself_words, shared_words), (update_app, update_words, itself_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
+  let cases = [(moved_body, "this chat moved to another station", station_itself), (coded_other, station_other, station_itself), (coded_not_itself, station_itself, station_other), (coded_update, update_words, station_other), (coded_conflict, conflict_words, station_other)]
   let mut id = 1
   for c in cases {
     let rt = effect::Runtime::new()
@@ -984,4 +988,59 @@ test "chat.xshare: an earlier sharing answered last leaves the later one shown" 
   }
   let held = match core.xshare_thread(OPS_WS + "/st1", 7) { Some(t) => base_codec::json_stringify(t); None => "none" }
   xs_must(held.contains(xs_c), "the later sharing kept in its thread: " + held)
+}
+
+test "chat.outsideRefs: a chat not read yet is titled by its link, one read that no one named a new chat, never blank" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st, b_role="admin")
+  let _ = xs_call(core, 1, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c1\",\"title\":\"t1\",\"base\":\"https://example.com\",\"into\":\"" + OPS_WS + "\"}")
+  let text = "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"@[t1]\"}"
+  let link = "https://example.com/w/" + XS_B + "/s/sb1/chats/c1"
+  match ok_value(xs_call(core, 2, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("\"title\":\"" + link + "\""), "not read: its link: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+  // (a station's shared row no one named, kept titled "")
+  sc_put_chat(core, XS_B + "/sb1", "c1", 1.0, "s-1", "{\"id\":\"c1\",\"session\":\"s-1\",\"title\":\"\"}")
+  match ok_value(xs_call(core, 3, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("\"title\":\"" + views::chat_untitled(core.lang) + "\""), "read, no one named it: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+}
+
+test "compat: uncoded xshare 409 English sentences stay verbatim" {
+  let cases = [
+    "another chat of this agent is shared: stop sharing that one first",
+    "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it",
+    "this chat's agent goes by more than one conversation: update the app to share it",
+  ]
+  for i in 0..<cases.length() {
+    let rt = effect::Runtime::new()
+    let st = XsStation::new()
+    let core = xs_core(rt, st)
+    xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+    let _ = xs_call(core, i + 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+    let _ = rt.run_ready()
+    st.answer("PUT", "/sessions/s-1/xshare", 409, "{\"error\":\"" + cases[i] + "\"}")
+    let _ = rt.run_ready()
+    let said = base_codec::json_stringify(xs_answer_of(core, i + 1).unwrap_or(base_codec::json_null()))
+    xs_must(said.contains(cases[i]), "kept verbatim: " + said)
+  }
+}
+
+test "compat: a station's own `to:` refusal of one workspace more stays verbatim, never said to be an old station" {
+  let rt = effect::Runtime::new()
+  let core = xs_core(rt, XsStation::new(), b_role="admin")
+  let sb1 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb1", sb1.transport(), workspace=XS_B)
+  sc_put_chat(core, XS_B + "/sb1", "c b", 1.0, "s-b", "{\"id\":\"c b\",\"session\":\"s-b\",\"thread\":3,\"xshare\":{\"to\":[],\"write\":false}}")
+  let words = "to: other workspaces, each {workspace, name, stations}"
+  let _ = xs_call(core, 1, "chat.xshareAdd", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c b\",\"workspace\":\"" + OPS_WS + "\"}")
+  let _ = rt.run_ready()
+  xs_must(sb1.body_of("PUT", "/sessions/s-b/xshare").unwrap_or("").contains("\"add\":"), "asked for one workspace more")
+  sb1.answer("PUT", "/sessions/s-b/xshare", 400, "{\"error\":\"" + words + "\"}")
+  let _ = rt.run_ready()
+  let said = base_codec::json_stringify(xs_answer_of(core, 1).unwrap_or(base_codec::json_null()))
+  xs_must(said.contains(words) && !said.contains(i18n::tr("zh", "core-misc.xshare.oldStation")), "kept verbatim: " + said)
 }

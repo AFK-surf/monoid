@@ -6,49 +6,502 @@
 
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
 // How long a message waits on its author's name: well inside the time its platform gives for the answer.
 let PERSON_LOOKUP_MS : Int = 800
 
+// What is left of the time a message's platform waits for its answer (`INBOUND_TAKEN_MS`) for the sessions actor to
+// take it, once its author's name was asked from `asked_at` (µs, monotonic): one deadline for both, never more than it.
+fn inbound_taken_left(asked_at : Int64) -> Int64 {
+  let left = INBOUND_TAKEN_MS - (clock_monotonic_us() - asked_at) / 1000L
+  if left < 1L { 1L } else { left }
+}
+
 // How many people a connect keeps: past it the connect's are let go whole and learned again.
 let PEOPLE_PER_CONNECT : Int = 2048
+let NAMEBOOK_MOST : Int64 = 8388608L
+let NAMEBOOK_RETRY_FAILED_MS : Int64 = 600000L
+let FEISHU_EMAIL_AGAIN_MS : Int64 = 86400000L
+// In-memory cache of `*-names.json` books: per-path lock serializes cold load, update, atomic write, and stamp
+// publication so concurrent workers on the same file never clobber each other with stale snapshots, while different
+// paths never contend. `NAMEBOOK_DIRTY` retains dirty in-memory state if a disk write fails.
+let NB_PATH_LOCKS : Mutex[Map[String, Mutex[Bool]]] = Mutex::new(Map::new())
+let NAMEBOOK_STAMPS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let NAMEBOOK_DIRTY : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+let NAMEBOOK_ENTRIES : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn nb_path_lock(path : String) -> Mutex[Bool] {
+  NB_PATH_LOCKS.with_lock(fn(m) {
+    match m.get(path) {
+      Some(lk) => lk
+      None => {
+        let lk = Mutex::new(false)
+        m.set(path, lk)
+        lk
+      }
+    }
+  })
+}
+
+pub fn namebook_path(data : String, platform : String) -> String {
+  let file = if platform == "feishu" {
+    "feishu-names.json"
+  } else if platform == "comma" {
+    "comma-names.json"
+  } else if platform == "group" {
+    "group-names.json"
+  } else if platform == "weixin" {
+    "weixin-names.json"
+  } else if platform == "telegram" {
+    "telegram-names.json"
+  } else {
+    "slack-names.json"
+  }
+  data + "/" + file
+}
+
+pub fn namebook_person_key(place : String, user : String) -> String {
+  "u:" + place + ":" + user
+}
+
+pub fn namebook_channel_key(place : String, channel : String) -> String {
+  "c:" + place + ":" + channel
+}
+
+fn nb_stat_stamp(path : String) -> String {
+  station_sys::lstat_raw(path).unwrap_or("")
+}
+
+fn nb_slot(path : String, key : String) -> String {
+  path + "\u{0000}" + key
+}
+
+fn nb_read_pairs(path : String) -> Option[Array[(String, String)]] {
+  match station_sys::read_file_strict_capped(path, NAMEBOOK_MOST) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(base_codec::Json::Obj(fs)) => {
+        let out : Array[(String, String)] = []
+        for kv in fs { out.push((kv.0, base_codec::json_stringify(kv.1))) }
+        Some(out)
+      }
+      _ => None
+    }
+    Err(_) => if station_sys::lstat_raw(path).is_some() { None } else { Some([]) }
+  }
+}
+
+// Caller must hold `nb_path_lock(path)`.
+fn nb_ensure_loaded_locked(path : String) -> Bool {
+  let is_dirty = NAMEBOOK_DIRTY.with_lock(fn(d) { d.get(path).unwrap_or(false) })
+  let stamp = nb_stat_stamp(path)
+  if !is_dirty {
+    let hit = NAMEBOOK_STAMPS.with_lock(fn(stamps) {
+      match stamps.get(path) {
+        Some(st) => st == stamp
+        None => false
+      }
+    })
+    if hit { return true }
+  }
+  match nb_read_pairs(path) {
+    Some(pairs) => {
+      let prefix = path + "\u{0000}"
+      NAMEBOOK_ENTRIES.with_lock(fn(entries) {
+        if !is_dirty {
+          let stale : Array[String] = []
+          for k in entries.keys() { if k.starts_with(prefix) { stale.push(k) } }
+          for k in stale { let _ = entries.remove(k) }
+          for kv in pairs { entries.set(prefix + kv.0, kv.1) }
+        } else {
+          // Preserve dirty in-memory entries if a previous disk write failed; only fill keys absent in memory.
+          for kv in pairs {
+            let slot = prefix + kv.0
+            if !entries.contains(slot) { entries.set(slot, kv.1) }
+          }
+        }
+      })
+      if !is_dirty {
+        NAMEBOOK_STAMPS.with_lock(fn(stamps) { stamps.set(path, stamp) })
+      }
+      true
+    }
+    None => is_dirty
+  }
+}
+
+fn nb_ensure_loaded(path : String) -> Bool {
+  nb_path_lock(path).with_lock(fn(_) { nb_ensure_loaded_locked(path) })
+}
+
+fn nb_merged(old : Option[base_codec::Json], field : String, value : base_codec::Json, now : Int64) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = match old {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => [("at", base_codec::json_int64(0L))]
+  }
+  let next : Array[(String, base_codec::Json)] = []
+  let mut set = false
+  for kv in fields {
+    if kv.0 == field {
+      next.push((field, value))
+      set = true
+    } else if kv.0 == "at" {
+      next.push(("at", base_codec::json_int64(now)))
+    } else {
+      next.push(kv)
+    }
+  }
+  if !set { next.push((field, value)) }
+  base_codec::json_obj(next)
+}
+
+fn nb_mutate_and_flush(
+  data : String,
+  path : String,
+  key : String,
+  update : (Option[base_codec::Json]) -> Option[base_codec::Json],
+) -> Bool {
+  nb_path_lock(path).with_lock(fn(_) {
+    if !nb_ensure_loaded_locked(path) { return false }
+    let prefix = path + "\u{0000}"
+    let slot = prefix + key
+    let was_dirty = NAMEBOOK_DIRTY.with_lock(fn(d) { d.get(path).unwrap_or(false) })
+    let payload_opt : Option[String] = NAMEBOOK_ENTRIES.with_lock(fn(entries) {
+      let old : Option[base_codec::Json] = match entries.get(slot) {
+        Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
+        None => None
+      }
+      let changed = match update(old) {
+        Some(next_entry) => {
+          entries.set(slot, base_codec::json_stringify(next_entry))
+          true
+        }
+        None => false
+      }
+      if !changed && !was_dirty { return None }
+      let fs : Array[(String, base_codec::Json)] = []
+      let plen = prefix.length()
+      for k in entries.keys() {
+        if k.starts_with(prefix) {
+          match base_codec::json_parse(entries[k]) {
+            Ok(j) => fs.push((k.slice(plen, k.length()), j))
+            Err(_) => ()
+          }
+        }
+      }
+      Some(base_codec::json_stringify(base_codec::json_obj(fs)))
+    })
+    match payload_opt {
+      Some(payload) => {
+        if station_sys::mkdir_p(data) && station_sys::write_file_atomic(path, payload.to_bytes(), mode=384) {
+          let new_stamp = nb_stat_stamp(path)
+          NAMEBOOK_STAMPS.with_lock(fn(stamps) { stamps.set(path, new_stamp) })
+          NAMEBOOK_DIRTY.with_lock(fn(d) { let _ = d.remove(path) })
+          true
+        } else {
+          NAMEBOOK_DIRTY.with_lock(fn(d) { d.set(path, true) })
+          false
+        }
+      }
+      None => !was_dirty
+    }
+  })
+}
+
+fn nb_known_person_entry(data : String, platform : String, place : String, user : String) -> Option[(String, String, Int64)] {
+  if data == "" || place == "" || user == "" { return None }
+  let path = namebook_path(data, platform)
+  if !nb_ensure_loaded(path) { return None }
+  let slot = nb_slot(path, namebook_person_key(place, user))
+  let raw_opt : Option[String] = NAMEBOOK_ENTRIES.with_lock(fn(entries) { entries.get(slot) })
+  match raw_opt {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(e) => match base_codec::json_get(e, "person") {
+        Some(p) => {
+          let n = j_str(p, "name")
+          if n != "" {
+            let em = j_str(p, "email")
+            let at = match base_codec::json_get(e, "at") {
+              Some(base_codec::Json::Num(v, _)) => v.to_int64()
+              _ => 0L
+            }
+            Some((n, em, at))
+          } else {
+            None
+          }
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+pub fn namebook_known_person(data : String, platform : String, place : String, user : String) -> Option[String] {
+  match nb_known_person_entry(data, platform, place, user) {
+    Some((n, _, _)) => Some(n)
+    None => None
+  }
+}
+
+// Strictly resolves a person's name from the disk NameBook for the exact platform and place derived from `surface`
+// and `connect` (matching Node `connects/keys.ts:1-12` and `slack/surface.ts:1099`): never guesses across teams or
+// platforms. Returns `None` when platform or Slack team cannot be determined.
+pub fn namebook_lookup_person_for_surface(data : String, surface : String, connect : String, user : String) -> Option[String] {
+  if data == "" || user == "" { return None }
+  if surface.starts_with("slack:") {
+    let team = surface.slice(6, surface.length()).trim()
+    if team == "" { return None }
+    return namebook_known_person(data, "slack", team, user)
+  }
+  if connect == "" { return None }
+  if surface == "feishu" || surface.starts_with("feishu:") {
+    return namebook_known_person(data, "feishu", connect, user)
+  }
+  if surface == "comma" || surface.starts_with("comma:") {
+    return namebook_known_person(data, "comma", connect, user)
+  }
+  if surface == "group" || surface.starts_with("group:") {
+    return namebook_known_person(data, "group", connect, user)
+  }
+  if surface == "weixin" || surface.starts_with("weixin:") {
+    return namebook_known_person(data, "weixin", connect, user)
+  }
+  None
+}
+
+pub fn namebook_known_channel(data : String, platform : String, place : String, channel : String) -> Option[Option[String]] {
+  if data == "" || place == "" || channel == "" { return None }
+  let path = namebook_path(data, platform)
+  if !nb_ensure_loaded(path) { return None }
+  let slot = nb_slot(path, namebook_channel_key(place, channel))
+  let raw_opt : Option[String] = NAMEBOOK_ENTRIES.with_lock(fn(entries) { entries.get(slot) })
+  match raw_opt {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(e) => match base_codec::json_get(e, "channel") {
+        Some(base_codec::Json::Str(s)) => Some(Some(s))
+        Some(base_codec::Json::Null) => Some(None)
+        _ => None
+      }
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn nb_note_person(
+  data : String,
+  platform : String,
+  place : String,
+  user : String,
+  name : String,
+  email : String,
+  picture : String,
+  now : Int64,
+  bot~ : Bool = false,
+) -> Bool {
+  if data == "" || place == "" || user == "" || name == "" { return false }
+  let norm_email = http::ascii_lower(email.trim())
+  let path = namebook_path(data, platform)
+  let key = namebook_person_key(place, user)
+  nb_mutate_and_flush(data, path, key, fn(old) {
+    match old {
+      Some(e) => match base_codec::json_get(e, "person") {
+        Some(p) => {
+          let pic_ok = match base_codec::json_get(p, "picture") {
+            Some(base_codec::Json::Str(s)) => s == picture
+            _ => false
+          }
+          let bot_ok = match base_codec::json_get(p, "bot") {
+            Some(base_codec::Json::Bool(b)) => b == bot && bot
+            None => !bot
+            _ => false
+          }
+          if j_str(p, "name") == name && j_str(p, "email") == norm_email && pic_ok && bot_ok {
+            return None
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    let pfields : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str(name)),
+      ("email", base_codec::json_str(norm_email)),
+      ("picture", base_codec::json_str(picture)),
+    ]
+    if bot { pfields.push(("bot", base_codec::json_bool(true))) }
+    Some(nb_merged(old, "person", base_codec::json_obj(pfields), now))
+  })
+}
+
+pub fn namebook_note_person(
+  data : String,
+  platform : String,
+  place : String,
+  user : String,
+  name : String,
+  email : String,
+  picture : String,
+  now : Int64,
+  bot~ : Bool = false,
+) -> Unit {
+  let _ = nb_note_person(data, platform, place, user, name, email, picture, now, bot=bot)
+}
+
+pub fn namebook_note_channel(
+  data : String,
+  platform : String,
+  place : String,
+  channel : String,
+  channel_name : Option[String],
+  now : Int64,
+  overwrite~ : Bool = false,
+) -> Unit {
+  if data == "" || place == "" || channel == "" { return }
+  let path = namebook_path(data, platform)
+  let key = namebook_channel_key(place, channel)
+  let _ = nb_mutate_and_flush(data, path, key, fn(old) {
+    let existing = match old {
+      Some(e) => base_codec::json_get(e, "channel")
+      None => None
+    }
+    if existing.is_some() && !overwrite { return None }
+    if existing.is_some() && overwrite {
+      let same = match (existing, channel_name) {
+        (Some(base_codec::Json::Str(a)), Some(b)) => a == b
+        (Some(base_codec::Json::Null), None) => true
+        _ => false
+      }
+      if same { return None }
+    }
+    let cval = match channel_name {
+      Some(s) => base_codec::json_str(s)
+      None => base_codec::json_null()
+    }
+    Some(nb_merged(old, "channel", cval, now))
+  })
+}
+
+pub fn comma_learn_person(data : String, connect : String, user : String, name : String, email : String, picture : String, now : Int64) -> Unit {
+  namebook_note_person(data, "comma", connect, user, name, email, picture, now)
+}
+
+pub fn group_learn_person(data : String, connect : String, user : String, name : String, now : Int64) -> Unit {
+  namebook_note_person(data, "group", connect, user, name, "", "", now)
+}
+
+pub fn group_learn_channel(data : String, connect : String, space_id : String, name : String, now : Int64) -> Unit {
+  if name == "" { return }
+  namebook_note_channel(data, "group", connect, space_id, Some(name), now, overwrite=true)
+}
+
+pub fn weixin_learn_person(data : String, connect : String, user : String, now : Int64) -> Unit {
+  namebook_note_person(data, "weixin", connect, user, user, "", "", now)
+}
 
 pub struct PeopleNames {
   names : Mutex[Map[String, Map[String, String]]]
+  channels : Mutex[Map[String, Map[String, Option[String]]]]
+  inflight : Mutex[Map[String, Bool]]
+  failed_until : Mutex[Map[String, Int64]]
+  // Deferred disk-persist entries keyed by `place\0user` so a failed/rejected delivery that skips post-ACK flush
+  // still persists on redelivery instead of being permanently skipped by the in-memory hit.
+  pending_persist : Mutex[Map[String, (String, String, String, Int64, Bool)]]
 }
 
-pub fn PeopleNames::new() -> PeopleNames { PeopleNames::{ names: Mutex::new(Map::new()) } }
+pub fn PeopleNames::new() -> PeopleNames {
+  PeopleNames::{
+    names: Mutex::new(Map::new()),
+    channels: Mutex::new(Map::new()),
+    inflight: Mutex::new(Map::new()),
+    failed_until: Mutex::new(Map::new()),
+    pending_persist: Mutex::new(Map::new()),
+  }
+}
+
+fn PeopleNames::begin_lookup(self : PeopleNames, key : String, now_ms : Int64) -> Bool {
+  let backed_off = self.failed_until.with_lock(fn(f) {
+    match f.get(key) {
+      Some(until) => until > now_ms
+      None => false
+    }
+  })
+  if backed_off { return false }
+  self.inflight.with_lock(fn(inf) {
+    if inf.contains(key) { return false }
+    inf.set(key, true)
+    true
+  })
+}
+
+fn PeopleNames::finish_lookup(self : PeopleNames, key : String, ok : Bool, now_ms : Int64) -> Unit {
+  self.inflight.with_lock(fn(inf) { let _ = inf.remove(key) })
+  if !ok {
+    self.failed_until.with_lock(fn(f) { f.set(key, now_ms + NAMEBOOK_RETRY_FAILED_MS) })
+  }
+}
 
 /// The name `connect`'s platform gave `user`, if it was learned.
 pub fn PeopleNames::known(self : PeopleNames, connect : String, user : String) -> Option[String] {
-  let all = self.names.lock()
-  let got = match all.get(connect) { Some(m) => m.get(user); None => None }
-  self.names.unlock()
+  let got = self.names.with_lock(fn(all) {
+    let got = match all.get(connect) { Some(m) => m.get(user); None => None }
+    got
+  })
   got
 }
 
 pub fn PeopleNames::learn(self : PeopleNames, connect : String, user : String, name : String) -> Unit {
   if connect == "" || user == "" || name == "" { return }
-  let all = self.names.lock()
-  match all.get(connect) {
-    Some(m) => {
-      if m.length() >= PEOPLE_PER_CONNECT && !m.contains(user) { m.clear() }
-      m.set(user, name)
+  self.names.with_lock(fn(all) {
+    match all.get(connect) {
+      Some(m) => {
+        if m.length() >= PEOPLE_PER_CONNECT && !m.contains(user) { m.clear() }
+        m.set(user, name)
+      }
+      None => {
+        let m : Map[String, String] = Map::new()
+        m.set(user, name)
+        all.set(connect, m)
+      }
     }
-    None => {
-      let m : Map[String, String] = Map::new()
-      m.set(user, name)
-      all.set(connect, m)
+  })
+}
+
+pub fn PeopleNames::known_channel(self : PeopleNames, connect : String, channel : String) -> Option[Option[String]] {
+  let got = self.channels.with_lock(fn(all) {
+    let got = match all.get(connect) { Some(m) => m.get(channel); None => None }
+    got
+  })
+  got
+}
+
+pub fn PeopleNames::learn_channel(self : PeopleNames, connect : String, channel : String, name : Option[String]) -> Unit {
+  if connect == "" || channel == "" { return }
+  self.channels.with_lock(fn(all) {
+    match all.get(connect) {
+      Some(m) => {
+        if m.length() >= PEOPLE_PER_CONNECT && !m.contains(channel) { m.clear() }
+        m.set(channel, name)
+      }
+      None => {
+        let m : Map[String, Option[String]] = Map::new()
+        m.set(channel, name)
+        all.set(connect, m)
+      }
     }
-  }
-  self.names.unlock()
+  })
 }
 
 // A connection of `connect` begun: what it learned before is let go (`profile`'s names are its surface's).
 fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
-  let all = self.names.lock()
-  let _ = all.remove(connect)
-  self.names.unlock()
+  self.names.with_lock(fn(all) {
+    let _ = all.remove(connect)
+  })
+  self.channels.with_lock(fn(all) {
+    let _ = all.remove(connect)
+  })
 }
 
 // The name a Slack `users.info` answer gives (slack/surface.ts `personOf`): display name, else real name, else name.
@@ -61,16 +514,217 @@ fn slack_person_name(answer : base_codec::Json) -> String {
   ""
 }
 
+fn slack_person_email(answer : base_codec::Json) -> String {
+  let user = base_codec::json_get(answer, "user").unwrap_or(base_codec::json_null())
+  let prof = base_codec::json_get(user, "profile").unwrap_or(base_codec::json_null())
+  http::ascii_lower(j_str(prof, "email").trim())
+}
+
+fn slack_person_bot(answer : base_codec::Json) -> Bool {
+  let user = base_codec::json_get(answer, "user").unwrap_or(base_codec::json_null())
+  j_bool(user, "is_bot", false) || j_str(user, "id") == "USLACKBOT"
+}
+
+fn slack_person_picture(answer : base_codec::Json) -> String {
+  let user = base_codec::json_get(answer, "user").unwrap_or(base_codec::json_null())
+  let prof = base_codec::json_get(user, "profile").unwrap_or(base_codec::json_null())
+  for cand in [j_str(prof, "image_72"), j_str(prof, "image_48"), j_str(prof, "image_192")] {
+    if cand.starts_with("https://") { return cand }
+  }
+  ""
+}
+
+fn slack_persist_key(place : String, user : String) -> String {
+  place + "\u{0000}" + user
+}
+
+fn slack_persist_learned_person(
+  people : PeopleNames,
+  data : String,
+  place : String,
+  user : String,
+  name : String,
+  email : String,
+  picture : String,
+  now : Int64,
+  bot~ : Option[Bool] = None,
+) -> Bool {
+  if data == "" || place == "" || user == "" || name == "" { return false }
+  let norm_email = http::ascii_lower(email.trim())
+  let pkey = slack_persist_key(place, user)
+  let eff_bot = match bot {
+    Some(b) => b
+    None => match people.pending_persist.with_lock(fn(m) {
+      match m.get(pkey) {
+        Some((pn, pe, pp, pt, pb)) if pn == name && pe == norm_email && pp == picture && pt == now => Some(pb)
+        _ => None
+      }
+    }) {
+      Some(b) => b
+      None => return true
+    }
+  }
+  if !nb_note_person(data, "slack", place, user, name, norm_email, picture, now, bot=eff_bot) {
+    return false
+  }
+  people.pending_persist.with_lock(fn(m) {
+    match m.get(pkey) {
+      Some((pn, pe, pp, pt, pb)) if pn == name && pe == norm_email && pp == picture && pt == now && pb == eff_bot => {
+        let _ = m.remove(pkey)
+      }
+      _ => ()
+    }
+  })
+  true
+}
+
 // `user`'s name learned from Slack before their message is handed on, unless known already (slack/surface.ts `lookUp`).
-fn slack_learn_person(w : World, stop : host_runtime::CancelToken, people : PeopleNames, base : String, token : String, connect : String, user : String) -> Unit {
-  if user == "" || token == "" || people.known(connect, user).is_some() { return }
+// When `persist` is false (Slack inbound ACK hot path), returns `Some((name, email, picture, now))` so the caller can
+// persist to `slack-names.json` AFTER `slack_ws_ack` without blocking ACK on disk I/O; also retains the pending
+// record (including `bot`) in `people.pending_persist` keyed by `(place, user)` so a redelivery after
+// timeout/rejection still persists without losing fields.
+fn slack_learn_person_mem(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  token : String,
+  connect : String,
+  user : String,
+  data~ : String = "",
+  team_id~ : String = "",
+  persist~ : Bool = true,
+) -> Option[(String, String, String, Int64)] {
+  if user == "" { return None }
+  let place = if team_id != "" { team_id } else { connect }
+  let pkey = slack_persist_key(place, user)
+  if people.known(connect, user).is_some() {
+    let pending = people.pending_persist.with_lock(fn(m) { m.get(pkey) })
+    match pending {
+      Some((name, email, picture, now, bot)) => {
+        if persist {
+          let _ = slack_persist_learned_person(people, data, place, user, name, email, picture, now, bot=Some(bot))
+          return None
+        }
+        return Some((name, email, picture, now))
+      }
+      None => return None
+    }
+  }
+  if data != "" {
+    match nb_known_person_entry(data, "slack", place, user) {
+      Some((name, _, _)) => {
+        people.learn(connect, user, name)
+        return None
+      }
+      None => ()
+    }
+  }
+  if token == "" { return None }
+  let now = clock_now_ms(w)
+  let lkey = "slack:u:" + place + ":" + user
+  if !people.begin_lookup(lkey, now) { return None }
+  let mut ok = false
+  let mut learned : Option[(String, String, String, Int64)] = None
   match http_request_cancel(w, stop, "POST", base + "/users.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "user=" + url_encode_form_part(user), PERSON_LOOKUP_MS) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) if j_bool(j, "ok", false) => people.learn(connect, user, slack_person_name(j))
+      Ok(j) if j_bool(j, "ok", false) => {
+        let name = slack_person_name(j)
+        if name != "" {
+          ok = true
+          people.learn(connect, user, name)
+          let email = slack_person_email(j)
+          let picture = slack_person_picture(j)
+          let bot = slack_person_bot(j)
+          if persist {
+            let _ = slack_persist_learned_person(people, data, place, user, name, email, picture, now, bot=Some(bot))
+          } else {
+            people.pending_persist.with_lock(fn(m) { m.set(pkey, (name, email, picture, now, bot)) })
+            learned = Some((name, email, picture, now))
+          }
+        }
+      }
       _ => ()
     }
     _ => ()
   }
+  people.finish_lookup(lkey, ok, now)
+  learned
+}
+
+fn slack_learn_person(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  token : String,
+  connect : String,
+  user : String,
+  data~ : String = "",
+  team_id~ : String = "",
+) -> Unit {
+  let _ = slack_learn_person_mem(w, stop, people, base, token, connect, user, data=data, team_id=team_id, persist=true)
+}
+
+// Parses a Slack `conversations.info` response into channel name (`None` for DMs/MPIMs, matching `slack/surface.ts` `channelNameOf`).
+fn slack_channel_name_of(answer : base_codec::Json) -> Option[Option[String]] {
+  if !j_bool(answer, "ok", false) { return None }
+  let ch = match base_codec::json_get(answer, "channel") {
+    Some(c) if c is Obj(_) => c
+    _ => return None
+  }
+  if j_bool(ch, "is_im", false) || j_bool(ch, "is_mpim", false) {
+    return Some(None)
+  }
+  let name = j_str(ch, "name").trim()
+  if name != "" { Some(Some(name)) } else { Some(None) }
+}
+
+// `channel`'s name learned from Slack via `conversations.info` and persisted to `slack-names.json`.
+fn slack_learn_channel(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  token : String,
+  connect : String,
+  channel : String,
+  data~ : String = "",
+  team_id~ : String = "",
+) -> Unit {
+  if channel == "" || people.known_channel(connect, channel).is_some() { return }
+  let place = if team_id != "" { team_id } else { connect }
+  if data != "" {
+    match namebook_known_channel(data, "slack", place, channel) {
+      Some(kept) => {
+        people.learn_channel(connect, channel, kept)
+        return
+      }
+      None => ()
+    }
+  }
+  if token == "" { return }
+  let now = clock_now_ms(w)
+  let lkey = "slack:c:" + place + ":" + channel
+  if !people.begin_lookup(lkey, now) { return }
+  let mut ok = false
+  match http_request_cancel(w, stop, "POST", base + "/conversations.info", [("Authorization", "Bearer " + token), ("Content-Type", "application/x-www-form-urlencoded")], "channel=" + url_encode_form_part(channel), PERSON_LOOKUP_MS) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => match slack_channel_name_of(j) {
+        Some(ch_name) => {
+          ok = true
+          people.learn_channel(connect, channel, ch_name)
+          if data != "" {
+            namebook_note_channel(data, "slack", place, channel, ch_name, now)
+          }
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  people.finish_lookup(lkey, ok, now)
 }
 
 // The name a Feishu user answer gives (feishu/surface.ts `lookUp`): name, else English name.
@@ -79,20 +733,118 @@ fn feishu_person_name(user : base_codec::Json) -> String {
   if name != "" { name } else { j_str(user, "en_name") }
 }
 
+fn feishu_person_picture(user : base_codec::Json) -> String {
+  let avatar = base_codec::json_get(user, "avatar").unwrap_or(base_codec::json_null())
+  for cand in [j_str(avatar, "avatar_72"), j_str(avatar, "avatar_240"), j_str(avatar, "avatar_origin")] {
+    if cand.starts_with("https://") { return cand }
+  }
+  ""
+}
+
 // `user`'s name learned from Feishu before their message is handed on; an app (`cli_…`) goes by its id.
-fn feishu_learn_person(w : World, stop : host_runtime::CancelToken, people : PeopleNames, base : String, tenant_token : String, connect : String, user : String) -> Unit {
+fn feishu_learn_person(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  tenant_token : String,
+  connect : String,
+  user : String,
+  data~ : String = "",
+) -> Unit {
   if user == "" || people.known(connect, user).is_some() { return }
-  if user.starts_with("cli_") { people.learn(connect, user, user); return }
+  let now = clock_now_ms(w)
+  if data != "" {
+    match nb_known_person_entry(data, "feishu", connect, user) {
+      Some((name, email, at_ms)) => {
+        people.learn(connect, user, name)
+        // (feishu/surface.ts:756: only re-fetch when email is missing and entry is past EMAIL_AGAIN_MS)
+        if email != "" || (now - at_ms) < FEISHU_EMAIL_AGAIN_MS { return }
+      }
+      None => ()
+    }
+  }
+  if user.starts_with("cli_") {
+    people.learn(connect, user, user)
+    if data != "" { namebook_note_person(data, "feishu", connect, user, user, "", "", now) }
+    return
+  }
   if tenant_token == "" { return }
+  let lkey = "feishu:u:" + connect + ":" + user
+  if !people.begin_lookup(lkey, now) { return }
+  let mut ok = false
   let url = base + "/open-apis/contact/v3/users/" + url_encode_form_part(user) + "?user_id_type=open_id"
   match http_request_cancel(w, stop, "GET", url, [("Authorization", "Bearer " + tenant_token)], "", PERSON_LOOKUP_MS) {
     Ok((st, body, _)) => match feishu_check_json_response(st, body, "Feishu user lookup") {
       Ok(parsed) => {
         let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
-        people.learn(connect, user, feishu_person_name(base_codec::json_get(d, "user").unwrap_or(base_codec::json_null())))
+        let u = base_codec::json_get(d, "user").unwrap_or(base_codec::json_null())
+        let name = feishu_person_name(u)
+        if name != "" {
+          ok = true
+          people.learn(connect, user, name)
+          if data != "" {
+            namebook_note_person(data, "feishu", connect, user, name, http::ascii_lower(j_str(u, "email").trim()), feishu_person_picture(u), now)
+          }
+        }
       }
       Err(_) => ()
     }
     Err(_) => ()
   }
+  people.finish_lookup(lkey, ok, now)
+}
+
+// `chat_id`'s name learned from Feishu and persisted to `feishu-names.json` (feishu/surface.ts:761).
+pub fn feishu_learn_channel(
+  w : World,
+  stop : host_runtime::CancelToken,
+  people : PeopleNames,
+  base : String,
+  tenant_token : String,
+  connect : String,
+  chat_id : String,
+  data~ : String = "",
+  known_name~ : Option[Option[String]] = None,
+) -> Unit {
+  if chat_id == "" { return }
+  let now = clock_now_ms(w)
+  match known_name {
+    Some(ch_name) => {
+      people.learn_channel(connect, chat_id, ch_name)
+      if data != "" { namebook_note_channel(data, "feishu", connect, chat_id, ch_name, now, overwrite=true) }
+      return
+    }
+    None => ()
+  }
+  if people.known_channel(connect, chat_id).is_some() { return }
+  if data != "" {
+    match namebook_known_channel(data, "feishu", connect, chat_id) {
+      Some(kept) => {
+        people.learn_channel(connect, chat_id, kept)
+        return
+      }
+      None => ()
+    }
+  }
+  if tenant_token == "" { return }
+  let lkey = "feishu:c:" + connect + ":" + chat_id
+  if !people.begin_lookup(lkey, now) { return }
+  let mut ok = false
+  let url = base + "/open-apis/im/v1/chats/" + url_encode_form_part(chat_id)
+  match http_request_cancel(w, stop, "GET", url, [("Authorization", "Bearer " + tenant_token)], "", PERSON_LOOKUP_MS) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match feishu_parse_chat_info_ok(body) {
+      Some(info) => {
+        ok = true
+        let mode = j_str(info, "chat_mode").trim()
+        let nm = j_str(info, "name").trim()
+        let ch_name : Option[String] = if mode == "p2p" || nm == "" { None } else { Some(nm) }
+        people.learn_channel(connect, chat_id, ch_name)
+        if data != "" { namebook_note_channel(data, "feishu", connect, chat_id, ch_name, now) }
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  people.finish_lookup(lkey, ok, now)
 }

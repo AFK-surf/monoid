@@ -1,0 +1,94 @@
+import "codec"
+import "collections"
+import "signals"
+import "sfapp"
+import "sfbase"
+import "ui"
+
+// Android's push service names its notification channel as the app does (Push.java's push.texts), told once for each
+// language after the app's words are installed, on Android alone (no push token needed; a test turns the Android host on).
+
+///|
+/// The channel names told by `push.texts` so far, oldest first, as the JSON the host got.
+fn push_told(t : ui::Tester) -> Array[String] {
+  let asked = collections::arr_filter(t.native_asked(), fn(a) { a.0 == "push.texts" })
+  collections::arr_map(asked, fn(a) { a.1.stringify() })
+}
+
+///|
+/// The app over a fixture on `platform`, the core's prefs saying the language `lang` holds as it is read each frame.
+fn push_tester(platform : Int, android : Bool, lang : signals::Signal[String]) -> ui::Tester {
+  let base = sfapp::fixture_app("home")
+  // (this build's host is not Android's: the test says whether it is)
+  sfbase::push_texts_force(android)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match (name, got.value) {
+      ("prefs", Some(.Object(m))) => {
+        let o = m.copy()
+        o.set("lang", codec::Json::String(lang.get()))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+      }
+      _ => got
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp_pages_test/push_texts_test.pion:36:11")
+  push_answered(t)
+  t
+}
+
+///|
+/// The host's answer to `push.texts`, given to the one the first frame asked and to those after it.
+fn push_answered(t : ui::Tester) -> Unit {
+  let said = codec::Json::Object(collections::ordered_map_new())
+  for c in t.native_calls() {
+    if c.1 == "push.texts" {
+      t.answer_native(c.0, said)
+    }
+  }
+  t.native_answers("push.texts", fn(_) { said })
+}
+
+///|
+fn push_said(name : String) -> String {
+  "{\"android-misc.notify.channel\":\"\{name}\"}"
+}
+
+///|
+test "the push channel's name is told to Android once for each language, in that language's words" {
+  let lang = signals::signal("zh")
+  let t = push_tester(2, true, lang)
+  // (the first frame tells the language the run began in: zh, whatever is told after it is counted from here)
+  let before = push_told(t).length()
+  if before != 1 { panic("push.texts told \{before} times at the start") }
+  let mut n = before
+  for step in [("en", "Messages"), ("ja", "メッセージ"), ("zh-TW", "訊息"), ("ko", "메시지"), ("zh", "消息")] {
+    lang.set(step.0)
+    t.draw()
+    t.draw()
+    n += 1
+    let told = push_told(t)
+    if told.length() != n || told[n - 1] != push_said(step.1) { panic("\{step.0}: \{told.join(" ")}") }
+    // (the same language again tells nothing new)
+    t.draw()
+    if push_told(t).length() != n { panic("\{step.0} told again: \{push_told(t).join(" ")}") }
+  }
+}
+
+///|
+test "the push channel's name is told by Android's host alone, whatever its push token or platform says" {
+  for p in [0, 1, 2, 3] {
+    let t = push_tester(p, false, signals::signal("ja"))
+    t.draw()
+    t.draw()
+    if push_told(t).length() != 0 { panic("push.texts told on platform \{p} by a host that is not Android's") }
+  }
+  // (Android's host before any push token: the platform's own, told at the first frame and again as the language turns)
+  let lang = signals::signal("ja")
+  let t = push_tester(2, true, lang)
+  if push_told(t) != [push_said("メッセージ")] { panic("first frame: \{push_told(t).join(" ")}") }
+  lang.set("ko")
+  t.draw()
+  t.draw()
+  if push_told(t) != [push_said("メッセージ"), push_said("메시지")] { panic("language turned: \{push_told(t).join(" ")}") }
+}

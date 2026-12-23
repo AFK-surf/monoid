@@ -2004,3 +2004,25 @@ test "the system's autofill asked, then let go of with its card (expired and gon
     }
   }
 }
+
+///|
+test "Comma sign-in has one cancellation beside the on-screen sign-in action" {
+  for width in [320.0, 390.0, 760.0] {
+    let t = card_new(width, signin_src(), fn() { signin_post_with() }, begun=fn() {
+      (signin_host(.NoManager))()
+      sf::set_comma_look(true)
+    })
+    t.run_for(ui::move_most_ms)
+    let cancels = t.all(.Button, label="取消")
+    let (x, y, w, h) = t.get(.Button, label="在画面中登录").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) { b.radius == 16.0 && (b.x + b.w - x - w - 8.0).abs() < 0.5 && (b.y + b.h - y - h - 8.0).abs() < 0.5 })
+    let (kx, ky, _, _) = t.get(.Button, label="登录后存入密钥库").rect
+    let faults = t.corner_faults()
+    sf::set_comma_look(false)
+    if cancels.length() != 1 || shells.is_empty() || !faults.is_empty() { panic("expected one cancel: " + faults.join(", ")) }
+    if width >= 390.0 && (ky - y).abs() > 2.0 { panic("chooser y=\{ky}, action y=\{y}, width=\{width}") }
+    if width == 320.0 && (ky >= y || (kx - shells[0].x - 16.0).abs() > 0.5) { panic("folded chooser must align with the title") }
+    let (cx, cy, cw, ch) = cancels[0].rect
+    if cx + cw > x || cy != y || cw < settings::comma_ask_btn_min_w || ch != h || h != 32.0 { panic("cancel and sign-in must share a tray row") }
+  }
+}

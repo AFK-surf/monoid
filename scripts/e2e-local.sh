@@ -2,7 +2,7 @@
 # still.fail's core end to end against a still.fail of its own on this machine: still.fail's local cloud
 # (cloud/test/dev.ts: its Workers in Miniflare, Google mocked, the test identities and the "Dev" workspace), an
 # iroh-relay of its own, a test station enrolled there from a checkout of still.fail, with still.fail's fake claude
-# (station/test/fake) as its agent, and a second client of alice's (client/core-ts/e2e/peer.ts, still.fail's TS core in Node) that makes
+# (station/test/fake) as its agent, and a second client of alice's (e2e/peer.ts, still.fail's Pion core) that makes
 # the chat and says things in it. Nothing reaches app.still.fail, the machine's own station or ~/.stillfail: every part
 # has its own ports and directories under $E2E_WORK, the station its own HOME.
 #
@@ -23,6 +23,10 @@
 #   scripts/e2e-local.sh rigs       a rig end to end against what `up` started (e2e/rigs.ts: a machine enrolled as
 #                                   alice's rig beside the test station, asked for, granted, used, taken back)
 #   scripts/e2e-local.sh rigs-all   up, rigs, down (the side run's, scripts/side.sh rigs); rigs failed, kept the same
+#   scripts/e2e-local.sh run FILE   an end to end run of one device against what `up` started, its data under
+#                                   $E2E_WORK/one (e2e/pair.ts: a station added by a code of six characters, the
+#                                   machine's end the Pion station's own `enroll`: E2E_PAIR_STATION_BIN, else
+#                                   scripts/native.ts's station-pion); run-all FILE: up, run, down
 #   scripts/e2e-local.sh move       a station's things moved to another and back, with faults, against what `up`
 #                                   started (e2e/move.ts: alice's device, the test station A, B and a third enrolled
 #                                   beside it, each on the test channel so that moving is on there: E2E_STATION_EXTRA, E2E_MORE_EXTRA)
@@ -55,6 +59,7 @@
 #   scripts/e2e-local.sh reads      how far alice has read the test chat, as the station has it
 #   scripts/e2e-local.sh pins       whether alice keeps the test chat pinned (PINS 1 or 0)
 #   scripts/e2e-local.sh wait-chat WORDS   until the test station has a chat whose first words begin with WORDS
+#   scripts/e2e-local.sh wait-profile-submit LOG   until the current profile form enables its submit button
 #   scripts/e2e-local.sh freeze|thaw  the test station stopped where it is (SIGSTOP: as if its network went) or started anew
 #   scripts/e2e-local.sh cloud-freeze|cloud-thaw  the cloud stopped where it is (it answers nothing: down, or holding
 #                                   everything back) or let go on
@@ -79,21 +84,21 @@
 #   scripts/e2e-local.sh config-lacks WORDS   the same once it has them no more
 #   scripts/e2e-local.sh status
 #
-# E2E_WORK (default: e2e-local beside this checkout), E2E_STATION (the station's data and HOME, /tmp/mbui-e2e-<uid>),
+# E2E_WORK (default: e2e-local beside this checkout), E2E_STATION (the station's data and HOME, /tmp/stillfail-e2e-<uid>),
 # E2E_PORT (18787: the cloud takes it to +5), E2E_RELAY (18740),
 # SF_SRC (the still.fail checkout to clone from; default this one).
-# Its devices are client/core-ts/e2e's (E2E below); what waits for an event is pion/app/scripts/waitfor.mjs and
+# Its devices are e2e/'s, each still.fail's Pion core (e2e/pion-core-driver.ts; E2E below); what waits for an event is pion/app/scripts/waitfor.mjs and
 # pion/app/scripts/platform/chk logwait (pion/tools/apptools, in Pion).
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 cd "$D/.."
 ROOT=$PWD
 export SF_SRC=${SF_SRC:-$ROOT}
-E2E=$ROOT/client/core-ts/e2e
+E2E=$ROOT/e2e
 CHK=$ROOT/pion/app/scripts/platform/chk
 # (E2E_WORK beside this checkout, E2E_STATION the machine's one: the local core and its recorder agree on both)
 E2E_WORK="${E2E_WORK:-$(cd "$ROOT/.." && pwd)/e2e-local}"
-E2E_STATION="${E2E_STATION:-/tmp/mbui-e2e-$(id -u)}"
+E2E_STATION="${E2E_STATION:-/tmp/stillfail-e2e-$(id -u)}"
 export E2E_WORK E2E_STATION
 WORK=$E2E_WORK
 # (absolute: some steps run from elsewhere)
@@ -144,29 +149,55 @@ claim() {
 # argument the most it is given, in s, before it fails
 waitfor() { local s=$1; shift; node "$ROOT/pion/app/scripts/waitfor.mjs" --deadline $s "$@" > /dev/null; }
 
+# A file:// clone asks upload-pack for every blob in HEAD. A sparse CI checkout
+# has only the selected blobs. Borrow its objects without registering a worktree.
+checkout_source() {
+  local want=$1 src_common src_sparse cone
+  local -a opts=()
+  if [ "$(git -C "$SF_SRC" config --bool --get core.sparseCheckout)" = true ]; then
+    src_common=$(cd "$SF_SRC" && cd "$(git rev-parse --git-common-dir)" && pwd)
+    src_sparse=$(git -C "$SF_SRC" rev-parse --path-format=absolute --git-path info/sparse-checkout)
+    cone=$(git -C "$SF_SRC" config --bool --get core.sparseCheckoutCone || echo false)
+    [ -d "$E/.git" ] || git init -q "$E"
+    printf '%s\n' "$src_common/objects" > "$E/.git/objects/info/alternates"
+    # Keep the same history boundary when Actions checks out only one commit.
+    if [ -f "$src_common/shallow" ]; then cp "$src_common/shallow" "$E/.git/shallow"; else rm -f "$E/.git/shallow"; fi
+    # Git checks the index for missing blobs unless it knows this is a partial clone.
+    # Limit that setting to the checkout. No remote supplies the omitted blobs.
+    opts=(-c remote.borrowed.promisor=true)
+    git -C "$E" config core.sparseCheckout true
+    git -C "$E" config core.sparseCheckoutCone "$cone"
+    if [ -f "$src_sparse" ]; then cp "$src_sparse" "$E/.git/info/sparse-checkout"; else rm -f "$E/.git/info/sparse-checkout"; fi
+    if [ "$(git -C "$E" rev-parse --verify HEAD 2>/dev/null || true)" = "$want" ]; then
+      # The selection can change without a new commit.
+      GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" read-tree -mu HEAD
+      return
+    fi
+  else
+    # A full checkout must not keep a previous sparse source's rules or borrowed objects.
+    if [ -d "$E/.git" ] && { [ "$(git -C "$E" config --bool --get core.sparseCheckout)" = true ] || [ -f "$E/.git/objects/info/alternates" ]; }; then
+      rm -rf "$E" "$WORK/stillfail.ready"
+    fi
+    # Fetch only HEAD. Other branches and older revisions can lack blobs too.
+    if [ ! -d "$E/.git" ]; then
+      git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" "$E"
+    fi
+    if [ "$(git -C "$E" rev-parse HEAD)" = "$want" ]; then return; fi
+    git -C "$E" fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
+  fi
+  GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" -c advice.detachedHead=false checkout -q --detach "$want" || die "no source revision $want in $E"
+  rm -f "$WORK/stillfail.ready"
+}
+
 # still.fail, cloned (read only from $SF_SRC: never built or installed in), its packages installed, the station built
 sources() {
   local want
   want=$(git -C "$SF_SRC" rev-parse --verify HEAD) || die "no source revision in $SF_SRC"
-  if [ ! -d $E/.git ]; then
-    # (its tree alone, as below: from a partial clone, git 2.43 clones through upload-pack, which serves no blob the
-    # checkout lacks)
-    git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" $E
-  fi
-  if [ "$(git -C $E rev-parse HEAD)" != "$want" ]; then
-    # (the revision wanted alone: a checkout that shares its repository with others has branches whose objects it may
-    # lack, and fetching them all fails; failed, the run stops, never going on with the revision before. Its tree
-    # alone, --depth 1: a checkout made as a partial clone (ci-1's, whose work directory the pipeline's jobs check out
-    # with `filter: blob:none`) has only that tree's blobs, and its upload-pack fetches no others: the history was what
-    # side 43803791237's locks and rigs could not have, 2026-11-16)
-    git -C $E fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
-    git -C $E -c advice.detachedHead=false checkout -q --detach $want || die "no source revision $want in $E"
-    rm -f $WORK/stillfail.ready
-  fi
+  checkout_source "$want"
   if [ "$(cat $WORK/stillfail.ready 2>/dev/null)" != "$want" ]; then
     say "installing still.fail $(git -C $E log --oneline -1 | cut -c1-60)"
     (cd $E && pnpm install --frozen-lockfile --ignore-scripts >$WORK/install.log 2>&1) || die "install failed ($WORK/install.log)"
-    for p in cloud station client/core-ts; do
+    for p in cloud station; do
       (cd $E/$p && pnpm install --frozen-lockfile >>$WORK/install.log 2>&1) || die "install of $p failed"
     done
     (cd $E/station && pnpm run build:node >>$WORK/install.log 2>&1) || die "station build failed"
@@ -216,7 +247,7 @@ start_station() {
   mkfifo "$RUN/station.ready"
   exec 9<> "$RUN/station.ready"
   (. $RUN/station-env.sh && slack_api $STATION && detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee "$RUN/station.log" \
-    --line 'Node [0-9]+ has taken over' --mark "$RUN/station.ready" -- \
+    --line '(Node|Pion) [0-9]+ has taken over' --mark "$RUN/station.ready" -- \
     "$launcher" run --app "$STATION/app" --data "$STATION/data" 9>&- & echo $! > "$RUN/station.pid")
   if ! IFS= read -r -t 60 ready <&9; then
     exec 9>&-
@@ -318,9 +349,6 @@ export HOME=$STATION/home
 export PATH=$E2E/fake:$E/station/test/fake:\$PATH
 export STILLFAIL_NO_DISCOVERY=1
 export STILLFAIL_TEST_HOST=1
-# (its stations take a chain's new `moved` from a device, which a station refuses `handover_disabled` otherwise: the
-# moved rounds, as the cloud's ALLOW_MOVED_FOR_TESTS above)
-export STILLFAIL_ALLOW_MOVED_FOR_TESTS=1
 export STILLFAIL_DATA=$STATION/data
 export STILLFAIL_MESH_NATIVE=$(native mesh)
 export STILLFAIL_RUNNER=$(native runner)
@@ -338,8 +366,8 @@ EOF
   peer setup >$RUN/peer-setup.log 2>&1 || { cat $RUN/peer-setup.log; die "the peer could not make the chat"; }
   account=$(curl -sf "$ORIGIN/__dev/account?user=alice") || die "no mock account"
   cat > $RUN/e2e-env.sh <<EOF
-export MBUI_CLOUD=$ORIGIN
-export MBUI_CORE_ACCOUNT_B64=$(printf '%s' "$account" | base64 | tr -d '\n')
+export STILLFAIL_APP_CLOUD=$ORIGIN
+export STILLFAIL_CORE_ACCOUNT_B64=$(printf '%s' "$account" | base64 | tr -d '\n')
 export E2E_PORT=$PORT E2E_RELAY=$RELAY_PORT E2E_STATION=$STATION
 EOF
   say "up: cloud $ORIGIN, relay :$RELAY_PORT, station $(cat $RUN/station.pid), $(tail -1 $RUN/peer-setup.log)"
@@ -394,15 +422,15 @@ down() {
 }
 
 peer() {
+  pion_core_env
   (. $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/peer-home; mkdir -p $HOME
-   E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/peer E2E_FILES=$WORK/files node $E2E/peer.ts "$@")
+   E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/peer E2E_FILES=$WORK/files E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node $E2E/peer.ts "$@")
 }
 
-# When STILLFAIL_CORE=pion, build the native Pion Core E2E stdio driver once per run (incremental via pionc CAS).
+# The devices' core: the native Pion core's E2E stdio driver, built once a run (incremental via pionc's CAS) unless
+# E2E_PION_CORE_BIN gives it.
 pion_core_env() {
-  if [ "${STILLFAIL_CORE:-ts}" != "pion" ]; then
-    return 0
-  fi
   if [ -n "${E2E_PION_CORE_BIN:-}" ] && [ -x "$E2E_PION_CORE_BIN" ]; then
     return 0
   fi
@@ -423,30 +451,36 @@ pion_core_env() {
 # cloud-freeze, second-station, second-stop, second-again), its devices' data under $WORK/locks
 locks() {
   pion_core_env
-  local core=${STILLFAIL_CORE:-ts}
   (export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/locks-home; mkdir -p $HOME
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/locks E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
-     E2E_RELAY=$RELAY_PORT STILLFAIL_CORE=$core E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
      E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node $E2E/locks.ts </dev/null)
 }
 # e2e/locks-moved.ts the same way (a workspace's chain handed over to its people's own logs, and what is done in it
 # after), a run of its own on a fresh cloud and stations, its devices' data under $WORK/locks-moved
 locks_moved() {
   pion_core_env
-  local core=${STILLFAIL_CORE:-ts}
   (export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/locks-moved-home; mkdir -p $HOME
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/locks-moved E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
-     E2E_RELAY=$RELAY_PORT STILLFAIL_CORE=$core E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
      E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node $E2E/locks-moved.ts </dev/null)
+}
+# FILE (e2e/pair.ts) the same way, its device's and machines' data under $WORK/one
+run_one() {
+  pion_core_env
+  (bin=${E2E_PAIR_STATION_BIN:-$(native station-pion)}
+   export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; unset STILLFAIL_DATA; export HOME=$WORK/one-home; mkdir -p $HOME
+   E2E_PAIR_STATION_BIN=$bin E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/one E2E_WORK=$WORK E2E_STATION=$STATION \
+     E2E_PORT=$PORT E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node "$ROOT/${1:?a run}" </dev/null)
 }
 # e2e/rigs.ts the same way (a rig enrolled beside the test station, asked for, granted, used, taken back), its devices'
 # data under $WORK/rigs
 rigs() {
   pion_core_env
-  local core=${STILLFAIL_CORE:-ts}
   (export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/rigs-home; mkdir -p $HOME
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/rigs E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
-     E2E_RELAY=$RELAY_PORT STILLFAIL_CORE=$core E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_RELAY=$RELAY_PORT E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
      E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node $E2E/rigs.ts </dev/null)
 }
 
@@ -458,13 +492,12 @@ rigs() {
 # step holds the drill's thread itself (a synchronous child that never ends: drill 8 sat 2 h 38 min so).
 move() {
   pion_core_env
-  local core=${STILLFAIL_CORE:-ts}
   local most=${E2E_MOVE_LIMIT:-14400} chk
   # (chk's program found before HOME is the drill's: built and kept under the real HOME's cache, apptool.sh)
   chk=$("$CHK" path) || return 1
   (export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/move-home; mkdir -p $HOME
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/move E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
-     E2E_RELAY=$RELAY_PORT E2E_MOVE_LIMIT=$most STILLFAIL_CORE=$core E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
+     E2E_RELAY=$RELAY_PORT E2E_MOVE_LIMIT=$most E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
      E2E_PION_SHELL_LIB_DIR=${E2E_PION_SHELL_LIB_DIR:-} node ${E2E_DRILL_NODE:-} $E2E/move.ts </dev/null &
    local pid=$! rc
    # (the drill's end as the system tells it, pion/app's chk logwait --pid; past the run's limit, 2: killed, given
@@ -609,23 +642,31 @@ lock_state() {
   [ -n "$f" ] || { echo "LOCK off"; return; }
   (cd $E/station && node --input-type=module -e "
 import { readFileSync } from 'node:fs';
-const { fold, state4Moved } = await import('../shared/lock.ts');
+const { entryHash, fold, linearState, state4Moved } = await import('../shared/lock.ts');
 const j = JSON.parse(readFileSync(process.argv[1], 'utf8'));
-const chain = fold(j.entries ?? j, null);
+const entries = j.entries ?? j;
+const chain = fold(entries, null);
 let s = chain;
-if (chain.moved !== undefined && !chain.disabled) {
-  // (its chain moved to its people's logs: the state in force is the rules' of the logs and bodies this station keeps,
-  // read with the chain as it moved, by its clock, as station/src/cloud/state.ts forceOf makes it; LOCK says it on or
-  // off, MOVED the root and how)
+if (!chain.disabled && (chain.moved !== undefined || chain.persons.size > 0)) {
   const data = process.argv[1].replace(/\/mesh\/.*$/, '');
   const read = (f, or) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return or; } };
   const kept = read(data + '/mesh/person-chains.json', {});
-  const logs = Object.values(kept.chains ?? kept).filter((c) => Array.isArray(c));
-  const ws = (j.entries ?? j)[0].ws;
-  const bodies = (read(data + '/mesh/locks/' + ws + '.bodies.json', {}).bodies ?? []);
-  const f = state4Moved(ws, j.entries ?? j, logs, bodies, Math.floor(Date.now() / 1000));
-  s = { ...f.state, disabled: f.on !== 'on', seq: chain.seq, head: chain.head };
-  console.log('MOVED ' + chain.moved.slice(0, 12) + ' ' + f.on.replace(' ', '-') + ' logs=' + logs.length + ' bodies=' + bodies.length);
+  const logs = Object.values(kept.chains ?? kept).filter((c) => Array.isArray(c) && c.length > 0);
+  const now = Math.floor(Date.now() / 1000);
+  if (chain.moved !== undefined) {
+    const ws = entries[0].ws;
+    const bodies = (read(data + '/mesh/locks/' + ws + '.bodies.json', {}).bodies ?? []);
+    const f = state4Moved(ws, entries, logs, bodies, now);
+    s = { ...f.state, disabled: f.on !== 'on', seq: chain.seq, head: chain.head };
+    console.log('MOVED ' + chain.moved.slice(0, 12) + ' ' + f.on.replace(' ', '-') + ' logs=' + logs.length + ' bodies=' + bodies.length);
+  } else {
+    s = linearState(chain, entries, logs, now).state;
+    const byRoot = new Map(logs.map((c) => [entryHash(c[0]), c]));
+    for (const [sub, root] of chain.persons) {
+      const log = byRoot.get(root);
+      if (log !== undefined) console.log('PERSON_HEAD ' + sub + ' ' + entryHash(log.at(-1)));
+    }
+  }
 }
 console.log(s.disabled ? 'LOCK off' : 'LOCK on ' + s.seq);
 for (const [id, d] of s.devices) console.log('DEVICE ' + id.slice(0, 12) + ' ' + d.sub + ' ' + d.kind + ' own=' + d.own + ' exp=' + (d.exp ?? '-') + ' ' + (d.label ?? ''));
@@ -855,7 +896,7 @@ more_launch() {
   mkfifo "$RUN/$n.ready"
   exec 9<> "$RUN/$n.ready"
   (. $RUN/station-env.sh && export HOME=$B/home STILLFAIL_DATA=$B/data && slack_api $B && detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee "$RUN/$n.log" \
-    --line 'Node [0-9]+ has taken over' --mark "$RUN/$n.ready" -- \
+    --line '(Node|Pion) [0-9]+ has taken over' --mark "$RUN/$n.ready" -- \
     "$launcher" run --app $B/app --data $B/data 9>&- >/dev/null 2>&1 & echo $! > $RUN/$n.pid)
   if ! IFS= read -r -t 60 ready <&9; then
     exec 9>&-
@@ -939,6 +980,52 @@ wait_chat() {
   say "the station has the chat \"$w\""
 }
 
+# Watch before reading so an update arriving during the first read cannot be missed.
+wait_profile_submit() {
+  local log=$1
+  [ -f "$log" ] || die "no profile recording log"
+  node - "$log" <<'JS'
+const fs = require("node:fs");
+const log = process.argv[2];
+const deadline = AbortSignal.timeout(60 * 1000);
+deadline.addEventListener("abort", () => {
+  console.error("timed out waiting for the profile form to allow submission");
+  process.exit(1);
+});
+const watch = fs.watch(log, check);
+function check() {
+  let id, ready = false;
+  for (const line of fs.readFileSync(log, "utf8").split("\n")) {
+    const at = line.indexOf("CORETRACE ");
+    if (at < 0) continue;
+    let event;
+    try { event = JSON.parse(line.slice(at + 10)); } catch { continue; }
+    const out = event?.out;
+    const msg = event?.in;
+    if (out?.subscribe?.topic === "profileFlow") {
+      id = out.id;
+      ready = false;
+    }
+    if (id == null) continue;
+    if (out?.id === id && out.unsubscribe) id = undefined;
+    if (msg?.id !== id || id == null) continue;
+    if (Object.hasOwn(msg, "value")) ready = msg.value?.canSubmit === true;
+    for (const op of msg.delta ?? []) {
+      if (!Array.isArray(op.path)) continue;
+      if (!op.path.length) ready = op.set?.canSubmit === true;
+      if (op.path.length === 1 && op.path[0] === "canSubmit") ready = op.set === true;
+    }
+  }
+  if (id == null) {
+    console.error("no active profile form subscription");
+    process.exit(1);
+  }
+  if (ready) watch.close();
+}
+check();
+JS
+}
+
 # whether alice keeps the test chat pinned, as the station has it
 pins() {
   local s=$(python3 -c "import json; print(json.load(open('$WORK/peer/chat.json'))['session'])")
@@ -1001,6 +1088,7 @@ case "${1:-all}" in
   reads) reads ;;
   pins) pins ;;
   wait-chat) shift; wait_chat "$@" ;;
+  wait-profile-submit) shift; wait_profile_submit "$@" ;;
   android-ime) shift; android_ime "$@" ;;
   android-installer) android_installer ;;
   freeze) freeze ;;
@@ -1041,6 +1129,11 @@ case "${1:-all}" in
   crash) shift; crash "$@" ;;
   again) shift; again "$@" ;;
   halt) shift; if [ "${1:?a station}" = station ]; then stop station; pkill -f "$STATION/data" 2>/dev/null || true; say "station halted"; else second_stop $1; fi ;;
+  run) shift; run_one "$@" ;;
+  run-all)
+    trap down EXIT
+    up
+    run_one "$2" || { rc=$?; kept locks || true; exit $rc; } ;;
   rigs) rigs ;;
   rigs-all)
     trap down EXIT

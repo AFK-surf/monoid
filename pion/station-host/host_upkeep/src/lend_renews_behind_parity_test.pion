@@ -46,7 +46,8 @@ fn lrb_ask_lend(
   ch
 }
 
-test "parity(lend-renews-behind): Claude early-renewal answers fresh within bound, falls back at 10s bound with single-flight behind, and waits past bound below 5m margin" {
+test "parity(lend-renews-behind): Claude early-renewal answers fresh within bound, falls back at 10s bound with single-flight behind, and waits past bound below 5m margin" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -145,7 +146,8 @@ test "parity(lend-renews-behind): Claude early-renewal answers fresh within boun
   mesh.cleanup()
 }
 
-test "parity(lend-renews-behind): Antigravity CLI right above 42m lends at 10s bound and on transient failure; below 42m waits past bound and fails on transient or 401" {
+test "parity(lend-renews-behind): Antigravity CLI right above 42m lends at 10s bound and on transient failure; below 42m waits past bound and fails on transient or 401" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

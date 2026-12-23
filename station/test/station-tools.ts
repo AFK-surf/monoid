@@ -9,10 +9,10 @@ import { feishuTools } from "../src/feishu/tool.ts";
 import { loginTools } from "../src/logins/tool.ts";
 import { gitIdentityTools } from "../src/git-identity/module.ts";
 import { rigTools } from "../src/rigs/tool.ts";
+import { enrollTools } from "../src/enroll/tool.ts";
+import { folderOrganizeTools } from "../src/folders/tool.ts";
 import { searchTools } from "../src/search/tool.ts";
-import { archiveTools } from "../src/tools/archive.ts";
 import { chatTools } from "../src/tools/chat.ts";
-import { projectTools } from "../src/tools/projects.ts";
 import { computerTools } from "../src/tools/computer.ts";
 import { feedbackTools } from "../src/tools/feedback.ts";
 import { forwardTools } from "../src/tools/forward.ts";
@@ -37,8 +37,6 @@ export function stationTools(): Tool[] {
   const none = {} as any;
   return [
     ...chatTools(none),
-    ...projectTools(none),
-    ...archiveTools(none),
     ...remoteTools(none),
     ...workspaceSizeTools(none, none),
     ...jobTools(none, () => null),
@@ -60,6 +58,8 @@ export function stationTools(): Tool[] {
     ...versionTools(none),
     ...moveTools(none),
     ...rigTools(none),
+    ...enrollTools(none),
+    ...folderOrganizeTools(none),
     ...searchTools(none),
     ...vaultTools(none, () => null, none),
     ...passwordTools(none, () => null),

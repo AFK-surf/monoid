@@ -1,0 +1,150 @@
+// The other accounts' databases and slots opened after the first chats (`account_pool.pion` `pool_defer_startup`):
+// never in the turn that answers the app's `chats` (its own work nor its drain), each in a timer's turn of its own,
+// one account a turn; the headless deadline's at once in its own wake; nothing opened, and no timer left, once the
+// session stops meanwhile; and an account opened on demand in between taken as it is, never opened twice.
+
+import "base_codec"
+import "sync"
+
+fn rsd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// `subs` signed in here after `u-a` (mounted), each with its own database (`/v1/me` kept), their slots deferred to
+/// the first chats as `start_runtime` defers them (`open_startup_slots`, `pool_defer_startup`).
+fn rsd_session(h : Harness, subs : Array[String]) -> RuntimeSession {
+  let (sess, _, _) = rgn_session(h)
+  let stored = [so_stored("u-a", "ref-a")]
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  for sub in subs {
+    let docs : Map[String, String] = Map::new()
+    docs.set("me", "{\"user\":{\"sub\":\"" + sub + "\"}}")
+    h.own_docs.set(encode_account_db_name(sub), docs)
+    stored.push(so_stored(sub, "ref-" + sub))
+    sids.set(sub, "s-" + sub)
+  }
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(stored, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, stored, sids)
+  open_startup_slots(sess, true)
+  pool_defer_startup(sess)
+  let _ = h.rt.run_ready()
+  sess
+}
+
+fn rsd_opened(h : Harness, sub : String) -> Int {
+  h.opened_count(encode_account_db_name(sub))
+}
+
+/// Whether `sub` runs in a slot of its own and its database is held.
+fn rsd_running(sess : RuntimeSession, sub : String) -> Bool {
+  slot_of(sess, sub).is_some() && sess.pool.slot(sub).is_some() && !sess.slots.deferred.contains(sub)
+}
+
+fn rsd_chats(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + sess.core.workspace + "\"}}")
+  rgn_settle(h, sess)
+  rsd_must(emitted("\"id\":" + id.to_string() + ",\"value\"") == 1, "the first chats said: " + emitted_text())
+}
+
+/// One timer's turn `STARTUP_YIELD_MS` on, and what the slot it opened asks of storage answered.
+fn rsd_yield(h : Harness, sess : RuntimeSession, sub : String) -> Unit {
+  h.rt.advance(STARTUP_YIELD_MS)
+  sl_stage(h, sub)
+  rgn_settle(h, sess)
+}
+
+test "runtime: startup defer: the first chats' turn opens no other account, its drain neither; the next turn opens it, its slot and owners" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b"])
+  rsd_must(rsd_opened(h, "u-b") == 0 && sess.slots.deferred == ["u-b"], "u-b deferred at start: " + h.db_log.join(" "))
+  let now = h.rt.now()
+  rsd_chats(h, sess, 83)
+  rsd_must(rsd_opened(h, "u-b") == 0 && sess.pool.slot("u-b").is_none(), "u-b's database not opened in the chats' turn: " + h.db_log.join(" "))
+  rsd_must(sess.slots.deferred == ["u-b"] && slot_of(sess, "u-b").is_none(), "u-b's slot still deferred")
+  rsd_must(sess.pool.first_chats.is_some() && h.rt.next_timer() == Some(now + STARTUP_YIELD_MS.to_int64()), "its opening a timer's turn away")
+  rsd_yield(h, sess, "u-b")
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_running(sess, "u-b"), "u-b opened once, in its slot: " + h.db_log.join(" "))
+  rsd_must(sess.pool.first_chats.is_none() && sess.pool.startup.is_none(), "the startup opening ended")
+  // (the owners kept again with u-b verified: its database read in the background from now)
+  let (_, complete) = compute_runtime_workspace_owners(sess)
+  rsd_must(complete, "every account verified")
+  // the chats again: nothing opened again
+  rsd_chats(h, sess, 84)
+  h.rt.advance(1200)
+  rgn_settle(h, sess)
+  rsd_must(rsd_opened(h, "u-b") == 1, "never opened twice: " + h.db_log.join(" "))
+}
+
+test "runtime: startup defer: three other accounts open one a turn, in sign-in order, after the first chats" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b", "u-c", "u-d"])
+  rsd_chats(h, sess, 83)
+  rsd_must(rsd_opened(h, "u-b") == 0 && rsd_opened(h, "u-c") == 0 && rsd_opened(h, "u-d") == 0, "t+0: none: " + h.db_log.join(" "))
+  rsd_yield(h, sess, "u-b")
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_running(sess, "u-b"), "t+1: u-b: " + h.db_log.join(" "))
+  rsd_must(rsd_opened(h, "u-c") == 0 && rsd_opened(h, "u-d") == 0 && sess.slots.deferred == ["u-c", "u-d"], "t+1: u-c and u-d wait: " + h.db_log.join(" "))
+  rsd_must(sess.pool.first_chats.is_some(), "the opening goes on")
+  rsd_yield(h, sess, "u-c")
+  rsd_must(rsd_opened(h, "u-c") == 1 && rsd_running(sess, "u-c"), "t+2: u-c: " + h.db_log.join(" "))
+  rsd_must(rsd_opened(h, "u-d") == 0 && sess.slots.deferred == ["u-d"], "t+2: u-d waits: " + h.db_log.join(" "))
+  rsd_yield(h, sess, "u-d")
+  rsd_must(rsd_opened(h, "u-d") == 1 && rsd_running(sess, "u-d"), "t+3: u-d: " + h.db_log.join(" "))
+  rsd_must(sess.slots.deferred.length() == 0 && sess.pool.first_chats.is_none() && sess.pool.startup.is_none(), "all opened, the opening ended")
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_opened(h, "u-c") == 1, "each once: " + h.db_log.join(" "))
+}
+
+test "runtime: startup defer: the session stopping before the next turn opens nothing and leaves no timer of it" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b", "u-c"])
+  let now = h.rt.now()
+  rsd_chats(h, sess, 83)
+  rsd_must(h.rt.next_timer() == Some(now + STARTUP_YIELD_MS.to_int64()), "its turn due")
+  close_session_dbs(sess)
+  let _ = h.rt.run_ready()
+  rsd_must(sess.pool.first_chats.is_none() && sess.pool.startup.is_none(), "the opening let go of")
+  rsd_must(h.rt.next_timer() != Some(now + STARTUP_YIELD_MS.to_int64()), "its timer let go of")
+  h.rt.advance(1200)
+  let _ = h.rt.run_ready()
+  rsd_must(rsd_opened(h, "u-b") == 0 && rsd_opened(h, "u-c") == 0, "nothing opened: " + h.db_log.join(" "))
+}
+
+test "runtime: startup defer: the headless deadline opens the other account in its own wake, no turn later" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b"])
+  h.rt.advance(1199)
+  rgn_settle(h, sess)
+  rsd_must(rsd_opened(h, "u-b") == 0, "not before the deadline: " + h.db_log.join(" "))
+  h.rt.advance(1)
+  sl_stage(h, "u-b")
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_running(sess, "u-b"), "at the deadline: " + h.db_log.join(" "))
+  rsd_must(sess.pool.first_chats.is_none() && sess.pool.startup.is_none(), "the opening ended")
+}
+
+test "runtime: startup defer: an account read on demand before its turn opens at once, its turn taking the one held" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b"])
+  rsd_chats(h, sess, 83)
+  rsd_must(rsd_opened(h, "u-b") == 0, "deferred: " + h.db_log.join(" "))
+  // (a page of u-b's asked for before its turn: its database opened at once)
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rsd_must(rsd_opened(h, "u-b") == 1 && sess.pool.slot("u-b").is_some(), "opened on demand at once: " + h.db_log.join(" "))
+  rsd_yield(h, sess, "u-b")
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_running(sess, "u-b"), "its turn took the one held: " + h.db_log.join(" "))
+}
+
+test "runtime: startup defer: a switch to the other account before its turn mounts it at once, its turn opening nothing again" {
+  let h = Harness::new()
+  let sess = rsd_session(h, ["u-b"])
+  rsd_chats(h, sess, 83)
+  rap_switch(h, sess, 81, "u-b")
+  rsd_must(emitted("\"id\":81,\"ok\"") == 1 && rsd_opened(h, "u-b") == 1, "switched at once: " + emitted_text() + " " + h.db_log.join(" "))
+  h.rt.advance(STARTUP_YIELD_MS)
+  rgn_settle(h, sess)
+  rsd_must(rsd_opened(h, "u-b") == 1 && rsd_opened(h, "u-a") == 1, "nothing opened again: " + h.db_log.join(" "))
+  rsd_must(sess.pool.first_chats.is_none() && sess.pool.startup.is_none(), "the opening ended")
+}

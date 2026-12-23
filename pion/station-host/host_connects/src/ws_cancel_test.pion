@@ -1,0 +1,51 @@
+import "host_runtime"
+import "station_sys"
+
+test "connect shutdown interrupts a stalled WebSocket upgrade" (w : World) {
+  station_sys::set_world(w)
+  stalled_upgrade(w, true)
+  stalled_upgrade(w, false)
+}
+
+fn stalled_upgrade(w : World, headers : Bool) -> Unit {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0)
+  let url = "ws://127.0.0.1:" + tcp_local_port(w, listener).to_string() + "/ws"
+  let stop = host_runtime::CancelToken::new()
+  let fd = host_runtime::subscribe(stop)
+  debug_assert(fd >= 0)
+  let path = "/proc/self/fd/" + fd.to_string()
+  let wake = station_sys::readlink(path)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      debug_assert(hc_watch_wait_readable(listener, 5000) == 1)
+      let peer = tcp_accept(w, listener)
+      debug_assert(peer >= 0)
+      let mut request = ""
+      while !request.contains("\r\n\r\n") {
+        debug_assert(hc_watch_wait_readable(peer, 5000) == 1)
+        let chunk = tcp_read(w, peer, 4096)
+        debug_assert(chunk != "")
+        request = request + chunk
+      }
+      // Leave the Upgrade unanswered. The client must drop its socket when cancelled.
+      debug_assert(hc_watch_wait_readable(peer, 0) == 0)
+      host_runtime::cancel(stop)
+      debug_assert(hc_watch_wait_readable(peer, 17000) != 0)
+      debug_assert(tcp_read(w, peer, 1) == "")
+      tcp_close(w, peer)
+    })
+    let start = clock_monotonic_us()
+    let failed = if headers {
+      ws_connect_headers(url, [("X-Test", "cancel")], 15000, cancel_fd=fd).is_err()
+    } else {
+      ws_connect_cancel(url, 15000, fd) == 0L
+    }
+    let elapsed = clock_monotonic_us() - start
+    host_runtime::unsubscribe(w, stop, fd)
+    debug_assert(host_runtime::cancelled(stop) && failed)
+    debug_assert(elapsed < 10000000L, "upgrade took " + elapsed.to_string() + " us")
+  })
+  if wake.is_some() { debug_assert(station_sys::readlink(path) != wake) }
+  tcp_close(w, listener)
+}

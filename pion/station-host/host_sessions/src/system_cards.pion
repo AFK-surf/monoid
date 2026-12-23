@@ -60,7 +60,7 @@ fn card_request(card : base_codec::Json) -> Option[CardRequest] {
       _ => None
     }
   }
-  for kind in ["vault", "password", "rig", "adb", "plugin"] {
+  for kind in ["vault", "password", "rig", "adb", "plugin", "enroll", "folderOrganize"] {
     match base_codec::json_get(card, kind) {
       Some(of) => match of { Obj(_) => return Some(CardRequest::{ kind: kind, id: field(of, "request"), station: "" }); _ => () }
       None => ()
@@ -165,6 +165,20 @@ fn card_standing(
       Err(_) => Unknown
     }
   }
+  if kind == "enroll" {
+    return match enroll_standing(db, id) {
+      Ok(Some((status, at_secs))) if status == "pending" => pending_standing(at_secs, now_ms, false)
+      Ok(_) => Gone
+      Err(_) => Unknown
+    }
+  }
+  if kind == "folderOrganize" {
+    return match folder_proposal_standing(db, id) {
+      Ok(Some((status, at_secs))) if status == "pending" => pending_standing(at_secs, now_ms, false)
+      Ok(_) => Gone
+      Err(_) => Unknown
+    }
+  }
   let mut vault_ws = ""
   let read = match kind {
     "vault" => match session_ws(db, home, card.author) {
@@ -206,7 +220,7 @@ fn card_standing(
 /// (store.ts `closeStrandedCard`).
 fn close_stranded_card(db : sql_db::Db, card : WaitingCard, now_ms : Int64) -> Bool {
   match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    t.run("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_int64(card.thread), base_codec::json_int64(card.n), base_codec::json_str(card.author), base_codec::json_int64(now_ms)])
+    t.run_thread_entry("INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_int64(card.thread), base_codec::json_int64(card.n), base_codec::json_str(card.author), base_codec::json_int64(now_ms)], card.thread)
   }) {
     Ok(n) => n > 0
     Err(_) => false

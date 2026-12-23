@@ -17,13 +17,32 @@ pub fn panel_row_in_node(v : view::View) -> ui::Style {
   let at = panel_in_of(v)
   let reach = dmin(at.rows_out, corner_inset)
   if at.small {
-    small_panel_row_in_node()
+    if comma_look_set.untracked() && at.words > 0.0 && at.words != text_in {
+      ui::style(px=room(at.words), radius=menu_item_radius())
+    } else {
+      small_panel_row_in_node()
+    }
   } else if at.words == 0.0 && reach > 0.0 {
     ui::style(mx=room(-reach), px=room(reach), radius=rounded(dialog_row_corner))
   } else if at.sides > 0.5 {
     panel_words_in_node(v).then(panel_row_round())
   } else {
     panel_words_in_node(v)
+  }
+}
+
+///|
+/// The corner panel_row_in_node gives row node `v` (what its press ripples round, rippled_node's): a small panel's row's
+/// (menu_item_corner), a dialog's row's, or none where it stands square across.
+pub fn panel_row_in_corner(v : view::View) -> Double {
+  let at = panel_in_of(v)
+  let reach = dmin(at.rows_out, corner_inset)
+  if at.small {
+    menu_item_corner()
+  } else if (at.words == 0.0 && reach > 0.0) || at.sides > 0.5 {
+    dialog_row_corner
+  } else {
+    0.0
   }
 }
 

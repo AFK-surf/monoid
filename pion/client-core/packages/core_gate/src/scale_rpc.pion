@@ -1,0 +1,91 @@
+import "base_codec"
+import "views"
+
+/// Each line of stdin answered on stdout till it ends.
+fn gate_rpc(world : World, handle : (String, base_codec::Json) -> String) -> Int {
+  while true {
+    match io_read_line(world) {
+      None => break
+      Some(line) => {
+        if line.length() == 0 {
+          continue
+        }
+        let resp = match base_codec::json_parse(line) {
+          base_codec::JsonParseResult::Err(e) => err_resp("json parse error: " + e)
+          base_codec::JsonParseResult::Ok(req) => handle(j_s(req, "op"), j_get(req, "args"))
+        }
+        io_println(world, resp)
+      }
+    }
+  }
+  0
+}
+
+fn math_drawing_op(op : String, args : base_codec::Json) -> String {
+  if op != "math.drawing" { return err_resp("unknown op: " + op) }
+  ok_resp(views::math_drawing(j_s(args, "source"), j_b(args, "display")))
+}
+
+struct ScaleRpc {
+  mut session : Option[ScaleSession]
+}
+
+fn scale_rpc(world : World) -> Int {
+  let rpc = ScaleRpc::{ session: None }
+  let code = gate_rpc(world, fn(op : String, args : base_codec::Json) -> String {
+    rpc.call(op, args, world)
+  })
+  if rpc.session is Some(sess) && sess.direct_sql is Some(gs) { gs.close() }
+  code
+}
+
+fn ScaleRpc::call(self : ScaleRpc, op : String, args : base_codec::Json, world : World) -> String {
+  if op == "collections.applyKeyed" { return sfreplay_op(op, args) }
+  if op == "budget.open" {
+    if let Some(prev) = self.session { prev.close() }
+    self.session = None
+    match scale_open(args, world) {
+      Err(e) => return err_resp(e)
+      Ok(sess) => self.session = Some(sess)
+    }
+  }
+  let sess = match self.session {
+    Some(s) => s
+    None => return err_resp("budget.open required")
+  }
+  if op == "core.wire" {
+    let raw_str = match base_codec::json_get(args, "rawText") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => base_codec::json_stringify(j_get(args, "msg"))
+    }
+    let answered = sess.core.handle_wire(raw_str)
+    // (the turns after it while the app sends nothing, as `core_runtime` runs them: what finds each chat made of the
+    // records this message or those before it wrote, `cc_chat_find.pion`)
+    while sess.core.chat_find_turn() {}
+    match answered {
+      None => return ok_resp(base_codec::json_null())
+      Some((resp_json, bytes)) => {
+        match scale_wire(resp_json, bytes) {
+          base_codec::JsonParseResult::Ok(j) => return ok_resp(j)
+          base_codec::JsonParseResult::Err(e) => return err_resp("bad wire json: " + e)
+        }
+      }
+    }
+  }
+  let resp = if op == "budget.open" { ok_resp(jb(true)) } else { budget_call(op, args, sess) }
+  if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
+  if op == "budget.close" { self.session = None }
+  resp
+}
+
+// Only the line-oriented test driver wraps binary preview frames. Keep the actual wire JSON too,
+// so scale tests can feed it to the app unchanged and count both parts before applying deltas.
+fn scale_wire(text : String, bytes : Option[Bytes]) -> base_codec::JsonParseResult {
+  let parsed = base_codec::json_parse(text)
+  if bytes is Some(b) && text.contains("\"inlinePreviews\"") && parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) {
+    fields.push(("previewBytes64", base_codec::json_str(base_codec::base64_encode(b))))
+    fields.push(("previewJsonBytes", base_codec::json_int(text.length())))
+    fields.push(("previewJson", base_codec::json_str(text)))
+  }
+  parsed
+}

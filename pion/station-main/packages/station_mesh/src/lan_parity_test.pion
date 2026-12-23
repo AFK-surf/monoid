@@ -103,3 +103,12 @@ test "parity(lan): is_lan_address and paths_on_lan match lan.ts isLanAddress and
   let chosen = fn(raw : String) -> Bool { paths_chosen(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }) }
   if !chosen("[{\"selected\":true,\"ip\":\"35.1.2.3:1\"}]") || chosen("{\"value\":[]}") || chosen("[{\"selected\":false,\"ip\":\"10.0.0.1:1\"}]") { panic("a path chosen or none") }
 }
+
+test "path tiers distinguish public addresses and scoped transports from relays" {
+  let tier = fn(raw : String) -> String { path_tier(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }) }
+  debug_assert(tier("[{\"selected\":true,\"ip\":\"100.64.0.1:1\"}]") == "direct", "tailnet")
+  debug_assert(tier("[{\"selected\":true},{\"ip\":\"8.8.8.8:1\"}]") == "unknown", "unselected public IP cannot vouch for a scope")
+  debug_assert(tier("[{\"selected\":true}]") == "unknown", "scope alone")
+  debug_assert(tier("[{\"selected\":true,\"relay\":\"r\"}]") == "relay", "relay")
+  debug_assert(tier("[{\"selected\":true,\"ip\":\"10.0.0.1:1\"}]") == "lan", "private")
+}

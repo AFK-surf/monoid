@@ -1,0 +1,868 @@
+import "base_codec" as b
+import "crypto"
+import "effect"
+import "i18n"
+import "present"
+import "sql"
+import "store"
+import "sqlite_shell"
+import "views"
+
+test "personal folders: activation, update, ordering, deletion and archived project isolation" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  core.folders_opened(DL_ST)
+  gp_must(!core.folder_scopes.contains(OPS_WS) && !core.folder_lanes.contains(DL_ST),"old client remains inactive")
+  let params = "{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\""
+  let made = gp_call(core,1,"folder.create",params + ",\"name\":\"Blue\",\"prompt\":\"Build\"}")
+  gp_must(j_has(made,"ok") && core.folder_scopes.contains(OPS_WS),"activate " + b::json_stringify(made))
+  let _ = gp_call(core,2,"folder.update",params + ",\"name\":\"Navy\"}")
+  let f = shared_field(shared_field(core.folder_doc(OPS_WS),"folders"),"blue")
+  gp_must(j_str(f,"name") == "Navy" && j_str(f,"prompt") == "Build","update preserves prompt")
+  let _ = gp_call(core,3,"folder.reorder",params + ",\"top\":[\"folder:blue\"]}")
+  let shown = arc_shape(arc_groups_of(core,4,40))
+  gp_must(shown.starts_with("folder:blue=") && !shown.contains("project:"),shown)
+  let _ = gp_call(core,6,"folder.delete",params + "}")
+  gp_must(!live_folder(core.folder_doc(OPS_WS),"blue") && !arc_shape(arc_groups_of(core,7,40)).contains("folder:blue"),"tombstone")
+}
+
+test "personal folders: 201 migrated records, manual limit, pagination and convergent ids" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  let rows : Array[(String,b::Json)] = []
+  let big = "设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚设计📚"
+  for i in 0..<201 {
+    let name = big + i.to_string()
+    rows.push((legacy_folder_id(name),legacy_folder(name,b::json_obj([]),10L)))
+  }
+  let doc = b::json_obj([("folders",b::json_obj(rows))])
+  gp_must(core.folder_take(OPS_WS,doc).is_some(),"migration")
+  let all = folder_summaries(core.folder_doc(OPS_WS),"")
+  let page = folder_page(b::json_obj([]),"items",all,0)
+  gp_must(all.length() == 201 && j_has(page,"nextCursor") && b::json_stringify(page).to_bytes().length() <= 32000,"bounded")
+  let answer = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"name\":\"Another\"}")
+  gp_must(gp_code(answer) == "invalid_params","manual only " + b::json_stringify(answer))
+  gp_must(legacy_folder_id("设计📚") == "p_c5265a7230ed","utf8")
+}
+
+test "personal folders: migrated metadata, order, collapsed keys and preset id" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  let name = "Blue"
+  let fid = legacy_folder_id(name)
+  fo_order(core,1,OPS_WS,name,["a1","a0"])
+  arc_set_top(core,["project:Blue",arc_k("u0")])
+  let _ = store::put_workspace_pref(core.db,OPS_WS,"choice:projectsInfo","{\"bad\u{80}\":{},\"Blue\":{\"note\":\"Do it\",\"refs\":[\"a\"],\"icon\":\"glyph:folder\"}}")
+  let _ = core.pp_keep(OPS_WS,[("mine",gp_parse("{\"project\":\"Blue\",\"rev\":1,\"at\":1}"))])
+  let _ = core.patch_prefs_doc(b::json_obj([("groupCollapsed",b::json_obj([(OPS_WS,b::json_str("{\"d\":false,\"x\":[\"project:Blue\"]}"))]))]),false)
+  core.migrate_collapsed(OPS_WS)
+  guard core.current_prefs_doc() is sql::SqlResult::Ok(prefs) else { panic("prefs") }
+  gp_must(j_str(shared_field(prefs,"groupCollapsed"),OPS_WS).contains("folder:" + fid),"collapsed")
+  guard core.folder_upgrade(OPS_WS,core.folder_doc(OPS_WS)) is Some(doc) else { panic("upgrade") }
+  let folders = shared_field(doc,"folders")
+  core.migrate_presets(OPS_WS,folders)
+  let row = shared_field(folders,fid)
+  gp_must(j_str(row,"prompt") == "Do it" && j_str(row,"icon") == "glyph:folder" && present::cj_arr(row,"refs").length() == 1,"metadata")
+  let order = shared_field(doc,"order")
+  gp_must(present::cj_arr(shared_field(order,"byFolder"),fid).length() == 2 && b::json_eq(present::cj_arr(order,"top")[0],b::json_str("folder:" + fid)),"order")
+  gp_must(core.pp_held(OPS_WS) is Some(records) && records.length() == 1 && j_str(records[0].1,"project") == name && j_str(records[0].1,"folder") == fid,"preset")
+}
+
+test "personal folders: stale marks, replay and dangling ids" {
+  let marks = whole_marks(gp_parse("{\"pins\":{\"top\":7},\"pinFolders\":{\"in\":{\"folder\":\"a\",\"at\":9}}}"))
+  gp_must(marks.contains("pin:top") && !marks.contains("pin:in") && marks.contains("pinFolder:in"),"exclusive")
+  let row = with_folder_mark(b::json_obj([]),match marks.get("pinFolder:in") { Some(m) => m.value; None => None })
+  gp_must(j_str(row,"pinFolder") == "a" && j_opt_int64(row,"pinFolderAt") == Some(9L),"pair")
+  gp_must(!j_has(views::live_pin_row(row,b::json_obj([])),"pinFolder"),"dangling")
+  gp_must(!j_has(with_folder_mark(row,None),"pinFolderAt"),"unpin")
+}
+
+test "personal folders: a rejected pin restores both the optimistic row and its order" {
+  let rt = effect::Runtime::new()
+  let (core, _sim, st, station) = b6e1a_cc_rig(rt,"folder-rollback")
+  let _ = core.set_db_account_sub("s1")
+  core.activate_folders(CH_WS)
+  let _ = b6e1a_cc_wire(core,"{\"id\":2,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + station + "\",\"session\":\"k1\",\"pinned\":true,\"folder\":\"\"}}")
+  let _ = rt.run_ready()
+  let top = fn() { present::cj_arr(shared_field(core.folder_doc(CH_WS),"order"),"top") }
+  let pinned = fn() { present::cj_true(b6e1a_cc_chats_row(core,CH_WS,"k1").unwrap_or(b::json_null()),"pinned") }
+  gp_must(st.count("PUT","/sessions/k1/pin") == 1 && pinned() && top().length() == 1,"pending " + b::json_stringify(core.folder_doc(CH_WS)))
+  st.answer("PUT","/sessions/k1/pin",403,"{}")
+  let _ = rt.run_ready()
+  gp_must(!pinned() && top().length() == 0,"restored")
+}
+
+test "personal folders: detail pages retain references before sessions within the frame budget" {
+  let refs : Array[b::Json] = []
+  let mut text = "中"
+  for _ in 0..<8 { text = text + text }
+  for i in 0..<50 { refs.push(b::json_str(text + i.to_string())) }
+  let record = b::json_obj([("refs",b::json_arr(refs))])
+  let sessions = [b::json_str("ws/st/key")]
+  let first = folder_detail(record,sessions,0)
+  let start = present::cj_arr(first,"refs").length()
+  let last = folder_detail(record,sessions,start)
+  gp_must(j_str(first,"nextCursor") == start.to_string() && b::json_stringify(first).to_bytes().length() <= 32000,"detail limit")
+  gp_must(start + present::cj_arr(last,"refs").length() == 50 && present::cj_arr(last,"sessions").length() == 1,"no omissions")
+}
+
+test "personal folders: organize a classified chat and undo only the unchanged pin" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell,"organize-personal")
+  guard store::open_account_db(shell.sh,"organize-personal") is sql::SqlResult::Ok(h) else { panic("open") }
+  let core = ch_core_db(rt,st,h.db)
+  tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"}]")
+  let _ = core.events.apply_snapshot(b::json_obj([("chats",b::json_arr([j_set_field(og_chat(2,"Guide","Docs",true),"tags",b::json_arr([b::json_str("ui-review")]))]))]))
+  ch_overview(core,"st1","{\"features\":[\"folders\"]}")
+  let ws = "{\"scope\":\"" + CH_WS + "\""
+  gp_must(core.folders_enabled(ch_st("st1")),"station capability")
+  gp_must(core.organize_chats(CH_WS,false,personal=true).length() == 1,"one candidate")
+  ch_start(core,100,"folders.organizePlan",ws + "}")
+  let _ = rt.run_ready()
+  let asked = tg_answer_last(st,"POST","/folders/organize-plan",200,"{\"newFolders\":[{\"name\":\"Manual\"}],\"moves\":[{\"station\":\"st1\",\"thread\":2,\"project\":\"Manual\"}]}")
+  gp_must(asked.contains("\"tags\":[\"ui-review\"]") && !asked.contains("\"note\"") && !asked.contains("\"refs\"") && !asked.contains("\"prompt\""),"personal plan uses only chat tags and folder names")
+  gp_must(asked.contains("\"thread\":2"),"legacy classification must not exclude candidates " + asked)
+  let _ = rt.run_ready()
+  let plan = shared_field(ch_later(core,100),"ok")
+  ch_start(core,101,"folders.organizeApply",b::json_stringify(j_set_field(plan,"scope",b::json_str(CH_WS))))
+  let _ = rt.run_ready()
+  let path = "/sessions/batch-pin"
+  let body = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":false,\"folder\":null}]}")
+  gp_must(body.contains("\"expectPinned\":false") && body.contains("\"expectFolder\":null") && body.contains("\"session\":\"c-2\""),body)
+  let _ = rt.run_ready()
+  let done = shared_field(ch_later(core,101),"ok")
+  let bad = b::json_obj([("station",b::json_str(ch_st("st1"))),("thread",b::json_int(999)),("project",b::json_str("Manual"))])
+  let moves = present::cj_arr(plan,"moves")
+  moves.push(bad)
+  let again = b::json_stringify(b::json_obj([("scope",b::json_str(CH_WS)),("moves",b::json_arr(moves))]))
+  ch_start(core,103,"folders.organizeApply",again)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":true,\"folder\":\"other\",\"skipped\":true}]}")
+  let _ = rt.run_ready()
+  let partial = shared_field(ch_later(core,103),"ok")
+  gp_must(j_opt_int64(partial,"skipped") == Some(1L) && b::json_stringify(shared_field(partial,"failedMoves")) == b::json_stringify(b::json_arr([bad])),"do not retry concurrent changes")
+  ch_start(core,104,"folders.organizeApply",again)
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st,"POST",path,503,"{}")
+  let _ = rt.run_ready()
+  let refused = shared_field(ch_later(core,104),"ok")
+  gp_must(j_opt_int64(refused,"failed") == Some(2L) && present::cj_arr(refused,"failedMoves").length() == 2,"station errors preserve original moves")
+  ch_start(core,102,"folders.organizeUndo",b::json_stringify(j_set_field(done,"scope",b::json_str(CH_WS))))
+  let _ = rt.run_ready()
+  let undo = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"c-2\",\"pinned\":true,\"folder\":\"other\",\"skipped\":true}]}")
+  gp_must(undo.contains("\"expectFolder\":\"f_") && undo.contains("\"pinned\":false"),undo)
+  let _ = rt.run_ready()
+  gp_must(j_opt_int64(shared_field(ch_later(core,102),"ok"),"skipped") == Some(1L),"newer move wins")
+}
+
+test "personal folders: subscription migrates a connected station once and carries its marker on reconnect" {
+  let rt = effect::Runtime::new()
+  let (core,st) = fr_core_held(rt,[])
+  let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"projects\",\"folders\"]}")])
+  core.projects_info_of(OPS_WS).loaded.set(DL_ST,true)
+  core.sidebar_opened(DL_ST,false)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  gp_must(st.seen == ["GET /sidebar-order"],"no connection migration")
+  let _ = ch_topic(core,1,"{\"topic\":\"folders\",\"scope\":\"" + OPS_WS + "\"}")
+  let _ = rt.run_ready()
+  gp_must(st.seen.length() == 2 && st.seen[1] == "GET /folders",st.seen.join(","))
+  let answer = fn(index : Int,route : String,body : String) {
+    gp_must(st.seen.length() > index && st.seen[index] == route,route + " in " + st.seen.join(","))
+    fr_answer(st,index,200,body)
+    let _ = rt.run_ready()
+  }
+  answer(1,"GET /folders","{\"folders\":{}}")
+  answer(2,"PUT /folders",b::json_stringify(core.folder_doc(OPS_WS)))
+  answer(3,"POST /folders/migrate-from-projects","{\"discoveredFolders\":[]}")
+  let doc = core.folder_doc(OPS_WS)
+  gp_must(j_has(shared_field(doc,"migratedStations"),"st1"),"station marker")
+  let kept = b::json_stringify(doc)
+  answer(4,"GET /folders","{\"folders\":{}}")
+  answer(5,"PUT /folders",kept)
+  core.folders_opened(DL_ST)
+  let _ = rt.run_ready()
+  answer(6,"GET /folders",kept)
+  answer(7,"PUT /folders",kept)
+  gp_must(st.seen.length() == 8,"idempotent reconnect " + st.seen.join(","))
+}
+
+test "personal folders: an older filed pin survives a ten chat window" {
+  let rows : Array[b::Json] = []
+  for i in 0..<50 { rows.push(gp_chat("new" + i.to_string(),i+1,"",1790000000000L - i.to_int64())) }
+  let old = gp_chat("old",51,"",1780000000000L)
+  rows.push(present::cj_with(present::cj_with(old,"pinFolder",b::json_str("blue")),"pinFolderAt",b::json_int64(4L)))
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\",\"name\":\"Blue\"}")
+  for n in [10,51] {
+    if n == 51 { core.db.indexes_later.set("chat_pin_folder",true) }
+    let v = arc_groups_of(core,n,n)
+    gp_must(fo_ids(v,"folder:blue") == ["old"],"old pin missing or duplicated " + arc_shape(v))
+  }
+}
+
+test "personal folders: the first Arc read activates migration without a folders subscription" {
+  let core = gp_core(effect::Runtime::new(),FileStation::new())
+  gp_must(!core.folder_scopes.contains(OPS_WS),"not activated before Arc")
+  let _ = arc_groups_of(core,4,40)
+  gp_must(core.folder_scopes.contains(OPS_WS),"Arc activates folders")
+}
+
+test "personal Arc respects a named pin outside the first window" {
+  let now = 1790000000000L
+  let rows : Array[b::Json] = []
+  for i in 0..<402 { rows.push(gp_chat("p" + i.to_string(),i+1,"",now - i.to_int64(),pinned=Some(now - i.to_int64()))) }
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"top\":[\"" + DL_ST + "/p401\"]}")
+  let first = arc_shape(arc_groups_of(core,2,1))
+  gp_must(first == arc_k("p401") + "=p401",first)
+}
+
+test "personal Arc limits a folder to its window and respects manual order" {
+  let rows : Array[b::Json] = []
+  for i in 0..<20 {
+    let row = gp_chat("f" + i.to_string(),i+1,"",1790000000000L - i.to_int64())
+    rows.push(present::cj_with(present::cj_with(row,"pinFolder",b::json_str("blue")),"pinFolderAt",b::json_int64(4L)))
+  }
+  let (core,_) = ok_core(effect::Runtime::new(),rows)
+  let _ = gp_call(core,1,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"id\":\"blue\",\"name\":\"Blue\"}")
+  let _ = gp_call(core,2,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"blue\":[\"" + DL_ST + "/f19\",\"" + DL_ST + "/f18\"]}}")
+  let v = arc_groups_of(core,3,2)
+  gp_must(fo_ids(v,"folder:blue") == ["f19","f18"],arc_shape(v))
+}
+
+/// A personal chat row whose station session differs from its id (`chat:<id>`, as real chats are).
+fn pfd_chat(id : String,thread : Int,folder : String) -> b::Json {
+  j_set_field(gp_chat(id,thread,folder,1790000000000L),"session",b::json_str("chat:" + id))
+}
+
+/// A core on a station that keeps folders, its chats as `rows` (`project` is the personal folder each is in).
+fn pfd_core(rt : effect::Runtime,st : FileStation,rows : Array[b::Json]) -> ClientCore {
+  let core = personal_core(rt,st,rows)
+  let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"folders\"]}")])
+  core.set_online(true)
+  core
+}
+
+/// `chat.pin` asked of the station (answered later), its `place` as given.
+fn pfd_pin(core : ClientCore,rt : effect::Runtime,id : Int,session : String,folder : String,place : String) -> Unit {
+  let f = if folder == "" { "null" } else { "\"" + folder + "\"" }
+  let ask = "{\"id\":" + id.to_string() + ",\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"" + session + "\",\"pinned\":true,\"folder\":" + f + ",\"place\":" + place + "}}"
+  match core.handle_wire(ask) {
+    Some((txt,_)) => panic("answered at once: " + txt)
+    None => ()
+  }
+  let _ = rt.run_ready()
+}
+
+fn pfd_keys(order : b::Json,folder : String) -> Array[String] {
+  let list = if folder == "" { present::cj_arr(order,"top") } else { present::cj_arr(shared_field(order,"byFolder"),folder) }
+  let out : Array[String] = []
+  for k in list { if k is Str(s) { out.push(s) } }
+  out
+}
+
+fn pfd_order(core : ClientCore) -> b::Json { shared_field(core.folder_doc(OPS_WS),"order") }
+
+fn pfd_place(side : String,key : String) -> String { "{\"" + side + "\":\"" + key + "\"}" }
+
+/// The Arc list's group keys, unclassified aside.
+fn pfd_groups(core : ClientCore,id : Int) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(arc_groups_of(core,id,40),"groups") {
+    let k = present::cj_string(g,"key").unwrap_or("?")
+    if k != "unclassified" { out.push(k) }
+  }
+  out
+}
+
+test "personal folders: a chat whose session is not its id lands in the slot it was dropped on" {
+  for side in ["before","after"] {
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue"),pfd_chat("c-9",10,"")])
+    // (what an older core kept of it under its session: let go of as it is put)
+    let stale = DL_ST + "/chat:c-9"
+    let seeded = gp_call(core,700,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"top\":[\"" + stale + "\"],\"byFolder\":{\"blue\":[\"" + stale + "\"]}}")
+    gp_must(j_has(seeded,"ok"),b::json_stringify(seeded))
+    gp_must(fo_ids(arc_groups_of(core,701,40),"folder:blue") == ["f0","f1","f2"],"natural")
+    pfd_pin(core,rt,702,"chat:c-9","blue",pfd_place(side,fr_k("f1")))
+    let want = if side == "before" { ["f0","c-9","f1"] } else { ["f0","f1","c-9"] }
+    let kept : Array[String] = []
+    for w in want { kept.push(fr_k(w)) }
+    let order = pfd_order(core)
+    gp_must(pfd_keys(order,"blue") == kept,side + " kept " + b::json_stringify(order))
+    gp_must(!b::json_stringify(order).contains("chat:c-9"),side + " stale session key left " + b::json_stringify(order))
+    let shown = fo_ids(arc_groups_of(core,703,40),"folder:blue")
+    let expect = if side == "before" { ["f0","c-9","f1","f2"] } else { ["f0","f1","c-9","f2"] }
+    gp_must(shown == expect,side + " shown " + shown.join(","))
+  }
+}
+
+test "personal folders: a drop beside a chat filed here but not yet said by its station lands in its slot" {
+  for side in ["before","after"] {
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue"),pfd_chat("c-8",9,""),pfd_chat("c-9",10,"")])
+    pfd_pin(core,rt,710,"chat:c-8","blue","{\"at\":\"first\"}")
+    // (the order as another device last wrote it: naming none of this folder's chats)
+    let cleared = gp_call(core,711,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{}}")
+    gp_must(j_has(cleared,"ok"),b::json_stringify(cleared))
+    gp_must(fo_ids(arc_groups_of(core,712,40),"folder:blue") == ["c-8","f0","f1","f2"],"optimistic natural " + fo_ids(arc_groups_of(core,714,40),"folder:blue").join(","))
+    gp_must(core.folder_natural(OPS_WS,"blue",personal=true) == [fr_k("c-8"),fr_k("f0"),fr_k("f1"),fr_k("f2")],"natural with what is asked here " + core.folder_natural(OPS_WS,"blue",personal=true).join(","))
+    pfd_pin(core,rt,716,"chat:c-9","blue",pfd_place(side,fr_k("c-8")))
+    let shown = fo_ids(arc_groups_of(core,717,40),"folder:blue")
+    let expect = if side == "before" { ["c-9","c-8","f0","f1","f2"] } else { ["c-8","c-9","f0","f1","f2"] }
+    gp_must(shown == expect,side + " shown " + shown.join(","))
+  }
+}
+
+test "personal folders: a natural chat archived or moved out here leaves the folder's natural order" {
+  let rt = effect::Runtime::new()
+  let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue")])
+  pfd_pin(core,rt,720,"chat:f1","","{\"at\":\"first\"}")
+  gp_must(core.folder_natural(OPS_WS,"blue",personal=true) == [fr_k("f0"),fr_k("f2")],"pinned to the top " + core.folder_natural(OPS_WS,"blue",personal=true).join(","))
+}
+
+test "personal folders: a drop among the top's natural order freezes its prefix" {
+  for side in ["before","after"] {
+    for what in ["folder","chat"] {
+      for at in [0,1] {
+        let rt = effect::Runtime::new()
+        let core = pfd_core(rt,FileStation::new(),[pfd_chat("a0",1,"fa"),pfd_chat("b0",2,"fb"),pfd_chat("c0",3,"fc"),pfd_chat("d0",4,"fd"),pfd_chat("u0",9,""),j_set_field(pfd_chat("p0",8,""),"pinned",b::json_int64(5L))])
+        let natural = pfd_groups(core,730)
+        gp_must(natural.length() == 5 && natural[0] == arc_k("p0") && pfd_keys(pfd_order(core),"").length() == 0,"natural " + natural.join(" "))
+        // (a folder, or a chat pinned to the top, dropped beside the pinned chat or the first folder: the order names a
+        // pinned chat by its `station/id`)
+        let anchor = if natural[at].starts_with("pin:") { natural[at].slice(4,natural[at].length()) } else { natural[at] }
+        let moved = if what == "folder" { natural[4] } else { arc_k("u0") }
+        if what == "folder" {
+          let r = gp_call(core,731,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"" + moved + "\",\"folder\":\"\",\"" + side + "\":\"" + anchor + "\"}")
+          gp_must(j_has(r,"ok"),b::json_stringify(r))
+        } else {
+          pfd_pin(core,rt,731,"chat:u0","",pfd_place(side,anchor))
+        }
+        let expect : Array[String] = []
+        for k in natural {
+          if k == moved { continue }
+          if k == natural[at] && side == "before" { expect.push(moved) }
+          expect.push(k)
+          if k == natural[at] && side == "after" { expect.push(moved) }
+        }
+        let shown = pfd_groups(core,732)
+        gp_must(shown == expect,side + " " + what + " beside " + natural[at] + " shown " + shown.join(" ") + " want " + expect.join(" "))
+      }
+    }
+  }
+}
+
+/// What this device asked of the station's chats and the station has not said yet (`changing`), as its rows.
+fn pfd_changing(core : ClientCore,rows : Array[String]) -> Unit {
+  for i in 0..<rows.length() {
+    match core.db.run("INSERT INTO changing(station,id,json) VALUES (?,?,?)",params=[b::json_str(DL_ST),b::json_int(i + 1),b::json_str(rows[i])]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+  }
+}
+
+test "personal folders: a folder's natural order reads what is asked of a chat by its id, session and thread together" {
+  let ks = fn(ids : Array[String]) -> Array[String] {
+    let out : Array[String] = []
+    for i in ids { out.push(fr_k(i)) }
+    out
+  }
+  let cases : Array[(String,Array[String],Array[String])] = [
+    // (filed here by its id, then archived by its thread and session: out)
+    ("archived after",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"id\":\"c-5\",\"thread\":5}",
+      "{\"kind\":\"chat.archive\",\"method\":\"POST\",\"archived\":true,\"session\":\"chat:c-5\",\"thread\":5}",
+    ],["f0","f1"]),
+    // (renamed by its id, filed here by its thread: in)
+    ("filed by thread",[
+      "{\"kind\":\"rename\",\"id\":\"c-5\",\"title\":\"Renamed\"}",
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"thread\":5}",
+    ],["c-5","f0","f1"]),
+    // (a chat of no thread filed here by its session alone: in, last)
+    ("filed by session",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"session\":\"chat:c-7\"}",
+    ],["f0","f1","c-7"]),
+  ]
+  for c in cases {
+    let (name,changing,want) = c
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("c-5",5,""),present::cj_without(pfd_chat("c-7",7,""),"thread")])
+    pfd_changing(core,changing)
+    let got = core.folder_natural(OPS_WS,"blue",personal=true)
+    gp_must(got == ks(want),name + ": " + got.join(","))
+  }
+}
+
+test "personal folders: refusals say what is wrong in the reader's language, never a bare field" {
+  for lang in ["en","zh"] {
+    let rt = effect::Runtime::new()
+    let core = personal_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue")])
+    core.lang = lang
+    core.set_online(true)
+    let ask = fn(id : Int,folder : String) -> b::Json {
+      match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"chat:f0\",\"pinned\":true,\"folder\":\"" + folder + "\"}}") {
+        Some((txt,_)) => gp_parse(txt)
+        None => panic("asked of the station")
+      }
+    }
+    let said = fn(r : b::Json) -> String { j_str(shared_field(r,"error"),"message") }
+    let old = ask(740,"blue")
+    gp_must(gp_code(old) == "invalid_params" && said(old) == i18n::tr(lang,"core-misc.folders.station_unsupported",[]),lang + " old station " + b::json_stringify(old))
+    let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"folders\"]}")])
+    let gone = ask(741,"f_gone")
+    gp_must(gp_code(gone) == "invalid_params" && said(gone) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " gone " + b::json_stringify(gone))
+    let upd = gp_call(core,742,"folder.update","{\"scope\":\"" + OPS_WS + "\",\"id\":\"f_gone\",\"name\":\"X\"}")
+    gp_must(gp_code(upd) == "invalid_params" && said(upd) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " update " + b::json_stringify(upd))
+    let mv = gp_call(core,743,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"folder:blue\",\"folder\":\"f_gone\"}")
+    gp_must(gp_code(mv) == "invalid_params" && said(mv) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " reorder " + b::json_stringify(mv))
+    let rows : Array[(String,b::Json)] = []
+    for i in 0..<200 { rows.push((legacy_folder_id("F" + i.to_string()),legacy_folder("F" + i.to_string(),b::json_obj([]),10L))) }
+    gp_must(core.folder_take(OPS_WS,b::json_obj([("folders",b::json_obj(rows))])).is_some(),"full")
+    let full = gp_call(core,744,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"name\":\"One more\"}")
+    gp_must(gp_code(full) == "invalid_params" && said(full) == i18n::tr(lang,"core-misc.folders.limit",[]),lang + " limit " + b::json_stringify(full))
+    let order = gp_call(core,745,"folder.reorder","{\"scope\":\"" + OPS_WS + "\"}")
+    gp_must(gp_code(order) == "invalid_params" && said(order) == i18n::tr(lang,"core-misc.params.invalid",[("error","order")]),lang + " order " + b::json_stringify(order))
+  }
+}
+
+fn org_bench_on() -> Bool {
+  let p = cf_getenv(str_data_ptr("ORGANIZE_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// Legacy pre-optimization organize query (per-station chat_recent scan + N+1 get_chat_by_key) for 1:1 parity & bench.
+fn org_legacy_rows(db : sql::Sql, stations : Array[String], include_classified : Bool, limit : Int, personal : Bool) -> Array[(String, String, String)] {
+  if stations.length() == 0 || limit <= 0 { return [] }
+  let rows : Array[store::ChatWindowRow] = []
+  let place : Map[String, Int] = Map::new()
+  let old_personal = "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM chat AS c INDEXED BY chat_recent WHERE c.archived=0 AND c.station=?1 AND coalesce(c.hidden,0)=0 AND coalesce(c.led,0)=0 AND c.thread IS NOT NULL AND c.pin_folder IS NULL AND c.pinned_at IS NULL ORDER BY c.pinned_at DESC,c.last_active DESC LIMIT ?2"
+  let old_unlocked = "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0 AND c.station = ?1 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 AND c.thread IS NOT NULL AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true') ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
+  let read_w = fn(stmt : String, params : Array[sql::SqlParam]) {
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      rows.push(store::ChatWindowRow::{
+        station: r.col_text(0),
+        archived: r.col_int(1),
+        id: r.col_text(2),
+        pinned_at: r.col_opt_int64(3),
+        last_active: r.col_int64(4),
+        ord: r.col_double(5),
+      })
+      true
+    }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("legacy organize: " + e.message)
+    }
+  }
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    if place.contains(st) { continue }
+    place.set(st, i)
+    if include_classified || personal {
+      read_w(if personal { old_personal } else { old_unlocked }, [sql::SqlParam::Text(st), sql::SqlParam::Int(limit)])
+    }
+  }
+  if !include_classified && !personal {
+    let params = [sql::SqlParam::Text(store::in_order(stations)), sql::SqlParam::Int(limit)]
+    read_w(store::sql_chat_unsorted(), params)
+    read_w(store::sql_chat_unsorted(empty=true), params)
+  }
+  for i in 1..<rows.length() {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 && store::window_before(cur, rows[j - 1], place) {
+      rows[j] = rows[j - 1]
+      j -= 1
+    }
+    rows[j] = cur
+  }
+  let out : Array[(String, String, String)] = []
+  for row in rows {
+    if out.length() == limit { break }
+    match store::get_chat_by_key(db, row.station, 0, row.id) {
+      sql::SqlResult::Ok(Some(rec)) => out.push((row.station, row.id, rec.json))
+      _ => ()
+    }
+  }
+  out
+}
+
+fn org_rows_digest(rows : Array[(String, String, String)]) -> String {
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(r.0)
+    sb.write_string("\u{0}")
+    sb.write_string(r.1)
+    sb.write_string("\u{0}")
+    sb.write_string(r.2)
+    sb.write_string("\n")
+  }
+  crypto::sha256_hex(sb.to_string().to_bytes())
+}
+
+fn org_seed_row(
+  db : sql::Sql,
+  station : String,
+  id : String,
+  archived : Int,
+  ord : Double,
+  thread : Option[Int],
+  last_active : Int64,
+  pinned_at : Option[Int64],
+  project : Option[String],
+  project_locked : Bool,
+  pin_folder : Option[String],
+  hidden : Bool,
+  led : Bool,
+) -> Unit {
+  let fs : Array[(String, b::Json)] = [
+    ("id", b::json_str(id)),
+    ("title", b::json_str("Title " + id)),
+    ("lastActive", b::json_int64(last_active)),
+  ]
+  match thread { Some(t) => fs.push(("thread", b::json_int(t))); None => () }
+  match pinned_at { Some(p) => fs.push(("pinned", b::json_int64(p))); None => () }
+  match project { Some(pr) => fs.push(("project", b::json_str(pr))); None => () }
+  if project_locked { fs.push(("projectLocked", b::json_bool(true))) }
+  match pin_folder { Some(pf) => fs.push(("pinFolder", b::json_str(pf))); None => () }
+  if hidden { fs.push(("hidden", b::json_bool(true))) }
+  if led { fs.push(("opener", b::json_obj([("led", b::json_bool(true))]))) }
+  let json = b::json_stringify(b::json_obj(fs))
+  let params : Array[b::Json] = [
+    b::json_str(station),
+    b::json_str(id),
+    b::json_int(archived),
+    b::json_num(ord),
+    match thread { Some(t) => b::json_int(t); None => b::json_null() },
+    b::json_null(),
+    b::json_null(),
+    b::json_int64(last_active),
+    match pinned_at { Some(p) => b::json_int64(p); None => b::json_null() },
+    b::json_int(0),
+    b::json_int(0),
+    b::json_int(0),
+    b::json_null(),
+    b::json_int(0),
+    b::json_int(0),
+    b::json_str(json),
+    b::json_null(),
+    b::json_int(0),
+    b::json_int(0),
+  ]
+  match db.run(sql_chat_upsert(), params~) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("org_seed_row: " + e.message)
+  }
+}
+
+fn org_plan_of(db : sql::Sql, stmt : String, set : String, limit : Int) -> String {
+  let parts : Array[String] = []
+  match db.all("EXPLAIN QUERY PLAN " + stmt, params=[b::json_str(set), b::json_int(limit)]) {
+    sql::SqlResult::Ok(rows) => { for r in rows { parts.push(sql::col_text(r, 3)) } }
+    sql::SqlResult::Err(e) => panic("plan: " + e.message)
+  }
+  parts.join(" / ")
+}
+
+test "organize query: real SQLite parity, tie-breaks, duplicate stations, EXPLAIN QUERY PLAN and 3240-chat SQL counts" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "organize-parity")
+  guard store::open_account_db(sh.sh, "organize-parity") is sql::SqlResult::Ok(h) else { panic("open") }
+  let db = h.db
+  let _ = db.run("BEGIN")
+  // Edge cases & tie-breaks across 3 stations:
+  // - pinned vs unpinned, same (pinned_at, last_active) tie-break on place[station], ord, id
+  // - pin_folder non-null, hidden, led, thread IS NULL, archived=1
+  // - project NULL / "" / unlocked / locked
+  org_seed_row(db, "ws/s0", "p_s0_a", 0, 2.0, Some(1), 5000L, Some(9000L), None, false, None, false, false)
+  org_seed_row(db, "ws/s1", "p_s1_a", 0, 1.0, Some(2), 5000L, Some(9000L), Some(""), false, None, false, false)
+  org_seed_row(db, "ws/s2", "p_s2_a", 0, 3.0, Some(3), 5000L, Some(9000L), Some("Alpha"), false, None, false, false)
+  org_seed_row(db, "ws/s2", "p_s2_locked", 0, 0.5, Some(4), 5000L, Some(9000L), Some("Beta"), true, None, false, false)
+  org_seed_row(db, "ws/s0", "u_ord2_b", 0, 2.0, Some(5), 4000L, None, None, false, None, false, false)
+  org_seed_row(db, "ws/s0", "u_ord2_a", 0, 2.0, Some(6), 4000L, None, Some(""), false, None, false, false)
+  org_seed_row(db, "ws/s0", "u_ord1_z", 0, 1.0, Some(7), 4000L, None, Some("Alpha"), false, None, false, false)
+  org_seed_row(db, "ws/s1", "u_s1_tie", 0, 0.0, Some(8), 4000L, None, None, false, None, false, false)
+  org_seed_row(db, "ws/s2", "u_s2_tie", 0, 9.0, Some(9), 4000L, None, Some(""), false, None, false, false)
+  org_seed_row(db, "ws/s0", "u_pf", 0, 1.0, Some(10), 4500L, None, None, false, Some("f_blue"), false, false)
+  org_seed_row(db, "ws/s0", "u_hidden", 0, 1.0, Some(11), 4600L, None, None, false, None, true, false)
+  org_seed_row(db, "ws/s0", "u_led", 0, 1.0, Some(12), 4700L, None, None, false, None, false, true)
+  org_seed_row(db, "ws/s0", "u_nothread", 0, 1.0, None, 4800L, None, None, false, None, false, false)
+  org_seed_row(db, "ws/s0", "u_arch", 1, 1.0, Some(13), 4900L, None, None, false, None, false, false)
+  org_seed_row(db, "ws/other", "u_other_ws", 0, 1.0, Some(14), 9999L, None, None, false, None, false, false)
+  let _ = db.run("COMMIT")
+
+  // Duplicate stations & reversed order to stress place[station] tie-break
+  let stations = ["ws/s2", "ws/s0", "ws/s1", "ws/s2", "ws/s0"]
+  for limit in [1, 3, 5, 10, 80] {
+    for mode in [(true, false), (false, true), (false, false)] {
+      let (personal, include) = mode
+      let want = org_legacy_rows(db, stations, include, limit, personal)
+      let got = match store::query_chat_organize_rows(db, stations, include, limit, personal~) {
+        sql::SqlResult::Ok(xs) => xs
+        sql::SqlResult::Err(e) => panic("query_chat_organize_rows: " + e.message)
+      }
+      gp_must(
+        org_rows_digest(got) == org_rows_digest(want),
+        "parity mismatch limit=" + limit.to_string() + " personal=" + personal.to_string() + " include=" + include.to_string() + " got=" + got.length().to_string() + " want=" + want.length().to_string(),
+      )
+    }
+  }
+
+  // EXPLAIN QUERY PLAN assertions (zero temp B-tree)
+  let set = store::in_order(["ws/s2", "ws/s0", "ws/s1"])
+  let plan_p = org_plan_of(db, store::sql_chat_organize_personal(), set, 80)
+  gp_must(plan_p.contains("USING INDEX chat_recent (archived=? AND pinned_at=?)") && !plan_p.contains("TEMP B-TREE"), "personal plan: " + plan_p)
+  let plan_u = org_plan_of(db, store::sql_chat_unlocked(), set, 80)
+  gp_must(plan_u.contains("USING INDEX chat_recent (archived=?)") && !plan_u.contains("TEMP B-TREE"), "unlocked plan: " + plan_u)
+  let plan_tie_unpinned = {
+    let parts : Array[String] = []
+    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(true, false), params=[b::json_str(set), b::json_int64(4000L), b::json_int(store::organize_tie_cap(80))]) {
+      sql::SqlResult::Ok(rows) => { for r in rows { parts.push(sql::col_text(r, 3)) } }
+      sql::SqlResult::Err(e) => panic("plan tie unpinned: " + e.message)
+    }
+    parts.join(" / ")
+  }
+  gp_must(
+    plan_tie_unpinned.contains("USING INDEX chat_recent (archived=? AND pinned_at=? AND last_active=?)") && !plan_tie_unpinned.contains("TEMP B-TREE"),
+    "tie unpinned plan: " + plan_tie_unpinned,
+  )
+  let plan_tie_pinned = {
+    let parts : Array[String] = []
+    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(false, true), params=[b::json_str(set), b::json_int64(9000L), b::json_int64(5000L), b::json_int(store::organize_tie_cap(80))]) {
+      sql::SqlResult::Ok(rows) => { for r in rows { parts.push(sql::col_text(r, 3)) } }
+      sql::SqlResult::Err(e) => panic("plan tie pinned: " + e.message)
+    }
+    parts.join(" / ")
+  }
+  gp_must(
+    plan_tie_pinned.contains("USING INDEX chat_recent (archived=? AND pinned_at=? AND last_active=?)") && !plan_tie_pinned.contains("TEMP B-TREE"),
+    "tie pinned plan: " + plan_tie_pinned,
+  )
+
+  // Adversarial boundary tie-break: limit+2 rows sharing exact (pinned_at, last_active),
+  // where the (limit+1)-th row in chat_recent index order (`next`) belongs to stations[0] (highest place priority).
+  let sh_tie = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh_tie, "organize-tie-boundary")
+  guard store::open_account_db(sh_tie.sh, "organize-tie-boundary") is sql::SqlResult::Ok(h_tie) else { panic("open tie") }
+  let db_tie = h_tie.db
+  let _ = db_tie.run("BEGIN")
+  // chat_recent index order by station ASC: ws/st-a, ws/st-b, ws/st-c, ws/st-d, ws/st-e
+  // limit = 3 -> rows[0..2] = st-a, st-b, st-c; rows[3] (`next`) = st-d; rows[4] = st-e.
+  // Station priority puts ws/st-d FIRST (place=0), so `next` MUST win slot 0!
+  org_seed_row(db_tie, "ws/st-a", "t-a", 0, 1.0, Some(1), 7777L, None, None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-b", "t-b", 0, 1.0, Some(2), 7777L, None, None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-c", "t-c", 0, 1.0, Some(3), 7777L, None, None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-d", "t-d", 0, 1.0, Some(4), 7777L, None, None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-e", "t-e", 0, 1.0, Some(5), 7777L, None, None, false, None, false, false)
+  // Same for pinned rows (pinned_at = 8888L, last_active = 7777L)
+  org_seed_row(db_tie, "ws/st-a", "p-a", 0, 1.0, Some(11), 7777L, Some(8888L), None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-b", "p-b", 0, 1.0, Some(12), 7777L, Some(8888L), None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-c", "p-c", 0, 1.0, Some(13), 7777L, Some(8888L), None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-d", "p-d", 0, 1.0, Some(14), 7777L, Some(8888L), None, false, None, false, false)
+  org_seed_row(db_tie, "ws/st-e", "p-e", 0, 1.0, Some(15), 7777L, Some(8888L), None, false, None, false, false)
+  let _ = db_tie.run("COMMIT")
+  let tie_stations = ["ws/st-d", "ws/st-e", "ws/st-c", "ws/st-b", "ws/st-a"]
+  for mode in [(true, false), (false, true)] {
+    let (personal, include) = mode
+    let want = org_legacy_rows(db_tie, tie_stations, include, 3, personal)
+    let from = sh_tie.ran.length()
+    let got = match store::query_chat_organize_rows(db_tie, tie_stations, include, 3, personal~) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => panic("tie boundary: " + e.message)
+    }
+    let sql_count = sh_tie.ran.length() - from
+    gp_must(
+      sql_count == 2,
+      "adversarial boundary tie sql_count personal=" + personal.to_string() + " got=" + sql_count.to_string(),
+    )
+    gp_must(
+      got.length() == 3 && got[0].0 == "ws/st-d" && org_rows_digest(got) == org_rows_digest(want),
+      "adversarial boundary tie mismatch personal=" + personal.to_string() + " got0=" + (if got.length() > 0 { got[0].0 + "/" + got[0].1 } else { "empty" }),
+    )
+  }
+  db_tie.close()
+
+  // Bounded tie-cap protection: > organize_tie_cap(limit) rows sharing exact (pinned_at, last_active)
+  let sh_cap = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh_cap, "organize-tie-cap")
+  guard store::open_account_db(sh_cap.sh, "organize-tie-cap") is sql::SqlResult::Ok(h_cap) else { panic("open cap") }
+  let db_cap = h_cap.db
+  let cap_limit = 3
+  let cap_rows = store::organize_tie_cap(cap_limit)
+  let cap_total = cap_rows + 8
+  let _ = db_cap.run("BEGIN")
+  for i in 0..<cap_total {
+    org_seed_row(db_cap, "ws/st-cap", "u-" + i.to_string(), 0, i.to_double(), Some(i + 1), 0L, None, None, false, None, false, false)
+    org_seed_row(db_cap, "ws/st-cap", "p-" + i.to_string(), 0, i.to_double(), Some(cap_total + i + 1), 0L, Some(100L), None, false, None, false, false)
+  }
+  let _ = db_cap.run("COMMIT")
+  let cap_stations = ["ws/st-cap"]
+  let cap_set = store::in_order(cap_stations)
+  for mode in [(true, false), (false, true)] {
+    let (personal, include) = mode
+    let from = sh_cap.ran.length()
+    let got = match store::query_chat_organize_rows(db_cap, cap_stations, include, cap_limit, personal~) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => panic("tie cap: " + e.message)
+    }
+    let sql_count = sh_cap.ran.length() - from
+    gp_must(
+      sql_count == 2 && got.length() == cap_limit,
+      "tie cap personal=" + personal.to_string() + " sql_count=" + sql_count.to_string() + " got=" + got.length().to_string(),
+    )
+  }
+  match db_cap.all(store::sql_chat_organize_tie(true, false), params=[b::json_str(cap_set), b::json_int64(0L), b::json_int(cap_rows)]) {
+    sql::SqlResult::Ok(rows) => gp_must(rows.length() == cap_rows, "tie cap unpinned rows=" + rows.length().to_string() + " expect=" + cap_rows.to_string())
+    sql::SqlResult::Err(e) => panic("tie cap unpinned direct: " + e.message)
+  }
+  match db_cap.all(store::sql_chat_organize_tie(false, true), params=[b::json_str(cap_set), b::json_int64(100L), b::json_int64(0L), b::json_int(cap_rows)]) {
+    sql::SqlResult::Ok(rows) => gp_must(rows.length() == cap_rows, "tie cap pinned rows=" + rows.length().to_string() + " expect=" + cap_rows.to_string())
+    sql::SqlResult::Err(e) => panic("tie cap pinned direct: " + e.message)
+  }
+  db_cap.close()
+
+  // organize_plan_of first-match-wins title map parity
+  let asked = [
+    b::json_obj([("station", b::json_str("s1")), ("thread", b::json_int(7)), ("title", b::json_str("First"))]),
+    b::json_obj([("station", b::json_str("s1")), ("thread", b::json_int(7)), ("title", b::json_str("Second"))]),
+    b::json_obj([("station", b::json_str("s2")), ("thread", b::json_int(7)), ("title", b::json_str("OtherSt"))]),
+  ]
+  let res = b::json_obj([
+    ("newFolders", b::json_arr([])),
+    ("moves", b::json_arr([
+      b::json_obj([("station", b::json_str("s1")), ("thread", b::json_int(7)), ("project", b::json_str("P"))]),
+      b::json_obj([("station", b::json_str("s2")), ("thread", b::json_int(7)), ("project", b::json_str("P"))]),
+      b::json_obj([("station", b::json_str("s3")), ("thread", b::json_int(9)), ("project", b::json_str("P"))]),
+    ])),
+  ])
+  let plan_json = organize_plan_of("ws", res, asked)
+  let moves = present::cj_arr(plan_json, "moves")
+  gp_must(
+    moves.length() == 3 && j_str(moves[0], "title") == "First" && j_str(moves[1], "title") == "OtherSt" && j_str(moves[2], "title") == "",
+    "organize_plan_of title map: " + b::json_stringify(plan_json),
+  )
+
+  // 15 stations, 3,240 chats (3x1000 + 12x20 skewed, 25% in folders/projects) SQL count & parity check
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh2, "organize-scale")
+  guard store::open_account_db(sh2.sh, "organize-scale") is sql::SqlResult::Ok(h2) else { panic("open scale") }
+  let db2 = h2.db
+  let scale_stations : Array[String] = []
+  let _ = db2.run("BEGIN")
+  for s in 0..<15 {
+    let st = "ws/st-" + s.to_string()
+    scale_stations.push(st)
+    let count = if s < 3 { 1000 } else { 20 }
+    for i in 0..<count {
+      let in_folder = (i % 4) == 0
+      let locked = in_folder && (i % 8) == 0
+      let pf : Option[String] = if in_folder { Some("f_" + (i % 5).to_string()) } else { None }
+      let pr : Option[String] = if in_folder { Some("Proj" + (i % 5).to_string()) } else if (i % 4) == 1 { Some("") } else { None }
+      let pinned : Option[Int64] = if i < 2 { Some(1790000000000L - (s * 10 + i).to_int64()) } else { None }
+      let la = 1780000000000L - (i * 17 + s).to_int64()
+      org_seed_row(db2, st, "c-" + s.to_string() + "-" + i.to_string(), 0, i.to_double(), Some(i + 1), la, pinned, pr, locked, pf, false, false)
+    }
+  }
+  let _ = db2.run("COMMIT")
+
+  let check_mode = fn(personal : Bool, include : Bool, expect_sql : Int, label : String) {
+    let want = org_legacy_rows(db2, scale_stations, include, 80, personal)
+    let from = sh2.ran.length()
+    let got = match store::query_chat_organize_rows(db2, scale_stations, include, 80, personal~) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+    }
+    let sql_count = sh2.ran.length() - from
+    let mut by_key_count = 0
+    for k in from..<sh2.ran.length() {
+      if sh2.ran[k] == store::sql_chat_by_key() { by_key_count += 1 }
+    }
+    gp_must(sql_count == expect_sql && by_key_count == 0, label + " sql_count=" + sql_count.to_string() + " expect=" + expect_sql.to_string() + " by_key=" + by_key_count.to_string())
+    gp_must(got.length() == 80 && org_rows_digest(got) == org_rows_digest(want), label + " digest parity")
+  }
+  check_mode(true, false, 1, "personal")
+  check_mode(false, true, 1, "include_classified")
+  check_mode(false, false, 3, "unclassified")
+  db.close()
+  db2.close()
+}
+
+test "organize query: paired release benchmark (ORGANIZE_BENCH=1)" {
+  if !org_bench_on() { return }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "organize-bench")
+  guard store::open_account_db(sh.sh, "organize-bench") is sql::SqlResult::Ok(h) else { panic("open bench") }
+  let db = h.db
+  let stations : Array[String] = []
+  let _ = db.run("BEGIN")
+  for s in 0..<15 {
+    let st = "ws/st-" + s.to_string()
+    stations.push(st)
+    let count = if s < 3 { 1000 } else { 20 }
+    for i in 0..<count {
+      let in_folder = (i % 4) == 0
+      let locked = in_folder && (i % 8) == 0
+      let pf : Option[String] = if in_folder { Some("f_" + (i % 5).to_string()) } else { None }
+      let pr : Option[String] = if in_folder { Some("Proj" + (i % 5).to_string()) } else if (i % 4) == 1 { Some("") } else { None }
+      let pinned : Option[Int64] = if i < 2 { Some(1790000000000L - (s * 10 + i).to_int64()) } else { None }
+      let la = 1780000000000L - (i * 17 + s).to_int64()
+      org_seed_row(db, st, "c-" + s.to_string() + "-" + i.to_string(), 0, i.to_double(), Some(i + 1), la, pinned, pr, locked, pf, false, false)
+    }
+  }
+  let _ = db.run("COMMIT")
+
+  let rounds = 20
+  let modes : Array[(String, Bool, Bool)] = [
+    ("personal=true", true, false),
+    ("include_classified=true", false, true),
+    ("include_classified=false", false, false),
+  ]
+  for m in modes {
+    let (label, personal, include) = m
+    // Warmup + SHA-256 parity
+    let w_before = org_legacy_rows(db, stations, include, 80, personal)
+    let w_after = match store::query_chat_organize_rows(db, stations, include, 80, personal~) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => panic(label + ": " + e.message)
+    }
+    let d_before = org_rows_digest(w_before)
+    let d_after = org_rows_digest(w_after)
+    gp_must(d_before == d_after && w_after.length() == 80, label + " sha256 mismatch")
+
+    let b_sql0 = sh.ran.length()
+    let b_t0 = clock_monotonic_us()
+    for _ in 0..<rounds {
+      let _ = org_legacy_rows(db, stations, include, 80, personal)
+    }
+    let b_us = clock_monotonic_us() - b_t0
+    let b_sql = (sh.ran.length() - b_sql0) / rounds
+    let mut b_steps = 0L
+    for k in b_sql0..<sh.ran_steps.length() { b_steps += sh.ran_steps[k] }
+    let b_steps_per = b_steps / rounds.to_int64()
+
+    let a_sql0 = sh.ran.length()
+    let a_t0 = clock_monotonic_us()
+    for _ in 0..<rounds {
+      let _ = store::query_chat_organize_rows(db, stations, include, 80, personal~)
+    }
+    let a_us = clock_monotonic_us() - a_t0
+    let a_sql = (sh.ran.length() - a_sql0) / rounds
+    let mut a_steps = 0L
+    for k in a_sql0..<sh.ran_steps.length() { a_steps += sh.ran_steps[k] }
+    let a_steps_per = a_steps / rounds.to_int64()
+
+    let speedup_x10 = if a_us > 0L { (b_us * 10L) / a_us } else { 0L }
+    cw_say(
+      "ORGANIZE_BENCH|" + label + "|before_us=" + (b_us / rounds.to_int64()).to_string() +
+      "|after_us=" + (a_us / rounds.to_int64()).to_string() +
+      "|speedup_x10=" + speedup_x10.to_string() +
+      "|before_sql=" + b_sql.to_string() + "|after_sql=" + a_sql.to_string() +
+      "|before_steps=" + b_steps_per.to_string() + "|after_steps=" + a_steps_per.to_string() +
+      "|sha256=" + d_after,
+    )
+  }
+  db.close()
+}

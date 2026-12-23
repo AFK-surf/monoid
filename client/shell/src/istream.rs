@@ -2,7 +2,7 @@
 //! stream handover (`conn.hand`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,11 +15,170 @@ use crate::screen_dgram::{AckRx, KEYFRAME_FRAME, MediaIn, MediaOut, MediaRx};
 use crate::screen_tap::ScreenTap;
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of, tally};
 
-/// Lock-free target for sending unreliable `KIND_ACK` datagrams directly from `sf_shell_screen_ack_wait`.
+/// Counts completed client -> station reliable `FRAME_INPUT` frames on a view's stream (skipping an optional initial
+/// JSON request line starting with `{` through `\n`, zero JSON parsing) to advance `reliable_epoch`.
+#[derive(Default)]
+struct ClientInputCounter {
+    line_state: u8, // 0 = unknown, 1 = skipping JSON head line, 2 = binary frames
+    head: [u8; 5],
+    head_have: usize,
+    kind: u8,
+    rem: usize,
+    out_of_step: bool,
+}
+
+impl ClientInputCounter {
+    fn feed(&mut self, mut bytes: &[u8], epoch: &AtomicU32) {
+        const FRAME_MAX: usize = 64 * 1024 * 1024;
+        if self.out_of_step || bytes.is_empty() {
+            return;
+        }
+        if self.line_state == 0 {
+            self.line_state = if bytes[0] == b'{' { 1 } else { 2 };
+        }
+        if self.line_state == 1 {
+            let Some(nl) = bytes.iter().position(|&b| b == b'\n') else { return };
+            bytes = &bytes[nl + 1..];
+            self.line_state = 2;
+        }
+        let mut at = 0;
+        while at < bytes.len() {
+            if self.rem > 0 {
+                let take = self.rem.min(bytes.len() - at);
+                at += take;
+                self.rem -= take;
+                if self.rem == 0 && self.kind == FRAME_INPUT {
+                    epoch.fetch_add(1, Ordering::Release);
+                }
+                continue;
+            }
+            self.head[self.head_have] = bytes[at];
+            self.head_have += 1;
+            at += 1;
+            if self.head_have == 5 {
+                self.head_have = 0;
+                self.kind = self.head[0];
+                let len = u32::from_be_bytes([self.head[1], self.head[2], self.head[3], self.head[4]]) as usize;
+                if len > FRAME_MAX {
+                    self.out_of_step = true;
+                    return;
+                }
+                self.rem = len;
+                if len == 0 && self.kind == FRAME_INPUT {
+                    epoch.fetch_add(1, Ordering::Release);
+                }
+            }
+        }
+    }
+}
+
+/// Lock-free target for sending unreliable `KIND_ACK` and `KIND_POINTER` datagrams directly from the shell.
+/// Lives on `Halves` for the entire lifetime of the view's `token` so retapping preserves `reliable_epoch` and
+/// `pointer_seq`.
 pub(crate) struct AckTarget {
     pub(crate) conn: Connection,
     pub(crate) token: u32,
     pub(crate) peer_capable: Arc<AtomicBool>,
+    pub(crate) peer_pointer_cap: Arc<AtomicBool>,
+    pub(crate) reliable_epoch: Arc<AtomicU32>,
+    pub(crate) pointer_seq: Arc<Mutex<u32>>,
+    input_counter: Mutex<ClientInputCounter>,
+}
+
+impl AckTarget {
+    pub(crate) fn new(conn: Connection, token: u32, peer_capable: Arc<AtomicBool>, peer_pointer_cap: Arc<AtomicBool>) -> Self {
+        Self {
+            conn,
+            token,
+            peer_capable,
+            peer_pointer_cap,
+            reliable_epoch: Arc::new(AtomicU32::new(0)),
+            pointer_seq: Arc::new(Mutex::new(0)),
+            input_counter: Mutex::default(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SendOrderState {
+    next: u64,
+    active: std::collections::VecDeque<u64>,
+}
+
+/// Strict FIFO ticket queue unifying `istream.write` and `InputLine` so reliable client writes and hover datagrams
+/// obey a single causal arrival order with cancel-safe drop semantics and zero deadlock.
+#[derive(Default)]
+pub(crate) struct SendOrder {
+    state: Mutex<SendOrderState>,
+    changed: tokio::sync::Notify,
+}
+
+struct SendTicket {
+    order: Arc<SendOrder>,
+    id: u64,
+}
+
+impl SendOrder {
+    fn take(self: &Arc<Self>) -> SendTicket {
+        let mut s = self.state.lock().unwrap();
+        let id = s.next;
+        s.next = s.next.wrapping_add(1);
+        s.active.push_back(id);
+        SendTicket { order: Arc::clone(self), id }
+    }
+
+    fn try_take_if_empty(self: &Arc<Self>) -> Option<SendTicket> {
+        let mut s = self.state.lock().unwrap();
+        if !s.active.is_empty() {
+            return None;
+        }
+        let id = s.next;
+        s.next = s.next.wrapping_add(1);
+        s.active.push_back(id);
+        Some(SendTicket { order: Arc::clone(self), id })
+    }
+
+    fn is_back(&self, id: u64) -> bool {
+        self.state.lock().unwrap().active.back() == Some(&id)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.state.lock().unwrap().active.len()
+    }
+}
+
+impl Drop for SendTicket {
+    fn drop(&mut self) {
+        {
+            let mut s = self.order.state.lock().unwrap();
+            if let Some(pos) = s.active.iter().position(|&x| x == self.id) {
+                s.active.remove(pos);
+            }
+        }
+        self.order.changed.notify_waiters();
+    }
+}
+
+impl SendTicket {
+    async fn wait_turn(&self, reset: &mut tokio::sync::watch::Receiver<Option<u32>>) -> bool {
+        if reset.borrow().is_some() {
+            return false;
+        }
+        loop {
+            let notified = self.order.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.order.state.lock().unwrap().active.front() == Some(&self.id) {
+                return reset.borrow().is_none();
+            }
+            tokio::select! {
+                biased;
+                _ = reset.wait_for(Option::is_some) => return false,
+                _ = notified => {}
+            }
+        }
+    }
 }
 
 /// The two halves of an iroh stream, and the reads waiting on it: a reset wakes them first (as the addon's).
@@ -48,14 +207,28 @@ pub(crate) struct Halves {
     /// Station-side datagram ACK receiver, set by `istream.mediaDatagrams` and injected at frame boundaries on read/pipe.
     pub(crate) ack_in: tokio::sync::Mutex<Option<AckRx>>,
     pub(crate) ack_ready: tokio::sync::watch::Sender<bool>,
+    /// Unified FIFO ticket queue serializing `istream.write` and `InputLine` sends in exact arrival order.
+    pub(crate) send_order: Arc<SendOrder>,
 }
 
 impl Halves {
+    /// Updates the client-side reliable `FRAME_INPUT` counter after bytes are written on `halves.send` (called while
+    /// still holding `halves.send.lock()`).
+    pub(crate) fn note_client_written(&self, bytes: &[u8]) {
+        if let Some(target) = self.ack_dgram.lock().unwrap().as_ref() {
+            target.input_counter.lock().unwrap().feed(bytes, &target.reliable_epoch);
+        }
+    }
+
     /// `bytes` written on its sending half: as they are, or through its view's datagrams where it has them.
     pub(crate) async fn write_out(&self, send: &mut SendStream, bytes: &[u8]) -> Result<(), String> {
         match self.media_out.lock().await.as_mut() {
             Some(media) => media.write(send, bytes).await,
-            None => send.write_all(bytes).await.map_err(err),
+            None => {
+                send.write_all(bytes).await.map_err(err)?;
+                self.note_client_written(bytes);
+                Ok(())
+            }
         }
     }
 }
@@ -77,9 +250,30 @@ pub(crate) struct InputLine {
 
 #[derive(Default)]
 struct InputQueue {
-    waiting: std::collections::VecDeque<Value>,
+    waiting: std::collections::VecDeque<(Value, SendTicket)>,
+    // A writer can outlive a tap. Never coalesce moves across calls.
+    last_call: Option<u64>,
     /// A task writes what waits.
     draining: bool,
+}
+
+/// Extracts quantized `(x_u16, y_u16)` when `input` (already normalized by `checked_input`) is a pure absolute hover
+/// move (`t == "pointer"`, `kind == "move"`, `buttons == 0`, no `dx`/`dy`, `!relative`).
+fn hover_pointer_coords(input: &Value) -> Option<(u16, u16)> {
+    if input.get("t").and_then(Value::as_str) != Some("pointer")
+        || input.get("kind").and_then(Value::as_str) != Some("move")
+        || input.get("buttons").and_then(Value::as_i64) != Some(0)
+        || input.get("dx").is_some()
+        || input.get("dy").is_some()
+        || input.get("relative") == Some(&Value::Bool(true))
+    {
+        return None;
+    }
+    let x = input.get("x").and_then(Value::as_f64)?;
+    let y = input.get("y").and_then(Value::as_f64)?;
+    let x_u16 = (x.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let y_u16 = (y.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    Some((x_u16, y_u16))
 }
 
 /// `v` checked and put as the core puts it (screens.ts `checkInput`), where it is one sent straight: a pointer's,
@@ -201,22 +395,64 @@ impl InputLine {
         InputLine { halves: Arc::downgrade(halves), queue: Mutex::default() }
     }
 
-    pub(crate) fn halves_alive(&self) -> bool {
-        self.halves.strong_count() > 0
-    }
-
-    pub(crate) fn is_of(&self, halves: &Arc<Halves>) -> bool {
-        std::ptr::eq(self.halves.as_ptr(), Arc::as_ptr(halves))
-    }
-
     /// `input` (checked) to be sent after what waits; a task started to send it where none sends.
-    pub(crate) fn send(self: &Arc<Self>, input: Value, runtime: &tokio::runtime::Handle) {
+    /// Pure absolute hover moves bypass the reliable stream as 18-byte `KIND_POINTER` datagrams carrying `(epoch, seq)`
+    /// when the station advertised `CAP_POINTER` and no ordered reliable input is waiting or draining, falling back to
+    /// the stream on send error.
+    pub(crate) fn send(
+        self: &Arc<Self>,
+        call: u64,
+        input: Value,
+        runtime: &tokio::runtime::Handle,
+    ) {
+        let Some(halves) = self.halves.upgrade() else { return };
         {
+            // Strict lock order: `InputLine.queue` -> `SendOrder.state` (never reversed, never held across `.await`).
             let mut q = self.queue.lock().unwrap();
-            if q.waiting.back_mut().is_some_and(|last| merged(last, &input)) {
+            if !q.draining && q.waiting.is_empty() {
+                if let Some((x_u16, y_u16)) = hover_pointer_coords(&input) {
+                    if let Some(ticket) = halves.send_order.try_take_if_empty() {
+                        let target = {
+                            let guard = halves.ack_dgram.lock().unwrap();
+                            guard.as_ref().and_then(|t| {
+                                t.peer_pointer_cap.load(Ordering::Acquire).then(|| {
+                                    (t.conn.clone(), t.token, Arc::clone(&t.reliable_epoch), Arc::clone(&t.pointer_seq))
+                                })
+                            })
+                        };
+                        if let Some((conn, token, reliable_epoch, pointer_seq)) = target {
+                            let mut seq_guard = pointer_seq.lock().unwrap();
+                            let epoch = reliable_epoch.load(Ordering::Acquire);
+                            let seq = seq_guard.wrapping_add(1);
+                            let dgram = crate::screen_dgram::pointer_bytes(token, epoch, seq, x_u16, y_u16);
+                            if conn.send_datagram(bytes::Bytes::copy_from_slice(&dgram)).is_ok() {
+                                *seq_guard = seq;
+                                tally("tap.inputs.dgram");
+                                drop(seq_guard);
+                                drop(ticket);
+                                return;
+                            }
+                        }
+                        // Fallback to reliable stream reuses the head ticket so arrival order is preserved.
+                        q.last_call.replace(call);
+                        q.waiting.push_back((input, ticket));
+                        q.draining = true;
+                        drop(q);
+                        let line = self.clone();
+                        runtime.spawn(async move { line.drain().await });
+                        return;
+                    }
+                }
+            }
+            if q.last_call.replace(call) == Some(call)
+                && q.waiting
+                    .back_mut()
+                    .is_some_and(|(last, ticket)| halves.send_order.is_back(ticket.id) && merged(last, &input))
+            {
                 tally("tap.inputs.merged");
             } else {
-                q.waiting.push_back(input);
+                let ticket = halves.send_order.take();
+                q.waiting.push_back((input, ticket));
             }
             if q.draining {
                 return;
@@ -230,7 +466,7 @@ impl InputLine {
     /// What waits written, one at a time, till none does (or the stream is gone: what waits dropped).
     async fn drain(&self) {
         loop {
-            let next = {
+            let (next, ticket) = {
                 let mut q = self.queue.lock().unwrap();
                 match q.waiting.pop_front() {
                     Some(v) => v,
@@ -242,16 +478,46 @@ impl InputLine {
             };
             let frame = input_frame(&next);
             let wrote = match self.halves.upgrade() {
-                Some(halves) => match halves.send.lock().await.as_mut() {
-                    Some(send) => send.write_all(&frame).await.is_ok(),
-                    None => false,
-                },
+                Some(halves) => {
+                    let mut reset = halves.reset.subscribe();
+                    if !ticket.wait_turn(&mut reset).await {
+                        false
+                    } else {
+                        let send_guard = tokio::select! {
+                            biased;
+                            _ = reset.wait_for(Option::is_some) => None,
+                            guard = halves.send.lock() => Some(guard),
+                        };
+                        match send_guard {
+                            Some(mut guard) => match guard.as_mut() {
+                                Some(send) => {
+                                    let ok = tokio::select! {
+                                        biased;
+                                        _ = reset.wait_for(Option::is_some) => false,
+                                        res = send.write_all(&frame) => res.is_ok(),
+                                    };
+                                    if ok {
+                                        halves.note_client_written(&frame);
+                                    }
+                                    ok
+                                }
+                                None => false,
+                            },
+                            None => false,
+                        }
+                    }
+                }
                 None => false,
             };
+            // `send_guard` dropped above before releasing `ticket`, so the next waiter sees `halves.send` free.
+            drop(ticket);
             if !wrote {
-                let mut q = self.queue.lock().unwrap();
-                q.waiting.clear();
-                q.draining = false;
+                let dropped = {
+                    let mut q = self.queue.lock().unwrap();
+                    q.draining = false;
+                    std::mem::take(&mut q.waiting)
+                };
+                drop(dropped);
                 return;
             }
         }
@@ -259,7 +525,7 @@ impl InputLine {
 
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> Vec<Value> {
-        self.queue.lock().unwrap().waiting.iter().cloned().collect()
+        self.queue.lock().unwrap().waiting.iter().map(|(v, _)| v.clone()).collect()
     }
 }
 
@@ -480,9 +746,12 @@ impl Inner {
         inline
     }
 
-    fn istream_done(&self, id: u64, halves: &Halves) {
+    fn istream_done(&self, id: u64, halves: &Arc<Halves>) {
+        // Serialize the two completion checks so concurrent read and finish
+        // cannot both miss the other half's store.
+        let mut handles = self.handles.lock().unwrap();
         if halves.ended.load(Ordering::Relaxed) && halves.finished.load(Ordering::Relaxed) {
-            self.drop_handle(id);
+            handles.remove_stream(id, halves);
         }
     }
 
@@ -501,15 +770,15 @@ impl Inner {
                 Ok(())
             }
             Err(e) => {
-                self.reset_stream(id).await;
+                self.reset_stream(id, &halves).await;
                 Err(e)
             }
         }
     }
 
     /// A stream ended at once both ways, and let go (`istream.reset`'s).
-    async fn reset_stream(&self, id: u64) {
-        if let Some(Handle::IStream(halves)) = self.drop_handle(id) {
+    async fn reset_stream(&self, id: u64, halves: &Arc<Halves>) {
+        if self.handles.lock().unwrap().remove_stream(id, halves) {
             halves.reset.send_replace(Some(0));
             if let Some(send) = halves.send.lock().await.as_mut() {
                 let _ = send.reset(0u32.into());
@@ -569,6 +838,7 @@ impl Inner {
                                     }
                                 }
                                 Ok(None) => {
+                                    acks.on_stream_close();
                                     halves.ended.store(true, Ordering::Relaxed);
                                     let _ = write.write_all(&PIPE_END.to_be_bytes()).await;
                                     break;
@@ -752,14 +1022,16 @@ impl Inner {
                 let halves = halves.clone();
                 tokio::spawn(async move {
                     if let Some(send) = halves.send.lock().await.as_mut() {
-                        let _ = send.write_all(&KEYFRAME_FRAME).await;
+                        if send.write_all(&KEYFRAME_FRAME).await.is_ok() {
+                            halves.note_client_written(&KEYFRAME_FRAME);
+                        }
                     }
                 });
                 tally("dgram.keyframe");
             }
             let mut recv = halves.recv.lock().await;
             let Some(recv) = recv.as_mut() else { return Ok(Answer::json(json!({ "end": true }))) };
-            let deadline = media.media.deadline();
+            let deadline = media.deadline();
             tokio::select! {
                 read = recv.read(&mut buf) => match read.map_err(err)? {
                     Some(n) => {
@@ -798,7 +1070,7 @@ impl Inner {
                     }
                 },
                 d = media.next() => media.take_waiting(d, tokio::time::Instant::now()),
-                _ = crate::screen_dgram::until(deadline) => media.media.tick(tokio::time::Instant::now()),
+                _ = crate::screen_dgram::until(deadline) => media.tick(tokio::time::Instant::now()),
                 _ = reset.changed() => {
                     if !out.is_empty() {
                         return Ok(Answer::bytes(json!({}), out));
@@ -814,7 +1086,10 @@ impl Inner {
             "istream.tap" => {
                 // A remote screen's view (`call` the app's): its frames read here from now on, beginning with `bytes`
                 // (what the core read past the stream's reply); false where nothing says to the app from here.
-                let Handle::IStream(halves) = self.handle(id_of(a)?)? else { return Err("not a stream".into()) };
+                let id = id_of(a)?;
+                let Handle::IStream(halves) = self.handle(id)? else {
+                    return Err("not a stream".into());
+                };
                 let call = a.get("call").and_then(Value::as_u64).ok_or("no call")?;
                 if self.say.lock().unwrap().is_none() {
                     return Ok(Answer::json(json!({ "tapped": false })));
@@ -823,7 +1098,7 @@ impl Inner {
                 let cursor = a.get("cursor").and_then(Value::as_bool) == Some(true);
                 let mut tap = ScreenTap::new(call, cursor);
                 tap.take(&bytes.unwrap_or_default(), &**self);
-                *halves.tap.lock().unwrap() = Some(tap);
+                self.install_tap(id, &halves, tap);
                 tally("tap.views");
                 Ok(Answer::json(json!({ "tapped": true, "cursor": cursor })))
             }
@@ -858,9 +1133,11 @@ impl Inner {
                 };
                 let Some((route, rx)) = crate::screen_dgram::route(&slot, &conn, token) else { return Ok(Answer::json(json!(false))) };
                 let peer_capable = Arc::new(AtomicBool::new(false));
+                let peer_pointer_cap = Arc::new(AtomicBool::new(false));
                 let mut media = MediaIn::new(token, true);
                 media.set_peer_ack_cap(peer_capable.clone());
-                *halves.ack_dgram.lock().unwrap() = Some(AckTarget { conn, token, peer_capable });
+                media.set_peer_pointer_cap(peer_pointer_cap.clone());
+                *halves.ack_dgram.lock().unwrap() = Some(AckTarget::new(conn, token, peer_capable, peer_pointer_cap));
                 *halves.media_in.lock().await = Some(MediaRx { media, rx, rx_done: false, _route: route });
                 tally("dgram.views.received");
                 Ok(Answer::json(json!(true)))
@@ -951,6 +1228,7 @@ impl Inner {
                                         }
                                     }
                                     None => {
+                                        acks.on_stream_close();
                                         if !out.is_empty() {
                                             return Ok(Answer::bytes(json!({}), out));
                                         }
@@ -997,9 +1275,16 @@ impl Inner {
                 if reset.borrow().is_some() {
                     return Err("stream reset".into());
                 }
+                // Declared before `send` so Rust's reverse drop order releases `halves.send` before releasing
+                // `_ticket` (after `write_out` calls `note_client_written`), with zero leak on cancel/reset/error.
+                let _ticket = halves.send_order.take();
+                if !_ticket.wait_turn(&mut reset).await {
+                    return Err("stream reset".into());
+                }
                 let mut send = tokio::select! {
+                    biased;
+                    _ = reset.wait_for(Option::is_some) => return Err("stream reset".into()),
                     guard = halves.send.lock() => guard,
-                    _ = reset.changed() => return Err("stream reset".into()),
                 };
                 if reset.borrow().is_some() {
                     return Err("stream reset".into());
@@ -1007,8 +1292,9 @@ impl Inner {
                 let data = bytes.unwrap_or_default();
                 let Some(s) = send.as_mut() else { return Err("no sending half".into()) };
                 tokio::select! {
+                    biased;
+                    _ = reset.wait_for(Option::is_some) => return Err("stream reset".into()),
                     res = halves.write_out(s, &data) => res?,
-                    _ = reset.changed() => return Err("stream reset".into()),
                 }
                 Ok(Answer::json(json!({})))
             }
@@ -1037,7 +1323,7 @@ impl Inner {
                 };
                 let code = stopped.await;
                 if !halves.has_recv && halves.finished.load(Ordering::Relaxed) {
-                    self.drop_handle(id);
+                    self.handles.lock().unwrap().remove_stream(id, &halves);
                 }
                 let code = code.map_err(err)?;
                 Ok(Answer::json(json!({ "code": code.map(|c| c.into_inner()) })))
@@ -1129,6 +1415,7 @@ impl Inner {
                         ack_dgram: Mutex::default(),
                         ack_in: Default::default(),
                         ack_ready: tokio::sync::watch::channel(false).0,
+                        send_order: Arc::default(),
                     });
                     // (kept only while its connection is, checked under the lock that lets its streams go: one gone
                     // meanwhile has its stream refused and nothing more handed)
@@ -1226,7 +1513,7 @@ impl Inner {
                         };
                         match outcome {
                             FindOutcome::ConnClosed => {
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                             }
                             // Let go by whoever reset it: its halves stopped here too, with its code. Node, which takes a
                             // connection's streams in order, is told to pass over one it never had, or, where it may
@@ -1254,10 +1541,10 @@ impl Inner {
                             FindOutcome::Done(Found::Carry(read, write)) => inner.pipe(id, halves, read, write).await,
                             FindOutcome::Done(Found::IndexLost) => {
                                 conn.close(0u32.into(), b"stream index lost");
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                             }
                             FindOutcome::Done(Found::NotGiven(e)) => {
-                                inner.reset_stream(id).await;
+                                inner.reset_stream(id, &halves).await;
                                 crate::log::info(&format!("mesh: a stream not given: {e}"));
                                 tokio::select! {
                                     biased;
@@ -1333,7 +1620,14 @@ mod tests {
     extern "C" fn no_answers(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
 
     /// A tapped view on a real iroh connection on this machine, its station's end (what the frames come on).
-    fn tapped(shell: &crate::Shell, call: u64) -> (Arc<Halves>, iroh::endpoint::RecvStream, Vec<Endpoint>) {
+    fn tapped(
+        shell: &crate::Shell,
+        call: u64,
+    ) -> (
+        Arc<Halves>,
+        iroh::endpoint::RecvStream,
+        (Vec<Endpoint>, Connection),
+    ) {
         shell.runtime.block_on(async {
             let alpn = b"stillfail/test".to_vec();
             let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
@@ -1364,10 +1658,10 @@ mod tests {
                 ack_dgram: Mutex::default(),
                 ack_in: Default::default(),
                 ack_ready: tokio::sync::watch::channel(false).0,
+                send_order: Arc::default(),
             });
             shell.inner.handles.lock().unwrap().insert(900 + call, crate::Handle::IStream(halves.clone()));
-            std::mem::forget(station);
-            (halves, srecv, vec![a, b])
+            (halves, srecv, (vec![a, b], station))
         })
     }
 
@@ -1385,6 +1679,218 @@ mod tests {
             }
             got
         })
+    }
+
+    #[test]
+    fn retapping_keeps_input_order_and_reusing_a_call_never_redirects_a_writer() {
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-retap-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let (first, mut first_recv, _a) = tapped(&shell, 3);
+        let (second, mut second_recv, _b) = tapped(&shell, 4);
+        let tap = |id, call| {
+            shell
+                .runtime
+                .block_on(
+                    shell
+                        .inner
+                        .run("istream.tap", json!({"id":id,"call":call}), None),
+                )
+                .unwrap()
+                .json
+        };
+        let input =
+            |call, bytes: &[u8]| assert_eq!(crate::ffi::screen_input(&shell, call, bytes), 1);
+        let line = |call| shell.inner.handles.lock().unwrap().existing_input(call);
+        assert_eq!(tap(903, 5), json!({"tapped":false}));
+        assert_eq!(crate::ffi::screen_ack(&shell, 5, 1., 0), 0);
+        assert_eq!(crate::ffi::screen_input(&shell, 3, b"{}"), 0);
+        assert!(line(3).is_none());
+        extern "C" fn say(
+            _: *mut std::ffi::c_void,
+            _: *const u8,
+            _: usize,
+            _: *const u8,
+            _: usize,
+        ) {
+        }
+        *shell.inner.say.lock().unwrap() = Some((say, crate::Ctx(std::ptr::null_mut())));
+        let held = shell.runtime.block_on(first.send.lock());
+        let down = br#"{"t":"key","kind":"down","key":"a"}"#;
+        let up = br#"{"t":"key","kind":"up","key":"a"}"#;
+        let move_a = br#"{"t":"pointer","kind":"move","x":0.25,"y":0}"#;
+        let move_b = br#"{"t":"pointer","kind":"move","x":0.5,"y":0}"#;
+        input(3, down);
+        let old = line(3).unwrap();
+        assert_eq!(tap(903, 3), json!({"tapped":true,"cursor":false}));
+        assert!(Arc::ptr_eq(&old, &line(3).unwrap()));
+        input(3, move_a);
+        tap(903, 5);
+        assert!(line(3).is_none() && line(5).is_none());
+        input(5, move_b);
+        tap(903, 3);
+        input(3, up);
+        assert!(Arc::ptr_eq(&old, &line(3).unwrap()));
+        shell.inner.drop_handle(903);
+        tap(904, 3);
+        input(3, up);
+        assert!(!Arc::ptr_eq(&old, &line(3).unwrap()));
+        assert_eq!(
+            read_inputs(&shell, &mut second_recv, 1),
+            [r#"{"t":"key","kind":"up","key":"a","code":"","mods":0}"#]
+        );
+        drop(held);
+        assert_eq!(
+            read_inputs(&shell, &mut first_recv, 4),
+            [
+                r#"{"t":"key","kind":"down","key":"a","code":"","mods":0}"#,
+                r#"{"t":"pointer","kind":"move","x":0.25,"y":0,"buttons":0}"#,
+                r#"{"t":"pointer","kind":"move","x":0.5,"y":0,"buttons":0}"#,
+                r#"{"t":"key","kind":"up","key":"a","code":"","mods":0}"#,
+            ]
+        );
+        shell
+            .runtime
+            .block_on(
+                shell
+                    .inner
+                    .run("istream.reset", json!({"id":904,"code":13}), None),
+            )
+            .unwrap();
+        assert_eq!(*second.reset.borrow(), Some(13));
+        assert!(line(3).is_none());
+        assert_eq!(crate::ffi::screen_input(&shell, 3, down), 0);
+    }
+
+    #[test]
+    fn a_close_during_the_initial_callback_cannot_republish_or_remove_a_replacement() {
+        use std::sync::Barrier;
+
+        extern "C" fn pause(
+            ctx: *mut std::ffi::c_void,
+            _: *const u8,
+            _: usize,
+            _: *const u8,
+            _: usize,
+        ) {
+            // SAFETY: the scoped worker joins before this barrier is dropped.
+            let barrier = unsafe { &*ctx.cast::<Barrier>() };
+            barrier.wait();
+            barrier.wait();
+        }
+        let barrier = Barrier::new(2);
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-replace-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let inner = &shell.inner;
+        let (old, _old_recv, _a) = tapped(&shell, 6);
+        let (new, _new_recv, _b) = tapped(&shell, 7);
+        *inner.say.lock().unwrap() = Some((
+            pause,
+            crate::Ctx(std::ptr::from_ref(&barrier).cast_mut().cast()),
+        ));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let args = json!({"id":906,"call":8,"cursor":true});
+                shell
+                    .runtime
+                    .block_on(inner.run("istream.tap", args, Some(vec![7, 0, 0, 0, 0])))
+                    .unwrap()
+            });
+            barrier.wait();
+            inner.drop_handle(906);
+            let replacement = inner.drop_handle(907).unwrap();
+            inner.handles.lock().unwrap().insert(906, replacement);
+            barrier.wait();
+            assert_eq!(
+                worker.join().unwrap().json,
+                json!({"tapped":true,"cursor":true})
+            );
+        });
+        *inner.say.lock().unwrap() = None;
+        old.ended.store(true, Ordering::Relaxed);
+        old.finished.store(true, Ordering::Relaxed);
+        inner.istream_done(906, &old);
+        shell.runtime.block_on(inner.reset_stream(906, &old));
+        assert!(new.reset.borrow().is_none());
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(6).is_none() && table.tapped(8).is_none());
+        assert!(Arc::ptr_eq(&new, &table.tapped(7).unwrap()));
+        drop(table);
+        // An in-flight read still splits video on its own Arc. The core sees
+        // the pending cursor (if any) and the video header without its payload.
+        let check_read = |h: &Halves, call: u64, cursor: &[u8]| {
+            let mut guard = h.tap.lock().unwrap();
+            let tap = guard.as_mut().unwrap();
+            assert_eq!(tap.call, call);
+            let video = [2, 0, 0, 0, 10, 1, 0, 0, 0, 0, 0, 0, 0, 1, 42];
+            tap.take(&video, &**inner);
+            let mut header = video[..14].to_vec();
+            header[4] = 9;
+            assert_eq!(tap.out, [cursor, &header].concat());
+        };
+        check_read(&old, 8, &[7, 0, 0, 0, 0]);
+        assert_eq!(new.tap.lock().unwrap().as_ref().unwrap().call, 7);
+        shell
+            .runtime
+            .block_on(inner.run("stream.close", json!({"id":906}), None))
+            .unwrap();
+        inner.install_tap(906, &new, ScreenTap::new(9, false));
+        check_read(&new, 9, &[]);
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(7).is_none());
+        assert!(table.tapped(9).is_none());
+    }
+
+    #[test]
+    fn a_stream_registered_during_forget_is_refused_or_released_with_its_connection() {
+        let dir =
+            std::env::temp_dir().join(format!("stillfail-shell-forget-{}", std::process::id()));
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let inner = &shell.inner;
+        let (h, mut recv, (_endpoints, conn)) = tapped(&shell, 10);
+        // A tap with no datagram target still writes exactly the legacy ACK.
+        assert_eq!(crate::ffi::screen_ack(&shell, 10, 42.9, 0), 1);
+        let mut frame = [0u8; 13];
+        shell.runtime.block_on(recv.read_exact(&mut frame)).unwrap();
+        assert_eq!(
+            frame,
+            [
+                crate::screen_dgram::FRAME_ACK,
+                0,
+                0,
+                0,
+                8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                42
+            ]
+        );
+        inner.drop_handle(910);
+        inner.handles.lock().unwrap().insert(0, Handle::Conn(conn));
+        let barrier = std::sync::Barrier::new(2);
+        let kept = std::thread::scope(|scope| {
+            let insert = scope.spawn(|| {
+                barrier.wait();
+                inner.keep_stream_of(0, h.clone())
+            });
+            barrier.wait();
+            shell
+                .runtime
+                .block_on(inner.run("conn.close", json!({"id":0,"forget":true}), None))
+                .unwrap();
+            insert.join().unwrap()
+        });
+        assert_eq!(*h.reset.borrow(), kept.map(|_| 0));
+        assert!(inner.keep_stream_of(0, h).is_none());
+        let table = inner.handles.lock().unwrap();
+        assert!(table.tapped(10).is_none());
+        assert_eq!(table.len(), 0);
     }
 
     #[test]
@@ -1427,7 +1933,13 @@ mod tests {
         assert_eq!(read_inputs(&shell, &mut recv, want.len()), want);
         // a great many at once, from two threads in turn, as fast as they come: each thread's in its order, no move's
         // distance lost
-        let line = shell.inner.inputs.lock().unwrap().get(&7).unwrap().clone();
+        let line = shell
+            .inner
+            .handles
+            .lock()
+            .unwrap()
+            .existing_input(7)
+            .unwrap();
         std::thread::scope(|s| {
             for who in ["a", "b"] {
                 let send = &send;
@@ -1516,6 +2028,7 @@ mod tests {
                 ack_dgram: Mutex::default(),
                 ack_in: Default::default(),
                 ack_ready: tokio::sync::watch::channel(false).0,
+                send_order: Arc::default(),
             });
             let asked = Arc::new(AtomicBool::new(false));
             let write: SocketWrite = Arc::new(tokio::sync::Mutex::new(Box::new(TakesNothing(asked.clone()))));
@@ -1569,6 +2082,7 @@ mod tests {
             ack_dgram: Mutex::default(),
             ack_in: Default::default(),
             ack_ready: tokio::sync::watch::channel(false).0,
+            send_order: Arc::default(),
         });
         inner.handles.lock().unwrap().insert(id, crate::Handle::IStream(halves.clone()));
         std::mem::forget((client, station));
@@ -1708,9 +2222,15 @@ mod tests {
                 tap: Mutex::new(Some(ScreenTap::new(99, false))),
                 media_out: Default::default(),
                 media_in: Default::default(),
-                ack_dgram: Mutex::new(Some(AckTarget { conn: client.clone(), token, peer_capable: peer_capable.clone() })),
+                ack_dgram: Mutex::new(Some(AckTarget::new(
+                    client.clone(),
+                    token,
+                    peer_capable.clone(),
+                    Arc::new(AtomicBool::new(false)),
+                ))),
                 ack_in: Default::default(),
                 ack_ready: tokio::sync::watch::channel(false).0,
+                send_order: Arc::default(),
             });
             shell.inner.handles.lock().unwrap().insert(999, crate::Handle::IStream(halves.clone()));
 
@@ -1748,7 +2268,7 @@ mod tests {
             let _held = halves.send.lock().await;
             assert_eq!(crate::ffi::screen_ack(&shell, 99, 555_000.0, 14_250), 1);
             let got = tokio::time::timeout(std::time::Duration::from_secs(5), ack_rx.next()).await.unwrap();
-            assert_eq!(got, Some((555_000, 14_250)));
+            assert_eq!(got, Some(crate::screen_dgram::AckEvent::Ack(555_000, 14_250)));
 
             // 4. Verify AckRx injects 17-byte KIND.ack at stream frame boundary, never inside a partial stream frame.
             ack_rx.take_waiting(got);
@@ -1763,7 +2283,7 @@ mod tests {
             out.extend_from_slice(&input_frame[b1..split]);
             assert!(!ack_rx.at_boundary());
             // Another ACK arrives mid-frame: must wait until second half finishes!
-            ack_rx.take_waiting(Some((666_000, 3_500)));
+            ack_rx.take_waiting(Some(crate::screen_dgram::AckEvent::Ack(666_000, 3_500)));
             let b2 = ack_rx.stream(&input_frame[split..]).unwrap();
             assert_eq!(b2, input_frame.len() - split);
             out.extend_from_slice(&input_frame[split..split + b2]);
@@ -1971,5 +2491,636 @@ mod tests {
                 eprintln!("{r}");
             }
         });
+    }
+
+    #[test]
+    fn hover_pointer_dgram_bypasses_blocked_stream_and_preserves_reliable_order() {
+        use crate::screen_dgram::{AckEvent, MediaIn, MediaOut, MediaRx, route};
+
+        let dir = std::env::temp_dir().join(format!("stillfail-shell-ptr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        shell.runtime.block_on(async {
+            let alpn = b"stillfail/test".to_vec();
+            let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+            let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+            let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+            let addr = crate::iroh_ops::endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+            let taking = b.clone();
+            let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+            let client = a.connect(addr, &alpn).await.unwrap();
+            let station = taken.await.unwrap();
+            let (mut csend, crecv) = client.open_bi().await.unwrap();
+            csend.write_all(b"{}\n").await.unwrap();
+            let (mut ssend, mut srecv) = station.accept_bi().await.unwrap();
+            let mut line = [0u8; 3];
+            srecv.read_exact(&mut line).await.unwrap();
+
+            let token = 88u32;
+            let mut media_out = MediaOut::new(station.clone(), token).unwrap();
+            let mut ack_rx = media_out.take_ack_rx().unwrap();
+
+            let slot = Mutex::default();
+            let (rt, rx) = route(&slot, &client, token).unwrap();
+            let peer_capable = Arc::new(AtomicBool::new(false));
+            let peer_pointer_cap = Arc::new(AtomicBool::new(false));
+            let mut media_in = MediaIn::new(token, true);
+            media_in.set_peer_ack_cap(peer_capable.clone());
+            media_in.set_peer_pointer_cap(peer_pointer_cap.clone());
+            let mut media_rx = MediaRx { media: media_in, rx, rx_done: false, _route: rt };
+
+            let halves = Arc::new(Halves {
+                conn: 0,
+                send: tokio::sync::Mutex::new(Some(csend)),
+                recv: tokio::sync::Mutex::new(Some(crecv)),
+                has_recv: true,
+                reset: tokio::sync::watch::channel(None).0,
+                ended: Default::default(),
+                finished: Default::default(),
+                tap: Mutex::new(Some(ScreenTap::new(101, false))),
+                media_out: Default::default(),
+                media_in: Default::default(),
+                ack_dgram: Mutex::new(Some(AckTarget::new(
+                    client.clone(),
+                    token,
+                    peer_capable.clone(),
+                    peer_pointer_cap.clone(),
+                ))),
+                ack_in: Default::default(),
+                ack_ready: tokio::sync::watch::channel(false).0,
+                send_order: Arc::default(),
+            });
+            shell.inner.handles.lock().unwrap().insert(1001, crate::Handle::IStream(halves.clone()));
+
+            // 1. Old station (no KIND_CAPS received yet): hover stays on reliable stream.
+            assert!(!peer_pointer_cap.load(Ordering::Acquire));
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"move","x":0.25,"y":0.75,"buttons":0}"#), 1);
+            let mut head = [0u8; 5];
+            srecv.read_exact(&mut head).await.unwrap();
+            assert_eq!(head[0], FRAME_INPUT);
+            let mut body = vec![0u8; u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize];
+            srecv.read_exact(&mut body).await.unwrap();
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["x"], 0.25);
+            assert_eq!(v["y"], 0.75);
+            // Feed the reliable frame through station's AckRx so station_epoch matches client's reliable_epoch (1).
+            let mut first_raw = head.to_vec();
+            first_raw.extend_from_slice(&body);
+            assert_eq!(ack_rx.stream(&first_raw), Some(first_raw.len()));
+
+            // 2. Station sends first video frame -> emits KIND_CAPS(CAP_POINTER) -> client flips peer_pointer_cap.
+            media_out.write(&mut ssend, b"{\"status\":200}\n").await.unwrap();
+            let cfg = br#"{"codec":"h264","width":1920,"height":1080}"#;
+            let mut f = vec![1u8];
+            f.extend((cfg.len() as u32).to_be_bytes());
+            f.extend(cfg);
+            let mut vbody = vec![1u8];
+            vbody.extend(100_000u64.to_be_bytes());
+            vbody.extend(vec![0xCD; 2000]);
+            f.push(2);
+            f.extend((vbody.len() as u32).to_be_bytes());
+            f.extend(vbody);
+            media_out.write(&mut ssend, &f).await.unwrap();
+
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !peer_pointer_cap.load(Ordering::Acquire) {
+                let d = tokio::time::timeout_at(deadline, media_rx.next()).await.unwrap();
+                media_rx.take_waiting(d, tokio::time::Instant::now());
+            }
+            assert!(peer_pointer_cap.load(Ordering::Acquire));
+
+            // 3. Hold halves.send lock (simulating blocked reliable stream) while sending pure hover move:
+            //    KIND_POINTER bypasses the blocked stream and arrives as valid FRAME_INPUT JSON.
+            let held = halves.send.lock().await;
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"move","x":0.4,"y":0.6,"buttons":0}"#), 1);
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ack_rx.next()).await.unwrap();
+            assert_eq!(ev, Some(AckEvent::Pointer));
+            ack_rx.take_waiting(ev);
+            let mut injected = Vec::new();
+            ack_rx.drain_into(&mut injected);
+            assert_eq!(injected[0], FRAME_INPUT);
+            let len = u32::from_be_bytes(injected[1..5].try_into().unwrap()) as usize;
+            let parsed: Value = serde_json::from_slice(&injected[5..5 + len]).unwrap();
+            assert_eq!(parsed["t"], "pointer");
+            assert_eq!(parsed["kind"], "move");
+            assert_eq!(parsed["buttons"], 0);
+            let rx = parsed["x"].as_f64().unwrap();
+            let ry = parsed["y"].as_f64().unwrap();
+            assert!((rx - 0.4).abs() <= 1.0 / 65535.0, "rx={rx}");
+            assert!((ry - 0.6).abs() <= 1.0 / 65535.0, "ry={ry}");
+
+            // 4. Non-hover events (down, drag move with buttons!=0, relative move, key) stay on reliable stream,
+            //    and a hover queued while InputQueue::waiting is non-empty stays ordered behind them!
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"down","x":0.5,"y":0.5,"buttons":1}"#), 1);
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"move","x":0.6,"y":0.6,"buttons":1}"#), 1);
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"up","x":0.6,"y":0.6,"buttons":0}"#), 1);
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"move","x":0.7,"y":0.7,"buttons":0}"#), 1);
+            drop(held);
+
+            let mut kinds = Vec::new();
+            for _ in 0..4 {
+                let mut h = [0u8; 5];
+                srecv.read_exact(&mut h).await.unwrap();
+                assert_eq!(h[0], FRAME_INPUT);
+                let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+                srecv.read_exact(&mut b).await.unwrap();
+                let mut raw = h.to_vec();
+                raw.extend_from_slice(&b);
+                ack_rx.stream(&raw);
+                let ev: Value = serde_json::from_slice(&b).unwrap();
+                kinds.push((ev["kind"].as_str().unwrap().to_string(), ev["buttons"].as_i64().unwrap()));
+            }
+            assert_eq!(
+                kinds,
+                vec![
+                    ("down".to_string(), 1),
+                    ("move".to_string(), 1),
+                    ("up".to_string(), 0),
+                    ("move".to_string(), 0),
+                ]
+            );
+
+            // 5. Regression: once the drain task has already popped a reliable `down` (`draining == true` while
+            //    `waiting.is_empty()`), a subsequent pure hover move MUST queue behind `down` on the reliable stream
+            //    rather than overtaking it via `KIND_POINTER`.
+            let held2 = halves.send.lock().await;
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"down","x":0.3,"y":0.3,"buttons":1}"#), 1);
+            let line = shell.inner.handles.lock().unwrap().existing_input(101).unwrap();
+            let pop_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let (draining, empty) = {
+                    let q = line.queue.lock().unwrap();
+                    (q.draining, q.waiting.is_empty())
+                };
+                if draining && empty {
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < pop_deadline, "drain task did not pop reliable down in time");
+                tokio::task::yield_now().await;
+            }
+            // Now `draining == true && waiting.is_empty()`: send a pure hover move.
+            assert_eq!(crate::ffi::screen_input(&shell, 101, br#"{"t":"pointer","kind":"move","x":0.8,"y":0.2,"buttons":0}"#), 1);
+            assert_eq!(line.waiting().len(), 1, "hover move must be queued behind in-flight reliable down");
+            // Verify no KIND_POINTER datagram overtook `down`.
+            {
+                let mut fut = std::pin::pin!(ack_rx.next());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(), "no KIND_POINTER may overtake in-flight reliable down");
+            }
+            drop(held2);
+            let mut order = Vec::new();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                srecv.read_exact(&mut h).await.unwrap();
+                assert_eq!(h[0], FRAME_INPUT);
+                let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+                srecv.read_exact(&mut b).await.unwrap();
+                let mut raw = h.to_vec();
+                raw.extend_from_slice(&b);
+                ack_rx.stream(&raw);
+                let ev: Value = serde_json::from_slice(&b).unwrap();
+                order.push((ev["kind"].as_str().unwrap().to_string(), ev["buttons"].as_i64().unwrap()));
+            }
+            assert_eq!(order, vec![("down".to_string(), 1), ("move".to_string(), 0)]);
+
+            // 6. Retap continuity (Codex P2 #3): retapping the stream discards the old InputLine and creates a new
+            //    InputLine, while AckTarget preserves both `reliable_epoch` and `pointer_seq` so post-retap hover
+            //    datagrams are immediately accepted without seq reset!
+            let drain_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while line.queue.lock().unwrap().draining {
+                assert!(tokio::time::Instant::now() < drain_deadline);
+                tokio::task::yield_now().await;
+            }
+            shell.inner.install_tap(1001, &halves, ScreenTap::new(202, false));
+            assert!(shell.inner.handles.lock().unwrap().existing_input(202).is_none());
+            assert_eq!(crate::ffi::screen_input(&shell, 202, br#"{"t":"pointer","kind":"move","x":0.9,"y":0.1,"buttons":0}"#), 1);
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ack_rx.next()).await.unwrap();
+            assert_eq!(ev, Some(AckEvent::Pointer));
+            ack_rx.take_waiting(ev);
+            let mut post_retap = Vec::new();
+            ack_rx.drain_into(&mut post_retap);
+            assert_eq!(post_retap[0], FRAME_INPUT);
+            let len = u32::from_be_bytes(post_retap[1..5].try_into().unwrap()) as usize;
+            let parsed: Value = serde_json::from_slice(&post_retap[5..5 + len]).unwrap();
+            assert!((parsed["x"].as_f64().unwrap() - 0.9).abs() <= 1.0 / 65535.0);
+            assert!((parsed["y"].as_f64().unwrap() - 0.1).abs() <= 1.0 / 65535.0);
+
+            // 7. Regression (Codex R2 P1): a pure hover move MUST NOT overtake a generic `istream.write` (e.g. a
+            //    native `resolution` `FRAME_INPUT`) that has already entered the shell and is waiting on `halves.send`.
+            let held3 = halves.send.lock().await;
+            let res_json = br#"{"t":"resolution","width":1920,"height":1080}"#;
+            let mut resolution_frame = Vec::with_capacity(5 + res_json.len());
+            resolution_frame.push(FRAME_INPUT);
+            resolution_frame.extend_from_slice(&(res_json.len() as u32).to_be_bytes());
+            resolution_frame.extend_from_slice(res_json);
+            assert_eq!(halves.send_order.len(), 0);
+            let mut write_fut = std::pin::pin!(shell.inner.run("istream.write", json!({"id": 1001}), Some(resolution_frame.clone())));
+            {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(write_fut.as_mut(), &mut cx).is_pending());
+            }
+            assert_eq!(halves.send_order.len(), 1);
+            // Send pure hover while `istream.write` is waiting for `halves.send`: must fall back to reliable stream.
+            assert_eq!(crate::ffi::screen_input(&shell, 202, br#"{"t":"pointer","kind":"move","x":0.25,"y":0.75,"buttons":0}"#), 1);
+            {
+                let mut fut = std::pin::pin!(ack_rx.next());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(), "hover must not bypass queued istream.write");
+            }
+            drop(held3);
+            write_fut.await.unwrap();
+            // Station must receive `resolution` FIRST and `hover` SECOND on the reliable stream!
+            let mut seq_types = Vec::new();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                srecv.read_exact(&mut h).await.unwrap();
+                assert_eq!(h[0], FRAME_INPUT);
+                let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+                srecv.read_exact(&mut b).await.unwrap();
+                let mut raw = h.to_vec();
+                raw.extend_from_slice(&b);
+                ack_rx.stream(&raw);
+                let ev: Value = serde_json::from_slice(&b).unwrap();
+                seq_types.push(ev["t"].as_str().unwrap().to_string());
+            }
+            assert_eq!(seq_types, vec!["resolution".to_string(), "pointer".to_string()]);
+
+            // 8. Regression (Codex R3 P1): exhaust Tokio's cooperative budget so `istream.write(resolution)` pauses
+            //    AFTER registering its `SendOrder` ticket and BEFORE entering `halves.send.lock()`. Even with
+            //    `halves.send` completely unlocked, `InputLine::drain()` must wait for its ticket turn so the station
+            //    never receives `hover` before `resolution`.
+            let line2 = shell.inner.handles.lock().unwrap().existing_input(202).unwrap();
+            let drain2_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while line2.queue.lock().unwrap().draining {
+                assert!(tokio::time::Instant::now() < drain2_deadline);
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(halves.send_order.len(), 0);
+            let held4 = halves.send.lock().await;
+            let mut coop_write_fut = std::pin::pin!(shell.inner.run("istream.write", json!({"id": 1001}), Some(resolution_frame)));
+            let dummy = tokio::sync::Mutex::new(());
+            std::future::poll_fn(|cx| {
+                for _ in 0..256 {
+                    let mut g = std::pin::pin!(dummy.lock());
+                    if std::future::Future::poll(g.as_mut(), cx).is_pending() {
+                        break;
+                    }
+                }
+                assert!(std::future::Future::poll(coop_write_fut.as_mut(), cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert_eq!(halves.send_order.len(), 1);
+            // Release `held4` BEFORE resuming `coop_write_fut`: `halves.send` is now completely unlocked while
+            // `coop_write_fut` has not yet entered `halves.send.lock()`'s wait queue.
+            drop(held4);
+            assert_eq!(crate::ffi::screen_input(&shell, 202, br#"{"t":"pointer","kind":"move","x":0.15,"y":0.85,"buttons":0}"#), 1);
+            // Let `InputLine::drain()` run on the runtime and block on `ticket.wait_turn()`.
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            // Verify neither datagram nor reliable stream delivered hover before `coop_write_fut` resumed!
+            {
+                let mut fut = std::pin::pin!(ack_rx.next());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(fut.as_mut(), &mut cx).is_pending(), "hover datagram must not overtake paused istream.write");
+            }
+            {
+                let mut peek = [0u8; 1];
+                let mut rfut = std::pin::pin!(srecv.read(&mut peek));
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(std::future::Future::poll(rfut.as_mut(), &mut cx).is_pending(), "InputLine::drain must not overtake paused istream.write");
+            }
+            // Now resume `coop_write_fut`: station must receive strictly `["resolution", "pointer"]`!
+            coop_write_fut.await.unwrap();
+            let mut coop_types = Vec::new();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                srecv.read_exact(&mut h).await.unwrap();
+                assert_eq!(h[0], FRAME_INPUT);
+                let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+                srecv.read_exact(&mut b).await.unwrap();
+                let mut raw = h.to_vec();
+                raw.extend_from_slice(&b);
+                ack_rx.stream(&raw);
+                let ev: Value = serde_json::from_slice(&b).unwrap();
+                coop_types.push(ev["t"].as_str().unwrap().to_string());
+            }
+            assert_eq!(coop_types, vec!["resolution".to_string(), "pointer".to_string()]);
+            let drain3_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            while line2.queue.lock().unwrap().draining {
+                assert!(tokio::time::Instant::now() < drain3_deadline);
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(halves.send_order.len(), 0);
+
+            a.close().await;
+            b.close().await;
+        });
+        drop(shell);
+    }
+
+    /// Deterministic `SendOrder` FIFO regressions (zero sleep):
+    /// 1. Codex R4 exact counterexample: `resolution(1280)` -> `key` -> `resolution(1920)` stays strictly ordered
+    ///    even when `resolution(1920)` races `InputLine::drain()` before `drain()` acquires `halves.send.lock()`.
+    /// 2. Cross-`istream.write` move coalescing guard: normal adjacent moves coalesce, but a move after an
+    ///    intervening `istream.write` is never merged into a move queued before that `istream.write`.
+    /// 3. Cancel-safety (Future drop): dropping a polled `istream.write` future releases its ticket immediately
+    ///    without stalling subsequent reliable input or hover datagrams.
+    /// 4. Reset while `halves.send` is locked: both `istream.write` and `InputLine` exit promptly and drain every
+    ///    ticket and waiting item.
+    #[test]
+    fn send_order_fifo_prevents_overtake_cross_merge_cancel_and_reset_deadlock() {
+        use crate::screen_dgram::{AckEvent, MediaIn, MediaOut, MediaRx, route};
+        use iroh::endpoint::{Endpoint, RelayMode, presets::Minimal};
+
+        fn resolution_frame(width: u32) -> Vec<u8> {
+            let body = format!("{{\"t\":\"resolution\",\"width\":{width},\"height\":720}}").into_bytes();
+            let mut out = Vec::with_capacity(5 + body.len());
+            out.push(FRAME_INPUT);
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body);
+            out
+        }
+
+        async fn read_input_frame(srecv: &mut RecvStream) -> Value {
+            let mut h = [0u8; 5];
+            srecv.read_exact(&mut h).await.unwrap();
+            assert_eq!(h[0], FRAME_INPUT);
+            let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+            srecv.read_exact(&mut b).await.unwrap();
+            serde_json::from_slice(&b).unwrap()
+        }
+
+        let dir = std::env::temp_dir().join(format!("sf-send-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
+        let inner = shell.inner.clone();
+        shell.runtime.block_on(async {
+            let alpn = b"stillfail/send-order-test".to_vec();
+            let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+            let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+            let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+            let addr = crate::iroh_ops::endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+            let taking = b.clone();
+            let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+            let client = a.connect(addr, &alpn).await.unwrap();
+            let station = taken.await.unwrap();
+            let (mut csend, crecv) = client.open_bi().await.unwrap();
+            csend.write_all(b"{}\n").await.unwrap();
+            let (mut ssend, mut srecv) = station.accept_bi().await.unwrap();
+            let mut line_hdr = [0u8; 3];
+            srecv.read_exact(&mut line_hdr).await.unwrap();
+
+            let token = 0x5EED_0001u32;
+            let mut media_out = MediaOut::new(station.clone(), token).unwrap();
+            let mut ack_rx = media_out.take_ack_rx().unwrap();
+
+            let slot = Mutex::default();
+            let (rt, rx) = route(&slot, &client, token).unwrap();
+            let peer_capable = Arc::new(AtomicBool::new(false));
+            let peer_pointer_cap = Arc::new(AtomicBool::new(false));
+            let mut media_in = MediaIn::new(token, true);
+            media_in.set_peer_ack_cap(peer_capable.clone());
+            media_in.set_peer_pointer_cap(peer_pointer_cap.clone());
+            let mut media_rx = MediaRx { media: media_in, rx, rx_done: false, _route: rt };
+
+            let halves = Arc::new(Halves {
+                conn: 1,
+                send: tokio::sync::Mutex::new(Some(csend)),
+                recv: tokio::sync::Mutex::new(Some(crecv)),
+                has_recv: true,
+                reset: tokio::sync::watch::channel(None).0,
+                ended: false.into(),
+                finished: false.into(),
+                tap: Mutex::default(),
+                media_out: Default::default(),
+                media_in: Default::default(),
+                ack_dgram: Mutex::new(Some(AckTarget::new(client.clone(), token, Arc::clone(&peer_capable), Arc::clone(&peer_pointer_cap)))),
+                ack_in: Default::default(),
+                ack_ready: tokio::sync::watch::channel(false).0,
+                send_order: Arc::default(),
+            });
+            inner.handles.lock().unwrap().insert(2001, Handle::IStream(halves.clone()));
+            inner.install_tap(2001, &halves, ScreenTap::new(301, false));
+
+            // Discover CAP_POINTER via first video keyframe.
+            media_out.write(&mut ssend, b"{\"status\":200}\n").await.unwrap();
+            let cfg = br#"{"codec":"h264","width":1920,"height":1080}"#;
+            let mut key_frame = vec![1u8];
+            key_frame.extend((cfg.len() as u32).to_be_bytes());
+            key_frame.extend(cfg);
+            let mut vbody = vec![1u8];
+            vbody.extend(100_000u64.to_be_bytes());
+            vbody.extend(vec![0xCD; 256]);
+            key_frame.push(2);
+            key_frame.extend((vbody.len() as u32).to_be_bytes());
+            key_frame.extend(vbody);
+            media_out.write(&mut ssend, &key_frame).await.unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !peer_pointer_cap.load(Ordering::Acquire) {
+                let d = tokio::time::timeout_at(deadline, media_rx.next()).await.unwrap();
+                media_rx.take_waiting(d, tokio::time::Instant::now());
+            }
+
+            // 1. Codex R4 exact counterexample: resolution(1280) -> key -> resolution(1920) strict FIFO.
+            {
+                let held = halves.send.lock().await;
+                let mut w1 = std::pin::pin!(inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1280))));
+                {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(w1.as_mut(), &mut cx).is_pending());
+                }
+                let manual_line = Arc::new(InputLine::new(&halves));
+                {
+                    let mut q = manual_line.queue.lock().unwrap();
+                    let t_key = halves.send_order.take();
+                    q.waiting.push_back((checked_input(&json!({"t":"key","kind":"down","key":"a","code":"KeyA","mods":0})).unwrap(), t_key));
+                    q.draining = true;
+                }
+                let mut drain_fut = std::pin::pin!(manual_line.drain());
+                {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(drain_fut.as_mut(), &mut cx).is_pending());
+                }
+                assert_eq!(halves.send_order.len(), 2);
+                drop(held);
+                // Finish resolution(1280) first; `drain_fut` is now woken but has NOT acquired `halves.send.lock()`.
+                w1.await.unwrap();
+                // Race new `istream.write(resolution(1920))` polled FIRST against `drain_fut`: ticket FIFO must keep
+                // `key` strictly ahead of `resolution(1920)`.
+                let w2 = inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1920)));
+                let (r2, ()) = tokio::join!(w2, drain_fut);
+                r2.unwrap();
+                assert_eq!(halves.send_order.len(), 0);
+                let f1 = read_input_frame(&mut srecv).await;
+                let f2 = read_input_frame(&mut srecv).await;
+                let f3 = read_input_frame(&mut srecv).await;
+                assert_eq!((f1["t"].as_str(), f1["width"].as_u64()), (Some("resolution"), Some(1280)));
+                assert_eq!(f2["t"].as_str(), Some("key"));
+                assert_eq!((f3["t"].as_str(), f3["width"].as_u64()), (Some("resolution"), Some(1920)));
+            }
+
+            // 2. Cross-`istream.write` move coalescing guard (normal adjacent moves still coalesce).
+            {
+                let held = halves.send.lock().await;
+                // Queue a `down` first so `drain()` pops it and holds `q.draining == true`, leaving subsequent moves in `q.waiting`.
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"down","x":0.0,"y":0.0,"buttons":1}"#), 1);
+                let line = inner.handles.lock().unwrap().existing_input(301).unwrap();
+                let wait_pop = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !(line.queue.lock().unwrap().draining && line.queue.lock().unwrap().waiting.is_empty()) {
+                    assert!(tokio::time::Instant::now() < wait_pop);
+                    tokio::task::yield_now().await;
+                }
+                // Two adjacent moves with no intervening `istream.write` MUST coalesce (`0.1` -> `0.2`).
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"move","x":0.1,"y":0.1,"buttons":0}"#), 1);
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"move","x":0.2,"y":0.2,"buttons":0}"#), 1);
+                assert_eq!(line.waiting().len(), 1);
+                // Intervening `istream.write(resolution(1280))` takes a ticket after `move(0.2)`.
+                let mut w_mid = std::pin::pin!(inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1280))));
+                {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(w_mid.as_mut(), &mut cx).is_pending());
+                }
+                // Subsequent `move(0.9)` MUST NOT coalesce into `move(0.2)` across `resolution(1280)`.
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"move","x":0.9,"y":0.9,"buttons":0}"#), 1);
+                assert_eq!(line.waiting().len(), 2);
+                drop(held);
+                w_mid.await.unwrap();
+                let f1 = read_input_frame(&mut srecv).await;
+                let f2 = read_input_frame(&mut srecv).await;
+                let f3 = read_input_frame(&mut srecv).await;
+                let f4 = read_input_frame(&mut srecv).await;
+                assert_eq!(f1["kind"].as_str(), Some("down"));
+                assert_eq!((f2["kind"].as_str(), f2["x"].as_f64()), (Some("move"), Some(0.2)));
+                assert_eq!((f3["t"].as_str(), f3["width"].as_u64()), (Some("resolution"), Some(1280)));
+                assert_eq!((f4["kind"].as_str(), f4["x"].as_f64()), (Some("move"), Some(0.9)));
+                let wait_idle = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                while line.queue.lock().unwrap().draining {
+                    assert!(tokio::time::Instant::now() < wait_idle);
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(halves.send_order.len(), 0);
+            }
+
+            // 3. Cancel-safety (Future drop): dropping a polled `istream.write` releases its ticket immediately.
+            {
+                let held = halves.send.lock().await;
+                {
+                    let mut w_cancel = std::pin::pin!(inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1280))));
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(w_cancel.as_mut(), &mut cx).is_pending());
+                    assert_eq!(halves.send_order.len(), 1);
+                }
+                assert_eq!(halves.send_order.len(), 0, "dropped istream.write future must release its SendTicket");
+                drop(held);
+                // Subsequent reliable key and hover datagram both deliver with zero stall.
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"key","kind":"down","key":"b","code":"KeyB","mods":0}"#), 1);
+                let fk = read_input_frame(&mut srecv).await;
+                assert_eq!(fk["key"].as_str(), Some("b"));
+                // Sync AckRx epoch with the reliable stream frames written so far (8 frames total) before hover dgram.
+                let line = inner.handles.lock().unwrap().existing_input(301).unwrap();
+                let wait_idle = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                while line.queue.lock().unwrap().draining {
+                    assert!(tokio::time::Instant::now() < wait_idle);
+                    tokio::task::yield_now().await;
+                }
+                let epoch_now = halves.ack_dgram.lock().unwrap().as_ref().unwrap().reliable_epoch.load(Ordering::Acquire);
+                for _ in 0..epoch_now {
+                    let f = input_frame(&json!({"t":"key","kind":"up","key":"b","code":"KeyB","mods":0}));
+                    ack_rx.stream(&f);
+                }
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"move","x":0.5,"y":0.5,"buttons":0}"#), 1);
+                let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ack_rx.next()).await.unwrap();
+                assert_eq!(ev, Some(AckEvent::Pointer));
+                ack_rx.take_waiting(ev);
+                let mut out = Vec::new();
+                ack_rx.drain_into(&mut out);
+                assert_eq!(out[0], FRAME_INPUT);
+                assert_eq!(halves.send_order.len(), 0);
+            }
+
+            // 3b. Regression (Codex R5 P1): `try_take_if_empty` atomically spans the hover datagram bypass so a
+            //     concurrent `istream.write` on an unlocked `halves.send` cannot advance `reliable_epoch` before
+            //     the hover reads it.
+            {
+                let hover_ticket = halves.send_order.try_take_if_empty().unwrap();
+                assert!(halves.send_order.try_take_if_empty().is_none());
+                let epoch_before = halves.ack_dgram.lock().unwrap().as_ref().unwrap().reliable_epoch.load(Ordering::Acquire);
+                let mut w_conc = std::pin::pin!(inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1440))));
+                {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(w_conc.as_mut(), &mut cx).is_pending());
+                }
+                assert_eq!(halves.ack_dgram.lock().unwrap().as_ref().unwrap().reliable_epoch.load(Ordering::Acquire), epoch_before);
+                // Release `hover_ticket`: `w_conc` completes immediately and advances `reliable_epoch` to `epoch_before + 1`.
+                drop(hover_ticket);
+                w_conc.await.unwrap();
+                assert_eq!(halves.ack_dgram.lock().unwrap().as_ref().unwrap().reliable_epoch.load(Ordering::Acquire), epoch_before + 1);
+                assert_eq!(halves.send_order.len(), 0);
+                // Advance station's `AckRx` with the delivered `resolution(1440)` frame, then verify a late hover
+                // carrying `epoch_before` is dropped while a fresh `epoch_before + 1` hover delivers cleanly.
+                let mut h = [0u8; 5];
+                srecv.read_exact(&mut h).await.unwrap();
+                let mut b = vec![0u8; u32::from_be_bytes(h[1..5].try_into().unwrap()) as usize];
+                srecv.read_exact(&mut b).await.unwrap();
+                let mut raw = h.to_vec();
+                raw.extend_from_slice(&b);
+                ack_rx.stream(&raw);
+                let late_seq = {
+                    let guard = halves.ack_dgram.lock().unwrap();
+                    let mut sg = guard.as_ref().unwrap().pointer_seq.lock().unwrap();
+                    *sg = sg.wrapping_add(1);
+                    *sg
+                };
+                client.send_datagram(bytes::Bytes::copy_from_slice(&crate::screen_dgram::pointer_bytes(token, epoch_before, late_seq, 1000, 1000))).unwrap();
+                let next_seq = {
+                    let guard = halves.ack_dgram.lock().unwrap();
+                    let mut sg = guard.as_ref().unwrap().pointer_seq.lock().unwrap();
+                    *sg = sg.wrapping_add(1);
+                    *sg
+                };
+                client.send_datagram(bytes::Bytes::copy_from_slice(&crate::screen_dgram::pointer_bytes(token, epoch_before + 1, next_seq, 65535, 0))).unwrap();
+                let ev = tokio::time::timeout(std::time::Duration::from_secs(5), ack_rx.next()).await.unwrap();
+                assert_eq!(ev, Some(AckEvent::Pointer));
+                ack_rx.take_waiting(ev);
+                let mut out = Vec::new();
+                ack_rx.drain_into(&mut out);
+                assert_eq!(out[0], FRAME_INPUT);
+                let pv: Value = serde_json::from_slice(&out[5..]).unwrap();
+                assert_eq!(pv["x"], 1);
+                assert_eq!(pv["y"], 0);
+            }
+
+            // 4. Reset while `halves.send` is locked: `istream.write` and `InputLine` exit promptly and drain tickets.
+            {
+                let held = halves.send.lock().await;
+                let mut w_reset = std::pin::pin!(inner.run("istream.write", json!({"id": 2001}), Some(resolution_frame(1280))));
+                {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(std::future::Future::poll(w_reset.as_mut(), &mut cx).is_pending());
+                }
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"key","kind":"down","key":"c","code":"KeyC","mods":0}"#), 1);
+                assert_eq!(crate::ffi::screen_input(&shell, 301, br#"{"t":"pointer","kind":"move","x":0.4,"y":0.4,"buttons":0}"#), 1);
+                let line = inner.handles.lock().unwrap().existing_input(301).unwrap();
+                assert!(halves.send_order.len() >= 3);
+                // Reset while `halves.send` is STILL locked!
+                halves.reset.send_replace(Some(1));
+                let res = tokio::time::timeout(std::time::Duration::from_secs(2), w_reset).await.unwrap();
+                assert!(res.is_err());
+                let wait_drain = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                while line.queue.lock().unwrap().draining || halves.send_order.len() != 0 {
+                    assert!(tokio::time::Instant::now() < wait_drain, "reset did not drain InputLine/SendOrder");
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(halves.send_order.len(), 0);
+                assert!(line.waiting().is_empty());
+                drop(held);
+            }
+
+            a.close().await;
+            b.close().await;
+        });
+        drop(shell);
     }
 }

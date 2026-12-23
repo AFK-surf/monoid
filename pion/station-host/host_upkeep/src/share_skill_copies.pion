@@ -17,15 +17,20 @@ fn skill_copy(had : Array[(String,base_codec::Json)]) -> Bool { jstr(base_codec:
 fn copy_workspace(had : Array[(String,base_codec::Json)]) -> String { jstr(base_codec::json_obj(had),"workspace") }
 
 // Where a copy's name is in the agents' skills.
-fn Sharing::copy_at(self : Sharing, w : Option[World], had : Array[(String,base_codec::Json)]) -> String {
-  self.skills_root(w,copy_workspace(had)) + "/" + jstr(base_codec::json_obj(had),"name")
+fn Sharing::copy_at(self : Sharing, w : Option[World], had : Array[(String,base_codec::Json)]) -> Option[String] {
+  match self.skills_root(w,copy_workspace(had)) {
+    Some(root) => Some(root + "/" + jstr(base_codec::json_obj(had),"name"))
+    None => None
+  }
 }
 
 // Whether a copied skill shows under its name here (one of this station's own of that name wins; index.ts
 // `skillLinked`).
 fn Sharing::skill_linked(self : Sharing, w : Option[World], id : String, had : Array[(String,base_codec::Json)]) -> Bool {
-  let at = self.copy_at(w,had)
-  entry_kind(at) == "link" && station_sys::readlink(at) == Some(self.mirror(id))
+  match self.copy_at(w,had) {
+    Some(at) => entry_kind(at) == "link" && station_sys::readlink(at) == Some(self.mirror(id))
+    None => false
+  }
 }
 
 // Whether a copy's host is still one this station has it from: in the workspace a skill was had in (index.ts
@@ -43,8 +48,10 @@ fn Sharing::host_there(self : Sharing, had : Array[(String,base_codec::Json)]) -
 
 // A copy's link under its name, if it is this copy's (`name`, `ws`: as it was linked).
 fn Sharing::unlink_skill(self : Sharing, w : Option[World], id : String, had : Array[(String,base_codec::Json)]) -> Unit {
-  let at = self.copy_at(w,had)
-  if entry_kind(at) == "link" && station_sys::readlink(at) == Some(self.mirror(id)) { let _ = station_sys::unlink(at) }
+  match self.copy_at(w,had) {
+    Some(at) => if entry_kind(at) == "link" && station_sys::readlink(at) == Some(self.mirror(id)) { let _ = station_sys::unlink(at) }
+    None => ()
+  }
 }
 
 // What a host says of a skill it shares (index.ts `heard`, a skill's): a name that cannot be a folder on every station
@@ -73,7 +80,10 @@ fn Sharing::skill_heard(self : Sharing, w : Option[World], peer : String, ws : S
 // wins): said to its host as it is told of the skill.
 fn Sharing::skill_hidden(self : Sharing, w : Option[World], id : String) -> Bool {
   match self.state.borrowed.get(id) {
-    Some(had) if skill_copy(had) => !self.skill_linked(w,id,had) && entry_kind(self.copy_at(w,had)) != ""
+    Some(had) if skill_copy(had) => match self.copy_at(w,had) {
+      Some(at) => !self.skill_linked(w,id,had) && entry_kind(at) != ""
+      None => false
+    }
     _ => false
   }
 }
@@ -118,10 +128,11 @@ fn Sharing::link_skills(self : Sharing, w : Option[World]) -> Unit {
     if !skill_copy(had) { continue }
     let target = self.mirror(id)
     if entry_kind(target) != "dir" { continue }
-    let at = self.copy_at(w,had)
+    let root = match self.skills_root(w,copy_workspace(had)) { Some(r) => r; None => continue }
+    let at = root + "/" + jstr(base_codec::json_obj(had),"name")
     match entry_kind(at) {
       "" => {
-        let _ = station_sys::mkdir_p(self.skills_root(w,copy_workspace(had)))
+        let _ = station_sys::mkdir_p(root)
         match station_ops::link_os(target, at, station_ops::StandIns::junction_only()) {
           Ok(station_ops::Made::Link) | Ok(station_ops::Made::Junction) => ()
           _ => { sh_log(w, "share: a shared skill could not be linked: " + id + " " + at); continue }

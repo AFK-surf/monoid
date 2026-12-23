@@ -1,0 +1,92 @@
+import "collections"
+import "ui"
+import "view"
+
+// A wide page's lane holds its column as wide as the lane lets it, never as its content is at its widest: a block of
+// cards three to a line, the last line short, each a 16:10 look over words longer than a card cut short (远程's
+// 已打开), is as tall in the page's list as its cards are laid out, the block under it under its last card.
+
+///|
+/// A card as 远程's 已打开 has one in `card`, named `card-<c>`: a 16:10 look, a hairline, then its words' box (its title
+/// and, `close`, its × on a line, `words` cut short under them).
+fn lane_fills_card(card : view::View, c : Int, words : String, close : Bool) -> Unit {
+  card.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+  action_box_node(card, fn() { "card-\{c}" }, fn(_) { }, fn(b) {
+    b.min_width(.Is(Some(0.0))).radius(.Is(12.0)).clips(.Is(true)) |> ignore
+    b.box(fn(look) { look.aspect(.Is(1.6)) |> ignore }) |> ignore
+    b.box(fn(rule) { rule.height(.Is(Some(1.0))) |> ignore }) |> ignore
+    b.box(fn(meta) {
+      meta.padding(.Is((10.0, 8.0, 10.0, 8.0))).gap(.Is(2.0)) |> ignore
+      meta.box(fn(top) {
+        top.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(6.0)).min_height(.Is(Some(28.0))) |> ignore
+        top.box(fn(n) {
+          n.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+          words_node(n, fn() { "title-\{c}" }, fn() { ui::text_style(size=.Ui, weight=.Medium, color=.Fg, w=.Cut, wrap=false) }) |> ignore
+        }) |> ignore
+        if close {
+          top.box(fn(k) {
+            k.margin(.Is((0.0, 0.0, -4.0, 0.0))) |> ignore
+            icon_button_node(k, "close", fn() { "close" }, fn() { }, size=28.0, icon_size=16.0) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+      words_node(meta, fn() { words }, fn() { ui::text_style(size=.Meta, color=.Muted, w=.Cut, wrap=false) }) |> ignore
+    }) |> ignore
+  }) |> ignore
+}
+
+///|
+/// `n` such cards three to a line, the first block of a wide page `w` across; a section under it: where its heading's
+/// top is, and where the last card's foot is.
+fn lane_fills_measure(n : Int, words : String, close : Bool, w : Double) -> (Double, Double) {
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=1400.0, platform=0)
+  ui::set_view_app(fn(root) {
+    page_node(root, fn() { "Page" }, fn() { ["cards", "under"] }, fn(room, key) {
+      if key == "under" {
+        section_node(room, fn() { "under-head" }, fn(sec) { sec.box(fn(x) { x.height(.Is(Some(40.0))) |> ignore }) |> ignore })
+        return
+      }
+      section_node(room, fn() { "cards-head" }, fn(sec) {
+        sec.gap(.Is(12.0)) |> ignore
+        let mut at = 0
+        while at < n {
+          let from = at
+          let upto = if from + 3 < n { from + 3 } else { n }
+          sec.box(fn(row) {
+            row.row(.Is(true)).gap(.Is(12.0)).lines_up(.Is(Some(.Start))) |> ignore
+            for c in from..<upto {
+              row.box(fn(card) { lane_fills_card(card, c, words, close) }) |> ignore
+            }
+            for _ in upto..<(from + 3) {
+              row.box(fn(e) { e.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore }) |> ignore
+            }
+          }) |> ignore
+          at = at + 3
+        }
+      })
+    }, on_back=fn() { }, width=fn() { w })
+  })
+  tt.draw()
+  tt.run_for(ui::move_most_ms)
+  let under = collections::opt_unwrap(tt.rect_of("under-head")).1
+  let last = collections::opt_unwrap(tt.query(.Button, label="card-\{n - 1}")).rect
+  (under, last.1 + last.3)
+}
+
+///|
+test "a wide page's lane as wide as it lets its column: cards three to a line over long cut words, the last line short, the section under them under their last card" {
+  let out : Array[String] = []
+  for w in [1280.0, 1000.0] {
+    for close in [false, true] {
+      for words in ["x", "office-north-2 · 浏览器标签页 · 1280 × 720 · 无人在看", "prod-linux-worker-01 · AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics · 21 GB · Linux 6.12.121+deb13-amd64"] {
+        for n in [3, 4, 5, 6, 7] {
+          let (under, foot) = lane_fills_measure(n, words, close, w)
+          if under < foot + 16.0 {
+            out.push("\{w} wide, × \{close}, \{n} cards, words \{words.length()} long: the section under them at \{under}, their last's foot at \{foot}")
+          }
+        }
+      }
+    }
+  }
+  if out != [] { panic(out.join("\n")) }
+}

@@ -1,0 +1,92 @@
+import "base_codec"
+
+// One snapshot per message. Pool-only profiles participate in broadcasts, but only a pool
+// renewal can see them. A normal renewal still sees hosted shares in console-only mode.
+struct SlotConfigIndex {
+  profiles : Map[String, base_codec::Json]
+  leases : Map[String, base_codec::Json]
+  hosted : Map[String, base_codec::Json]
+  all : Map[String, base_codec::Json]
+  profile_ak : Map[String, String]
+  account_cap : Map[String, Option[Int]]
+  shares_by_ak : Map[String, Array[(String, base_codec::Json)]]
+  local_active_by_ak : Map[String, Int]
+  remote : Map[String, Int]
+  by_peer : Map[String, Int]
+}
+
+fn SlotBook::account_key(self : SlotBook, data : String, p : base_codec::Json) -> String {
+  account_key_for_email(p, email_of_disk_with(Some(self.email_cache), data, p))
+}
+
+fn profile_cap(slots : SlotBook, p : base_codec::Json, initial : Option[Int]) -> Option[Int] {
+  let mut best = initial
+  let consider = fn(c : Int) -> Unit {
+    if c <= 0 { return }
+    match best { Some(b) if c >= b => (); _ => best = Some(c) }
+  }
+  match jget(p, "maxConcurrentSessions") { Num(n, _) => consider(n.to_int()); _ => () }
+  let sid = jstr(jget(p, "share"), "id")
+  if sid != "" {
+    match slots.borrowed_host_cap.get(sid) { Some(Some(c)) => consider(c); _ => () }
+  }
+  best
+}
+
+fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> SlotConfigIndex {
+  let idx = SlotConfigIndex::{
+    profiles: Map::new(), leases: Map::new(), hosted: Map::new(), all: Map::new(),
+    profile_ak: Map::new(), account_cap: Map::new(), shares_by_ak: Map::new(),
+    local_active_by_ak: Map::new(), remote: Map::new(), by_peer: Map::new(),
+  }
+  for p in config_profiles_disk(self.data) {
+    let pid = jstr(p, "id")
+    let ak = self.slots.account_key(self.data, p)
+    if !idx.profiles.contains(pid) { idx.profiles.set(pid, p) }
+    idx.profile_ak.set(pid, ak)
+    idx.account_cap.set(ak, profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None)))
+    let share = jget(p, "share")
+    let sid = jstr(share, "id")
+    if sid != "" && !jtrue(share, "borrowed") {
+      idx.hosted.set(sid, p)
+      idx.all.set(sid, p)
+    }
+  }
+  if include_pool { self.pool_shares(idx.all, index=Some(idx)) }
+  for sid in idx.all.keys() {
+    let p = idx.all[sid]
+    let ak = idx.profile_ak[jstr(p, "id")]
+    if !idx.shares_by_ak.contains(ak) { idx.shares_by_ak.set(ak, []) }
+    idx.shares_by_ak[ak].push((sid, p))
+  }
+  self.local_active.with_lock(fn(counts) {
+    for pid in counts.keys() {
+      let count = counts[pid]
+      if count <= 0 { continue }
+      if let Some(ak) = idx.profile_ak.get(pid) {
+        idx.local_active_by_ak.set(ak, idx.local_active_by_ak.get(ak).unwrap_or(0) + count)
+      }
+    }
+  })
+  idx
+}
+
+// A claim or renewal can change the leases after we read config. Count the resulting
+// leases once for all accounts and all peers in the broadcast.
+fn SlotConfigIndex::count_remote(self : SlotConfigIndex, slots : SlotBook, now : Int64) -> Unit {
+  self.remote.clear()
+  self.by_peer.clear()
+  for key in slots.hosted.keys() {
+    let slot = slots.hosted[key]
+    if slot.expires_at <= now { continue }
+    let ak = slot.account_key
+    let pair = ak + "\x00" + slot.peer
+    self.remote.set(ak, self.remote.get(ak).unwrap_or(0) + 1)
+    self.by_peer.set(pair, self.by_peer.get(pair).unwrap_or(0) + 1)
+  }
+}
+
+fn SlotConfigIndex::other_active(self : SlotConfigIndex, ak : String, peer : String) -> Int {
+  let excluded = if peer == "" { 0 } else { self.by_peer.get(ak + "\x00" + peer).unwrap_or(0) }
+  self.local_active_by_ak.get(ak).unwrap_or(0) + self.remote.get(ak).unwrap_or(0) - excluded
+}

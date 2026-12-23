@@ -1,0 +1,572 @@
+import "codec"
+import "collections"
+import "motion"
+import "paint"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// A composer's voice input (sfbase's speech_input.pion), as Comma's dictation and WeChat's hold-to-talk do it: a light
+// microphone at its foot before send, offered only while a way of hearing is turned on in 设置 › 插件
+// (`sfbase::speech_offered`). Pressed, the composer's own capsule turns into the recording in place: × where ＋ was, the
+// level's fine bars flowing right to left across the whole row as they are heard (`speech_wave_node`), how long it has
+// been heard and ✓ where send was; words heard grow the same surface up over that row, what is final in the words' ink
+// and the guess after it muted, never underlined, never in the draft before it ends. Held (`speech_hold_ms` and more)
+// it listens till it is let go, then the words go into the draft (never sent for them); slid up past `speech_cancel_at`
+// while held, a round × of its own stands over the composer (`松手取消`) and the recording under it fades: let go
+// there, it is let go of. Tapped, it listens till ✓ (or × to let it go). As its last words come, `正在转写…` and a
+// spinner where ✓ was. Refused or failed, a toast says why with the way to the plugin that hears, the composer as it was.
+
+///|
+/// How far up (points) a held microphone is slid to arm its cancel; how long a press is a hold (Comma's `HOLD_MS`).
+let speech_cancel_at : Double = 56.0
+
+///|
+let speech_hold_ms : Double = 350.0
+
+///|
+/// The microphone's glyph (＋'s size).
+let speech_icon : Double = 18.0
+
+///|
+/// The level's bars (Comma's): each 2.5 wide every 5.5, as low as a dot at rest and 22 at their loudest, round ends.
+let speech_bar_w : Double = 2.5
+
+///|
+let speech_bar_step : Double = 5.5
+
+///|
+let speech_bar_least : Double = 2.5
+
+///|
+let speech_bar_most : Double = 22.0
+
+///|
+/// How often the level is taken into the bars (a bar a step, so they flow at 50 points a second), and how far in from
+/// either end they fade.
+let speech_bar_ms : Double = 110.0
+
+///|
+let speech_bar_fade : Double = 24.0
+
+///|
+/// The bars at rest (no level heard there yet): their ink's share.
+let speech_bar_rest : Double = 0.36
+
+///|
+/// The round × armed to cancel over the recording: how wide, and how far clear of the recording's top its words stand.
+let speech_cancel_side : Double = 52.0
+
+///|
+let speech_cancel_over : Double = 16.0
+
+///|
+/// The words heard (the body's), what it says (meta) and how long it has heard (meta, figures of one width).
+let speech_heard_words : ui::TextStyle = ui::text_style(size=.Body, leading=.L5, color=.Fg)
+
+///|
+let speech_meta_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, wrap=false, color=.Muted)
+
+///|
+/// The most of what is heard shown (UTF-16 units, the latest): a long dictation's start goes past the capsule's top.
+let speech_heard_most : Int = 280
+
+///|
+/// A composer's voice input for draft `w` on `src`: its microphone a node of its foot (`tail`, before send), its
+/// recording over the composer's box `box` (a row `row_h` tall, as round as the box: `radius`; grown by what is heard, as round as the box opened: `open_corner`),
+/// its tip in `tips`.
+fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Source, w : sfbase::Writing, tips : sf::TipLayer, row_h : () -> Double, radius : () -> Double, open_corner : () -> Double) -> Unit {
+  let draft = w.key
+  let mine = fn() { sfbase::speech_draft.get() == draft }
+  let phase = fn() { if mine() { sfbase::speech_phase.get() } else { sfbase::SpeechPhase::Idle } }
+  let live = fn() {
+    match phase() {
+      sfbase::SpeechPhase::Starting | sfbase::SpeechPhase::Listening | sfbase::SpeechPhase::Committing => true
+      _ => false
+    }
+  }
+  // (held by a finger or the mouse, not tapped on; slid far enough up to let go of what is heard)
+  let held : signals::Signal[Bool] = signals::signal(false)
+  let armed : signals::Signal[Bool] = signals::signal(false)
+  // (begun by this press: a tap then leaves it listening, a tap after ends it)
+  let begun_now = signals::ref_new(false)
+  let choice = fn() { sfbase::speech_choice_of(src.topic("prefs", collections::ordered_map_new()).get().value) }
+  // (the chosen plugin as its `plugin` topic says it: its module's hash, the audio it takes)
+  let plugin = fn() {
+    match sfbase::speech_plugin_params(choice()) {
+      Some(p) => src.topic("plugin", p).get().value
+      Option::None => Option::None
+    }
+  }
+  // (a way of hearing turned on that this device takes; a workspace's plugin not turned off there)
+  let offered = fn() { sfbase::speech_offered(choice(), sfbase::speech_can(), enabled=speech_plugin_usable(plugin())) }
+  let begin = fn() {
+    // (the field let go of: what is typed now goes nowhere, the recording standing in its place)
+    if w.field.focused() {
+      w.field.let_go()
+    }
+    sfbase::speech_source_set(src)
+    let c = signals::untracked(choice)
+    let v = signals::untracked(plugin)
+    let formats : Array[String] = []
+    for f in settings::items(settings::field(v, "stt"), "formats") {
+      match f {
+        codec::Json::String(x) => formats.push(x)
+        _ => ()
+      }
+    }
+    // (a provider built in: begun in the workspace in view, handed the person's choices for it)
+    let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    let ws_now = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(x) => x.id
+      Option::None => ""
+    }
+    sfbase::speech_begin(src, draft, c, "", settings::text(v, "wasmSha256"), formats, fn(words) { speech_put(src, w, words) }, ws_now~, config=sfbase::speech_config_of(prefs, c.plugin))
+  }
+  let finish = fn(commit : Bool) {
+    held.set(false)
+    armed.set(false)
+    sfbase::speech_finish(src, commit)
+  }
+  // (the plugin's `plugin` topic read while a plugin is chosen: what it is at hand as it is held)
+  tail.reacts(fn() { plugin() }, fn(_) { })
+  // (a plugin's session ended as its topic says: its words put in, or why said)
+  tail.reacts(fn() {
+    let (ws, station, id) = sfbase::speech_session.get()
+    if id == "" || !mine() {
+      false
+    } else {
+      settings::field(src.topic("sttSession", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(id))])).get().value, "ended") is Some(_)
+    }
+  }, fn(ended) { if ended { sfbase::speech_settle(src) } })
+  // (refused or failed: a toast says why, with the way to the plugin that hears; the composer as it was)
+  tail.reacts(fn() { if mine() && phase() == sfbase::SpeechPhase::Failed { sfbase::speech_failure.get() } else { ("", "") } }, fn(f) {
+    guard f.0 != "" else { return }
+    sfbase::speech_failure_seen()
+    held.set(false)
+    armed.set(false)
+    let c = signals::untracked(choice)
+    let here = match sfbase::workspace_in_view(src).0 {
+      Some(x) => x.id
+      Option::None => ""
+    }
+    sfbase::toast_later(speech_failure_words(f.0, f.1), action=sf::t("web-main.composer.speech.settings"), run=fn() { sfbase::open_page(.Setting(speech_plugin_page(c, here))) })
+  }, at_start=false)
+  // (the composer left while it listens: what it heard let go of)
+  tail.owns(fn() {
+    if sfbase::speech_draft.untracked() == draft {
+      sfbase::speech_finish(src, false)
+    }
+  })
+  |> ignore
+  tail.show(offered, fn(slot) {
+    sf::action_box_node(slot, fn() { sf::t("web-main.composer.speech.label") }, fn(_) {
+      // (the keys or a screen reader: as a tap)
+      if signals::untracked(live) {
+        finish(signals::untracked(phase) != sfbase::SpeechPhase::Committing)
+      } else {
+        begin()
+      }
+    }, fn(b) {
+      let side = sf::theme().round.side
+      b
+      .width(.Is(Some(side)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .height(.Is(Some(side)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .radius(.Is(side / 2.0), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      |> ignore
+      // (light, as ＋ is: no ground of its own but the hover's under the hand)
+      sf::hover_ground_node(b, on=fn() { !live() })
+      // (its hearing being opened, on a station or this device, as it is asked: a ring in the mic's place)
+      let opening = fn() { sfbase::core_doing(src, ["plugin.stt.start", "plugin.stt.device.start"], []) }
+      b.pick(opening, fn(m, ring) {
+        if ring {
+          sf::spinner_node(m, size=speech_icon, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+        } else {
+          sf::icon_node(m, "mic", speech_icon, .By(fn() {
+            let p = sf::theme().p
+            if sf::lit_node(b) { p.text } else { p.muted }
+          }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+      // (held and let go, slid: the pointer's own; a press at once begins it, as a walkie-talkie's)
+      b.gesture(ui::touch_slop(), press=fn(_) {
+        if signals::untracked(live) {
+          begun_now.v = false
+        } else {
+          begun_now.v = true
+          held.set(true)
+          begin()
+        }
+      }, tap=fn(_) {
+        held.set(false)
+        // (begun by this tap: listening till ✓; tapped while it listened: ended, its words kept; tapped while it
+        // finishes: let go of, as waiting for its last words would)
+        if !begun_now.v {
+          finish(signals::untracked(phase) != sfbase::SpeechPhase::Committing)
+        }
+      }, hold=(speech_hold_ms, fn(_) { held.set(true) }), drag=fn(d) {
+        match d.kind {
+          view::DragIs::Down | view::DragIs::Moved => {
+            held.set(true)
+            armed.set(d.oy - d.y > speech_cancel_at)
+          }
+          view::DragIs::Up => finish(!signals::untracked(fn() { armed.get() }))
+          view::DragIs::Off => finish(false)
+        }
+      })
+      |> ignore
+      sf::tip_node(tips, b, fn() { if live() { "" } else { sf::t("web-main.composer.speech.label") } }) |> ignore
+    }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+  }, at_once=true, loc="src/sfpages/composer_speech_node.pion@stillfail")
+  // (the recording, in the composer's own place)
+  box.show(fn() { offered() && live() }, fn(rec) { speech_capsule_node(rec, src, w, phase, held, armed, finish, row_h, radius, open_corner, tips) }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+}
+
+///|
+/// What a failure says (`code`, the core's or host's own `words` first where it said some).
+fn speech_failure_words(code : String, words : String) -> String {
+  // (a provider with no key kept on this device: its page, the toast's way, takes one)
+  if code == "secret_unset" {
+    return sf::t("web-main.composer.speech.noKey")
+  }
+  if words != "" {
+    return words
+  }
+  match code {
+    "denied" => sf::t("web-main.composer.speech.deniedHint")
+    "unavailable" | "unsupported" | "unsupported_format" => sf::t("web-main.composer.speech.unavailable")
+    "no_dictation" => sf::t("web-main.composer.speech.noDictation")
+    "unconfigured" => sf::t("web-main.composer.speech.unconfigured")
+    _ => sf::t("web-main.composer.speech.failed")
+  }
+}
+
+///|
+/// Whether a held recording's words fade: armed to be let go of.
+fn speech_faded(armed : signals::Signal[Bool]) -> Double {
+  if armed.get() {
+    0.32
+  } else {
+    1.0
+  }
+}
+
+///|
+/// The recording as the composer's own capsule (`rec`, over its box from its foot, as wide): what is heard over a row
+/// of × , the bars, how long and ✓ (`正在转写…` and a spinner as its last words come).
+fn speech_capsule_node(rec : view::View, src : sfbase::Source, w : sfbase::Writing, phase : () -> sfbase::SpeechPhase, held : signals::Signal[Bool], armed : signals::Signal[Bool], finish : (Bool) -> Unit, row_h : () -> Double, radius : () -> Double, open_corner : () -> Double, tips : sf::TipLayer) -> Unit {
+  let side = fn() { sf::theme().round.side }
+  let committing = fn() { phase() == sfbase::SpeechPhase::Committing }
+  let heard_now = fn() {
+    let (fin, part) = sfbase::speech_words(src)
+    fin != "" || part != ""
+  }
+  // (a capsule as round as the box; grown by what is heard, as round as the box opened: × and ✓ concentric with
+  // its foot corners either way)
+  let corner = fn() { if heard_now() { open_corner() } else { radius() } }
+  let pad = fn() { sf::dmax(0.0, corner() - side() / 2.0) }
+  // (what the draft held before, then what is heard)
+  let before = signals::untracked(fn() { w.field.text() })
+  let heard = fn() { sfbase::speech_words(src) }
+  let has_words = fn() {
+    let (fin, part) = heard()
+    fin != "" || part != ""
+  }
+  rec
+  .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .min_height(.By(fn() { Some(row_h()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  // (as round as the box it stands on; × and ✓ concentric with its foot corners: `pad`)
+  .radius(.By(corner), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  |> ignore
+  sf::floating_capsule_decorate(rec, sharing=true) |> ignore
+  // (Escape lets it go, as × does)
+  rec.on_key(fn(k) {
+    if k.mods != 0 {
+      false
+    } else if k.code == ui::key_escape {
+      finish(false)
+      true
+    } else if k.code == ui::key_enter && !signals::untracked(committing) {
+      finish(true)
+      true
+    } else {
+      false
+    }
+  })
+  |> ignore
+  // (what is heard: the final in the words' ink, the guess after it muted; the latest of a long one)
+  rec.show(has_words, fn(top) {
+    top
+    .padding(.By(fn() { (pad() + side() / 2.0, 12.0, pad() + side() / 2.0, 2.0) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .alpha(.By(fn() { speech_faded(armed) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+    top.box(fn(t) {
+      t
+      .words_runs(.By(fn() {
+        let (fin, part) = heard()
+        let p = sf::theme().p
+        let done = sfbase::speech_join(before, fin)
+        let all = sfbase::speech_join(done, part)
+        let cut0 = utf16::len(all) - speech_heard_most
+        // (never half of a pair: a low surrogate where it is cut goes with its high one)
+        let cut = if cut0 > 0 && utf16::code_unit_at(all, cut0) >= 0xDC00 && utf16::code_unit_at(all, cut0) <= 0xDFFF { cut0 + 1 } else { cut0 }
+        let runs : Array[text::Run] = []
+        if cut > 0 {
+          // (the latest alone: what was before goes past its top)
+          let k = utf16::len(done)
+          if cut < k {
+            runs.push(text::span("…" + utf16::substr(done, start=cut, end=k), color=p.text))
+            runs.push(text::span(utf16::substr(all, start=k, end=utf16::len(all)), color=p.muted))
+          } else {
+            runs.push(text::span("…" + utf16::substr(all, start=cut, end=utf16::len(all)), color=p.muted))
+          }
+        } else {
+          runs.push(text::span(done, color=p.text))
+          runs.push(text::span(utf16::substr(all, start=utf16::len(done), end=utf16::len(all)), color=p.muted))
+        }
+        runs
+      }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(speech_heard_words) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+  // (its row: × where ＋ is, the bars, how long, ✓ where send is)
+  rec.box(fn(row) {
+    row
+    .row(.Is(true), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .height(.By(fn() { Some(row_h()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .padding(.By(fn() { (pad(), 0.0, pad(), 0.0) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    // (all of it faded as it is armed to be let go of: the round × over it the one thing clear)
+    .alpha(.By(fn() { speech_faded(armed) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+    sf::icon_button_node(row, "close", fn() { sf::t("web-main.composer.speech.cancel") }, fn() { finish(false) }, tips=tips, size=signals::untracked(side), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+    row.pick(fn() { if committing() { 1 } else { 0 } }, fn(mid, at) {
+      match at {
+        1 =>
+        {
+          mid.grow(.Is(1.0), loc="src/sfpages/composer_speech_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+          sf::words_node(mid, fn() { sf::t("web-main.composer.speech.finishing") }, fn() { speech_meta_words }, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+        }
+        _ => speech_wave_node(mid)
+      }
+    }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    // (how long it has heard, figures of one width)
+    let began = rec.cause_at()
+    let secs : signals::Signal[Int] = signals::signal(0)
+    row.show(fn() { !committing() }, fn(c) {
+      c
+      .words_runs(.By(fn() {
+        let n = secs.get()
+        let s = n % 60
+        [text::span((n / 60).to_string() + ":" + (if s < 10 { "0" } else { "" }) + s.to_string(), tabular=Some(true))]
+      }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(speech_meta_words) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+      |> ignore
+      c.reacts(fn() { secs.get() }, fn(n) {
+        c.at_moment(began + (n + 1).to_double() * 1000.0, fn() { secs.set(n + 1) }, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    // (✓, round in the words' ink as send is; a spinner in its place as the last words come)
+    row.pick(fn() { if committing() { 1 } else { 0 } }, fn(end, at) {
+      match at {
+        1 =>
+        end.box(fn(s) {
+          s
+          .width(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .height(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          |> ignore
+          sf::spinner_node(s, size=18.0, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+        |> ignore
+        _ =>
+        sf::action_box_node(end, fn() { sf::t("web-main.composer.speech.done") }, fn(_) { finish(true) }, fn(b) {
+          b
+          .width(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .height(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          // (round, or in Comma's look as its small controls are, as × is)
+          .radius(.By(fn() { if sf::comma_look() { 6.0 } else { side() / 2.0 } }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .lies_along(.Is(.Middle), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          .ground(.By(fn() { sf::theme().p.text }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          |> ignore
+          sf::icon_node(b, "check", speech_icon, .By(fn() { sf::theme().p.canvas }), loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+          sf::tip_node(tips, b, fn() { sf::t("web-main.composer.speech.done") }) |> ignore
+        }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+  }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+  |> ignore
+  // (held and slid up: the round × to let go there, over the recording's top however tall what is heard made it)
+  rec.show(fn() { held.get() && armed.get() }, fn(t) { speech_cancel_node(t) }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+}
+
+///|
+/// The level's bars across the whole of what `parent` leaves them: a bar every `speech_bar_ms` from the right, the
+/// latest level taken then, all of them sliding a step left as it comes (`speech_bar_step` over `speech_bar_ms`, on
+/// the frames' clock) and the newest growing from a dot as it does; where no level was heard yet, dots at rest; both
+/// ends fading.
+fn speech_wave_node(wv : view::View) -> Unit {
+  let levels : signals::Signal[Array[Double]] = signals::signal([])
+  let slide = motion::NodeWay::new(0.0)
+  let tick : signals::Signal[Int] = signals::signal(0)
+  wv
+  .grow(.Is(1.0), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .height(.Is(Some(speech_bar_most)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .clips(.Is(true), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  |> ignore
+  let began = wv.cause_at()
+  wv.reacts(fn() { tick.get() }, fn(n) {
+    if n > 0 {
+      let was = levels.untracked()
+      let next : Array[Double] = []
+      let from = if was.length() >= 480 { was.length() - 479 } else { 0 }
+      for i in from..<was.length() {
+        next.push(was[i])
+      }
+      next.push(sfbase::speech_level.untracked())
+      levels.set(next)
+      slide.put(speech_bar_step)
+      slide.go_ms(wv, 0.0, speech_bar_ms, ease=.Linear, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    }
+    wv.at_moment(began + (n + 1).to_double() * speech_bar_ms, fn() { tick.set(n + 1) }, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+  })
+  wv.rects(.By(fn() {
+    let ls = levels.get()
+    let off = slide.shown(wv)
+    let ink = sf::theme().p.text
+    let (width, _) = wv.laid_size()
+    speech_wave_rects(ls, off, width, ink)
+  }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The bars for `levels` (the newest last) across `width`, slid `off` right of their places (the newest growing in as it
+/// goes to 0), in `ink`.
+fn speech_wave_rects(levels : Array[Double], off : Double, width : Double, ink : Int64) -> Array[paint::Rect] {
+  let out : Array[paint::Rect] = []
+  if width <= 0.0 {
+    return out
+  }
+  let h = speech_bar_most
+  let slots = (width / speech_bar_step).to_int() + 2
+  let grown = {
+    let k = 1.0 - off / speech_bar_step
+    let k = if k < 0.0 { 0.0 } else if k > 1.0 { 1.0 } else { k }
+    k * k * (3.0 - 2.0 * k)
+  }
+  let r = speech_bar_w / 2.0
+  for j in 0..<slots {
+    let x = width - speech_bar_w - j.to_double() * speech_bar_step + off
+    if x + speech_bar_w < 0.0 || x > width {
+      continue
+    }
+    // (fading in from either end)
+    let edge = { let d = if x < width - x - speech_bar_w { x } else { width - x - speech_bar_w }; if d <= 0.0 { 0.0 } else if d >= speech_bar_fade { 1.0 } else { d / speech_bar_fade } }
+    let at = levels.length() - 1 - j
+    let (bh, a) = if at >= 0 {
+      let l = { let v = levels[at]; if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+      let g = if j == 0 { grown } else { 1.0 }
+      (speech_bar_least + (speech_bar_most - speech_bar_least) * l * g, 1.0)
+    } else {
+      (speech_bar_least, speech_bar_rest)
+    }
+    out.push(paint::rect(x, (h - bh) / 2.0, speech_bar_w, bh, color=sf::alpha(ink, a * edge), corners=(r, r, r, r)))
+  }
+  out
+}
+
+///|
+/// The round × a held recording is let go of over (`t`, over the recording above its top, its words `speech_cancel_over`
+/// clear of it): red, its words under it.
+fn speech_cancel_node(t : view::View) -> Unit {
+  // (as tall as its round × and a meta line of its words, as large as the person's words are)
+  let tall = fn() { speech_cancel_side + ui::Space::px(.S1) + 18.0 * t.words_scale() }
+  t
+  .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .offset(.By(fn() { (0.0, -(tall() + speech_cancel_over)) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .height(.By(fn() { Some(tall()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .gap(.Is(ui::Space::px(.S1)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+  .points(.Is(false))
+  .presses(.Is(false))
+  |> ignore
+  t.box(fn(c) {
+    c
+    .width(.Is(Some(speech_cancel_side)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .height(.Is(Some(speech_cancel_side)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .radius(.Is(speech_cancel_side / 2.0), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    .ground(.By(fn() { sf::theme().p.red }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    |> ignore
+    sf::style_node(c, fn() { ui::style(shadow=.Sm) }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+    sf::icon_node(c, "close", 24.0, .Is(0xFFFFFFFFL), loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/composer_speech_node.pion@stillfail")
+  |> ignore
+  sf::words_node(t, fn() { sf::t("web-main.composer.speech.releaseCancel") }, fn() { speech_meta_words }, loc="src/sfpages/composer_speech_node.pion@stillfail") |> ignore
+}
+
+///|
+/// The words heard put in draft `w`'s field where its caret is, as typed: the draft's now.
+fn speech_put(src : sfbase::Source, w : sfbase::Writing, words : String) -> Unit {
+  // (spaced from what is before it as the words heard were shown: a space between letters of scripts that space words)
+  let before = w.field.text()
+  let words = if before == "" { words } else { let both = sfbase::speech_join(before, words); utf16::substr(both, start=utf16::len(before), end=utf16::len(both)) }
+  w.field.compose(words)
+  w.field.commit_composing() |> ignore
+  let said = sfbase::refs_serialized(w.key, w.field)
+  if said != signals::untracked(fn() { w.text.get() }) {
+    sfbase::writing_text(src, w, said)
+  }
+}
+
+///|
+/// Whether a workspace's plugin may hear as its `plugin` topic says it: unknown while not read yet; no where gone (the
+/// core's null), turned off or not ready.
+fn speech_plugin_usable(v : Option[codec::Json]) -> Option[Bool] {
+  match v {
+    Option::None => Option::None
+    Some(codec::Json::Object(_)) => Some(settings::flag(v, "enabled") && settings::text(v, "state") == "ready")
+    Some(_) => Some(false)
+  }
+}
+
+///|
+/// The page of the plugin that hears, as `choice` names it: the system's dictation's, a provider built in's, a workspace plugin's
+/// (`<station>#<id>`, where it is of `ws`, the workspace in view: its page is that workspace's), or the plugins' page
+/// where it names none.
+fn speech_plugin_page(choice : sfbase::SpeechChoice, ws : String) -> settings::Route {
+  match choice.mode {
+    sfbase::SpeechMode::System => .Plugin("speech-dictation")
+    _ if sfbase::speech_is_builtin(choice) => .Plugin(speech_builtin_route(choice.plugin))
+    sfbase::SpeechMode::Device | sfbase::SpeechMode::Station => {
+      let at = choice.station.index_of("/")
+      if at > 0 && at + 1 < choice.station.length() && choice.plugin != "" && choice.station.slice(0, at) == ws {
+        .Plugin(sfbase::plugin_route(choice.station.slice(at + 1, choice.station.length()), choice.plugin))
+      } else {
+        .Plugins
+      }
+    }
+    sfbase::SpeechMode::Off => .Plugins
+  }
+}

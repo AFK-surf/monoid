@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "host_mesh"
 import "station_cloud"
@@ -29,11 +30,11 @@ fn station_version(w : World,data : String,app : String,source : ReleaseSource,i
   let failed = match fs_read(w,dir + "/update.exit") { Ok(raw) => raw.trim() != "0"; Err(_) => false }
   let newer = build.is_some() && latest.build > build.unwrap_or(0L)
   let down = source.channel == "stable" && installed_channel == "beta" && latest.build < build.unwrap_or(0L)
-  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,app + "/bin/install.en.sh"),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
+  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,bundled_installer_path(app, "en", source.platform)),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
 }
 
 fn read_config(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, host_mesh::config_path(w, data)) {
+  match host_native::station_text(w, host_mesh::config_path(w, data), config_override=true) {
     Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
@@ -47,7 +48,7 @@ fn release_source_for_data(w : World, data : String, app : String) -> (Option[Re
   let app_ch = match fs_read(w, app + "/CHANNEL") { Ok(t) => t.trim(); Err(_) => "" }
   let ch = if cfg_ch == "beta" || cfg_ch == "stable" { cfg_ch } else if app_ch == "beta" || app_ch == "stable" { app_ch } else { "stable" }
   let installed_ch = if app_ch == "beta" || app_ch == "stable" { app_ch } else { ch }
-  let base = match fs_read(w, station_cloud::state_path(data)) {
+  let base = match host_native::station_text(w, station_cloud::state_path(data)) {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => station_cli::release_base_of(j); Err(_) => None }
     Err(_) => None
   }
@@ -96,16 +97,7 @@ pub fn version_in(text : String) -> Option[String] {
 
 // Where a command is on PATH (an executable file), as the shell finds it.
 fn on_path(w : World, command : String) -> Option[String] {
-  let path = env_get(w, "PATH").unwrap_or("")
-  for dir in path.split(":") {
-    if dir.length() == 0 { continue }
-    let candidate = dir + "/" + command
-    match station_sys::stat_raw_err(candidate) {
-      Ok(raw) if raw.starts_with("file|") && station_sys::is_executable(candidate) => return Some(candidate)
-      _ => ()
-    }
-  }
-  None
+  resolve_program_on_path_for_os(env_of(w, "PATH").unwrap_or(""), command, station_sys::os_name())
 }
 
 // The version an SDK npm keeps in the station's own prefix says of itself (cursor.ts / copilot.ts `sdkVersionSoon`).

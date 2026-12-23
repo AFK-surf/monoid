@@ -23,16 +23,19 @@ struct MemoryDocs {
   held : Map[String, MemoryDoc]
   seqs : Map[String, Int64]
   answered : Map[String, Int64]
+  /// The last read of each station answered with what it holds (2xx), by its number: what a skill deleted waits on.
+  ok_answered : Map[String, Int64]
 }
 
 fn MemoryDocs::new() -> MemoryDocs {
-  MemoryDocs::{ held: Map::new(), seqs: Map::new(), answered: Map::new() }
+  MemoryDocs::{ held: Map::new(), seqs: Map::new(), answered: Map::new(), ok_answered: Map::new() }
 }
 
 fn MemoryDocs::clear(self : MemoryDocs) -> Unit {
   self.held.clear()
   self.seqs.clear()
   self.answered.clear()
+  self.ok_answered.clear()
 }
 
 fn MemoryDocs::drop_stations(self : MemoryDocs, stations : Array[String]) -> Unit {
@@ -40,6 +43,7 @@ fn MemoryDocs::drop_stations(self : MemoryDocs, stations : Array[String]) -> Uni
     self.held.remove(stations[i])
     self.seqs.remove(stations[i])
     self.answered.remove(stations[i])
+    self.ok_answered.remove(stations[i])
   }
 }
 
@@ -84,6 +88,7 @@ fn ClientCore::read_memory_doc(self : ClientCore, st : String) -> Unit {
         if status >= 200 && status < 300 {
           self.memory_docs.held.set(st, MemoryDoc::{ said: Some(said), refused: None, gen: self.station_gen(st) })
           self.memory_docs.answered.set(st, seq)
+          self.memory_docs.ok_answered.set(st, seq)
           self.keep_observation(st, AGENT_MEMORY, said)
           // (a skill's sharing shown at once: let go of where this read says it)
           self.puts_known(st)

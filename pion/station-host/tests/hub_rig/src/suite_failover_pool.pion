@@ -250,7 +250,7 @@ fn suite_fb44_accounts_revoked(w : World) -> Unit {
     t1.mark_written()
     // 1st refusal with no backup available: suspends waiting for Checked (launch count strictly == 1)!
     t1.fail_typed(host_sessions::TurnFailKind::Auth, "OAuth token revoked")
-    let _ = rig.http(host_sessions::Command::ListChats)
+    rig.list_barrier()
     rig_assert(rig.turn_count() == 1, "1st refusal with no backup must wait for Checked before retry")
     // Check returns ok -> resumes same turn on cc-429 for 2nd attempt!
     rig_assert(

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -43,13 +44,14 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     (invar_java / "MainActivity.java").write_text(
         "package dev.invar;\n"
         "import androidx.webkit.WebViewCompat;\n"
-        "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.posthog_host; } }\n",
+        "public class MainActivity { public static void init() { WebViewCompat.ping(); int x = R.string.fixture_label; } }\n",
         encoding="utf-8",
     )
     (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
     (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
     (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string>'
+        '<color name="invar_notice">#FF5F6368</color></resources>\n',
         encoding="utf-8",
     )
 
@@ -63,13 +65,9 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     )
     (app_java / "CoreHost.java").write_text(
         "package dev.mbui;\n"
-        "import com.facebook.soloader.nativeloader.NativeLoader;\n"
-        "import com.facebook.soloader.nativeloader.SystemDelegate;\n"
         "final class CoreHost {\n"
         "  static {\n"
-        "    if (!NativeLoader.isInitialized()) NativeLoader.init(new SystemDelegate());\n"
-        '    System.loadLibrary("fbjni");\n'
-        '    System.loadLibrary("mbui");\n'
+        '    System.loadLibrary("invar_android");\n'
         "  }\n"
         "  static native boolean startAlone(String cloud, boolean beta);\n"
         "  static native void stopAlone();\n"
@@ -84,13 +82,13 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         "package dev.mbui;\npublic class Delta {}\n", encoding="utf-8"
     )
     (android_dir / "app/proguard-rules.pro").write_text(
-        "-keep class dev.mbui.** { *; }\n"
-        "-keep class com.facebook.jni.** { *; }\n",
+        "-keep class dev.mbui.** { *; }\n",
         encoding="utf-8",
     )
     (android_dir / "app/src/main/res/values").mkdir(parents=True)
     (android_dir / "app/src/main/res/values/app.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string>'
+        '<color name="invar_notice">#FFE5704A</color></resources>\n',
         encoding="utf-8",
     )
     (android_dir / "app/src/beta/res/values").mkdir(parents=True)
@@ -107,7 +105,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '                <action android:name="android.intent.action.MAIN" />\n'
         '            </intent-filter>\n'
         '        </activity>\n'
-        '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+        '        <meta-data android:name="dev.invar.env" android:value="${appEnv}" />\n'
         '    </application>\n'
         '</manifest>\n',
         encoding="utf-8",
@@ -124,12 +122,12 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
                 "res": ["app/src/main/res"],
                 "lock": "apk.lock",
                 "merged": [],
-                "strings": {"posthog_host": ["STILLFAIL_POSTHOG", "host"]},
+                "strings": {"fixture_label": ["FIXTURE_LABEL_JSON", "label"]},
                 "variants": {
                     "beta": {
                         "applicationId": "fail.still.test.beta",
                         "res": ["app/src/beta/res"],
-                        "placeholders": {"appLabel": "Test Beta", "mbuiEnv": "MBUI_BETA=1"},
+                        "placeholders": {"appLabel": "Test Beta", "appEnv": "STILLFAIL_APP_BETA=1"},
                     }
                 },
             }
@@ -229,7 +227,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
@@ -266,64 +264,110 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 finally:
                     httpd.shutdown()
 
-    def test_real_android_pion_stage_only_ts_pion_dual_and_fail_closed(self) -> None:
+    def test_real_android_pion_stage_only_pion_and_fail_closed(self) -> None:
         """Exercises real `android-pion.sh` with `ANDROID_PION_STAGE_ONLY=1` (no NDK required)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            lock = (
-                f"androidx.webkit:webkit:1.12.1 aar {'a' * 64}\n"
-                f"com.facebook.soloader:nativeloader:0.10.5 jar {'b' * 64}\n"
-            )
+            lock = f"androidx.webkit:webkit:1.12.1 aar {'a' * 64}\n"
             app_dir, invar_dir = make_mini_app_and_invar(root, lock)
 
-            # STILLFAIL_CORE=ts stage
-            out_ts = root / "stage-ts"
-            cfg_ts = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_ts, "ts", "beta")
-            self.assertEqual(cfg_ts["namespace"], "dev.invar")
-            ts_core = (out_ts / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
-            self.assertIn("import dev.invar.*;", ts_core)
-            self.assertIn('System.loadLibrary("invar_android");', ts_core)
-            self.assertIn("NativeLoader.init", ts_core)
-            ts_man = (out_ts / "AndroidManifest.xml").read_text(encoding="utf-8")
-            self.assertIn('android:name="dev.mbui.StillfailApp"', ts_man)
-            self.assertIn('android:name="dev.invar.MainActivity"', ts_man)
-            self.assertIn('<activity-alias android:name="dev.mbui.MainActivity"', ts_man)
-            self.assertIn('android:name="dev.invar.env"', ts_man)
-
-            # STILLFAIL_CORE=pion stage strips Facebook from CoreHost, proguard, and staged apk.lock
+            # STILLFAIL_CORE=pion stage: the app's Java, R8 rules, manifest and lock, nothing of Hermes's
             out_pion = root / "stage-pion"
             cfg_pion = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_pion, "pion", "beta")
+            self.assertEqual(cfg_pion["namespace"], "dev.invar")
+            self.assertIn("STILLFAIL_CORE=pion", cfg_pion["//"])
             pion_core = (out_pion / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
-            self.assertNotIn("NativeLoader", pion_core)
-            self.assertNotIn('loadLibrary("fbjni")', pion_core)
+            self.assertIn("import dev.invar.*;", pion_core)
+            self.assertIn('System.loadLibrary("invar_android");', pion_core)
             self.assertIn("static native boolean startAlone(String cloud, boolean beta);", pion_core)
+            pion_man = (out_pion / "AndroidManifest.xml").read_text(encoding="utf-8")
+            self.assertIn('android:name="dev.mbui.StillfailApp"', pion_man)
+            self.assertIn('android:name="dev.invar.MainActivity"', pion_man)
+            self.assertIn('<activity-alias android:name="dev.mbui.MainActivity"', pion_man)
+            self.assertIn('android:name="dev.invar.env"', pion_man)
             pion_lock = (out_pion / cfg_pion["lock"]).read_text(encoding="utf-8")
-            self.assertNotIn("com.facebook.", pion_lock)
             self.assertIn("androidx.webkit", pion_lock)
+            MOD.check_zero_facebook(out_pion, cfg_pion)
+            # (the gate refuses a staged source, rule or lock line naming Hermes's Java)
+            (out_pion / "java/dev/mbui/CoreHost.java").write_text(
+                pion_core.replace("final class CoreHost {", "final class CoreHost { static { NativeLoader.init(null); }"),
+                encoding="utf-8",
+            )
+            with self.assertRaises(MOD.GateError):
+                MOD.check_zero_facebook(out_pion, cfg_pion)
+            (out_pion / "java/dev/mbui/CoreHost.java").write_text(pion_core, encoding="utf-8")
+            with (out_pion / "proguard-rules.pro").open("a", encoding="utf-8") as f:
+                f.write("-keep class com.facebook.jni.** { *; }\n")
+            with self.assertRaises(MOD.GateError):
+                MOD.check_zero_facebook(out_pion, cfg_pion)
 
-            # STILLFAIL_CORE=dual stages what ts does, byte for byte (Hermes's Java, fbjni, Facebook's deps kept)
-            out_dual = root / "stage-dual"
-            cfg_dual = MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, out_dual, "dual", "beta")
-            dual_core = (out_dual / "java/dev/mbui/CoreHost.java").read_text(encoding="utf-8")
-            self.assertEqual(dual_core, ts_core)
-            self.assertIn("NativeLoader.init", dual_core)
-            self.assertIn("com.facebook.", (out_dual / cfg_dual["lock"]).read_text(encoding="utf-8"))
-            self.assertIn("STILLFAIL_CORE=dual", cfg_dual["//"])
-            MOD.check_dual_like_ts(out_ts, cfg_ts, out_dual, cfg_dual)
-            # (one that differs from ts's is refused)
-            (out_dual / "java/dev/mbui/CoreHost.java").write_text(dual_core + "// drift\n", encoding="utf-8")
+            # (the system's recognizer, which SpeechCapture looks for, is queried; a manifest without it refused)
+            MOD.check_queries(out_pion, cfg_pion)
+            man_path = out_pion / "AndroidManifest.xml"
+            man_text = man_path.read_text(encoding="utf-8")
+            man_path.write_text(man_text.replace('android:name="android.speech.RecognitionService"', 'android:name="x"'), encoding="utf-8")
+            sc = out_pion / "java/dev/mbui/SpeechCapture.java"
+            if not sc.is_file():
+                sc.write_text("package dev.mbui;\nfinal class SpeechCapture { android.speech.SpeechRecognizer r; }\n", encoding="utf-8")
             with self.assertRaises(MOD.GateError):
-                MOD.check_dual_like_ts(out_ts, cfg_ts, out_dual, cfg_dual)
-            # (an unknown core is refused by android-pion.sh itself)
+                MOD.check_queries(out_pion, cfg_pion)
+            man_path.write_text(man_text, encoding="utf-8")
+
+            # (any other core is refused by android-pion.sh itself: ts and dual are gone)
+            for core in ("ts", "dual", "hermes"):
+                with self.assertRaises(MOD.GateError):
+                    MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / f"stage-{core}", core, "beta")
+
+            # Hermes's Java in the app's sources, R8 rules or lock fails closed in real android-pion.sh
+            core_src = app_dir / "android/app/src/main/java/dev/mbui/CoreHost.java"
+            good_core = core_src.read_text(encoding="utf-8")
+            core_src.write_text(good_core.replace('System.loadLibrary("invar_android");', 'System.loadLibrary("fbjni");'),
+                                encoding="utf-8")
             with self.assertRaises(MOD.GateError):
-                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-core", "hermes", "beta")
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-java", "pion", "beta")
+            core_src.write_text(good_core, encoding="utf-8")
+            rules = app_dir / "android/app/proguard-rules.pro"
+            good_rules = rules.read_text(encoding="utf-8")
+            rules.write_text(good_rules + "-keep class com.facebook.jni.** { *; }\n", encoding="utf-8")
+            with self.assertRaises(MOD.GateError):
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-rules", "pion", "beta")
+            rules.write_text(good_rules, encoding="utf-8")
+            lock_file = app_dir / "android/apk.lock"
+            lock_file.write_text(lock + f"com.facebook.fbjni:fbjni:0.7.0 aar {'b' * 64}\n", encoding="utf-8")
+            with self.assertRaises(MOD.GateError):
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-lock", "pion", "beta")
+            lock_file.write_text(lock, encoding="utf-8")
 
             # Delta.java mismatch must fail closed in real android-pion.sh
             (app_dir / "android/delta/dev/mbui/Delta.java").write_text(
                 "package dev.mbui;\npublic class Delta { int x; }\n", encoding="utf-8"
             )
             with self.assertRaises(MOD.GateError):
-                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "ts", "beta")
+                MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "pion", "beta")
+
+    def test_app_colours_override_the_name_invar_reads(self) -> None:
+        """The app's notification colour is given under the name Invar's host reads (R.color.invar_notice), over
+        Invar's grey, from the app's own resources as apk.json lists them; one under another name fails."""
+        app = Path(__file__).resolve().parent.parent
+        cfg_app = json.loads((app / "android" / "apk.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "res-invar" / "values").mkdir(parents=True)
+            (stage / "res-invar" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="invar_notice">#FF5F6368</color>\n</resources>\n', encoding="utf-8"
+            )
+            res = ["res-invar", *(os.path.relpath(app / "android" / r, stage) for r in cfg_app["res"])]
+            cfg = {"res": res}
+            MOD.check_app_colours(stage, cfg, {})
+            last = [MOD.res_colours((stage / r).resolve()).get("invar_notice") for r in res]
+            self.assertEqual([v for v in last if v][-1], "#FFE5704A")
+
+            (stage / "app-old" / "values").mkdir(parents=True)
+            (stage / "app-old" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="app_notice">#FFE5704A</color>\n</resources>\n', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(MOD.GateError, "invar_notice: none of the app's resources gives it"):
+                MOD.check_app_colours(stage, {"res": ["res-invar", "app-old"]}, {})
 
     def test_finalize_manifest_placeholders_activity_alias_and_merged_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -368,13 +412,24 @@ class CheckAndroidJavaTest(unittest.TestCase):
 
     def test_end_to_end_aapt2_javac_positive_and_missing_dep_negative(self) -> None:
         """When Android SDK + javac are present (enforced on Linux CI), verify real android-pion.sh
-        + aapt2 + javac passes for both ts and pion on variant=beta and fails when androidx.webkit is dropped."""
+        + aapt2 + javac passes for pion on variant=beta and fails when androidx.webkit is dropped."""
+        if os.environ.get("STILLFAIL_SKIP_ANDROID_JAVA_E2E") == "1":
+            self.skipTest("STILLFAIL_SKIP_ANDROID_JAVA_E2E=1 (no Android Java inputs changed)")
         try:
-            _android_jar, _aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
+            _android_jar, aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
         except MOD.GateError:
             if os.environ.get("CI") == "true" and sys.platform == "linux":
                 raise
             self.skipTest("Android compileSdk 36 + aapt2 + javac not installed on this host")
+
+        # Each javac exits after a handful of sources. Limit HotSpot compilation
+        # to its first tier for these short-lived JVMs only.
+        release = javac_bin.resolve().parents[1] / "release"
+        if release.is_file() and 'JVM_VARIANT="Hotspot"' in release.read_text(encoding="utf-8"):
+            options = os.environ.get("JAVA_TOOL_OPTIONS", "")
+            env = patch.dict(os.environ, JAVA_TOOL_OPTIONS=f"{options} -XX:TieredStopAtLevel=1")
+            env.start()
+            self.addCleanup(env.stop)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -382,19 +437,6 @@ class CheckAndroidJavaTest(unittest.TestCase):
             (dep_src / "androidx/webkit").mkdir(parents=True)
             (dep_src / "androidx/webkit/WebViewCompat.java").write_text(
                 "package androidx.webkit;\npublic class WebViewCompat { public static void ping() {} }\n",
-                encoding="utf-8",
-            )
-            (dep_src / "com/facebook/soloader/nativeloader").mkdir(parents=True)
-            (dep_src / "com/facebook/soloader/nativeloader/NativeLoader.java").write_text(
-                "package com.facebook.soloader.nativeloader;\n"
-                "public class NativeLoader {\n"
-                "  public static boolean isInitialized() { return true; }\n"
-                "  public static void init(Object d) {}\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (dep_src / "com/facebook/soloader/nativeloader/SystemDelegate.java").write_text(
-                "package com.facebook.soloader.nativeloader;\npublic class SystemDelegate {}\n",
                 encoding="utf-8",
             )
 
@@ -414,13 +456,6 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 return data
 
             webkit_jar = compile_to_jar([dep_src / "androidx/webkit/WebViewCompat.java"], root / "webkit.jar")
-            fb_jar = compile_to_jar(
-                [
-                    dep_src / "com/facebook/soloader/nativeloader/NativeLoader.java",
-                    dep_src / "com/facebook/soloader/nativeloader/SystemDelegate.java",
-                ],
-                root / "fb.jar",
-            )
             webkit_aar = make_zip_bytes(
                 {
                     "classes.jar": webkit_jar,
@@ -429,21 +464,16 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 }
             )
             webkit_sha = hashlib.sha256(webkit_aar).hexdigest()
-            fb_sha = hashlib.sha256(fb_jar).hexdigest()
 
             repo_dir = root / "repo"
             for coord, ext, payload in (
                 ("androidx.webkit:webkit:1.12.1", "aar", webkit_aar),
-                ("com.facebook.soloader:nativeloader:0.10.5", "jar", fb_jar),
             ):
                 p = repo_dir / MOD.artifact_path(coord, ext)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(payload)
 
-            lock_full = (
-                f"androidx.webkit:webkit:1.12.1 aar {webkit_sha}\n"
-                f"com.facebook.soloader:nativeloader:0.10.5 jar {fb_sha}\n"
-            )
+            lock_full = f"androidx.webkit:webkit:1.12.1 aar {webkit_sha}\n"
             app_dir, invar_dir = make_mini_app_and_invar(root, lock_full)
             lock_file = app_dir / "android/apk.lock"
 
@@ -454,37 +484,51 @@ class CheckAndroidJavaTest(unittest.TestCase):
             handler = functools.partial(QuietHandler, directory=str(repo_dir))
             with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
                 port = httpd.server_address[1]
-                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
                 try:
                     cache_dir = root / "cache"
+                    pos_work = root / "work-pos"
                     repo_url = f"http://127.0.0.1:{port}"
                     rc = MOD.main(
                         [
                             "--app-dir", str(app_dir),
                             "--invar-dir", str(invar_dir),
                             "--cache-dir", str(cache_dir),
+                            "--work-dir", str(pos_work),
                             "--repo-url", repo_url,
-                            "--core", "all",
+                            "--core", "pion",
                             "--variant", "beta",
                         ]
                     )
                     self.assertEqual(rc, 0)
 
-                    # Negative proof: drop androidx.webkit from apk.lock -> javac must fail!
-                    lock_file.write_text(
-                        f"com.facebook.soloader:nativeloader:0.10.5 jar {fb_sha}\n",
-                        encoding="utf-8",
-                    )
-                    with self.assertRaises(MOD.GateError) as ctx:
+                    # Negative proof: drop androidx.webkit from apk.lock -> run_gate's lock->classpath->javac must fail!
+                    # Reuse the positive run's staged dir and compiled/linked aapt2 outputs so we don't pay for a
+                    # second android-pion.sh + aapt2 compile/link pass (apk.lock deps do not affect R.java).
+                    staged_cfg = json.loads((pos_work / "stage-pion" / "apk.json").read_text(encoding="utf-8"))
+                    orig_run_checked = MOD.run_checked
+
+                    def skip_aapt2_link(cmd: list[str], what: str, env: dict[str, str] | None = None) -> None:
+                        if cmd and cmd[0] == str(aapt2_bin):
+                            return
+                        orig_run_checked(cmd, what, env=env)
+
+                    lock_file.write_text("", encoding="utf-8")
+                    with (
+                        patch.object(MOD, "stage_via_android_pion", return_value=staged_cfg),
+                        patch.object(MOD, "compile_res_dirs", return_value=None),
+                        patch.object(MOD, "run_checked", side_effect=skip_aapt2_link),
+                        self.assertRaises(MOD.GateError) as ctx,
+                    ):
                         MOD.run_gate(
                             MOD.argparse.Namespace(
                                 app_dir=str(app_dir),
                                 invar_dir=str(invar_dir),
                                 cache_dir=str(cache_dir),
-                                work_dir=None,
+                                work_dir=str(pos_work),
                                 sdk_dir=None,
-                                core="ts",
+                                core="pion",
                                 variant="beta",
                                 offline=True,
                                 prune_cache=False,

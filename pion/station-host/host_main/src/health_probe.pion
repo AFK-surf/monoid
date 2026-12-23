@@ -1,3 +1,4 @@
+import "host_native"
 // Production health.json builder, event-loop lag sampler, and off-supervise outbound authenticated
 // peer `describe` probe worker (`station/src/main.ts` `sayHealth` / `runPeerProbe` + `station/src/ops/health.ts`).
 
@@ -12,9 +13,16 @@ import "station_sys"
 // recovering `peerProbe` once background startup/reconnect sync slots drain.
 let PEER_PROBE_BUSY_RETRY_MS : Int64 = 2000L
 
+struct LoopLagTrendAccum {
+  mut samples : Int
+  mut over_50ms : Int
+  mut max_ms : Int64
+}
+
 struct HealthMonitor {
   loop_lag : Mutex[station_ops::LoopLagHistogram]
   last_loop_lag : Mutex[Option[station_ops::LoopLag]]
+  trend_lag : Mutex[LoopLagTrendAccum]
   last_peer_probe : Mutex[Option[station_ops::PeerProbe]]
   probe_cursor : AtomicInt
   last_probe_at : Mutex[Int64]
@@ -27,6 +35,7 @@ fn HealthMonitor::new() -> HealthMonitor {
   HealthMonitor::{
     loop_lag: Mutex::new(station_ops::LoopLagHistogram::new()),
     last_loop_lag: Mutex::new(None),
+    trend_lag: Mutex::new(LoopLagTrendAccum::{ samples: 0, over_50ms: 0, max_ms: 0L }),
     last_peer_probe: Mutex::new(None),
     probe_cursor: AtomicInt::new(0),
     last_probe_at: Mutex::new(0L),
@@ -37,16 +46,37 @@ fn HealthMonitor::new() -> HealthMonitor {
 }
 
 fn HealthMonitor::record_loop_lag(self : HealthMonitor, excess_ms : Int64) -> Unit {
-  let h = self.loop_lag.lock()
-  h.record(excess_ms)
-  self.loop_lag.unlock()
+  self.loop_lag.with_lock(fn(h) {
+    h.record(excess_ms)
+  })
+  let clamped = if excess_ms > 0L { excess_ms } else { 0L }
+  self.trend_lag.with_lock(fn(t) {
+    t.samples += 1
+    if clamped >= 50L {
+      t.over_50ms += 1
+    }
+    if clamped > t.max_ms {
+      t.max_ms = clamped
+    }
+  })
+}
+
+fn HealthMonitor::drain_trend_loop_lag(self : HealthMonitor) -> (Int, Int, Int64) {
+  self.trend_lag.with_lock(fn(t) {
+    let res = (t.samples, t.over_50ms, t.max_ms)
+    t.samples = 0
+    t.over_50ms = 0
+    t.max_ms = 0L
+    res
+  })
 }
 
 fn HealthMonitor::rotate_loop_lag(self : HealthMonitor, window_ms : Int64) -> station_ops::LoopLag {
-  let h = self.loop_lag.lock()
-  let snap = h.snapshot(window_ms)
-  h.reset()
-  self.loop_lag.unlock()
+  let snap = self.loop_lag.with_lock(fn(h) {
+    let snap = h.snapshot(window_ms)
+    h.reset()
+    snap
+  })
   let _ = self.last_loop_lag.lock()
   self.last_loop_lag.set(Some(snap))
   self.last_loop_lag.unlock()
@@ -233,8 +263,8 @@ fn run_live_peer_probe_once(
   monitor.set_busy_retry_at(0L)
   // All disk reads (`cloud.json`, `formerly.json`) and RTT sampling run strictly outside any monitor lock
   // so slow disk/mesh I/O can NEVER block the launcher heartbeat (`last_probe_at_ms()`).
-  let raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => b.to_string()
+  let raw = match host_native::cloud_snapshot(data) {
+    Ok(b) => b.raw
     Err(_) => {
       monitor.probe_in_flight.store(0)
       return None
@@ -588,6 +618,8 @@ fn format_health_json(
       sb.write_string(l.samples.to_string())
       sb.write_string(",\"windowMs\":")
       sb.write_string(l.window_ms.to_string())
+      sb.write_string(",\"over50msCount\":")
+      sb.write_string(l.over_50ms_count.to_string())
       sb.write_string("}")
     }
     None => ()
@@ -648,7 +680,7 @@ fn health(
     pid,
     clock_now_ms(w),
     host_open_fds(),
-    host_rss_bytes(),
+    host_rss_bytes(w),
     front_env,
     has_plane,
     on_mesh,

@@ -5,12 +5,16 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   CACHE_BACK_MS, CACHE_FROM, CACHE_KEEP_MS, CACHE_KEPT_PCT, CACHE_TTL_LONG_MS, CACHE_TTL_SHORT_MS, CACHE_TURN_RUNTIMES, CACHE_TURN_SLACK,
-  CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALLS_READ, DIRTY_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
+  CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALL_IN_RANGE, CALLS_READ, DIRTY_PLAN_READ, DIRTY_READ, KEPT_RANGE_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
   dirtyCache, installUsageCache, keptFrom, moveUsageCache, usageCacheStep, writeSession, CACHE_STEP_SESSIONS,
 } from "./reference/backfill/usage-cache.ts";
-import { readCacheBuckets } from "../src/store/profile-hours.ts";
+import { CACHE_RAW_READ } from "../src/store/usage-cache.ts";
+import { cacheBucketOf, readCacheBuckets, readProfileHours, readSpendHours, spendHourOf, SPEND_HOURS_READ, SPEND_HOURS_RAW_READ } from "../src/store/profile-hours.ts";
 import { QUARTER_MS, installUsage15m } from "../src/store/usage-15m.ts";
-import { key as modelKey } from "../../client/core-ts/src/shapes/model-key.ts";
+import { key as modelKey } from "../../shared/shapes/model-key.ts";
+import { Store } from "../src/store/store.ts";
+import { hasCompactUsage } from "../src/store/usage-compact.ts";
+import type { UsageCall, UsageFor } from "../src/store/usage.ts";
 
 type Call = {
   id: string; at: number; session: string; profile: string; runtime: string; model: string; subagent: number; fast: number;
@@ -476,6 +480,136 @@ test("an account two workspaces share says to each only its own calls", async ()
   assert.deepEqual((d.prepare("SELECT DISTINCT scope FROM usage_cache_15m").all() as { scope: string }[]).map((r) => r.scope), ["wsC"]);
 });
 
+test("a note says from when its session's calls were only added: an earlier call lowers it, a later one writes nothing, any other change makes it whole", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  const note = (s: string) => ({ ...(d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = ?").get(s) as object | undefined) });
+  put(d, call({ id: "a", at: 5_000_000, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: 5_000_000, rev: 1 });
+  // (a later call: the note as it was, not written again)
+  put(d, call({ id: "b", at: 6_000_000, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: 5_000_000, rev: 1 });
+  // (an earlier one, a subagent's none)
+  put(d, call({ id: "c", at: 4_000_000, session: "s" }));
+  put(d, call({ id: "d", at: 1_000_000, session: "s", subagent: 1 }));
+  assert.deepEqual(note("s"), { since_at: 4_000_000, rev: 2 });
+  // (replaced in its session: whole, and stays whole as calls are added)
+  put(d, call({ id: "b", at: 6_500_000, session: "s" }), "INSERT OR REPLACE");
+  assert.deepEqual(note("s"), { since_at: null, rev: 3 });
+  put(d, call({ id: "e", at: 100, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: null, rev: 3 });
+  // (replaced into another session: the one left whole, the one joined from its time)
+  put(d, call({ id: "t1", at: 9_000_000, session: "t" }));
+  d.prepare("DELETE FROM usage_cache_dirty").run();
+  put(d, call({ id: "t1", at: 8_000_000, session: "u" }), "INSERT OR REPLACE");
+  assert.deepEqual(note("t"), { since_at: null, rev: 1 });
+  assert.deepEqual(note("u"), { since_at: 8_000_000, rev: 1 });
+  // (changed or removed: whole, both sessions of a move)
+  d.prepare("DELETE FROM usage_cache_dirty").run();
+  d.prepare("UPDATE usage SET session = 'v' WHERE id = 'a'").run();
+  assert.deepEqual([note("s"), note("v")], [{ since_at: null, rev: 1 }, { since_at: null, rev: 1 }]);
+  d.prepare("DELETE FROM usage WHERE id = 'c'").run();
+  assert.deepEqual(note("s"), { since_at: null, rev: 2 });
+});
+
+test("an older note of a session alone is given since_at and rev in place, its triggers made again, its notes made whole", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  put(d, call({ id: "a", at: 5_000_000, session: "s" }));
+  usageCacheStep(d, 6_000_000);
+  // (the make from before: usage_cache_dirty of its session alone, its triggers)
+  d.exec(`${["replace", "add", "chg", "del"].map((t) => `DROP TRIGGER usage_cache_dirty_${t};`).join("\n")}
+    DROP TABLE usage_cache_dirty;
+    CREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN
+      INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;`);
+  put(d, call({ id: "b", at: 5_100_000, session: "s" }));
+  installUsageCache(d, 6_000_000);
+  const cols = (d.prepare("SELECT name FROM pragma_table_info('usage_cache_dirty') ORDER BY cid").all() as { name: string }[]).map((r) => r.name);
+  assert.deepEqual(cols, ["session", "since_at", "rev"]);
+  assert.deepEqual({ ...d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() }, { since_at: null, rev: 0 });
+  assert.equal((d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_cache_dirty_%'").get() as { n: number }).n, 4);
+  // (again: nothing to do)
+  installUsageCache(d, 6_000_000);
+  for (;;) if (usageCacheStep(d, 6_000_000).done) break;
+  put(d, call({ id: "c", at: 5_200_000, session: "s" }));
+  assert.deepEqual({ ...d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() }, { since_at: 5_200_000, rev: 1 });
+  for (;;) if (usageCacheStep(d, 6_000_000).done) break;
+  const rows = d.prepare("SELECT quarter, records, calls FROM usage_cache_15m WHERE session = 's' ORDER BY quarter").all();
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ quarter: Math.floor(5_000_000 / QUARTER_MS), records: 3, calls: 3 }]);
+});
+
+test("a read makes a session only added to since it was noted from its note's quarter on: the rows and read of a whole make", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  const NOW = 1_791_273_600_000;
+  const nowQ = NOW / QUARTER_MS;
+  // (a session of 200 quarters, five calls each, made; another noted whole)
+  const calls: Call[] = [];
+  for (let k = 0; k < 200; k++) {
+    for (let j = 0; j < 5; j++) calls.push(call({ id: `l-${k}-${j}`, session: "long", at: NOW - (200 - k) * QUARTER_MS + j * 60_000, cache_read: 39_000 - j, context: 41_000 + j }));
+  }
+  for (const c of calls) put(d, c);
+  flush(d, NOW);
+  put(d, call({ id: "o", session: "other", at: NOW - 3 * QUARTER_MS }));
+  d.prepare("UPDATE usage_cache_dirty SET since_at = NULL WHERE session = 'other'").run();
+  put(d, call({ id: "more", session: "long", at: NOW - QUARTER_MS + 290_000, cache_read: 39_500, context: 41_000 }));
+  // (the main calls each read makes of usage)
+  const callsRead = (f: () => void): number => {
+    const prepare = d.prepare.bind(d);
+    let n = 0;
+    d.prepare = ((sql: string) => {
+      const st = prepare(sql);
+      if (sql !== CALLS_READ) return st;
+      const all = st.all.bind(st);
+      st.all = ((...a: Parameters<typeof all>) => { const r = all(...a); n += r.length; return r; }) as typeof st.all;
+      return st;
+    }) as typeof d.prepare;
+    try { f(); } finally { d.prepare = prepare; }
+    return n;
+  };
+  const made = (from: number): [string, number] => {
+    let noted = { rows: [] as unknown[], sessions: "" };
+    const n = callsRead(() => { noted = dirtyCache(d, from); });
+    return [JSON.stringify([noted.rows.map((r) => JSON.stringify(r)).sort(), noted.sessions, readCacheBuckets(d, true, from), readCacheBuckets(d, false, from)]), n];
+  };
+  const againstWhole = (from: number, what: string): [number, number] => {
+    const [part, partCalls] = made(from);
+    const since = (d.prepare("SELECT since_at FROM usage_cache_dirty WHERE session = 'long'").get() as { since_at: number | null }).since_at;
+    d.prepare("UPDATE usage_cache_dirty SET since_at = NULL WHERE session = 'long'").run();
+    const [whole, wholeCalls] = made(from);
+    d.prepare("UPDATE usage_cache_dirty SET since_at = ? WHERE session = 'long'").run(since);
+    assert.equal(part, whole, `${what}: the rows and read of a whole make`);
+    return [partCalls, wholeCalls];
+  };
+  for (const from of [nowQ - 7 * 96, nowQ - 100]) {
+    const [part, whole] = againstWhole(from, `from ${nowQ - from} quarters back`);
+    // (the last quarter's six and the other session's one)
+    assert.ok(part === 7 && whole >= 502, `the last quarter's calls alone: ${part} of ${whole}`);
+  }
+  // (written late, into a quarter long kept: from it on)
+  put(d, call({ id: "late", session: "long", at: NOW - 20 * QUARTER_MS + 30_000, cache_read: 20_000, context: 60_000 }));
+  const [late] = againstWhole(nowQ - 7 * 96, "written late");
+  assert.ok(late > 90 && late < 120, `from the late call's quarter on: ${late}`);
+  // (the fill under way: whole)
+  d.prepare("UPDATE usage_cache_fill SET done = 0 WHERE id = 1").run();
+  const [filling] = againstWhole(nowQ - 7 * 96, "the fill under way");
+  assert.ok(filling >= 1002, `the fill under way: every call, ${filling}`);
+  d.prepare("UPDATE usage_cache_fill SET done = 1 WHERE id = 1").run();
+  // (quarters with calls let go of before the read's first: whole; from after them, the kept read again)
+  d.prepare("DELETE FROM usage_cache_15m WHERE session = 'long' AND quarter < ?").run(nowQ - 30);
+  const [slid] = againstWhole(nowQ - 7 * 96, "let go of");
+  assert.ok(slid >= 1002, `let go of: every call, ${slid}`);
+  const [after] = againstWhole(nowQ - 25, "from after what was let go of");
+  assert.ok(after < 120, `from after what was let go of: ${after}`);
+  // (its reads seek by their index)
+  const plan = (sql: string, ...a: (string | number)[]) => (d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...a) as { detail: string }[]).map((r) => r.detail).join("; ");
+  assert.match(plan(DIRTY_PLAN_READ, 0), /SEARCH u USING INDEX usage_session \(session=\? AND at>\? AND at<\?\)/);
+  assert.match(plan(DIRTY_PLAN_READ, 0), /SEARCH k USING COVERING INDEX usage_cache_15m_session \(session=\?\)/);
+  assert.match(plan(KEPT_RANGE_READ, "s", 0, 5), /SEARCH usage_cache_15m USING INDEX usage_cache_15m_session \(session=\?\)/);
+  assert.match(plan(CALL_IN_RANGE, "s", 0, 5), /SEARCH usage USING INDEX usage_session \(session=\? AND at>\? AND at<\?\)/);
+});
+
 test("the reader's builder steps it as usageCacheStep does, and reads it as readCacheBuckets does", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -487,12 +621,19 @@ test("the reader's builder steps it as usageCacheStep does, and reads it as read
   const NOW = 400 * 3_600_000;
   const made = (name: string) => {
     const d = db(join(dir, `${name}.db`));
-    d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
-    for (let i = 0; i < 400; i++) {
-      put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
-        model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
-        runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
-        cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+    d.exec("BEGIN");
+    try {
+      d.prepare("INSERT INTO sessions (key, ws) VALUES ('s0', NULL), ('s1', 'wa'), ('s2', 'wb')").run();
+      for (let i = 0; i < 400; i++) {
+        put(d, call({ id: `o${String(i).padStart(3, "0")}`, at: NOW - CACHE_KEEP_MS - 6 * 3_600_000 + i * 2_100_000, session: `s${i % 3}`,
+          model: i % 4 === 0 ? "global.us.aws.anthropic.claude-opus-5.5" : "claude-opus-5-5", context: 20_000 + (i % 7) * 1_000,
+          runtime: i % 9 === 0 ? "agy" : "claude", cache_read: i % 5 === 0 ? 0 : 20_000, cache_write: i % 3 === 0 ? 1_000 : 0,
+          cache_write_long: i % 11 === 0 ? 500 : 0, fast: i % 13 === 0 ? 1 : 0 }));
+      }
+      d.exec("COMMIT");
+    } catch (e) {
+      try { d.exec("ROLLBACK"); } catch {}
+      throw e;
     }
     installUsageCache(d, NOW);
     return d;
@@ -610,19 +751,43 @@ test("any order of writes, changes, removals and steps, before and after a letti
   };
   let seed = 11;
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  type SerializableDb = DatabaseSync & { serialize?(): Uint8Array; deserialize?(bytes: Uint8Array): void };
+  const makeSnap = (runtime: string): Uint8Array | null => {
+    const t = db() as SerializableDb;
+    try {
+      if (typeof t.serialize !== "function" || typeof t.deserialize !== "function") return null;
+      t.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+      installUsageCache(t, 0);
+      for (const c of base(runtime)) put(t, c);
+      return t.serialize();
+    } finally {
+      t.close();
+    }
+  };
   for (const runtime of ["claude", "agy"]) {
     const all = ops(runtime);
+    const snap = makeSnap(runtime);
     for (let t = 0; t < 60; t++) {
       // (a few of the changes, in an order, then the same in another, and all of them at once before any step)
       const picked = all.filter(() => rand() < 0.45);
       const shuffled = [...picked].sort(() => rand() - 0.5);
       const run = (order: Op[], steps: boolean) => {
-        const d = db();
-        d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
-        installUsageCache(d, 0);
-        for (const c of base(runtime)) put(d, c);
-        for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
-        return outcome(d);
+        let d: DatabaseSync;
+        if (snap !== null) {
+          d = new DatabaseSync(":memory:");
+          (d as SerializableDb).deserialize!(snap);
+        } else {
+          d = db();
+          d.prepare("INSERT INTO sessions (key, ws) VALUES ('s1', 'wa'), ('s2', NULL)").run();
+          installUsageCache(d, 0);
+          for (const c of base(runtime)) put(d, c);
+        }
+        try {
+          for (const [name, op] of order) if (steps || !name.startsWith("step") && !name.startsWith("let go")) op(d);
+          return outcome(d);
+        } finally {
+          d.close();
+        }
       };
       const want = run(picked, false);
       const a = run(picked, true);
@@ -874,4 +1039,57 @@ test("the reader's builder handles NULL fields, multi-bucket switching, and inte
     mb.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("streamed cache and spend match SQLite grouping and binary order across the epoch", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  d.exec(`WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_cache_15m SELECT scope, q, 's'||i, p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 FROM data;
+    WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data;`);
+  for (const sql of [CACHE_RAW_READ, SPEND_HOURS_RAW_READ]) {
+    const plan = d.prepare("EXPLAIN QUERY PLAN " + sql).all(-8);
+    assert.doesNotMatch(JSON.stringify(plan), /TEMP B-TREE|LIST SUBQUERY/);
+  }
+  const spend = d.prepare(SPEND_HOURS_READ).all(-8).map(spendHourOf);
+  assert.ok(spend.length > 0);
+  assert.equal(JSON.stringify(readSpendHours(d, -8)), JSON.stringify(spend));
+  assert.equal(JSON.stringify(readProfileHours(d, { spendFromHour: -2 })), JSON.stringify({ spend }));
+  for (const sessions of [[], ["s1", "s4"]]) {
+    for (const s of sessions) d.prepare("INSERT INTO usage_cache_dirty(session) VALUES (?)").run(s);
+    for (const hours of [true, false]) {
+      const expected = d.prepare(hours ? CACHE_HOURS_READ : CACHE_QUARTERS_READ).all(-8, JSON.stringify(sessions)).map(cacheBucketOf);
+      assert.equal(JSON.stringify(readCacheBuckets(d, hours, -8)), JSON.stringify(expected));
+    }
+  }
+  put(d, call({ id: "replacement", session: "s1", at: 0, profile: "pa", model: "模型" }));
+  const pending = [true, false].map((hours) => JSON.stringify(readCacheBuckets(d, hours, -8)));
+  writeSession(d, "s1", 0);
+  writeSession(d, "s4", 0);
+  assert.deepEqual(pending, [CACHE_HOURS_READ, CACHE_QUARTERS_READ].map((sql) =>
+    JSON.stringify(d.prepare(sql).all(-8, "[]").map(cacheBucketOf))));
+  d.close();
+});
+
+test("a call grown on a store without compact contexts leaves its session's note as it is (no INSERT, so no usage_cache_dirty_replace)", () => {
+  const store = Store.open(":memory:");
+  assert.equal(hasCompactUsage(store.db), false, "a store with no compact contexts");
+  store.insertSession({ key: "s", connect: "ember", runtime: "claude", profile: "cc", workspace: "/w/s", token: "s", ws: null, createdAt: 0, lastActiveAt: 0 });
+  const of: UsageFor = { turn: null, person: "p", thread: null, profile: "cc" };
+  const c = (id: string, at: number, output: number, genMs = 0): UsageCall => ({ id, at, model: "m", subagent: false, fast: false,
+    input: 10, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output, calls: 1, context: 20_000, window: 200_000, genMs });
+  const rec = (calls: UsageCall[]) => store.recordUsage("/s", { session: "s", offset: calls.length, model: "m" }, "claude", calls.map((x) => [x, of]));
+  const note = () => store.db.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() as { since_at: number | null; rev: number } | undefined;
+  rec([c("a", 5_000_000, 1)]);
+  store.db.prepare("DELETE FROM usage_cache_dirty").run();
+  // (grown with nothing noted: no note)
+  rec([c("a", 5_000_000, 3, 100)]);
+  assert.equal(note(), undefined, "a call grown notes nothing");
+  // (a new call notes its time; the first grown after it leaves the note as it is)
+  rec([c("a", 5_000_000, 3, 100), c("b", 6_000_000, 1)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 });
+  rec([c("a", 5_000_000, 9, 400), c("b", 6_000_000, 4)]);
+  assert.deepEqual({ ...note() }, { since_at: 6_000_000, rev: 1 }, "grown calls leave since_at and rev as they were");
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'a'").get() }, { output: 9, gen_ms: 400, gen_output: 9 });
+  assert.deepEqual({ ...store.db.prepare("SELECT output, gen_ms, gen_output FROM usage WHERE id = 'b'").get() }, { output: 4, gen_ms: 0, gen_output: 0 });
+  store.close();
 });

@@ -1,0 +1,76 @@
+// Round-trip and backward-compatibility tests for `HandoverFile.account_leases`.
+import "base_codec"
+
+test "handover_json: empty account_leases omits accountLeases key and legacy JSON decodes to empty" {
+  let snap = base_codec::json_obj([
+    ("key", base_codec::json_str("s-1")),
+    ("runtime", base_codec::json_str("claude")),
+  ])
+  let empty_encoded = encode_handover_json(HandoverFile::{
+    sessions: [snap],
+    kept_sends: [],
+    account_leases: [],
+  })
+  debug_assert(!empty_encoded.contains("accountLeases"), "empty account_leases must omit accountLeases key: " + empty_encoded)
+
+  // Legacy JSON without accountLeases decodes cleanly to []
+  let legacy_raw = "{\"sessions\":[{\"key\":\"s-legacy\",\"runtime\":\"claude\"}]}"
+  match decode_handover_json(legacy_raw) {
+    Ok(hf) => {
+      debug_assert(hf.sessions.length() == 1, "legacy sessions decoded")
+      debug_assert(hf.kept_sends.length() == 0, "legacy kept_sends empty")
+      debug_assert(hf.account_leases.length() == 0, "legacy missing accountLeases defaults to []")
+    }
+    Err(e) => panic("legacy decode failed: " + e)
+  }
+
+  // Non-array accountLeases falls back to []
+  let bad_field_raw = "{\"sessions\":[],\"accountLeases\":\"not-an-array\"}"
+  match decode_handover_json(bad_field_raw) {
+    Ok(hf) => debug_assert(hf.account_leases.length() == 0, "non-array accountLeases falls back to []")
+    Err(e) => panic("non-array accountLeases decode failed: " + e)
+  }
+}
+
+test "handover_json: populated account_leases round-trips with sessions and kept_sends" {
+  let snap = base_codec::json_obj([("key", base_codec::json_str("s-1"))])
+  let kept = base_codec::json_obj([("key", base_codec::json_str("k-1"))])
+  let lease = base_codec::json_obj([
+    ("id", base_codec::json_str("al_abc123456789")),
+    ("profileId", base_codec::json_str("cc-1")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("borrowed", base_codec::json_bool(true)),
+    ("slotKey", base_codec::json_str("lease:al_abc123456789")),
+    ("tokenExpiresAtMs", base_codec::json_int64(2000000000000L)),
+    ("leaseExpiresAtMs", base_codec::json_int64(1900000000000L)),
+  ])
+  let encoded = encode_handover_json(HandoverFile::{
+    sessions: [snap],
+    kept_sends: [kept],
+    account_leases: [lease],
+  })
+  debug_assert(encoded.contains("\"accountLeases\""), "encoded JSON includes accountLeases")
+  match decode_handover_json(encoded) {
+    Ok(hf) => {
+      debug_assert(hf.sessions.length() == 1, "1 session")
+      debug_assert(hf.kept_sends.length() == 1, "1 kept_send")
+      debug_assert(hf.account_leases.length() == 1, "1 account_lease")
+      let got = hf.account_leases[0]
+      debug_assert(
+        station_common::json_str_field(got, "id") == Some("al_abc123456789"),
+        "lease id preserved",
+      )
+      debug_assert(
+        station_common::json_str_field(got, "profileId") == Some("cc-1"),
+        "profileId preserved",
+      )
+      debug_assert(
+        station_common::json_bool_field(got, "borrowed") == Some(true),
+        "borrowed preserved",
+      )
+    }
+    Err(e) => panic("round-trip decode failed: " + e)
+  }
+}

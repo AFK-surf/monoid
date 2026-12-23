@@ -1,0 +1,19 @@
+// Deterministic unit tests for FB-189 BrowserManager::signin_tab_alive.
+
+import "host_runtime"
+import "station_sys"
+
+fn bsa_assert(ok : Bool, why : String) -> Unit {
+  if !ok { panic("browser_signin_alive_test: " + why) }
+}
+
+test "FB-189: signin_tab_alive returns false when browser is not running or target is empty" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb189-alive-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let mgr = BrowserManager::new(dir, "", None)
+  bsa_assert(mgr.signin_tab_alive(w, "s1", "") == Ok(false), "empty target is not alive")
+  bsa_assert(mgr.signin_tab_alive(w, "s1", "tab-missing") == Ok(false), "no running Chrome returns Ok(false)")
+  bsa_assert(mgr.signin_tab_alive(w, "s1", "browser:tab-missing") == Ok(false), "browser: prefix stripped and returns Ok(false)")
+  bsv_rm(dir)
+}

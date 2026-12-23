@@ -28,15 +28,17 @@ fn proc_said(pid : Int, what : Int) -> Option[String] {
 fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
   match kind {
     Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","STILLFAIL_MCP_TOKEN"]
-    Codex => ["CODEX_HOME","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_API_KEY","OPENCODE_GO_KEY","STILLFAIL_MCP_TOKEN"]
+    Codex => ["CODEX_HOME","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_API_KEY","OPENCODE_GO_KEY","STILLFAIL_API_KEY","STILLFAIL_MCP_TOKEN"]
     Devin => ["DEVIN_SESSIONS_DIR","WINDSURF_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Grok => ["GROK_HOME","XAI_API_KEY","GROK_CODE_XAI_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Dsh => ["DSH_HOME","DEEPSEEK_API_KEY","STILLFAIL_DSH_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Hermes => ["HERMES_HOME","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Kiro => ["KIRO_HOME","KIRO_DATA_DIR","KIRO_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Fx => ["FX_HOME","AI_GATEWAY_API_KEY","GEMINI_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Vibe => ["VIBE_HOME","VIBE_TOKEN_STORE","MISTRAL_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Cursor => ["STILLFAIL_CURSOR_HOME","CURSOR_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Copilot => ["STILLFAIL_COPILOT_TOKEN","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Mar => [] // status verifies the binding
     Pi => ["PI_CODING_AGENT_DIR","STILLFAIL_PI_SETUP","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     _ => ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN","CLAUDE_CODE_DISABLE_ARTIFACT"]
   }
@@ -51,7 +53,7 @@ fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : Str
   let env : Array[base_codec::Json] = []
   for k in names { env.push(station_common::json_str_arr([k,vals[k]])) }
   let bytes = base_codec::json_stringify(base_codec::json_arr([
-    base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args),
+    base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args.to_array()),
     base_codec::json_arr(env),base_codec::json_str(spec.cwd),
   ])).to_bytes()
   crypto::sha256_hex(bytes)
@@ -65,10 +67,10 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String,
   if spec.runtime is Claude {
     match spec.opening_meta_json { Some(meta) => said.write_string(meta + "\n"); None => () }
   }
-  if spec.runtime is Agy && spec.bridge_script.is_some() {
-    said.write_string("agy_proxy=1\n")
+  if spec.runtime is Codex {
+    said.write_string("args=" + base_codec::json_stringify(station_common::json_str_arr(spec.args.to_array())) + "\n")
   }
-  for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
+  for k in identity_vars(spec.runtime) { said.write_string(k + "=" + spec.env_var(k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
 }
 
@@ -80,6 +82,18 @@ fn write_who(runners : String, id : String, runner : Int, spec : station_drivers
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
   }
+}
+
+// The agent of runner `id` no longer runs as its session would (its CMFT servers reopened or listed with no tools while
+// its turn ran): kept `stale`, so the turn under way is followed to its end, by the next process too, but no later turn
+// takes it up (`runs_as`). Its digest is kept where it is that runner's.
+fn mark_who_stale(runners : String, id : String) -> Unit {
+  let runner = pid_of(json_under(runners, id + ".json"), "runner")
+  if runner == 0 { return }
+  let who = json_under(runners, id + ".who")
+  let digest = if pid_of(who, "runner") == runner { field(who, "digest") } else { "" }
+  let doc = base_codec::json_obj([("runner", base_codec::json_int(runner)), ("digest", base_codec::json_str(digest)), ("stale", base_codec::json_bool(true))])
+  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384)
 }
 
 fn forget_who(runners : String, id : String) -> Unit {
@@ -117,42 +131,38 @@ fn path_basename_lower(p : String) -> String {
   if parts.length() == 0 { "" } else { station_common::ascii_lower(parts[parts.length() - 1]) }
 }
 
-// Classifies an Antigravity CLI runner's actual launched transport from the `program` and `args`
-// recorded by `stillfail-runner` in `<runners>/<id>.json`:
-// - `Some(true)`: launched behind the loopback CONNECT proxy (`agy-upstream-proxy` subcommand or legacy `.mjs`).
-// - `Some(false)`: launched directly (`agy` binary, or exact match to a direct `spec.program`).
-// - `None`: transport cannot be determined safely (missing/malformed/unrecognized `program` or `args`).
-fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLaunchSpec) -> Option[Bool] {
+// Only adopt a direct runner, including during an upgrade from the retired proxy.
+fn direct_agy_runner(doc : base_codec::Json, spec : station_drivers::DriverLaunchSpec) -> Bool {
   let program = field(doc, "program").trim()
-  if program == "" { return None }
+  if program == "" { return false }
   let raw_args = match prop(doc, "args") {
     Arr(items) => items
-    _ => return None
+    _ => return false
   }
   let args : Array[String] = []
   for item in raw_args {
     match item {
       Str(s) => args.push(s)
-      _ => return None
+      _ => return false
     }
   }
   if args.length() > 0 && args[0] == "agy-upstream-proxy" {
-    return Some(true)
+    return false
   }
   for a in args {
     if a == "--" { break }
     if path_basename_lower(a) == "agy-upstream-proxy.mjs" {
-      return Some(true)
+      return false
     }
   }
   let base = path_basename_lower(program)
   if base == "agy" || base == "agy.exe" || base == "agy.cmd" {
-    return Some(false)
+    return true
   }
-  if spec.bridge_script.is_none() && spec.program != "" && program == spec.program {
-    return Some(false)
+  if spec.program != "" && program == spec.program {
+    return true
   }
-  None
+  false
 }
 
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory, on
@@ -160,29 +170,48 @@ fn agy_runner_transport(doc : base_codec::Json, spec : station_drivers::DriverLa
 // host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
 // told is not taken up, nor a DeepSeek Harness one with no digest of its own, nor an Antigravity CLI runner whose
 // recorded `program`/`args` transport (proxied vs direct) is unknown or differs from `spec`.
-fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Bool {
+// One kept `stale` (`mark_who_stale`) is taken up only to follow the turn under way (`allow_stale`).
+fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "", allow_stale~ : Bool = false) -> Bool {
   let doc = json_under(runners, id + ".json")
   let runner = pid_of(doc, "runner")
   if runner == 0 { return false }
+  if spec.runtime is Agy && !direct_agy_runner(doc, spec) { return false }
   let who = json_under(runners,id + ".who")
-  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature,profile_id=profile_id) }
+  if pid_of(who,"runner") == runner {
+    if !allow_stale && (prop(who, "stale") is Bool(true)) { return false }
+    let digest = field(who, "digest")
+    if digest != "" { return digest == identity_digest(spec,signature,profile_id=profile_id) }
+  }
   if spec.runtime is Acp { return false }
   // (DeepSeek Harness and GitHub Copilot are told their model and level in their open, which neither their environment
   // nor Node's snapshot says: one with no digest of this host's is not taken up, its session opened again on the settings
   // asked now; a turn under way on it is followed all the same, adopt_turn.pion)
   if spec.runtime is Dsh || spec.runtime is Copilot { return false }
-  if spec.runtime is Agy {
-    let want_proxied = spec.bridge_script.is_some()
-    match agy_runner_transport(doc, spec) {
-      Some(actual) if actual == want_proxied => ()
-      _ => return false
+  if spec.runtime is Codex {
+    match left_agent_argv(runners, id) {
+      Some(argv) => {
+        let mut exact = argv.length() == spec.args.length()
+        if exact {
+          for i in 0..<spec.args.length() {
+            if argv[i] != spec.args[i] { exact = false; break }
+          }
+        }
+        let mut shifted = !exact && argv.length() == spec.args.length() + 1
+        if shifted {
+          for i in 0..<spec.args.length() {
+            if argv[i + 1] != spec.args[i] { shifted = false; break }
+          }
+        }
+        if !exact && !shifted { return false }
+      }
+      None => return false
     }
   }
   let (pid, env) = match left_agent_env(runners,id) { Some(found) => found; None => return false }
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
   for k in identity_vars(spec.runtime) {
-    if env_value(env,k) != station_drivers::env_get(spec.env,k).unwrap_or("") { return false }
+    if env_value(env,k) != spec.env_var(k).unwrap_or("") { return false }
   }
   true
 }

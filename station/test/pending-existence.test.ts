@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { constants } from "node:sqlite";
+import { constants, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Effect } from "effect";
+import { CMFT_READY, CMFT_RETENTION } from "../src/store/cmft-retention.ts";
+import { chatPage } from "../src/store/handover.ts";
 import * as stores from "../src/store/store.ts";
 import { Rig } from "./hub-fakes.ts";
 
@@ -12,6 +14,47 @@ function fixture() {
   store.joinThread(thread, "s", "ember");
   return { store, thread };
 }
+
+test("pending reads and handover updates seek the partial indexes before and after ANALYZE", (t) => {
+  const { store, thread } = fixture();
+  const db = store.db;
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS cloud_channel_sessions(chat_key TEXT, transport TEXT, outbound_mode TEXT, meta_json TEXT);
+      CREATE TABLE IF NOT EXISTS cloud_channel_inbound(id TEXT, chat_key TEXT);
+      ${CMFT_RETENTION}
+      WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<2001)
+      INSERT INTO deliveries(thread,n,session,delivered_at)
+        SELECT ${thread},n,'s',CASE WHEN n<=2000 THEN 1 END FROM history;
+      INSERT INTO letter_deliveries SELECT * FROM deliveries;
+    `);
+    const prepare = DatabaseSync.prototype.prepare;
+    const queries = new Set<string>([CMFT_READY, stores.STATS_OF, stores.HANDOVER_MARK_MESSAGES]);
+    const trace = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+      if (/^SELECT/i.test(sql) && sql.includes("deliveries") && sql.includes("delivered_at IS NULL")) queries.add(sql);
+      return prepare.call(this, sql);
+    });
+    assert.equal(chatPage(db, "deliveries", "s", null).length, 1);
+    store.pendingMessages("s");
+    assert.equal(store.sessionStats("s").get("s")?.pending, 2);
+    store.markDelivered("s", [{ thread, n: 1, apart: false }]);
+    trace.mock.restore();
+    assert.equal(queries.size, 8, [...queries].join("\n"));
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE");
+      for (const sql of queries) {
+        const steps = db.prepare("EXPLAIN QUERY PLAN " + sql).all().map((r) => String(r.detail))
+          .filter((d) => /^(SEARCH|SCAN) (d|deliveries|letter_deliveries)\b/.test(d));
+        assert.ok(steps.length, sql);
+        for (const step of steps) {
+          assert.match(step, /^SEARCH .* USING (COVERING )?INDEX (letter_)?deliveries_pending \(session=\?\)/, sql + "\n" + step);
+        }
+      }
+    }
+  } finally {
+    store.close();
+  }
+});
 
 test("checking for pending work stops after one message and does not read its body", () => {
   const { store, thread } = fixture();

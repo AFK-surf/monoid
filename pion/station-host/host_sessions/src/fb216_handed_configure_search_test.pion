@@ -1,0 +1,354 @@
+// FB-216 regression tests: handed:<ws> workspace ownership in chat_configure (local + peer),
+// local/peer search (indexed + unindexed), coming:<ws> non-leakage, and chat_list semantics.
+
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "builders_search"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+fn fb216_store() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,title,runtime,profile,workspace,token,created_at,last_active_at,ws,model) VALUES" +
+      "('s-active','ember','s-active','Active Chat','claude','p-claude','.','t1',10,100,'ws-alpha','opus')," +
+      "('s-handed','ember','s-handed','Pre-Handover Alpha Topic','claude','p-claude','.','t2',20,90,'handed:ws-alpha','sonnet')," +
+      "('s-handed-no-row','ember','s-handed-no-row','Handed Without Row','claude','p-claude','.','t3',25,85,'handed:ws-alpha','sonnet')," +
+      "('s-other-active','ember','s-other-active','Other Active','claude','p-claude','.','t4',30,80,'ws-beta','opus')," +
+      "('s-other-handed','ember','s-other-handed','Pre-Handover Beta Secret','claude','p-claude','.','t5',35,75,'handed:ws-beta','sonnet')," +
+      "('s-coming','ember','s-coming','In-Flight Coming Alpha','claude','p-claude','.','t6',40,70,'coming:ws-alpha','opus')," +
+      "('s-retired','ember','s-retired','Retired Alpha Old','claude','p-claude','.','t7',45,65,'retired:ws-alpha','opus')",
+      [],
+    ).is_ok(),
+    "insert sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES" +
+      "(1,'chat','CHAT','1','Active Chat',10,'s-active')," +
+      "(2,'chat','CHAT','2','Pre-Handover Alpha Topic',20,'s-handed')," +
+      "(3,'chat','CHAT','3','Handed Without Row',25,'s-handed-no-row')," +
+      "(4,'chat','CHAT','4','Other Active',30,'s-other-active')," +
+      "(5,'chat','CHAT','5','Pre-Handover Beta Secret',35,'s-other-handed')," +
+      "(6,'chat','CHAT','6','In-Flight Coming Alpha',40,'s-coming')," +
+      "(7,'chat','CHAT','7','Retired Alpha Old',45,'s-retired')",
+      [],
+    ).is_ok(),
+    "insert threads",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(1,'s-active','ember',10)," +
+      "(2,'s-handed','ember',20)," +
+      "(3,'s-handed-no-row','ember',25)," +
+      "(4,'s-other-active','ember',30)," +
+      "(5,'s-other-handed','ember',35)," +
+      "(6,'s-coming','ember',40)," +
+      "(7,'s-retired','ember',45)",
+      [],
+    ).is_ok(),
+    "insert thread_sessions",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-handed','st-target','ws-alpha',2,'handoff:s-handed',50)",
+      [],
+    ).is_ok(),
+    "insert handed_over",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts) VALUES" +
+      "(1,1,'message','person','alice@example.com','active alpha beacon',100,'100.1')," +
+      "(2,1,'message','person','alice@example.com','prehandover alpha needle',90,'90.1')," +
+      "(3,1,'message','person','alice@example.com','prehandover orphan needle',85,'85.1')," +
+      "(5,1,'message','person','bob@example.com','prehandover beta needle',75,'75.1')," +
+      "(6,1,'message','person','alice@example.com','coming alpha needle',70,'70.1')," +
+      "(7,1,'message','person','alice@example.com','retired alpha needle',65,'65.1')",
+      [],
+    ).is_ok(),
+    "insert entries",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES" +
+      "('job-active','s-active','active job','run','.','jt1','exited',100,'')," +
+      "('job-handed','s-handed','needle job handed','run','.','jt2','exited',90,'')," +
+      "('job-handed-no-row','s-handed-no-row','needle job im-handed','run','.','jt3','exited',85,'')," +
+      "('job-other-handed','s-other-handed','needle job beta','run','.','jt5','exited',75,'')," +
+      "('job-coming','s-coming','needle job coming','run','.','jt6','exited',70,'')," +
+      "('job-retired','s-retired','needle job retired','run','.','jt7','exited',65,'')",
+      [],
+    ).is_ok(),
+    "insert jobs",
+  )
+  db
+}
+
+fn fb216_cloud() -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-alpha")),
+    ("station", base_codec::json_str("st-source")),
+    ("origin", base_codec::json_str("https://still.fail")),
+  ])
+}
+
+fn fb216_picker(picked : Array[String]) -> (String) -> Picker {
+  fn(ws : String) -> Picker {
+    Picker::{
+      run: fn(runtime : String, _model : Option[String], named : String, _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        picked.push(ws + ":" + runtime + ":" + named)
+        Ok(station_drivers::Profile::default("p-" + runtime, station_drivers::runtime_kind_from_str(runtime), "/h"))
+      },
+      repick_in: fn(_r : String, _m : Option[String], _p : Array[String], _speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] { Err(reject("fallback")) },
+      runtimes: fn(_m : String) -> Array[String] { ["claude"] },
+      check_runtime_models: fn(_r : String, _m : Option[String]) -> Result[Unit,sql_db::SqlError] { Ok(()) },
+    }
+  }
+}
+
+fn fb216_args(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn fb216_run_search(db : sql_db::Db, ws : String, home : Bool, query : String) -> Array[base_codec::Json] {
+  let asker = builders_search::Asker::{ workspace: ws, home: home, scopes: ["write"] }
+  let words = builders_search::terms(query)
+  let stepper = builders_search::ReadingStepper::new("/tmp", "/", Some(["chat", "message", "job"]), asker, false, words, 20, 0)
+  let client = builders_core::ShellClient::new()
+  let mut steps = 0
+  while steps < 200 {
+    steps = steps + 1
+    match stepper.step(db, client) {
+      Yielded => ()
+      Finished => break
+      Failed(e) => panic("search failed: " + e)
+    }
+  }
+  let groups : Array[base_codec::Json] = []
+  for raw in stepper.result_raw() {
+    match base_codec::json_parse(raw) {
+      Ok(g) => groups.push(g)
+      Err(e) => panic("parse group: " + e)
+    }
+  }
+  groups
+}
+
+test "fb216: local chat_configure reads handed:<ws> with handedOver status, refuses writes cleanly, isolates other ws and coming:" {
+  let db = fb216_store()
+  let cloud = fb216_cloud()
+  let picked : Array[String] = []
+
+  // 1) Read-only on handed:<ws> succeeds (by key, link, and thread address) and reports handedOver + target station.
+  for ref in ["s-handed", "https://still.fail/o/ws-alpha/st-source/s-handed", "CHAT/2"] {
+    match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"" + ref + "\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+      Ok((target, out, _)) => {
+        debug_assert(target == "s-handed", "resolved target for " + ref + ": " + target)
+        debug_assert(prop(out, "handedOver") is Bool(true), "handedOver=true for " + ref + ": " + base_codec::json_stringify(out))
+        debug_assert(field(out, "handedToStation") == "st-target", "handedToStation for " + ref + ": " + base_codec::json_stringify(out))
+        debug_assert(field(out, "handedToSession") == "handoff:s-handed", "handedToSession for " + ref)
+      }
+      Err(e) => panic("expected read-only configure to succeed for " + ref + ", got: " + e.message)
+    }
+  }
+
+  // Handed session without handed_over row still reads cleanly with handedOver=true.
+  match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"s-handed-no-row\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+    Ok((target, out, _)) => {
+      debug_assert(target == "s-handed-no-row", "target")
+      debug_assert(prop(out, "handedOver") is Bool(true), "handedOver=true without handed_over row")
+    }
+    Err(e) => panic("expected read-only configure to succeed for s-handed-no-row, got: " + e.message)
+  }
+
+  // 2) Write on handed:<ws> refuses cleanly (NOT "another workspace") and names target station when known.
+  match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"s-handed\",\"model\":\"opus\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "must not say another workspace: " + e.message)
+      debug_assert(e.message.contains("handed over") && e.message.contains("st-target"), "must explain handover target: " + e.message)
+    }
+    Ok(_) => panic("write on handed session must be refused")
+  }
+  match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"s-handed-no-row\",\"for\":\"me\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "must not say another workspace: " + e.message)
+      debug_assert(e.message.contains("handed over"), "must explain handover: " + e.message)
+    }
+    Ok(_) => panic("lead write on handed session must be refused")
+  }
+
+  // 3) Cross-workspace active and handed sessions strictly fail with "another workspace".
+  for other in ["s-other-active", "s-other-handed", "https://still.fail/o/ws-beta/st-source/s-other-handed"] {
+    match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"" + other + "\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+      Err(e) => debug_assert(e.message.contains("another workspace"), "expected another workspace for " + other + ", got: " + e.message)
+      Ok(_) => panic("cross-workspace read must fail for " + other)
+    }
+  }
+
+  // 4) coming:<ws> must NOT leak as handed and must NOT falsely say "another workspace".
+  match configure_here(db, cloud, Some("ws-alpha"), "s-active", fb216_args("{\"chat\":\"s-coming\"}"), 1000L, fn() { [] }, fb216_picker(picked)) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "coming:<ws> must not say another workspace: " + e.message)
+      debug_assert(!e.message.contains("handed over"), "coming:<ws> must not be exposed as handed: " + e.message)
+    }
+    Ok(_) => panic("coming:<ws> must not be readable via chat_configure")
+  }
+
+  debug_assert(picked.length() == 0, "no profile picked")
+  db.close()
+}
+
+test "fb216: peer_configure_at handles handed:<ws> read + write cleanly and isolates other ws and coming:" {
+  let db = fb216_store()
+  let cloud = fb216_cloud()
+  let owner = wt_test_owner("/tmp")
+  let picked : Array[String] = []
+  let picker = fb216_picker(picked)("ws-alpha")
+  let no_lead = fn(_k : String, _m : String, _w : Option[LeadWas]) -> Unit { () }
+
+  // 1) Cross-station read-only inspect on handed:<ws> URL succeeds with handedOver metadata.
+  let ask_read = fb216_args("{\"chat\":\"https://still.fail/o/ws-alpha/st-source/s-handed\",\"session\":\"s-remote\"}")
+  match peer_configure_at(db, owner, cloud, "ws-alpha", "st-peer", ask_read, 1000L, picker, no_lead) {
+    Ok(res) => {
+      let text = field(res, "text")
+      let parsed = match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic("bad text json: " + e) }
+      debug_assert(field(parsed, "session") == "s-handed", "session")
+      debug_assert(prop(parsed, "handedOver") is Bool(true), "handedOver=true: " + text)
+      debug_assert(field(parsed, "handedToStation") == "st-target", "handedToStation: " + text)
+    }
+    Err(e) => panic("peer_configure_at read on handed:<ws> failed: " + e.message)
+  }
+
+  // 2) Cross-station write on handed:<ws> refuses cleanly (NOT "another workspace").
+  let ask_write = fb216_args("{\"chat\":\"https://still.fail/o/ws-alpha/st-source/s-handed\",\"session\":\"s-remote\",\"change\":{\"model\":\"opus\"}}")
+  match peer_configure_at(db, owner, cloud, "ws-alpha", "st-peer", ask_write, 1000L, picker, no_lead) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "peer write must not say another workspace: " + e.message)
+      debug_assert(e.message.contains("handed over") && e.message.contains("st-target"), "peer write must mention handover: " + e.message)
+    }
+    Ok(_) => panic("peer write on handed:<ws> must be refused")
+  }
+
+  // 3) Cross-workspace handed:<other_ws> strictly fails with "another workspace".
+  let ask_other = fb216_args("{\"chat\":\"s-other-handed\",\"session\":\"s-remote\"}")
+  match peer_configure_at(db, owner, cloud, "ws-alpha", "st-peer", ask_other, 1000L, picker, no_lead) {
+    Err(e) => debug_assert(e.message.contains("another workspace"), "expected another workspace, got: " + e.message)
+    Ok(_) => panic("peer read on handed:ws-beta must fail")
+  }
+
+  // 4) coming:<ws> is not leaked and does not say "another workspace".
+  let ask_coming = fb216_args("{\"chat\":\"s-coming\",\"session\":\"s-remote\"}")
+  match peer_configure_at(db, owner, cloud, "ws-alpha", "st-peer", ask_coming, 1000L, picker, no_lead) {
+    Err(e) => {
+      debug_assert(!e.message.contains("another workspace"), "coming must not say another workspace: " + e.message)
+      debug_assert(!e.message.contains("handed over"), "coming must not be exposed as handed: " + e.message)
+    }
+    Ok(_) => panic("peer read on coming:<ws> must fail")
+  }
+
+  db.close()
+}
+
+test "fb216: search includes handed:<ws> without handed_over row (chats/messages/jobs/histories) and excludes handed_over rows, other ws, coming:" {
+  let db = fb216_store()
+
+  let hist_keys = fn(ws : String, home : Bool) -> Array[String] {
+    let asker = builders_search::Asker::{ workspace: ws, home: home, scopes: ["write"] }
+    let snap = match builders_search::HistorySessionSnapshot::open(db, asker) { Ok(s) => s; Err(e) => panic(e) }
+    let out : Array[String] = []
+    while !snap.is_done() {
+      let pg = match snap.next_page() { Ok(rs) => rs; Err(e) => panic(e) }
+      for r in pg {
+        match r.get("key") { Some(Str(k)) => out.push(k); _ => () }
+      }
+    }
+    snap.close()
+    out
+  }
+
+  let check_phase = fn(phase : String) -> Unit {
+    // 1) Messages & jobs: s-handed-no-row (IM zero-file handover, NO handed_over row) IS found with handedOver:true;
+    //    s-handed (full handover WITH handed_over row) IS excluded to avoid duplicating target station history.
+    let groups = fb216_run_search(db, "ws-alpha", true, "needle")
+    let raw = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups))]))
+    debug_assert(raw.contains("s-handed-no-row"), phase + " must find IM-handed s-handed-no-row: " + raw)
+    debug_assert(raw.contains("job-handed-no-row"), phase + " must find IM-handed job-handed-no-row: " + raw)
+    debug_assert(raw.contains("\"handedOver\":true"), phase + " hit must carry handedOver:true: " + raw)
+    debug_assert(!raw.contains("\"s-handed\""), phase + " must exclude handed_over s-handed: " + raw)
+    debug_assert(!raw.contains("job-handed\""), phase + " must exclude handed_over job-handed: " + raw)
+    debug_assert(!raw.contains("s-other-handed"), phase + " must not leak ws-beta handed session: " + raw)
+    debug_assert(!raw.contains("s-coming"), phase + " must not leak coming:ws-alpha: " + raw)
+    debug_assert(!raw.contains("s-retired"), phase + " must not leak retired:ws-alpha: " + raw)
+
+    // Verify formatted text output clearly marks [handed over]
+    let formatted = format_search_groups(raw, station_id="st-source")
+    debug_assert(formatted.contains("[handed over]"), phase + " formatted output must mark [handed over]: " + formatted)
+
+    // 2) Chat title search: finds s-handed-no-row with handedOver:true, excludes s-handed (with handed_over row).
+    let groups_im_title = fb216_run_search(db, "ws-alpha", true, "Handed Without Row")
+    let raw_im_title = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_im_title))]))
+    debug_assert(raw_im_title.contains("\"kind\":\"chat\"") && raw_im_title.contains("s-handed-no-row") && raw_im_title.contains("\"handedOver\":true"), phase + " IM-handed chat hit must carry handedOver:true: " + raw_im_title)
+    let fmt_title = format_search_groups(raw_im_title, station_id="st-source")
+    debug_assert(fmt_title.contains("Handed Without Row [handed over]"), phase + " formatted chat hit must mark [handed over]: " + fmt_title)
+
+    let groups_full_title = fb216_run_search(db, "ws-alpha", true, "Pre-Handover Alpha Topic")
+    let raw_full_title = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_full_title))]))
+    debug_assert(!raw_full_title.contains("s-handed"), phase + " full-handed chat title must be excluded: " + raw_full_title)
+
+    // 3) HistorySessionSnapshot: includes s-active + s-handed-no-row, excludes s-handed (handed_over), other ws, coming, retired.
+    let h_alpha = hist_keys("ws-alpha", true)
+    debug_assert(h_alpha.contains("s-active"), phase + " history includes s-active")
+    debug_assert(h_alpha.contains("s-handed-no-row"), phase + " history includes IM-handed s-handed-no-row")
+    debug_assert(!h_alpha.contains("s-handed"), phase + " history excludes handed_over s-handed")
+    debug_assert(!h_alpha.contains("s-other-handed"), phase + " history isolates ws-beta")
+    debug_assert(!h_alpha.contains("s-coming"), phase + " history excludes coming:")
+    debug_assert(!h_alpha.contains("s-retired"), phase + " history excludes retired:")
+
+    // 4) ws-beta sees its own IM-handed s-other-handed (no handed_over row) and never ws-alpha's sessions.
+    let groups_beta = fb216_run_search(db, "ws-beta", false, "needle")
+    let raw_beta = base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(groups_beta))]))
+    debug_assert(raw_beta.contains("s-other-handed"), phase + " ws-beta must find its own IM-handed s-other-handed: " + raw_beta)
+    debug_assert(!raw_beta.contains("s-handed-no-row"), phase + " ws-beta must not see ws-alpha IM-handed: " + raw_beta)
+  }
+
+  // Phase A: unindexed search
+  check_phase("unindexed")
+
+  // Phase B: build search_scope index completely and re-verify indexed fast path!
+  let mut turn = 0
+  let mut built = false
+  for _ in 0..<64 {
+    match builders_index::search_scope_step(db, turn) {
+      Ok((done, next)) => {
+        turn = next
+        if done { built = true; break }
+      }
+      Err(_) => panic("search_scope_step failed")
+    }
+  }
+  debug_assert(built, "search_scope index must finish building")
+  check_phase("indexed")
+
+  db.close()
+}
+
+test "fb216: default chat_list keeps active owned chats and excludes handed:<ws>, coming:<ws>, retired:<ws>, other ws" {
+  let db = fb216_store()
+  match chat_query(db, "s-active", "chat_list", fb216_args("{}"), caller_ws="ws-alpha", home_ws="ws-alpha") {
+    Ok(listed) => {
+      debug_assert(listed.contains("s-active"), "active chat listed: " + listed)
+      debug_assert(!listed.contains("s-handed"), "handed tombstone not mixed into default chat_list: " + listed)
+      debug_assert(!listed.contains("s-coming"), "coming not in chat_list: " + listed)
+      debug_assert(!listed.contains("s-retired"), "retired not in chat_list: " + listed)
+      debug_assert(!listed.contains("s-other-active"), "other ws not in chat_list: " + listed)
+    }
+    Err(e) => panic("chat_list failed: " + e.message)
+  }
+  db.close()
+}

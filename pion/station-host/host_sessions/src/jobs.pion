@@ -1,3 +1,4 @@
+import "host_native"
 import "host_http"
 import "host_runtime"
 import "host_upkeep"
@@ -5,6 +6,7 @@ import "base_codec"
 import "sql_db"
 import "station_drivers"
 import "station_jobs"
+import "job_runs"
 import "station_store"
 import "station_sys"
 import "host_shim"
@@ -23,25 +25,64 @@ fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
 }
 
 enum PendingJobStart {
-  Mcp(String, String, String, String, Option[Int], Bool, base_codec::Json, (Int) -> Bool, host_http::Pending)
+  Mcp(String, String, String, String, Option[Int], Bool, base_codec::Json, (Int) -> Bool, host_http::Pending, String)
   Admin(String, String, String, String, Option[Int], Bool, host_http::Pending)
 }
 
 // Child exits arrive through the native event queue. Only adopted processes,
 // stop deadlines and service restarts need a clock between those events.
 struct JobSchedule {
-  adopted : Map[String,Bool]
+  adopted : station_jobs::AdoptedJobs
   stop_waiters : Map[String,Array[(String,host_http::Pending)]]
   mut pending_starts : Array[PendingJobStart]
   mut next_check : Int64
   mut through : Int64
   // Where a job's end, once kept, is told to the plugins' hooks (plugin_hooks_door.pion).
   hooks : Option[HookFeed]
+  // Where schedules' agents are told (job_schedules.pion).
+  mut notices : Option[InboxNotices]
+  // Transient error capture active only during synchronous MCP `job_stop` (`jobs.stop` -> `on_job_changed` -> `persist_job_state`).
+  mut sync_stop_capture : Option[(String, Option[String])]
+}
+
+fn JobSchedule::new(hooks : Option[HookFeed] = None) -> JobSchedule {
+  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None, sync_stop_capture: None }
+}
+
+fn job_stop_already_persisted(db : sql_db::Db, j : station_jobs::JobRecord) -> Bool {
+  j.state is Stopped && job_store_state(db, j.id) == "stopped"
+}
+
+fn job_store_state(db : sql_db::Db, id : String) -> String {
+  if id == "" { return "" }
+  match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => text_column(r, "state")
+    _ => ""
+  }
+}
+
+fn note_job_committed(jobs : station_jobs::JobManager, id : String, prev_running~ : Option[Bool] = None) -> Unit {
+  if id == "" { return }
+  (jobs.on_notice_committed)(id)
+  (jobs.on_job_sse)(id, prev_running)
+}
+
+fn wire_job_sse(jobs : station_jobs::JobManager, events : MemberEvents, next~ : Option[(String) -> Unit] = None) -> Unit {
+  jobs.on_notice_committed = match next {
+    Some(f) => f
+    None => fn(_ : String) -> Unit {}
+  }
+  jobs.on_job_sse = fn(id : String, prev_opt : Option[Bool]) -> Unit {
+    events.job_committed(id, prev_running=prev_opt)
+  }
 }
 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
-  if now>=self.next_check {
+  // (a schedule's command's group asked to end is made to after its grace: `end_once`)
+  if jobs.groups_ending() && self.through < now + station_jobs::JOB_STOP_GRACE_MS { self.through = now + station_jobs::JOB_STOP_GRACE_MS }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
+  let ending_due = match jobs.next_ending_group_ms(now) { Some(0L) => true; _ => false }
+  if now>=self.next_check || ending_due {
     let mut adopted_ended = false
     if self.adopted.length()>0 {
       for id in jobs.poll_followed(now) {
@@ -66,7 +107,7 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
     self.next_check=now+interval
     if now>=self.through { self.through = -1L }
   }
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
   let left = self.next_check-now
   if warm<0L || left<warm { left } else { warm }
 }
@@ -80,7 +121,7 @@ fn JobSchedule::stop_pending_replies(self : JobSchedule) -> Unit {
   self.pending_starts = []
   for item in queued {
     match item {
-      Mcp(_, _, _, _, _, _, _, _, done) => { let _ = done.send(reply(503, "station stopping")) }
+      Mcp(_, _, _, _, _, _, _, _, done, _) => { let _ = done.send(reply(503, "station stopping")) }
       Admin(_, _, _, _, _, _, done) => { let _ = done.send(reply(503, "{\"error\":\"station stopping\"}")) }
     }
   }
@@ -109,7 +150,7 @@ fn validate_mcp_job_start(
     }
     None => ()
   }
-  match station_store::running_jobs_at_least(db, session, 20) {
+  match chat_jobs_full(db, session) {
     Ok(true) => return Some(text_result("this chat has 20 jobs already", true))
     Ok(false) => ()
     Err(e) => return Some(text_result(e.message, true))
@@ -134,12 +175,18 @@ fn spawn_mcp_job_start(
   cwd : String,
   port : Option[Int],
   watch : Bool,
+  summary~ : String = "",
 ) -> base_codec::Json {
   let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
   let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
-  match station_store::insert_job(db,saved_job(job)) {
+  let saved = saved_job(job)
+  match station_store::insert_job(db,saved) {
     Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
-    Ok(_) => text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
+    Ok(_) => {
+      if summary != "" { let _ = job_runs::job_set_summary(db,job.id,summary) }
+      note_job_committed(jobs, job.id, prev_running=Some(false))
+      text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
+    }
   }
 }
 
@@ -155,10 +202,11 @@ fn finish_mcp_job_start(
   cwd : String,
   port : Option[Int],
   watch : Bool,
+  summary~ : String = "",
 ) -> base_codec::Json {
   match validate_mcp_job_start(db, rooms, session, port, cwd) {
     Some(err) => err
-    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch)
+    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary)
   }
 }
 
@@ -173,8 +221,8 @@ fn JobSchedule::drain_pending_starts(
   self.pending_starts = []
   for item in queued {
     match item {
-      Mcp(session, name, command, cwd, port, watch, rpc_id, probe_ready, done) => {
-        let body = finish_mcp_job_start(clock_now_ms(w), probe_ready, db, jobs, owner.rooms, session, name, command, cwd, port, watch)
+      Mcp(session, name, command, cwd, port, watch, rpc_id, probe_ready, done, summary) => {
+        let body = finish_mcp_job_start(clock_now_ms(w), probe_ready, db, jobs, owner.rooms, session, name, command, cwd, port, watch, summary=summary)
         let rpc = RpcResult::{ jsonrpc: "2.0", id: rpc_id, result: body }
         let _ = done.send(reply(200, rpc.to_json()))
       }
@@ -205,8 +253,9 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
   }
 }
 
-fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
+fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord, jobs~ : Option[station_jobs::JobManager] = None) -> Option[String] {
   let saved = saved_job(j)
+  let was_running = job_store_state(db, j.id) == "running"
   let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms,queued=saved.queued,started_at=Some(saved.started_at)) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
@@ -217,7 +266,26 @@ fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::
     (None, Some(h)) => h.job_kept(j)
     _ => ()
   }
+  match schedule.sync_stop_capture {
+    Some((cid, _)) if cid == j.id => schedule.sync_stop_capture = Some((cid, err))
+    _ => ()
+  }
+  if err is None {
+    match jobs {
+      Some(jm) => (jm.on_job_sse)(j.id, Some(was_running))
+      None => ()
+    }
+  }
   err
+}
+
+// A job as this station knows it: kept here, else as the store keeps it (one that ended long ago is let go here,
+// `station_jobs::JobManager::forget_ended`).
+fn known_job(db : sql_db::Db, jobs : station_jobs::JobManager, id : String) -> Option[station_jobs::JobRecord] {
+  match jobs.get(id) {
+    Some(j) => Some(j)
+    None => match station_store::get_job(db, id) { Ok(Some(r)) => Some(stored_job(r)); _ => None }
+  }
 }
 
 // A job as the store keeps it (`saved_job`'s other way).
@@ -240,13 +308,46 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
   }
 }
 
+fn resolve_job_spawn_options(
+  opts : station_sys::SpawnOptions,
+  windows : Bool,
+  resolve_shell : (Map[String, String]) -> Result[String, String],
+) -> Result[station_sys::SpawnOptions, String] {
+  if !windows || opts.program != "/bin/sh" { return Ok(opts) }
+  let env_map : Map[String, String] = Map::new()
+  match opts.env {
+    Some(entries) => {
+      for entry in entries {
+        let at = entry.index_of("=")
+        if at > 0 { env_map.set(entry.slice(0, at), entry.slice(at + 1, entry.length())) }
+      }
+    }
+    None => ()
+  }
+  match resolve_shell(env_map) {
+    Ok(sh) => Ok(station_sys::SpawnOptions::{ ..opts, program: sh })
+    Err(msg) => Err(msg)
+  }
+}
+
 // What a job starts with before its own variables (jobs.ts `startEnv()`): the station's environment with config.json's
 // `agentEnv` over it, read again at each start, the station's internal ones left out and this machine kept out of a
 // proxy (station_drivers `clean_env`).
 fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
   let real = station_jobs::real_proc_backend()
+  let windows = station_sys::os_name() == "win32"
   station_jobs::ProcBackend::{
     ..real,
+    spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      match resolve_job_spawn_options(opts, windows, fn(env) {
+        host_runtime::posix_shell_with(env, windows, station_sys::env_get, fn(path : String) -> Bool {
+          match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+        })
+      }) {
+        Ok(resolved) => (real.spawn_proc)(event_id, resolved)
+        Err(msg) => Err(msg)
+      }
+    },
     base_env: fn() -> Array[String] {
       let station : Array[(String, String)] = []
       for entry in (real.base_env)() {
@@ -255,16 +356,21 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
       }
       let agent = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
       let out : Array[String] = []
-      for pair in station_drivers::clean_env(station, agent, [], case_insensitive=station_sys::os_name() == "win32") { out.push(pair.0 + "=" + pair.1) }
+      for pair in station_drivers::clean_env(station, agent, [], case_insensitive=windows) { out.push(pair.0 + "=" + pair.1) }
       out
     },
   }
 }
 
+fn jobs_sys_fs() -> station_jobs::FsPort {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  station_jobs::sys_fs(sep=sep)
+}
+
 // `fence` / `resolve_fence`: how this machine's jobs are fenced (job_fence_probe.pion), probed lazily if `relaunch`
 // needs to restart a dead job or asynchronously off the startup path otherwise.
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None, resolve_fence : Option[() -> Option[station_jobs::JobFence]] = None) -> station_jobs::JobManager {
-  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),job_proc_backend(w,data),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let jobs = station_jobs::JobManager::new(data,jobs_sys_fs(),job_proc_backend(w,data),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   // `stillfail-job` in each job's PATH: the station's `stillfail-cli` (jobs.ts' constructor, processes.ts `installJobCli`).
   match host_upkeep::job_cli(w) {
     Some(cli) => {
@@ -275,6 +381,14 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     None => io_eprintln(w, "jobs: no stillfail-cli: jobs have no stillfail-job")
   }
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
+  jobs.is_system_stopping = fn() -> Bool {
+    if station_sys::os_name() != "linux" { return false }
+    let stop = host_runtime::CancelToken::new()
+    match host_upkeep::command(w, stop, ["/bin/sh", "-c", "systemctl is-system-running 2>/dev/null || true"], 500) {
+      Ok(out) => station_common::trim_ascii(out) == "stopping"
+      Err(_) => false
+    }
+  }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let stop_due = j.stop_deadline_at.unwrap_or(-1L)
@@ -283,29 +397,37 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     for deadline in [stop_due,restart_due,group_due] {
       if deadline>schedule.through { schedule.through=deadline }
     }
-    match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
+    match persist_job_state(db, schedule, j, jobs=Some(jobs)) { Some(e) => io_eprintln(w, e); None => () }
   }
   jobs.fence = fence
   if fence.is_some() { jobs.fence_resolved = true }
   jobs.resolve_fence = resolve_fence
   match hydrate_job_asks(db,jobs.asks) { Err(e) => io_eprintln(w,"jobs: what queued tasks asked of the machine not read: "+e); Ok(_) => () }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
-  for id in report.adopted { schedule.adopted.set(id,true) }
+  for id in report.adopted { schedule.adopted.add(id) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)
   match station_store::list_adoptable_jobs(db) {
     Ok(rows) => {
       for row in rows {
+        // (a schedule has no process to take up: the store's alone, job_schedules.pion)
+        match is_schedule_job(db, row.id) {
+          Ok(true) => continue
+          Err(e) => { io_eprintln(w, "jobs: schedule check failed for " + row.id + ": " + e); continue }
+          Ok(false) => ()
+        }
         let j = stored_job(row)
         if jobs.adopt_from_store(j,clock_now_ms(w)) {
-          if !j.queued { schedule.adopted.set(row.id,true); report.adopted.push(row.id) }
+          if !j.queued { schedule.adopted.add(row.id); report.adopted.push(row.id) }
           // Older Pion hosts left queued=1 after spawning a process.
-          if row.queued == Some(1L) && row.pgid.is_some() { let _ = persist_job_state(db,schedule,j) }
+          if row.queued == Some(1L) && row.pgid.is_some() { let _ = persist_job_state(db, schedule, j, jobs=Some(jobs)) }
         }
       }
     }
     Err(e) => io_eprintln(w,"jobs: the jobs of before were not read: " + e.message)
   }
   if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
+  // (what the process before ran of a schedule's command ended with it: its runs failed, cut off)
+  schedule_runs_cut_off(db, jobs, clock_now_ms(w))
   jobs
 }
 
@@ -340,14 +462,11 @@ fn rust_lines(text : String) -> Array[String] {
 // Advance past leading UTF-8 continuation bytes (`10xxxxxx`) when a tail slice starts mid-character
 // so 64 KiB truncation never emits orphaned continuation bytes (e.g. `0xB8`).
 fn decode_utf8_tail_bytes(chunk : Bytes, sliced : Bool) -> String {
-  if !sliced || chunk.length() == 0 { return chunk.to_string() }
   let mut start = 0
-  while start < chunk.length() && (chunk[start].to_int() & 0xC0) == 0x80 {
+  while sliced && start < chunk.length() && (chunk[start].to_int() & 0xC0) == 0x80 {
     start += 1
   }
-  if start == 0 { return chunk.to_string() }
-  if start >= chunk.length() { return "" }
-  chunk.slice(start, chunk.length()).to_string()
+  host_shim::decode_utf8_lossy_bytes(if start == 0 { chunk } else { chunk.slice(start, chunk.length()) })
 }
 
 // Pure read-only tail reader for off-actor `WaitPool` log reads (never constructs `JobManager`
@@ -394,7 +513,7 @@ fn read_job_log_tail_ro_with(fs : station_jobs::FsPort, log_path : String, lines
 }
 
 fn read_job_log_tail_ro(log_path : String, lines : Int) -> Result[String, String] {
-  read_job_log_tail_ro_with(station_jobs::sys_fs(), log_path, lines)
+  read_job_log_tail_ro_with(jobs_sys_fs(), log_path, lines)
 }
 
 fn job_named(job : station_jobs::JobRecord) -> String {
@@ -405,8 +524,8 @@ fn job_named(job : station_jobs::JobRecord) -> String {
 }
 
 fn job_service_link(data : String, db : sql_db::Db, job : station_jobs::JobRecord, now_secs : Double) -> Option[base_codec::Json] {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(_) => match session_page_for(data, db, job.session, now_secs) {
         Some(base) => Some(base_codec::json_str(base + "?service=" + readops_core::encode_uri_component(job.id)))
         None => Some(base_codec::json_null())
@@ -436,13 +555,53 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
 
 fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
   if tool == "job_list" {
+    let raw_limit = station_common::json_int_field(args, "limit").unwrap_or(100)
+    let limit = if raw_limit < 1 { 1 } else if raw_limit > 500 { 500 } else { raw_limit }
+    let raw_offset = station_common::json_int_field(args, "offset").unwrap_or(0)
+    let offset = if raw_offset < 0 { 0 } else { raw_offset }
     let items = jobs.list(Some(session))
-    if items.length() == 0 { return Some(text_result("No jobs.", false)) }
+    // (with its schedules, which the JobManager does not keep: newest first among them)
+    let all : Array[(Int64, base_codec::Json)] = []
+    for j in items { all.push((j.started_at, job_view_with(now, probe_ready, db, jobs.data_dir, j))) }
+    let scheduled = schedule_jobs_of(db, session)
+    if scheduled.length() > 0 {
+      for x in scheduled { all.push(x) }
+      // (newest first, kept in order among equals)
+      for i in 1..<all.length() {
+        let mut k = i
+        while k > 0 && all[k - 1].0 < all[k].0 {
+          let t = all[k - 1]
+          all[k - 1] = all[k]
+          all[k] = t
+          k = k - 1
+        }
+      }
+    }
+    if offset >= all.length() { return Some(text_result("No jobs.", false)) }
+    let end = if offset + limit < all.length() { offset + limit } else { all.length() }
     let list : Array[base_codec::Json] = []
-    for j in items { list.push(job_view_with(now, probe_ready, db, jobs.data_dir, j)) }
+    for i in offset..<end { list.push(all[i].1) }
+    if list.length() == 0 { return Some(text_result("No jobs.", false)) }
     return Some(text_result(base_codec::json_stringify(base_codec::json_arr(list)),false))
   }
+  if tool == "job_start" && field(args, "schedule").trim() != "" {
+    // (a job on its own schedule: no process till it is due, job_schedules.pion)
+    let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
+      Ok(Some(r)) => r
+      _ => return Some(text_result("unknown session",true))
+    }
+    let ws = text_column(row, "workspace")
+    let raw_cwd = field(args, "cwd").trim()
+    let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
+    match validate_mcp_job_start(db, rooms, session, None, cwd, check_session=false) {
+      Some(err) => return Some(err)
+      None => ()
+    }
+    return Some(schedule_job_start(db, jobs, session, args, cwd, now))
+  }
   if tool == "job_start" {
+    let has_command = !(prop(args, "command") is base_codec::Json::Null)
+    if !has_command { return Some(text_result("command is required (or schedule with prompt)",true)) }
     let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
     let command = start.command
     if command.trim() == "" { return Some(text_result("command is empty",true)) }
@@ -452,32 +611,41 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     }
     let port = start.port
     let watch = start.watch.unwrap_or(false)
+    // (what it is for, said to people: job_runs' `summary`)
+    let summary = field(args, "summary").trim()
     if watch && port.is_some() { return Some(text_result("a watch is a job, not a web service: give it no port", true)) }
     let ws = text_column(row, "workspace")
     let raw_cwd = field(args, "cwd").trim()
-    let cwd = if raw_cwd == "" {
-      ws
-    } else if raw_cwd.starts_with("/") {
-      raw_cwd
-    } else {
-      ws + "/" + raw_cwd
-    }
+    let cwd = if raw_cwd == "" { ws } else { station_sys::resolve_under(ws, raw_cwd) }
     match validate_mcp_job_start(db, rooms, session, port, cwd, check_session=false) {
       Some(err) => return Some(err)
       None => ()
     }
     if jobs.fence_pending && !jobs.fence_resolved {
-      schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done))
+      schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done, summary))
       return None
     }
-    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch))
+    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch, summary=summary))
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
-  let job = match jobs.get(id) {
+  let job = match known_job(db, jobs, id) {
     Some(j) if j.session == session => j
     Some(_) => return Some(text_result("job " + id + " is another session's", true))
     None => return Some(text_result("unknown job",true))
+  }
+  if tool == "job_manage" {
+    return Some(job_manage(db, jobs, job.id, args, now, schedule=Some(schedule)))
+  }
+  if tool == "job_stop" {
+    match is_schedule_job(db, job.id) {
+      Ok(true) => return match schedule_stop(db, jobs, job.id, now) {
+        Ok(_) => Some(text_result(job_named(job) + " is stopped.", false))
+        Err(e) => Some(text_result(e, true))
+      }
+      Err(e) => return Some(text_result(e, true))
+      Ok(false) => ()
+    }
   }
   if tool == "job_log" {
     let lines = query.lines.unwrap_or(50)
@@ -492,7 +660,14 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
       None => match read_job_log_tail_ro(job.log_path, lines) { Ok(log) => Some(text_result(log,false)); Err(e) => Some(text_result(e,true)) }
     }
   } else {
-    match jobs.stop(job.id,now,true) {
+    schedule.sync_stop_capture = Some((job.id, None))
+    let stop_res = jobs.stop(job.id,now,true)
+    let captured_err = match schedule.sync_stop_capture {
+      Some((cid, e)) if cid == job.id => e
+      _ => None
+    }
+    schedule.sync_stop_capture = None
+    match stop_res {
       Ok(j) => match j.state {
         Stopping => {
           let entry = (base_codec::json_stringify(rpc_id), done)
@@ -503,9 +678,16 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
           if schedule.next_check > now + 50L { schedule.next_check = now + 50L }
           None
         }
-        _ => match persist_job_state(db, schedule, j) {
-          None => Some(text_result(job_named(j) + " is stopped.", false))
+        _ => match captured_err {
           Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+          None => if job_stop_already_persisted(db, j) {
+            Some(text_result(job_named(j) + " is stopped.", false))
+          } else {
+            match persist_job_state(db, schedule, j, jobs=Some(jobs)) {
+              None => Some(text_result(job_named(j) + " is stopped.", false))
+              Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+            }
+          }
         }
       }
       Err(e) => Some(text_result(e,true))
@@ -513,30 +695,115 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
   }
 }
 
-// `stillfail-job notify`: the job's words kept with it (job_notices) and told its agent as a station notice by the
-// manager (`handle_notify` → `tell_job` → `on_notify`), never written in the chat (sessions_jobs_live `notified`).
-fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String) -> host_http::Reply {
-  job_notice_at(db,jobs,auth,body,clock_now_ms(w))
+// `job_manage`: what came of the job's run (`report`, job_runs `job_run_report_in_tx`) or what it is for (`update`).
+fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, args : base_codec::Json, now : Int64, schedule~ : Option[JobSchedule] = None) -> base_codec::Json {
+  let summary = field(args, "summary").trim()
+  let action = field(args, "action")
+  let changes_schedule = action == "update" && (base_codec::json_get(args, "schedule") is Some(Str(_)) || base_codec::json_get(args, "tz") is Some(Str(_)) || base_codec::json_get(args, "prompt") is Some(Str(_)))
+  if action == "pause" || action == "resume" || action == "trigger" || changes_schedule {
+    let notices = match schedule { Some(s) => s.notices.unwrap_or(InboxNotices::new()); None => InboxNotices::new() }
+    match schedule_manage(db, jobs, notices, id, action, args, now) {
+      Err((_, e)) => return text_result(e, true)
+      Ok(v) => {
+        if action != "update" { return text_result(base_codec::json_stringify(v), false) }
+        if summary == "" { return text_result("Updated.", false) }
+      }
+    }
+  }
+  match action {
+    "report" => {
+      let outcome = match field(args, "outcome") { "" => "changed"; o => o }
+      if !job_runs::job_run_outcome_ok(outcome) { return text_result("outcome is changed, ok, noop or failed", true) }
+      let was_running = job_store_state(db, id) == "running"
+      match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::job_run_report_in_tx(t, id, outcome, summary, now) }) {
+        Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Reported " + outcome + ".", false) }
+        Ok(false) => text_result("unknown job", true)
+        Err(e) => text_result(e.message, true)
+      }
+    }
+    "update" => {
+      let was_running = job_store_state(db, id) == "running"
+      match job_runs::job_set_summary(db, id, summary) {
+        Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Updated.", false) }
+        Ok(false) => text_result("unknown job", true)
+        Err(e) => text_result(e.message, true)
+      }
+    }
+    _ => text_result("action is report, update, pause, resume or trigger", true)
+  }
 }
 
-fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64) -> host_http::Reply {
-  let answer = jobs.handle_notify(auth,body.to_bytes(),now)
-  if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
+// `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
+// run, `{outcome?, summary}` or its words as they are (job_manage's `report`).
+fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
+  if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
+  let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
+  let row = match db.first("SELECT id, session_key FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return reply(400,"{\"error\":\"unknown job token\"}")
+    Err(e) => return reply(409,e.message)
+  }
+  let parsed = match base_codec::json_parse(body) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None }
+  let (outcome, summary) = match parsed {
+    Some(j) => (match field(j,"outcome") { "" => "changed"; o => o }, field(j,"summary").trim())
+    None => ("changed", body.trim())
+  }
+  if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
+  if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
+  let id = text_column(row,"id")
+  let was_running = job_store_state(db, id) == "running"
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true) }) {
+    // (its chat told changed: a report comes in no turn, whose end would tell it)
+    Ok(_) => { note_job_committed(jobs, id, prev_running=Some(was_running)); told(text_column(row,"session_key")); reply(200,"{\"ok\":true}") }
+    Err(e) => reply(409,e.message)
+  }
+}
+
+// `stillfail-job notify`: the job's words kept with it (job_notices) and told its agent as a station notice by the
+// manager (`notify_tell` → `tell_job` → `on_notify`), never written in the chat (sessions_jobs_live `notified`). A run
+// of the job is opened with them in the same transaction (job_runs: `running` till the turn its notice is handed to
+// ends), and only once that is kept is the notice queued, carrying the run (`notices.waking`), so the turn that takes
+// it binds it (`commit_pending_input`): a notice refused here is never told.
+fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, notices~ : Option[InboxNotices] = None) -> host_http::Reply {
+  job_notice_at(db,jobs,auth,body,clock_now_ms(w),notices=notices)
+}
+
+fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None) -> host_http::Reply {
+  let (job_id, said) = match jobs.notify_said(auth,body.to_bytes()) {
+    Ok(p) => p
+    // (a schedule's command, run once with its job's token: the job is the store's, never the manager's)
+    Err(answer) => match schedule_notify_said(db, auth, body) {
+      Some(p) => p
+      None => return reply(answer.status,base_codec::json_stringify(answer.body))
+    }
+  }
   let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
-  let result = db.tx(fn(t : sql_db::Db) -> Result[Option[String],sql_db::SqlError] {
+  let was_running = job_store_state(db, job_id) == "running"
+  let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String),sql_db::SqlError] {
     let row = match t.first(
       "SELECT j.id,j.session_key FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL))",
       [base_codec::json_str(token)],
     )? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let id = text_column(row,"id")
     station_store::add_job_notice_in_tx(t,id,now,text)?
-    Ok(if text_column(row,"session_key").starts_with("remote:") { Some(id) } else { None })
+    let remote = text_column(row,"session_key").starts_with("remote:")
+    let run = if remote { "" } else { job_runs::job_run_open_in_tx(t,id,"notify",now,text)? }
+    Ok((remote,run))
   })
   match result {
-    Ok(id) => {
-      match id { Some(job_id) => (jobs.on_notice_committed)(job_id); None => () }
-      reply(200,base_codec::json_stringify(answer.body))
+    Ok((remote,run)) => {
+      match notices { Some(n) => n.waking = run; None => () }
+      if jobs.get(job_id).is_some() { jobs.notify_tell(job_id,said,now) } else {
+        match station_store::get_job(db, job_id) {
+          Ok(Some(r)) => (jobs.on_notify)(r.session_key, "Job \"" + r.name + "\" (" + job_id + ") says: " + said)
+          _ => ()
+        }
+      }
+      match notices { Some(n) => n.waking = ""; None => () }
+      // (its run told as committed, a local job's as a remote one's)
+      if remote || run != "" { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
+      reply(200,"{\"ok\":true}")
     }
     Err(e) => reply(409,e.message)
   }
@@ -547,6 +814,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
 fn record_remote_job_notice(db : sql_db::Db, jobs : station_jobs::JobManager, job_id : String, text : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
   if job_id == "" { return Ok(false) }
   let clean = station_store::job_notice_text(text)
+  let was_running = job_store_state(db, job_id) == "running"
   let committed = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let row = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
       Some(r) => r
@@ -561,34 +829,46 @@ fn record_remote_job_notice(db : sql_db::Db, jobs : station_jobs::JobManager, jo
       Some(j) => j.notices.push(station_jobs::JobNotice::{ at: now, text: clean })
       None => ()
     }
-    (jobs.on_notice_committed)(job_id)
+    note_job_committed(jobs, job_id, prev_running=Some(was_running))
   }
   Ok(committed)
 }
 
 // The rig's loopback agents door sends job notices to the jobs' SQLite owner.
 pub fn register_rig_job_notice(routes : host_http::Routes, requests : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
-      if requests.try_send(Request::Http(Command::JobNotify(auth,text),done)) { wake() }
-      else { let _ = done.send(reply(503,"the rig cannot take a job notice now")) }
-    })
-  }))
+  for path in ["/jobs/notify", "/jobs/report"] {
+    routes.add("POST", path, host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let auth = req.head.header("authorization").unwrap_or("")
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        let command = if path == "/jobs/report" { Command::JobReport(auth, text) } else { Command::JobNotify(auth, text) }
+        if requests.try_send(Request::Http(command, done)) { wake() }
+        else { let _ = done.send(reply(503, "the rig cannot take a job notice now")) }
+      })
+    }))
+  }
 }
 
 fn drain_rig_requests(
   requests : host_runtime::Mailbox[Request],
   on_notice : (String, String, host_http::Pending) -> Unit,
   on_jobs_ends : (Int64, Result[String, String]) -> Unit,
+  on_report : (String, String, host_http::Pending) -> Unit = fn(_, _, done) { let _ = done.send(reply(503, "the rig cannot take a report now")) },
   on_fence : () -> Unit = fn() -> Unit {},
   on_remote_notice : (String, String) -> Unit = fn(_ : String, _ : String) -> Unit {},
   on_stop_job : (String) -> Unit = fn(_ : String) -> Unit {},
   on_pressure : (Option[String]) -> Unit = fn(_ : Option[String]) -> Unit {},
+  on_job_upkeep : (host_http::Pending, Bool) -> Unit = fn(done : host_http::Pending, _ : Bool) -> Unit { let _ = done.send(reply(503, "the rig cannot handle this request")) },
+  on_job_upkeep_done : () -> Unit = fn() -> Unit {},
+  on_remote_upkeep : (host_upkeep::RemoteMaintenance) -> Unit = fn(task : host_upkeep::RemoteMaintenance) -> Unit { task.finish(false) },
 ) -> Unit {
   while true {
     match requests.receive() {
+      Some(Http(JobReport(auth, text), done)) => on_report(auth, text, done)
       Some(Http(JobNotify(auth, text), done)) => on_notice(auth, text, done)
+      Some(Http(JobUpkeep, done)) => on_job_upkeep(done, false)
+      Some(Http(JobUpkeepFresh, done)) => on_job_upkeep(done, true)
+      Some(JobUpkeepDone) => on_job_upkeep_done()
+      Some(RemoteUpkeep(task)) => on_remote_upkeep(task)
       Some(RemoteJobsEndsDone(req_id, res)) => on_jobs_ends(req_id, res)
       Some(JobFenceReady) => on_fence()
       Some(RemoteJobNotice(job_id, text)) => on_remote_notice(job_id, text)
@@ -601,7 +881,7 @@ fn drain_rig_requests(
   }
 }
 
-fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request], on_fence : () -> Unit = fn() -> Unit {}) -> Unit {
+fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request], gate : JobUpkeepGate, waits : WaitPool, on_fence : () -> Unit) -> Unit {
   drain_rig_requests(
     requests,
     fn(auth : String, text : String, done : host_http::Pending) -> Unit {
@@ -609,6 +889,9 @@ fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request
     },
     fn(req_id : Int64, res : Result[String, String]) -> Unit {
       remote.finish_jobs_ends(req_id, res)
+    },
+    on_report=fn(auth : String, text : String, done : host_http::Pending) -> Unit {
+      let _ = done.send(job_report_at(remote.db, remote.jobs, auth, text, clock_now_ms(remote.world())))
     },
     on_fence=on_fence,
     on_remote_notice=fn(job_id : String, text : String) -> Unit {
@@ -620,6 +903,14 @@ fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request
     on_pressure=fn(p : Option[String]) -> Unit {
       remote.set_memory_pressure(p)
     },
+    on_job_upkeep=fn(done : host_http::Pending, fresh : Bool) -> Unit {
+      match gate.request(waits, requests, remote.data, remote.jobs, (remote.now_fn)(), done, fresh=fresh) {
+        Some(r) => { let _ = done.send(r) }
+        None => ()
+      }
+    },
+    on_job_upkeep_done=fn() -> Unit { gate.poll(waits, requests, remote.data, remote.jobs, (remote.now_fn)()) },
+    on_remote_upkeep=fn(task : host_upkeep::RemoteMaintenance) -> Unit { remote.remote_upkeep(task) },
   )
 }
 
@@ -667,6 +958,9 @@ fn query_jobs_ends_from_db(db : sql_db::Db, ids : Array[String]) -> Result[Map[S
 // using a separate read-only SQLite connection (`PRAGMA query_only = ON`) so the sessions actor
 // thread and its writer DB are never blocked or queried. Serialized single-flight per station
 // (`JobUpkeepGate`) so concurrent `JobUpkeep` requests never race `rotate_in_place` on `.1`.
+// `known_terminal` is the gate's cache of jobs already seen ended within their keep window
+// (`station_jobs::upkeep_files_with_ends`); the reader connection opens only when a pass has
+// something to look up, so a pass over cached jobs alone touches no SQLite at all.
 struct JobUpkeepJob {
   db_path : String
   jobs_dir : String
@@ -676,6 +970,7 @@ struct JobUpkeepJob {
   waiters : ImmArray[host_http::Pending]
   running : AtomicInt
   on_done : Option[host_runtime::Mailbox[Request]]
+  known_terminal : Mutex[Map[String, Int64]]
 }
 
 fn JobUpkeepJob::notify_done(self : JobUpkeepJob) -> Unit {
@@ -707,7 +1002,9 @@ fn JobUpkeepJob::run_with(
   for id in self.running_ids { rids.push(id) }
   let rlogs : Array[String] = []
   for p in self.running_logs { rlogs.push(p) }
-  let result = station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup)
+  let result = self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> station_jobs::JobUpkeepResult {
+    station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup, known_terminal=Some(kt))
+  })
   let body = base_codec::json_stringify(base_codec::json_obj([("capped", base_codec::json_int(result.capped))]))
   for w in self.waiters {
     let _ = w.send(reply(200, body))
@@ -717,22 +1014,42 @@ fn JobUpkeepJob::run_with(
 }
 
 fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
-  let ro_db_res = match sql_db::Db::attach(self.db_path, wait_ms=250) {
-    Ok(ro) => match ro.exec("PRAGMA query_only = ON;") {
+  let db_path = self.db_path
+  self.run_opening(fn() -> Result[sql_db::Db, String] { job_upkeep_reader(db_path) })
+}
+
+// The pass's own read-only connection to the store, its writes refused by its own setting (`Db::set_query_only`),
+// which lets go no cache the process keeps by its shared write generations.
+fn job_upkeep_reader(db_path : String) -> Result[sql_db::Db, String] {
+  match sql_db::Db::attach(db_path, wait_ms=250) {
+    Ok(ro) => match ro.set_query_only(true) {
       Ok(_) => Ok(ro)
       Err(e) => { ro.close(); Err(e.message) }
     }
     Err(e) => Err(e.message)
   }
-  let _ = self.run_with(station_jobs::sys_fs(), fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
-    match ro_db_res {
+}
+
+// The reader is opened on the pass's first lookup only (`open` at most once), then reused by its later batches.
+fn JobUpkeepJob::run_opening(self : JobUpkeepJob, open : () -> Result[sql_db::Db, String]) -> Unit {
+  let mut ro_db_res : Option[Result[sql_db::Db, String]] = None
+  let _ = self.run_with(jobs_sys_fs(), fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    let opened = match ro_db_res {
+      Some(r) => r
+      None => {
+        let r = open()
+        ro_db_res = Some(r)
+        r
+      }
+    }
+    match opened {
       Ok(ro) => query_jobs_ends_from_db(ro, ids)
       Err(e) => Err(e)
     }
   })
   match ro_db_res {
-    Ok(ro) => ro.close()
-    Err(_) => ()
+    Some(Ok(ro)) => ro.close()
+    _ => ()
   }
 }
 
@@ -740,14 +1057,22 @@ fn JobUpkeepJob::run(self : JobUpkeepJob) -> Unit {
 // station's data directory; requests arriving while a pass is in flight coalesce into one follow-up pass.
 // Shared `running` atomic flag guarantees completion is observed even if `JobUpkeepDone` is dropped
 // when the actor mailbox is temporarily full, without ever blocking worker shutdown.
+// A `fresh` request (asked by hand) empties `known_terminal` before its pass, or before the follow-up
+// pass it joins while one is in flight, so every job's end is read again from the store.
 struct JobUpkeepGate {
   mut in_flight : Bool
   running : AtomicInt
   pending : Array[host_http::Pending]
+  known_terminal : Mutex[Map[String, Int64]]
+  mut pending_fresh : Bool
 }
 
 fn JobUpkeepGate::new() -> JobUpkeepGate {
-  JobUpkeepGate::{ in_flight: false, running: AtomicInt::new(0), pending: [] }
+  JobUpkeepGate::{ in_flight: false, running: AtomicInt::new(0), pending: [], known_terminal: Mutex::new(Map::new()), pending_fresh: false }
+}
+
+fn JobUpkeepGate::forget_ends(self : JobUpkeepGate) -> Unit {
+  self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> Unit { kt.clear() })
 }
 
 fn JobUpkeepGate::poll(
@@ -771,15 +1096,18 @@ fn JobUpkeepGate::request(
   jobs : station_jobs::JobManager,
   now_ms : Int64,
   done : host_http::Pending,
+  fresh : Bool = false,
 ) -> Option[host_http::Reply] {
   self.poll(waits, box, data, jobs, now_ms)
   if self.in_flight {
+    if fresh { self.pending_fresh = true }
     self.pending.push(done)
     return None
   }
+  if fresh { self.forget_ends() }
   self.in_flight = true
   self.running.store(1)
-  if submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, [done]) {
+  if submit_job_upkeep(waits, Some(box), self.running, self.known_terminal, data, jobs, now_ms, [done]) {
     return None
   }
   self.running.store(0)
@@ -801,9 +1129,13 @@ fn JobUpkeepGate::finished(
   let batch : Array[host_http::Pending] = []
   for w in self.pending { batch.push(w) }
   self.pending.clear()
+  if self.pending_fresh {
+    self.pending_fresh = false
+    self.forget_ends()
+  }
   self.in_flight = true
   self.running.store(1)
-  if !submit_job_upkeep(waits, Some(box), self.running, data, jobs, now_ms, batch) {
+  if !submit_job_upkeep(waits, Some(box), self.running, self.known_terminal, data, jobs, now_ms, batch) {
     self.running.store(0)
     self.in_flight = false
     for w in batch {
@@ -815,6 +1147,7 @@ fn JobUpkeepGate::finished(
 fn JobUpkeepGate::close(self : JobUpkeepGate) -> Unit {
   self.running.store(0)
   self.in_flight = false
+  self.pending_fresh = false
   for w in self.pending {
     let _ = w.send(reply(503, "{\"error\":\"station is stopping\"}"))
   }
@@ -825,6 +1158,7 @@ fn submit_job_upkeep(
   waits : WaitPool,
   box : Option[host_runtime::Mailbox[Request]],
   running : AtomicInt,
+  known_terminal : Mutex[Map[String, Int64]],
   data : String,
   jobs : station_jobs::JobManager,
   now_ms : Int64,
@@ -832,11 +1166,9 @@ fn submit_job_upkeep(
 ) -> Bool {
   let rids : Array[String] = []
   let rlogs : Array[String] = []
-  for j in jobs.list(None) {
-    if station_jobs::job_state_is_up(j.state) {
-      rids.push(j.id)
-      rlogs.push(j.log_path)
-    }
+  for j in jobs.up_jobs() {
+    rids.push(j.id)
+    rlogs.push(j.log_path)
   }
   let job = JobUpkeepJob::{
     db_path: data + "/stillfail.db",
@@ -847,6 +1179,7 @@ fn submit_job_upkeep(
     waiters: ImmArray::from_array(waiters),
     running: running,
     on_done: box,
+    known_terminal: known_terminal,
   }
   waits.submit(Job::JobUpkeepAsked(job))
 }

@@ -5,7 +5,8 @@
 import "station_drivers"
 import "station_sys"
 
-test "agy: with no backup target, archive upkeep lets go of what Antigravity makes again of an archived conversation, never its scratch" {
+test "agy: with no backup target, archive upkeep lets go of what Antigravity makes again of an archived conversation, never its scratch" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let agy_id = "bbbbbbbb-0000-4000-8000-000000000003"
@@ -29,7 +30,8 @@ test "agy: with no backup target, archive upkeep lets go of what Antigravity mak
   ca_cleanup(rig.root)
 }
 
-test "agy: an archived conversation's scratch stays as its upload fails, as it is sealed and as it is let go" {
+test "agy: an archived conversation's scratch stays as its upload fails, as it is sealed and as it is let go" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let agy_id = "bbbbbbbb-0000-4000-8000-000000000005"
@@ -62,7 +64,8 @@ test "agy: an archived conversation's scratch stays as its upload fails, as it i
   ca_cleanup(rig.root)
 }
 
-test "agy: what Antigravity makes again, reached through a link to another directory of the station, stays" {
+test "agy: what Antigravity makes again, reached through a link to another directory of the station, stays" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -87,7 +90,8 @@ test "agy: what Antigravity makes again, reached through a link to another direc
 
 fn cloud_drop(rig : CaRig) -> Result[Int, String] { rig.cloud().drop_derived_caches(rig.db, "s1") }
 
-test "agy: an archived conversation's scratch stays where a link above the data directory leads to it" {
+test "agy: an archived conversation's scratch stays where a link above the data directory leads to it" (w : World) {
+  station_sys::set_world(w)
   // (as macOS' `/var` and `/tmp` lead to `/private/...`: the station names its data and homes by the link, and what it
   // archives by their real paths)
   if station_sys::os_name() == "win32" { return }
@@ -119,7 +123,8 @@ test "agy: an archived conversation's scratch stays where a link above the data 
   ca_cleanup(rig.root)
 }
 
-test "agy: what no archive holds is not walked into as an archived conversation's files are listed, so a large scratch never cuts the listing short" {
+test "agy: what no archive holds is not walked into as an archived conversation's files are listed, so a large scratch never cuts the listing short" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let real_root = match station_sys::realpath(rig.root) { Some(r) => r; None => panic("real root") }
   let brain = real_root + "/brain"

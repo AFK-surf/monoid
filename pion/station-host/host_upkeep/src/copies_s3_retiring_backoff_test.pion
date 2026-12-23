@@ -1,0 +1,51 @@
+import "station_sys"
+// A failing S3 target with old generations to retire, and a backup config read anew (`station/test/replica-s3.test.ts`
+// "a failing S3 target with old generations to retire keeps its backoff…", "a healthy S3 target publishes an ordinary
+// export at once…"): a pending retirement skips a healthy target's coalescing wait, never a failed one's backoff; and
+// a config change starts every handover's backoff over (copies.ts `configChanged`).
+
+// (asserted in release builds too, which leave `debug_assert` out)
+fn srb_must(cond : Bool, msg : String) -> Unit { if !cond { panic("S3 retiring backoff: " + msg) } }
+
+test "a failing S3 target with old generations to retire keeps its backoff; a healthy one skips the coalescing wait" {
+  // Failing (one try, due again at 5 s): an ordinary head while retiring waits for the backoff.
+  srb_must(s3_level_at(1, 5000L, -1L, 1000L, false, false, true) == 5000L, "retiring never cuts a backoff short")
+  srb_must(s3_level_at(1, 5000L, -1L, 4999L, false, false, true) == 5000L, "not yet due")
+  srb_must(s3_level_at(1, 5000L, -1L, 5000L, false, false, true) == -1L, "due once the backoff ends")
+  srb_must(s3_level_at(1, 5000L, -1L, 1000L, false, true, true) == -1L, "an urgent ask retries at once")
+  srb_must(s3_level_at(1, 5000L, -1L, 1000L, true, false, false) == -1L, "closing levels at once")
+  // Healthy, synced at 1 s: an ordinary head waits out the minute, unless a retirement is pending.
+  srb_must(s3_level_at(0, -1L, 1000L, 1001L, false, false, false) == 61000L, "coalesced")
+  srb_must(s3_level_at(0, -1L, 1000L, 1001L, false, false, true) == -1L, "a pending retirement publishes at once")
+  srb_must(s3_level_at(0, -1L, 1000L, 1001L, false, true, false) == -1L, "an urgent ask publishes at once")
+
+  // A head every second for ten minutes while every try fails: tried as the backoff doubles, not once a head.
+  let mut tries = 1
+  let mut again = 5000L
+  let mut syncs = 1
+  let mut wait = 5000L
+  for i in 1..<601 {
+    let now = i.to_int64() * 1000L
+    if s3_level_at(tries, again, -1L, now, false, false, true) < 0L {
+      syncs = syncs + 1
+      wait = if wait * 2L > 600000L { 600000L } else { wait * 2L }
+      again = now + wait
+      tries = tries + 1
+    }
+  }
+  srb_must(syncs <= 8, "tried " + syncs.to_string() + " times in ten minutes")
+}
+
+test "a backup config read anew starts every handover's backoff over" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("s3-retiring-config")
+  let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
+  let key = "w1\n" + ORIGIN
+  c.hand_backoff.set(key, (3, 900000L, "k"))
+  c.note_hand_backoff_set(key, "k", 3, 900000L)
+  srb_must(c.hand_backoff.get(key) is Some(_) && c.hand_backoff_sets.get(key) is Some(_), "backoffs noted")
+  c.backup_changed(100L)
+  let _ = remove_tree_under_root(parent, data)
+  srb_must(c.hand_backoff_sets.get(key) is None, "the backoff by set of keepers starts over")
+  srb_must(c.hand_backoff.get(key) is None, "the handover's backoff starts over")
+}

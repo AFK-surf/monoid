@@ -46,7 +46,8 @@ fn hr_range_send(objects : Map[String, Bytes], r : HrRanges) -> (String, String,
   }
 }
 
-test "cloud hardening: a large chat and file come back a range at a time, never in one answer" {
+test "cloud hardening: a large chat and file come back a range at a time, never in one answer" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let r = HrRanges::{ asked: 0, change_after: 0 }
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], hr_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
@@ -59,7 +60,8 @@ test "cloud hardening: a large chat and file come back a range at a time, never 
   f.db.close()
 }
 
-test "cloud hardening: an object written over while its ranges are read is refused, nothing put back or half-written" {
+test "cloud hardening: an object written over while its ranges are read is refused, nothing put back or half-written" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let r = HrRanges::{ asked: 0, change_after: 1 }
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], hr_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
@@ -73,7 +75,8 @@ test "cloud hardening: an object written over while its ranges are read is refus
   f.db.close()
 }
 
-test "cloud hardening: a manifest gone (404) marks its receipt stale and is sealed anew; refused or unreached leaves it" {
+test "cloud hardening: a missing manifest marks its receipt stale and is sealed again" (w : World) {
+  station_sys::set_world(w)
   for mode in ["refused", "offline", "missing"] {
     let rig = CaRig::new()
     let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -81,15 +84,29 @@ test "cloud hardening: a manifest gone (404) marks its receipt stale and is seal
     rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
     let _ = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
     rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
-    let manifest = match rig.db.first("SELECT manifest_key AS m FROM cloud_archives", []) { Ok(Some(r)) => match r.get("m") { Some(base_codec::Json::Str(s)) => s; _ => "" }; _ => "" }
-    rig.bucket.head_mode = mode
-    match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(!v, "kept: " + mode); Err(_) => () }
+    let receipt = ca_receipt(rig, "s1")
+    let _ = ca_published(cloud, receipt)
+    if mode == "missing" {
+      let target = cloud.targets(true)[0]
+      let access = match catalog_access(rig.db, target, receipt.ws, receipt.origin, CA_ORIGIN, [], cloud.cfg.backup) {
+        Ok(a) => a
+        Err(e) => panic(e)
+      }
+      let current = match Catalog::open(cloud.client_of(target), receipt.ws, receipt.origin, Some(access)) {
+        Ok(c) => c
+        Err(e) => panic(e)
+      }
+      match current.set(receipt.manifest_key, None) { Ok(_) => (); Err(e) => panic(e) }
+      match current.commit([], now=rig.now_ref[0]) { Ok(_) => (); Err(e) => panic(e) }
+    } else {
+      rig.bucket.head_mode = mode
+    }
+    match cloud.evict_now(rig.db, "s1") { Ok(v) => debug_assert(!v, "kept: " + mode); Err(e) => panic(e) }
     debug_assert(station_sys::lstat_raw(tr).is_some(), "on the disk: " + mode)
     let stale = cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE has_transcripts = 0")
     debug_assert(stale == (if mode == "missing" { 1 } else { 0 }), "stale only for a 404: " + mode)
     rig.bucket.head_mode = "ok"
     if mode == "missing" {
-      let _ = rig.bucket.objects.remove(manifest)
       let d = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
       debug_assert(d.sealed == 1 && d.evicted == 1, "sealed anew, then let go")
     }
@@ -98,7 +115,427 @@ test "cloud hardening: a manifest gone (404) marks its receipt stale and is seal
   }
 }
 
-test "cloud hardening: the last check of its target and the eviction's transaction run under the config's lock" {
+fn hr_put_u32_be(buf : Array[Byte], v : Int) -> Unit {
+  buf.push(((v >> 24) & 0xFF).to_byte())
+  buf.push(((v >> 16) & 0xFF).to_byte())
+  buf.push(((v >> 8) & 0xFF).to_byte())
+  buf.push((v & 0xFF).to_byte())
+}
+
+fn hr_crc32_table() -> Array[Int] {
+  let table : Array[Int] = []
+  for n in 0..<256 {
+    let mut c = n
+    for _ in 0..<8 {
+      if (c & 1) != 0 {
+        c = ((c >> 1) & 0x7FFFFFFF) ^ 0xEDB88320
+      } else {
+        c = (c >> 1) & 0x7FFFFFFF
+      }
+    }
+    table.push(c)
+  }
+  table
+}
+
+fn hr_crc32(table : Array[Int], data : Array[Byte], start : Int, end : Int) -> Int {
+  let mut crc : Int = -1
+  for i in start..<end {
+    let idx = (crc ^ (data[i].to_int() & 0xFF)) & 0xFF
+    crc = table[idx] ^ ((crc >> 8) & 0x00FFFFFF)
+  }
+  crc ^ -1
+}
+
+fn hr_png_chunk(table : Array[Int], out : Array[Byte], name : String, payload : Array[Byte]) -> Unit {
+  hr_put_u32_be(out, payload.length())
+  let start = out.length()
+  let nb = name.to_bytes()
+  for i in 0..<4 { out.push(nb[i]) }
+  for b in payload { out.push(b) }
+  hr_put_u32_be(out, hr_crc32(table, out, start, out.length()))
+}
+
+fn hr_rev_bits(code : Int, nbits : Int) -> Int {
+  let mut rev = 0
+  for i in 0..<nbits {
+    if ((code >> (nbits - 1 - i)) & 1) != 0 {
+      rev = rev | (1 << i)
+    }
+  }
+  rev
+}
+
+/// Pure-Pion genuine 24-bit RGB PNG generator (`3840x2160` 4K or `1280x720` HD) with size > `bundle_item_max`
+/// (512 KiB) so every direct-object and 4K WebP preview invariant matches `station/test/cas-png.ts` without spawning Node.
+fn hr_synth_png(w : Int, h : Int) -> Bytes {
+  let stride = 1 + w * 3
+  // Emit enough stored-block gradient scanlines to exceed bundle_item_max (524,288 B), then compress the remaining
+  // scanlines with PNG Up filter (2) + RFC 1951 fixed-Huffman RLE so the image is exact WxH RGB while compact.
+  let raw_rows = {
+    let need = (536576 + stride - 1) / stride
+    if need > h { h } else { need }
+  }
+  let idat : Array[Byte] = [0x78.to_byte(), 0x01.to_byte()]
+  let mut a : Int = 1
+  let mut b : Int = 0
+  // Row template: horizontal RGB gradient with PNG filter 0 (None).
+  let row0 = Bytes::new(stride)
+  row0[0] = 0.to_byte()
+  for x in 0..<w {
+    let off = 1 + x * 3
+    row0[off] = ((x >> 2) & 0xFF).to_byte()
+    row0[off + 1] = ((x >> 3) & 0xFF).to_byte()
+    row0[off + 2] = (((x >> 2) + 64) & 0xFF).to_byte()
+  }
+  // Write `raw_rows` scanlines as RFC 1951 stored blocks (max 65535 bytes per block).
+  let mut rem_bytes = raw_rows * stride
+  let mut row_pos = 0
+  while rem_bytes > 0 {
+    let chunk = if rem_bytes > 65535 { 65535 } else { rem_bytes }
+    let is_final = rem_bytes == chunk && raw_rows == h
+    idat.push((if is_final { 1 } else { 0 }).to_byte())
+    idat.push((chunk & 0xFF).to_byte())
+    idat.push(((chunk >> 8) & 0xFF).to_byte())
+    let nlen = chunk ^ 0xFFFF
+    idat.push((nlen & 0xFF).to_byte())
+    idat.push(((nlen >> 8) & 0xFF).to_byte())
+    for _ in 0..<chunk {
+      let byte_val = row0[row_pos].to_int() & 0xFF
+      idat.push(row0[row_pos])
+      a = a + byte_val
+      if a >= 65521 { a = a - 65521 }
+      b = b + a
+      if b >= 65521 { b = b - 65521 }
+      row_pos = row_pos + 1
+      if row_pos == stride { row_pos = 0 }
+    }
+    rem_bytes = rem_bytes - chunk
+  }
+  // Remaining rows: PNG Up filter (byte 2) followed by `w * 3` zero bytes (exact copy of previous row).
+  let tail_rows = h - raw_rows
+  if tail_rows > 0 {
+    let rev50 = hr_rev_bits(50, 8)
+    let rev48 = hr_rev_bits(48, 8)
+    let rev197 = hr_rev_bits(197, 8)
+    let lit2_0 = rev50 | (rev48 << 8)
+    let stride_mod = stride % 65521
+    // BFINAL=1, BTYPE=01 (fixed Huffman) -> 3 bits: 1, 1, 0 = 0b011 = 3.
+    let mut acc_bits = 3
+    let mut acc_len = 3
+    for _ in 0..<tail_rows {
+      // Update Adler-32 for `[2, 0, 0, ..., 0]` (length = stride):
+      // `a` increases by 2 once; `b` adds `a_new` `stride` times.
+      a = a + 2
+      if a >= 65521 { a = a - 65521 }
+      b = (b + a * stride_mod) % 65521
+      // Literal 2 (fixed Huffman 8-bit code 48 + 2 = 50), then literal 0 (code 48).
+      acc_bits = acc_bits | (lit2_0 << acc_len)
+      acc_len = acc_len + 16
+      while acc_len >= 8 {
+        idat.push((acc_bits & 0xFF).to_byte())
+        acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+        acc_len = acc_len - 8
+      }
+      // Remaining `w * 3 - 1` zeros as (length=258, dist=1) back-references + literal 0 tail.
+      let mut z = w * 3 - 1
+      while z >= 258 {
+        // Symbol 285 (length 258): 8-bit code 192 + (285 - 280) = 197; dist 1: 5-bit code 0.
+        acc_bits = acc_bits | (rev197 << acc_len)
+        acc_len = acc_len + 13
+        while acc_len >= 8 {
+          idat.push((acc_bits & 0xFF).to_byte())
+          acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+          acc_len = acc_len - 8
+        }
+        z = z - 258
+      }
+      while z > 0 {
+        acc_bits = acc_bits | (rev48 << acc_len)
+        acc_len = acc_len + 8
+        idat.push((acc_bits & 0xFF).to_byte())
+        acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+        acc_len = acc_len - 8
+        z = z - 1
+      }
+    }
+    // End-of-block symbol 256: 7-bit code 0.
+    acc_len = acc_len + 7
+    while acc_len >= 8 {
+      idat.push((acc_bits & 0xFF).to_byte())
+      acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+      acc_len = acc_len - 8
+    }
+    if acc_len > 0 {
+      idat.push((acc_bits & 0xFF).to_byte())
+    }
+  }
+  hr_put_u32_be(idat, (b << 16) | a)
+  let crc_table = hr_crc32_table()
+  let out : Array[Byte] = [0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(), 0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte()]
+  let ihdr : Array[Byte] = []
+  hr_put_u32_be(ihdr, w)
+  hr_put_u32_be(ihdr, h)
+  ihdr.push(8.to_byte())
+  ihdr.push(2.to_byte())
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  ihdr.push(0.to_byte())
+  hr_png_chunk(crc_table, out, "IHDR", ihdr)
+  hr_png_chunk(crc_table, out, "IDAT", idat)
+  hr_png_chunk(crc_table, out, "IEND", [])
+  let res = Bytes::new(out.length())
+  for i in 0..<out.length() { res[i] = out[i] }
+  res
+}
+
+fn hr_preview_png(small : Bool = false) -> Bytes {
+  let png = if small { hr_synth_png(1280, 720) } else { hr_synth_png(3840, 2160) }
+  debug_assert(cas_image_type(png) == "image/png", "the shared PNG fixture")
+  png
+}
+
+test "cold 4K PNG serves WebP parts without reading the payload again" (w : World) {
+  station_sys::set_world(w)
+  let png = hr_preview_png()
+  let rig = CaRig::new()
+  let (_, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
+  let cfg = rig.cloud().cfg
+  let mut payload_gets = 0
+  let archive = CloudArchive::new(CloudArchiveConfig::{
+    ..cfg,
+    send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if method == "GET" && url.contains("/objects/") { payload_gets += 1 }
+      (cfg.send)(method, url, headers, body)
+    },
+  })
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  let result = live_ok(archive.upkeep(rig.db, rig.now_ref[0]))
+  debug_assert(result.sealed == 1 && result.evicted == 1, "the source chat is cold")
+  let preview = fn() -> Bytes {
+    let displayed : Array[Bool] = []
+    let bytes = match live_ok(archive.attachment(rig.db, "s1", "shot.png", preview=true, displayed=Some(displayed))) {
+      Some(b) => b
+      None => panic("no preview")
+    }
+    debug_assert(displayed == [true] && cas_image_type(bytes) == "image/webp", "the decoded preview is WebP")
+    bytes
+  }
+  let before = payload_gets
+  let webp = preview()
+  let first = payload_gets
+  debug_assert(first > before && webp.length() >= 16, "the cold preview reads the image")
+  let part_a = preview().slice(0, 8)
+  let part_b = preview().slice(8, 16)
+  debug_assert(bytes_concat([part_a, part_b], 16) == webp.slice(0, 16), "both parts match the whole WebP")
+  debug_assert(payload_gets == first, "the two preview reads need no further payload GET")
+  let original = live_ok(archive.attachment(rig.db, "s1", "shot.png"))
+  debug_assert(original == Some(png), "the original still reads byte-for-byte")
+  debug_assert(station_sys::lstat_raw(upload).is_none() && station_store::cloud_evicted_session(rig.db, "s1") is Ok(true), "attachment reads leave the chat cold")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "archive preview checks a fresh fence and the local receipt for every part" (w : World) {
+  station_sys::set_world(w)
+  hr_preview_workspace(false)
+}
+
+test "archive preview uses the explicit workspace outside the home workspace" (w : World) {
+  station_sys::set_world(w)
+  hr_preview_workspace(true)
+}
+
+fn hr_preview_workspace(explicit : Bool) -> Unit {
+  let rig = CaRig::new()
+  let db = rig.db
+  let (_, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  if explicit { cb_run(db, "UPDATE sessions SET ws='second' WHERE key='s1'") }
+  // Bundled images need an extra GET. Keep the same direct object path as the 4K test.
+  let png = hr_preview_png(small=true)
+  debug_assert(!station_replica::bundle_eligible(png.length()), "the PNG must use a separate object")
+  debug_assert(station_sys::write_file_mode(upload, png), "write the PNG")
+  let cfg = rig.cloud().cfg
+  let initial = (cfg.backup)()
+  let target = initial.s3[0]
+  let mut backup = initial
+  let mut change = ""
+  let mut reads = 0
+  let mut fences = 0
+  let mut oldest = Bytes::new(0)
+  let archive = CloudArchive::new(CloudArchiveConfig::{
+    ..cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig { backup },
+    send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let response = (cfg.send)(method, url, headers, body)?
+      if method == "PUT" && url.ends_with("/fence.enc") && oldest.length() == 0 { oldest = body }
+      if method == "GET" {
+        reads += 1
+        if url.ends_with("/fence.enc") {
+          fences += 1
+          if change == "target" { backup = ca_backup_cfg(true, true, 15, "other") }
+          if change == "delete" { cloud_deleting_begin("s1") }
+          if change == "workspace" { cb_run(db, "UPDATE sessions SET ws='moved' WHERE key='s1'") }
+          if change == "alias" {
+            cb_run(db, "INSERT INTO cloud_delete_queue(target_id,ws,origin,conversation_key,archive_id,manifest_key,created_at,target_scope) SELECT 'alias',ws,origin,conversation_key,'','',1,target_scope FROM cloud_archives")
+          }
+          if change == "queue" {
+            cb_run(db, "INSERT INTO cloud_delete_queue(target_id,ws,origin,conversation_key,archive_id,manifest_key,created_at) SELECT target_id,ws,origin,conversation_key,archive_id,manifest_key,1 FROM cloud_archives")
+          }
+          if change == "receipt" { cb_run(db, "UPDATE cloud_archives SET uploaded_at=uploaded_at+1") }
+          if change == "pin" { cb_run(db, "UPDATE cloud_fence_pins SET revision=revision+1") }
+          if change == "rotate" { debug_assert(headers["authorization"].contains("Credential=rotated/"), "sign with the current credentials") }
+        }
+      }
+      Ok(response)
+    },
+  })
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+  debug_assert(live_ok(archive.upkeep(db, rig.now_ref[0])).evicted == 1, "seal and evict")
+  let ws = if explicit { "second" } else { "ws" }
+  debug_assert(cb_count(db, "SELECT COUNT(*) AS c FROM sessions WHERE key='s1' AND ws IS NULL") == (if explicit { 0 } else { 1 }), "only the home session has a null workspace")
+  let receipt = ca_receipt(rig, "s1")
+  debug_assert(receipt.ws == ws && (cfg.home)() == Some("ws"), "seal in the session workspace")
+  let cat = ca_catalog(archive, receipt)
+  let state = match cat.state { Some(v) => v; None => panic("missing fence") }
+  let path = cat.base + "/fence.enc"
+  let preview = fn() -> Result[Option[Bytes], String] { archive.attachment(db, "s1", "shot.png", preview=true) }
+  reads = 0
+  let image = live_ok(preview())
+  debug_assert(cas_image_type(image.unwrap_or(Bytes::new(0))) == "image/webp", "the workspace preview is WebP")
+  debug_assert(image.is_some() && reads == 4, "read the fence, catalog, manifest page and image")
+  reads = 0
+  fences = 0
+  for part in 1..<3 {
+    debug_assert(live_ok(preview()) == image && reads == part && fences == part, ws + " part GETs: " + reads.to_string())
+  }
+  debug_assert(live_ok(archive.attachment(db, "s1", "other.png", preview=true)).is_none(), "different name")
+  for field in ["workspace", "alias", "target", "delete", "queue", "receipt", "pin"] {
+    change = field
+    debug_assert(preview().is_err(), "reject a change during the fence read: " + field)
+    change = ""
+    if field == "target" {
+      debug_assert(preview().is_err(), "the target id alone cannot identify the bucket")
+      backup = initial
+    }
+    if field == "delete" { cloud_deleting_end("s1") }
+    if field == "workspace" { cb_run(db, if explicit { "UPDATE sessions SET ws='second'" } else { "UPDATE sessions SET ws=NULL" }) }
+    if field == "queue" || field == "alias" { cb_run(db, "DELETE FROM cloud_delete_queue") }
+    if field == "receipt" { cb_run(db, "UPDATE cloud_archives SET uploaded_at=uploaded_at-1") }
+    if field == "pin" { cb_run(db, "UPDATE cloud_fence_pins SET revision=revision-1") }
+  }
+  rig.bucket.missing.set(path, true)
+  debug_assert(preview().is_err(), "a missing fence cannot authorize the cached preview")
+  let _ = rig.bucket.missing.remove(path)
+  let current = rig.bucket.objects[path]
+  debug_assert(oldest.length() > 0 && oldest != current, "retain a valid earlier fence")
+  rig.bucket.objects.set(path, oldest)
+  debug_assert(preview().is_err(), "reject a fence rollback")
+  rig.bucket.objects.set(path, current)
+  cb_run(db, "CREATE TEMP TABLE saved_pin AS SELECT * FROM cloud_fence_pins; DELETE FROM cloud_fence_pins")
+  reads = 0
+  debug_assert(live_ok(preview()) == image && reads == 4, "without a local pin read the full archive")
+  cb_run(db, "INSERT INTO cloud_fence_pins SELECT * FROM saved_pin")
+  change = "rotate"
+  backup = station_replica::NormalizedBackupConfig::{ ..initial, s3: [station_replica::NormalizedS3Target::{ ..target, access_key_id: "rotated" }] }
+  reads = 0
+  debug_assert(live_ok(preview()) == image && reads == 4, "new credentials require the full read")
+  change = ""
+  let src = live_ok(archive.read_source(db,cat.client.target,receipt))
+  let attachment = src.manifest.attachments[0]
+  let codec = match attachment.meta { Some(m) => m.codec; None => "" }
+  debug_assert(attachment.name == "shot.png" && codec == "precomp2+zstd", "keep the encoded PNG preview path")
+  let event = station_replica::S3Tombstone::{ session_tag: cat.fence.session_tag("s1", 1L).unwrap_or(""), archive_id: None, deleted_at: rig.now_ref[0] }
+  debug_assert(cat.fence.commit(state, CA_ORIGIN, state.root, [event]).is_ok(), "delete remotely without advancing the local pin")
+  debug_assert(preview().is_err(), "the new ledger rejects the same image")
+  let local = live_ok(catalog_read(Some(db), target, receipt.ws, receipt.origin))
+  debug_assert(same_catalog_pin(local.pin, Some(state.pin)), "only a writer can acknowledge the deletion")
+  db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud eviction checks a shared attachment bundle with one range" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (_, _, workspace) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  for i in 0..<20 {
+    let bytes = Bytes::new(256)
+    bytes[0] = i.to_byte()
+    debug_assert(station_sys::write_file_atomic(workspace + "/uploads/" + i.to_string() + ".bin", bytes), "write distinct attachment")
+  }
+  let cfg = rig.cloud().cfg
+  let reads : Array[(String, Bool)] = []
+  let cloud = CloudArchive::new(CloudArchiveConfig::{
+    ..cfg,
+    send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if method == "GET" { reads.push((url, headers.get("range").is_some())) }
+      (cfg.send)(method, url, headers, body)
+    },
+  })
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let receipt = match cloud.seal(rig.db, "s1", cloud.targets(true)[0].id) { Ok(r) => r; Err(e) => panic(e) }
+  let (catalog, text) = ca_published(cloud, receipt)
+  let manifest = match catalog.manifest(receipt.manifest_key, text) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(manifest.attachments.length() == 21, "all 21 attachments are included")
+  let pack = ca_archived_object(catalog, manifest.attachments[0].key)
+  debug_assert(pack.contains("/objects/bundle/"), "attachments are bundled")
+  for a in manifest.attachments {
+    debug_assert(ca_archived_object(catalog, a.key) == pack, "attachments share the same physical bundle")
+  }
+  let start = reads.length()
+  let heads = rig.bucket.heads
+  debug_assert(cloud.evict_now(rig.db, "s1") is Ok(true), "eviction succeeds")
+  let mut ranged = 0
+  for i in start..<reads.length() {
+    let (url, range) = reads[i]
+    if url.ends_with("/" + pack) {
+      debug_assert(range, "no whole-object GET for the attachment bundle")
+      ranged += 1
+    }
+  }
+  debug_assert(ranged == 1 && rig.bucket.heads == heads, "one attachment bundle range and no HEAD")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud eviction asks for a missing catalog root once and keeps the fence" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (transcript, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let cfg = rig.cloud().cfg
+  let reads : Array[String] = []
+  let cloud = CloudArchive::new(CloudArchiveConfig::{
+    ..cfg,
+    send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if method == "GET" { reads.push(url) }
+      (cfg.send)(method, url, headers, body)
+    },
+  })
+  rig.now_ref[0] = 1000L + 6L * CLOUD_DAY_MS
+  let receipt = match cloud.seal(rig.db, "s1", cloud.targets(true)[0].id) { Ok(r) => r; Err(e) => panic(e) }
+  let catalog = ca_catalog(cloud, receipt)
+  let root = match catalog.state { Some(state) => state.root.unwrap_or(""); None => "" }
+  debug_assert(station_replica::is_hash(root), "a valid published root")
+  let path = catalog.path(root)
+  let fence_path = catalog.base + "/fence.enc"
+  let fence = rig.bucket.objects[fence_path]
+  debug_assert(rig.bucket.objects.contains(path), "the root is on S3")
+  rig.bucket.objects.remove(path)
+  let start = reads.length()
+  let puts = rig.bucket.puts
+  debug_assert(cloud.evict_now(rig.db, "s1") is Ok(false), "missing root blocks eviction")
+  let mut asks = 0
+  for i in start..<reads.length() { if reads[i].ends_with("/" + path) { asks += 1 } }
+  debug_assert(asks == 1, "one request for the missing C1 root")
+  debug_assert(rig.bucket.puts == puts && rig.bucket.objects[fence_path] == fence, "the fence does not advance")
+  debug_assert(station_sys::lstat_raw(transcript).is_some() && station_sys::lstat_raw(upload).is_some(), "the local files stay")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud hardening: the last check of its target and the eviction's transaction run under the config's lock" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let held : Array[String] = []
@@ -128,38 +565,44 @@ test "cloud hardening: the last check of its target and the eviction's transacti
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: receipts found again only from a listing read whole, the newest origin's archive standing" {
+test "cloud hardening: receipts found again only from a listing read whole, the newest origin's archive standing" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   // (sealed by the station before last, then, gone on, by the last one, which let it go)
-  let old = rig.cloud(origin="st-old")
+  let old = rig.cloud(origin=CA_ORIGIN)
   rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
   match old.seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3-s1', 'person', 'lin@example.com', 'more', 3)")
   rig.now_ref[0] = rig.now_ref[0] + 1000L
-  let newer = rig.cloud(origin="st-new")
+  let newer = rig.cloud(origin=CA_NEXT)
   match newer.seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   match newer.evict_now(rig.db, "s1") { Ok(v) => debug_assert(v, "let go"); Err(e) => panic(e) }
   cb_run(rig.db, "DELETE FROM cloud_archives")
-  // (restored on a third station; its target's listing fails at first)
-  let third = rig.cloud(origin="st-third", formerly=["st-old", "st-new"])
-  rig.bucket.fail_lists = true
+  // The old prefix takes two pages to list. Fail the second page on the first try.
+  let third = rig.cloud(origin=CA_THIRD, formerly=[CA_ORIGIN, CA_NEXT])
+  let key = base_codec::hex_decode(CB_KEY_HEX).unwrap_or(Bytes::new(0))
+  let base = station_replica::cloud_archive_base(key, "stillfail-backup", "ws", CA_NEXT)
+  for name in ["one", "two", "three"] { rig.bucket.objects.set(base + "/conv/" + name + "/ignored.txt", "note".to_bytes()) }
+  rig.bucket.fail_list_page = 2
   let lists = rig.bucket.lists
   match third.recover_receipts(rig.db) { Ok(n) => debug_assert(n == 0, "nothing read"); Err(e) => panic(e) }
-  debug_assert(rig.bucket.lists > lists, "listed")
-  rig.bucket.fail_lists = false
+  debug_assert(rig.bucket.lists > lists + 1, "read a page before the list failed")
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 0, "partial listing publishes no receipt")
+  rig.bucket.fail_list_page = -1
   let lists2 = rig.bucket.lists
   match third.recover_receipts(rig.db) { Ok(n) => debug_assert(n == 1, "found again"); Err(e) => panic(e) }
   debug_assert(rig.bucket.lists > lists2, "searched again at once: a listing not read whole is not taken for searched")
-  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = 'st-new'") == 1, "the newest archive, not the older one listed first")
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = '" + CA_NEXT + "'") == 1, "the newest archive, not the older one listed first")
   let targets = ca_backup_cfg(true, true, 15, "kept").s3
-  debug_assert(cloud_bring_back(rig.root, "st-third", rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", true, true).is_ok(), "brought back")
+  debug_assert(cloud_bring_back(rig.root, CA_THIRD, rig.db, targets, rig.bucket.send("kept"), rig.now_ref[0], "s1", true, true).is_ok(), "brought back")
   debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 3, "all three back")
   rig.db.close()
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: uploads take the backup's one shared rate" {
+test "cloud hardening: uploads take the backup's one shared rate" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let taken : Array[Int] = []
@@ -182,22 +625,23 @@ test "cloud hardening: uploads take the backup's one shared rate" {
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: one manifest not read holds up no other receipt, and an archive older than what is kept is none" {
+test "cloud hardening: one manifest not read holds up no other receipt, and an archive older than what is kept is none" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let _ = rig.add_archived("s2", 2L, 1001L, "rt-2")
-  let cloud = rig.cloud(origin="st")
+  let cloud = rig.cloud(origin=CA_ORIGIN)
   rig.now_ref[0] = 1001L + 16L * CLOUD_DAY_MS
   let d = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(d.evicted == 2, "both let go")
   // (a manifest under the same prefix that answers 404 to its GET, and one that is no archive at all)
   let key = base_codec::hex_decode(CB_KEY_HEX).unwrap_or(Bytes::new(0))
-  let base = station_replica::cloud_archive_base(key, "stillfail-backup", "ws", "st")
+  let base = station_replica::cloud_archive_base(key, "stillfail-backup", "ws", CA_ORIGIN)
   rig.bucket.objects.set(base + "/conv/gone/manifest.json.enc", "x".to_bytes())
   rig.bucket.missing.set(base + "/conv/gone/manifest.json.enc", true)
   rig.bucket.objects.set(base + "/conv/junk/manifest.json.enc", "not sealed".to_bytes())
   cb_run(rig.db, "DELETE FROM cloud_archives")
-  let restored = rig.cloud(origin="st-new", formerly=["st"])
+  let restored = rig.cloud(origin=CA_NEXT, formerly=[CA_ORIGIN])
   match restored.recover_receipts(rig.db) { Ok(n) => debug_assert(n == 2, "both found again past the bad ones: " + n.to_string()); Err(e) => panic(e) }
   rig.db.close()
   ca_cleanup(rig.root)
@@ -206,36 +650,37 @@ test "cloud hardening: one manifest not read holds up no other receipt, and an a
   let rig2 = CaRig::new()
   let _ = rig2.add_archived("s1", 1L, 1000L, "rt-3")
   rig2.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
-  match rig2.cloud(origin="st-old").seal(rig2.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  match rig2.cloud(origin=CA_ORIGIN).seal(rig2.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   cb_run(rig2.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3-s1', 'person', 'lin@example.com', 'more', 3)")
-  let newer = rig2.cloud(origin="st-new")
+  let newer = rig2.cloud(origin=CA_NEXT)
   match newer.seal(rig2.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   match newer.evict_now(rig2.db, "s1") { Ok(v) => debug_assert(v, "let go"); Err(e) => panic(e) }
   cb_run(rig2.db, "DELETE FROM cloud_archives")
-  match rig2.cloud(origin="st-third", formerly=["st-old"]).recover_receipts(rig2.db) { Ok(n) => debug_assert(n == 0, "the older archive is not taken"); Err(e) => panic(e) }
+  match rig2.cloud(origin=CA_THIRD, formerly=[CA_ORIGIN]).recover_receipts(rig2.db) { Ok(n) => debug_assert(n == 0, "the older archive is not taken"); Err(e) => panic(e) }
   debug_assert(cb_count(rig2.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 0, "no receipt of an archive that lacks what is kept")
   rig2.db.close()
   ca_cleanup(rig2.root)
 }
 
-test "cloud hardening: a newer archive by a clock ahead that lacks what is kept stands in front of no older one that holds it" {
+test "cloud hardening: a newer archive by a clock ahead that lacks what is kept stands in front of no older one that holds it" (w : World) {
+  station_sys::set_world(w)
   // (sealed first by a station whose clock ran ahead, the conversation then went on and was sealed and let go by one
   // whose clock is right: restored knowing both, the right one's archive is found though the other's says it is newer)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-4")
   rig.now_ref[0] = 1000L + 30L * CLOUD_DAY_MS
-  match rig.cloud(origin="st-ahead").seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  match rig.cloud(origin=CA_ORIGIN).seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   cb_run(rig.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3-s1', 'person', 'lin@example.com', 'more', 3)")
   rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
-  let right = rig.cloud(origin="st-right")
+  let right = rig.cloud(origin=CA_NEXT)
   match right.seal(rig.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
   match right.evict_now(rig.db, "s1") { Ok(v) => debug_assert(v, "let go"); Err(e) => panic(e) }
   cb_run(rig.db, "DELETE FROM cloud_archives")
-  match rig.cloud(origin="st-third", formerly=["st-ahead", "st-right"]).recover_receipts(rig.db) {
+  match rig.cloud(origin=CA_THIRD, formerly=[CA_ORIGIN, CA_NEXT]).recover_receipts(rig.db) {
     Ok(n) => debug_assert(n == 1, "the archive that holds it found: " + n.to_string())
     Err(e) => panic(e)
   }
-  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = 'st-right'") == 1, "the right clock's archive, not the newer-seeming one")
+  debug_assert(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = '" + CA_NEXT + "'") == 1, "the right clock's archive, not the newer-seeming one")
   rig.db.close()
   ca_cleanup(rig.root)
 }

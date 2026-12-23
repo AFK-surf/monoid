@@ -34,6 +34,7 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
   let dir = station_sys::tmpdir() + "/sf-xmesh-" + name + "-" + station_id + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init schema")
   let plane = host_mesh::PlaneInbox::new()
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
@@ -45,7 +46,7 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
     names.set(ws, wname)
     peers.set(ws, ps)
   }
-  let world = XWorld::{ station: station_id, home: home, current: true, origin: "https://still.fail", names: names, peers: peers }
+  let world = XWorld::{ share_workspaces: None, station: station_id, home: home, current: true, origin: "https://still.fail", names: names, peers: peers }
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(128), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
@@ -173,7 +174,8 @@ fn xm_borrowed_pairs(x : XShares, as_ws : String) -> Array[(String, String, Bool
   out
 }
 
-test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write, revoke, roster update + offline catchup" {
+test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write, revoke, roster update + offline catchup" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A in w1; Guest workspace w2 has stations P, Q, and later R.
   let a = m.add_node("a", "st-a", "w1", [("w1", "Alpha", [("st-a", "A")])])
@@ -257,7 +259,8 @@ test "parity(xshare): add thread scoping, trust + peer vouch, read-only vs write
   m.close_all()
 }
 
-test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy gone ambiguity, stale list guard, ask_trust retry, and move stale_from" {
+test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy gone ambiguity, stale list guard, ask_trust retry, and move stale_from" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A is in W1 (home) and W3 (joined). Guest B and B2 are in W2.
   let a = m.add_node("a", "st-a", "w1", [
@@ -316,7 +319,7 @@ test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy
   let stale_payload = base_codec::json_obj([("from", base_codec::json_str("w1")), ("fromName", base_codec::json_str("One")), ("chats", base_codec::json_arr([
     base_codec::json_obj([("chat", base_codec::json_str("c1")), ("title", base_codec::json_str("C1")), ("link", base_codec::json_str("https://still.fail/o/w1/st-a/c1")), ("write", base_codec::json_bool(false)), ("version", base_codec::json_int(1))]),
   ]))])
-  b.x.answered(XAsk::XList(list_key, mark_before), host_mesh::PeerReply::{ token: 999L, result: Ok(host_mesh::PeerAnswer::of(stale_payload, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+  b.x.answered(XAsk::XList(list_key, mark_before), host_mesh::PeerReply::{ token: 999L, result: Ok(host_mesh::PeerAnswer::of(stale_payload, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   debug_assert(b.x.state.borrowed_matches("st-a", "c1", "w2", Some("w1"), "w2").length() == 0, "stale list reply discarded and did not resurrect c1")
 
   // Chat move W3 -> W1 on A flushes stale_from to B (even if B was offline during move).
@@ -362,7 +365,8 @@ test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy
   m.close_all()
 }
 
-test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace refusals, reply grant & overlapping sends, handover movedError, superseded stale_from, and session.put expiry" {
+test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace refusals, reply grant & overlapping sends, handover movedError, superseded stale_from, and session.put expiry" (w : World) {
+  station_sys::set_world(w)
   let m = XMesh::new()
   // Host A in w2 (external host); multi-workspace Caller C in w1 (home) and w3 (joined).
   let a = m.add_node("a", "st-a", "w2", [("w2", "HostWS", [("st-a", "A")])])
@@ -476,5 +480,84 @@ test "parity(xshare-caller): multi-ws caller isolation, missing as/toWorkspace r
   debug_assert(c.x.can_answer("s_mem", "st-a", "w2"), "grant kept in memory despite save error")
   let after_restart = read_xstate(c.dir, host_shim::wall_ms())
   debug_assert(!after_restart.grant_kept("s_mem", "w2/st-a", host_shim::wall_ms()), "unpersisted grant lost on restart")
+  m.close_all()
+}
+
+test "xshare deep parity: dual-workspace host routes session.read/session.file to outside without hijacking same-ws or bare keys, and session_history explains refusal" (w : World) {
+  let m = XMesh::new()
+  // Host `st-host` is in ws_B (home) AND ws_A (shared with caller `st-caller`).
+  let ws_a = ("ws_A", "Alpha", [("st-caller", "Caller"), ("st-host", "Host")])
+  let ws_b = ("ws_B", "Beta", [("st-host", "Host")])
+  let host = m.add_node("dual-host", "st-host", "ws_B", [ws_b, ws_a])
+  let caller = m.add_node("dual-caller", "st-caller", "ws_A", [ws_a])
+
+  // Caller trusts host for ws_B in ws_A.
+  debug_assert(caller.x.trust("ws_B", "Beta", "st-host", "Host", "ws_A").is_ok(), "caller trusts host/ws_B")
+
+  let link_b = "https://still.fail/o/ws_B/st-host/c_B"
+  let link_a = "https://still.fail/o/ws_A/st-host/c_A"
+  let link_c = "https://still.fail/o/ws_C/st-host/c_C"
+
+  // 1. session.read for ws_B link routes outside to ws_B with as=ws_A.
+  let read_b_raw = "{\"method\":\"session.read\",\"workspace\":\"ws_A\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"" + link_b + "\"}}"
+  let (read_b_out, read_b_ws) = caller.x.address("st-host", read_b_raw)
+  debug_assert(read_b_ws == "ws_B", "session.read for ws_B link routes to ws_B: " + read_b_ws)
+  let read_b_json = match base_codec::json_parse(read_b_out) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(read_b_json, "workspace") == "ws_B" && field(read_b_json, "as") == "ws_A", "session.read carries workspace=ws_B and as=ws_A")
+
+  // 2. session.file for ws_B link routes outside to ws_B with as=ws_A.
+  let file_b_raw = "{\"method\":\"session.file\",\"workspace\":\"ws_A\",\"chat\":\"" + link_b + "\",\"path\":\"a.txt\"}"
+  let (file_b_out, file_b_ws) = caller.x.address("st-host", file_b_raw)
+  debug_assert(file_b_ws == "ws_B", "session.file for ws_B link routes to ws_B: " + file_b_ws)
+  let file_b_json = match base_codec::json_parse(file_b_out) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(field(file_b_json, "workspace") == "ws_B" && field(file_b_json, "as") == "ws_A", "session.file carries workspace=ws_B and as=ws_A")
+
+  // 3. Same-workspace link and bare key stay inside (target == "", never hijacked).
+  for raw in [
+    "{\"method\":\"session.read\",\"workspace\":\"ws_A\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"" + link_a + "\"}}",
+    "{\"method\":\"session.file\",\"workspace\":\"ws_A\",\"chat\":\"" + link_a + "\",\"path\":\"a.txt\"}",
+    "{\"method\":\"session.read\",\"workspace\":\"ws_A\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"c_A\"}}",
+    "{\"method\":\"session.file\",\"workspace\":\"ws_A\",\"chat\":\"c_A\",\"path\":\"a.txt\"}",
+  ] {
+    let (out, ws) = caller.x.address("st-host", raw)
+    debug_assert(ws == "" && out == raw, "same-ws or bare key must stay inside: " + ws)
+  }
+
+  // 4. Untrusted workspace ws_C link stays inside (target == "").
+  let read_c_raw = "{\"method\":\"session.read\",\"workspace\":\"ws_A\",\"tool\":\"chat_read\",\"args\":{\"chat\":\"" + link_c + "\"}}"
+  let (read_c_out, read_c_ws) = caller.x.address("st-host", read_c_raw)
+  debug_assert(read_c_ws == "" && read_c_out == read_c_raw, "untrusted ws_C must stay inside")
+
+  // 5. Org policy disallowing ws_B keeps ws_B link inside (target == "").
+  let prev_world = caller.x.world
+  caller.x.world = XWorld::{ ..prev_world, share_workspaces: Some(["ws_A"]) }
+  let (pol_out, pol_ws) = caller.x.address("st-host", read_b_raw)
+  debug_assert(pol_ws == "" && pol_out == read_b_raw, "disallowed target workspace must stay inside")
+  caller.x.world = prev_world
+
+  // 6. peer_read_tool on cross-workspace link for session_history explains execution history is not shared.
+  let done_ch : Channel[host_http::Headed] = Channel::new(1)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(),
+    data: caller.dir,
+    assets: "",
+    name: "session_history",
+    session: "s_caller",
+    workspace: Some("ws_A"),
+    args: "{}",
+    id: "1",
+    done: host_http::Pending::headed(done_ch),
+    box: None,
+    plane: None,
+    upkeep: None,
+    xshare: None,
+  }
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws_A")), ("station", base_codec::json_str("st-caller"))])
+  let hist_args = base_codec::json_obj([("chat", base_codec::json_str(link_b))])
+  match peer_read_tool(w, call, cloud, "ws_A", hist_args) {
+    Err(e) => debug_assert(e.contains("execution history is not shared with other workspaces"), "unexpected session_history error: " + e)
+    Ok(_) => panic("cross-workspace session_history must fail")
+  }
+  let _ = host
   m.close_all()
 }

@@ -1,0 +1,280 @@
+// A cache can retain answers only while the same handle, deferred writes and source tables stand.
+import "sql"
+
+pub enum DbSettle {
+  Unusable
+  Kept
+  Reset
+}
+
+pub struct DbGuard {
+  tables : Array[String]
+  require_trusted : Bool
+  mut db_id : Int
+  mut losses : Int64
+  gens : Array[Int64]
+  mut valid : Bool
+}
+
+pub fn DbGuard::new(tables : Array[String], require_trusted~ : Bool = true) -> DbGuard {
+  let names : Array[String] = []
+  let gens : Array[Int64] = []
+  for name in tables {
+    names.push(name)
+    gens.push(0L)
+  }
+  DbGuard::{ tables: names, require_trusted, db_id: -1, losses: 0L, gens, valid: false }
+}
+
+pub fn DbGuard::clear(self : DbGuard) -> Unit {
+  self.valid = false
+}
+
+pub fn DbGuard::is_valid(self : DbGuard) -> Bool {
+  self.valid
+}
+
+pub fn DbGuard::usable(self : DbGuard, db : sql::Sql) -> Bool {
+  !db.is_closed() && (if self.require_trusted { row_cache_trusted(db) } else { !db.is_read_only() })
+}
+
+pub fn DbGuard::same_db(self : DbGuard, db : sql::Sql) -> Bool {
+  self.valid && self.db_id == db.id
+}
+
+pub fn DbGuard::matches_gens(self : DbGuard, db : sql::Sql, expected : Array[Int64]) -> Bool {
+  if !self.usable(db) || expected.length() != self.tables.length() { return false }
+  for i in 0..<self.tables.length() {
+    if expected[i] != db.table_generation(self.tables[i]) { return false }
+  }
+  true
+}
+
+pub fn DbGuard::is_current(self : DbGuard, db : sql::Sql) -> Bool {
+  self.same_db(db) && self.losses == db.soon_rollback_count() && self.matches_gens(db, self.gens)
+}
+
+pub fn DbGuard::settle(self : DbGuard, db : sql::Sql) -> DbSettle {
+  if self.is_current(db) { return DbSettle::Kept }
+  if !self.usable(db) {
+    self.clear()
+    return DbSettle::Unusable
+  }
+  self.db_id = db.id
+  self.losses = db.soon_rollback_count()
+  for i in 0..<self.tables.length() {
+    self.gens[i] = db.table_generation(self.tables[i])
+  }
+  self.valid = true
+  DbSettle::Reset
+}
+
+// Carry answers across a known span of writes only when both ends match, for every table.
+pub fn DbGuard::advance(self : DbGuard, db : sql::Sql, before : Array[Int64], after : Array[Int64]) -> Bool {
+  if !self.same_db(db) || self.losses != db.soon_rollback_count() ||
+  before.length() != self.gens.length() || !self.matches_gens(db, after) {
+    self.clear()
+    return false
+  }
+  for i in 0..<before.length() {
+    if self.gens[i] != before[i] {
+      self.clear()
+      return false
+    }
+  }
+  for i in 0..<after.length() { self.gens[i] = after[i] }
+  true
+}
+
+// A notification with no handle can move only the expected generation.
+// The next is_current still checks the original handle and rollback count.
+pub fn DbGuard::expect_span(self : DbGuard, first : Int64, last : Int64) -> Bool {
+  if !self.valid || self.gens.length() != 1 || self.gens[0] != first || last < first { return false }
+  self.gens[0] = last
+  true
+}
+
+pub struct DbKeyedCache[V] {
+  guard_ : DbGuard
+  max_entries : Int
+  pub entries : Map[String, V]
+  mut keys : Array[String]
+  mut next : Int
+}
+
+pub fn DbKeyedCache::new[V](tables : Array[String], max_entries~ : Int = 0, require_trusted~ : Bool = true) -> DbKeyedCache[V] {
+  DbKeyedCache::{ guard_: DbGuard::new(tables, require_trusted~), max_entries, entries: Map::new(), keys: [], next: 0 }
+}
+
+fn DbKeyedCache::drop_entries[V](self : DbKeyedCache[V]) -> Unit {
+  self.entries.clear()
+  self.keys = []
+  self.next = 0
+}
+
+pub fn DbKeyedCache::clear[V](self : DbKeyedCache[V]) -> Unit {
+  self.guard_.clear()
+  self.drop_entries()
+}
+
+// For batch reads, settle before lookup and check is_current again before put.
+pub fn DbKeyedCache::settle[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
+  match self.guard_.settle(db) {
+    DbSettle::Kept => true
+    DbSettle::Reset => { self.drop_entries(); true }
+    DbSettle::Unusable => { self.drop_entries(); false }
+  }
+}
+
+/// Carry only the entries the caller proved unchanged over this exact write span.
+pub fn DbKeyedCache::advance[V](self : DbKeyedCache[V], db : sql::Sql, before : Array[Int64], after : Array[Int64]) -> Bool {
+  if self.guard_.advance(db, before, after) { return true }
+  self.drop_entries()
+  false
+}
+
+pub fn DbKeyedCache::is_current[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
+  self.guard_.is_current(db)
+}
+
+pub fn DbKeyedCache::length[V](self : DbKeyedCache[V]) -> Int {
+  self.entries.length()
+}
+
+pub fn DbKeyedCache::hit[V](self : DbKeyedCache[V], db : sql::Sql, key : String) -> Option[V] {
+  if !self.settle(db) { return None }
+  self.get(key)
+}
+
+pub fn DbKeyedCache::get[V](self : DbKeyedCache[V], key : String) -> Option[V] {
+  self.entries.get(key)
+}
+
+pub fn DbKeyedCache::put[V](self : DbKeyedCache[V], key : String, value : V) -> Unit {
+  if self.max_entries > 0 && !self.entries.contains(key) {
+    if self.keys.length() < self.max_entries {
+      self.keys.push(key)
+    } else {
+      self.entries.remove(self.keys[self.next])
+      self.keys[self.next] = key
+      self.next = (self.next + 1) % self.max_entries
+    }
+  }
+  self.entries.set(key, value)
+}
+
+// Remove old slots before a deleted key can reenter the ring and evict its newer value.
+fn DbKeyedCache::compact[V](self : DbKeyedCache[V]) -> Unit {
+  let n = self.keys.length()
+  if n <= self.entries.length() { return }
+  let kept : Array[String] = []
+  for i in 0..<n {
+    let k = self.keys[(self.next + i) % n]
+    if self.entries.contains(k) { kept.push(k) }
+  }
+  self.keys = kept
+  self.next = 0
+}
+
+pub fn DbKeyedCache::remove[V](self : DbKeyedCache[V], key : String) -> Unit {
+  self.entries.remove(key)
+  self.compact()
+}
+
+pub fn DbKeyedCache::forget_prefix[V](self : DbKeyedCache[V], prefix : String) -> Unit {
+  for k in self.entries.keys() {
+    if k.starts_with(prefix) { self.entries.remove(k) }
+  }
+  self.compact()
+}
+
+pub fn DbKeyedCache::get_or_try[V](self : DbKeyedCache[V], db : sql::Sql, key : String, load : () -> sql::SqlResult[V]) -> sql::SqlResult[V] {
+  if !self.settle(db) { return load() }
+  match self.get(key) {
+    Some(v) => return sql::SqlResult::Ok(v)
+    None => ()
+  }
+  let result = load()
+  match result {
+    sql::SqlResult::Ok(v) if self.is_current(db) => self.put(key, v)
+    _ => ()
+  }
+  result
+}
+
+// A table of logical generations by key, kept in `db.row_caches` as `cache` and guarded by its table's generation:
+// a write that moved one key moves it alone (`keyed_gen_write`), one that moved none keeps every key
+// (`keyed_gen_preserve`), and any other write, rollback, DDL, close or read-only toggle makes every key `cur_gen` again
+// (fails closed). The map is bounded (`row_cache_bounded_set`): a key let go of comes back as `cur_gen`, never below a
+// generation handed out before (at worst a read again).
+
+/// `key`'s logical generation where the guard stands at `cur_gen`, else `cur_gen` (the map made again).
+pub fn keyed_gen_sync(db : sql::Sql, cache : String, cur_gen : Int64, key : String) -> Int64 {
+  if db.is_closed() || db.is_read_only() { return cur_gen }
+  match db.row_caches.get(cache) {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      if map.get(key) is Some((Some(g), _)) { return g }
+      row_cache_bounded_set(map, key, (Some(cur_gen), ""))
+      return cur_gen
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set(key, (Some(cur_gen), ""))
+  db.row_caches.set(cache, (cur_gen, map))
+  cur_gen
+}
+
+/// The map of `cache` moved on to `cur_gen`, where its guard stood at `before_gen` and the writes since are the
+/// caller's alone: one statement (`exact_step`), else any number (the generation never falls). `None` otherwise: the
+/// guard left behind, so every key is made again at its next read.
+pub fn keyed_gen_step(db : sql::Sql, cache : String, before_gen : Int64, cur_gen : Int64, exact_step~ : Bool = true) -> Option[Map[String, (Option[Int64], String)]] {
+  if db.is_closed() || db.is_read_only() { return None }
+  if (if exact_step { cur_gen != before_gen + 1L } else { cur_gen < before_gen }) { return None }
+  match db.row_caches.get(cache) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set(cache, (cur_gen, map))
+      Some(map)
+    }
+    _ => None
+  }
+}
+
+/// Move `key` alone to `cur_gen` across the caller's writes since `before_gen`, every other key kept.
+pub fn keyed_gen_write(db : sql::Sql, cache : String, before_gen : Int64, cur_gen : Int64, key : String, exact_step~ : Bool = true) -> Unit {
+  if keyed_gen_step(db, cache, before_gen, cur_gen, exact_step~) is Some(map) {
+    row_cache_bounded_set(map, key, (Some(cur_gen), ""))
+  }
+}
+
+/// Keep every key across the caller's writes since `before_gen`, none of which moved any.
+pub fn keyed_gen_preserve(db : sql::Sql, cache : String, before_gen : Int64, cur_gen : Int64, exact_step~ : Bool = true) -> Unit {
+  let _ = keyed_gen_step(db, cache, before_gen, cur_gen, exact_step~)
+}
+
+/// Take the guard from the source table at the read or just after the statement.
+fn keyed_gen_for_table(db : sql::Sql, cache : String, table : String, key : String) -> Int64 {
+  keyed_gen_sync(db, cache, db.table_generation(table), key)
+}
+
+fn keyed_gen_step_table(db : sql::Sql, cache : String, table : String, before : Int64, exact_step~ : Bool) -> Option[(Int64, Map[String, (Option[Int64], String)])] {
+  let now = db.table_generation(table)
+  if now <= before { return None }
+  match keyed_gen_step(db, cache, before, now, exact_step~) {
+    Some(map) => Some((now, map))
+    None => None
+  }
+}
+
+fn keyed_gen_preserve_table(db : sql::Sql, cache : String, table : String, before : Int64, exact_step~ : Bool) -> Unit {
+  let now = db.table_generation(table)
+  if now > before { keyed_gen_preserve(db, cache, before, now, exact_step~) }
+}
+
+pub fn overview_fields_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("station_overview_field")
+}
+
+pub fn chat_opened_delta_gen(db : sql::Sql) -> Int64 {
+  db.table_generation("chat_opened_delta")
+}

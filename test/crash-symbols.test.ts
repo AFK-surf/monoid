@@ -9,7 +9,7 @@ import { parseSymbols, symbolize } from "../scripts/crash-symbols.ts";
 
 // scripts/crash-symbols.ts names a tombstone's libmbui.so frames from a release's symbols (`<address> <name>`, as
 // llvm-nm prints them): the function a pc is in and how far into it; every other line as it was.
-const SYMBOLS = `0000000000101000 mbui_main
+const SYMBOLS = `0000000000101000 app_main
 0000000000101200 moonbit_drop_object
 0000000000102000 $moonbit.view.Tree.frame
 000000000010a000 w_weak_one

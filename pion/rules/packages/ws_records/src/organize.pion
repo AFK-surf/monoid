@@ -1,0 +1,295 @@
+// Ranks between ranks (fractional indexing) and the 远程 page's plan made by rules alone: shared/ws-records.ts
+// `rankBetween`, `ranksBetween`, `organizeInput`, `organizeByRules`, `organizeCleaned`, 1:1.
+import "base_codec"
+
+let DIGITS : String = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+fn digit_of(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 90 { c - 55 } else if c >= 97 && c <= 122 { c - 61 } else { -1 }
+}
+
+fn digit(i : Int) -> String { DIGITS.slice(i, i + 1) }
+
+fn char_or_zero(s : String, i : Int) -> Int { if i < s.length() { s.code_unit_at(i).to_int() } else { 48 } }
+
+fn midpoint(a : String, b : Option[String]) -> String {
+  match b {
+    Some(hi) => {
+      let mut n = 0
+      while n < hi.length() && char_or_zero(a, n) == hi.code_unit_at(n).to_int() { n += 1 }
+      if n > 0 {
+        let rest_a = if n < a.length() { a.slice(n, a.length()) } else { "" }
+        return hi.slice(0, n) + midpoint(rest_a, Some(hi.slice(n, hi.length())))
+      }
+    }
+    None => ()
+  }
+  let da = if a != "" { digit_of(a.code_unit_at(0).to_int()) } else { 0 }
+  let db = match b { Some(hi) => digit_of(hi.code_unit_at(0).to_int()); None => 62 }
+  if db - da > 1 {
+    // (JavaScript's Math.round of a half: up)
+    return digit((da + db + 1) / 2)
+  }
+  match b {
+    Some(hi) if hi.length() > 1 => return hi.slice(0, 1)
+    _ => ()
+  }
+  digit(da) + midpoint(if a.length() > 1 { a.slice(1, a.length()) } else { "" }, None)
+}
+
+fn strip_zeros(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s.code_unit_at(end - 1).to_int() == 48 { end -= 1 }
+  s.slice(0, end)
+}
+
+/// A rank after `a` and before `b` ("" / None: the start / the end); two the same, or out of order, give one after `a`.
+pub fn rank_between(a : Option[String], b : Option[String]) -> String {
+  let lo = strip_zeros(a.unwrap_or(""))
+  let hi = match b {
+    Some("") | None => None
+    Some(h) => {
+      let t = strip_zeros(h)
+      if t == "" || t <= lo { None } else { Some(t) }
+    }
+  }
+  // (at the end or the start, a step of one rather than half the room)
+  match hi {
+    None if lo != "" => {
+      let d = digit_of(lo.code_unit_at(0).to_int())
+      return if d < 61 { digit(d + 1) } else { lo.slice(0, 1) + rank_between(Some(lo.slice(1, lo.length())), None) }
+    }
+    Some(h) if lo == "" && digit_of(h.code_unit_at(0).to_int()) >= 2 => return digit(digit_of(h.code_unit_at(0).to_int()) - 1)
+    _ => ()
+  }
+  midpoint(lo, hi)
+}
+
+/// `n` ranks in order between `a` and `b`, spread.
+pub fn ranks_between(a : Option[String], b : Option[String], n : Int) -> Array[String] {
+  if n <= 0 { return [] }
+  if n == 1 { return [rank_between(a, b)] }
+  let mid = n / 2
+  let m = rank_between(a, b)
+  let out = ranks_between(a, Some(m), mid)
+  out.push(m)
+  for r in ranks_between(Some(m), b, n - mid - 1) { out.push(r) }
+  out
+}
+
+// ── the 远程 page's plan ──
+
+pub struct OrganizeFolder {
+  pub id : String
+  pub realm : String
+  pub name : String
+}
+
+pub struct OrganizeItem {
+  pub key : String
+  pub title : String
+  pub station : String
+  pub station_name : String
+  pub target_kind : String
+  pub screen : Option[String]
+  pub cwd : Option[String]
+}
+
+pub struct OrganizeInput {
+  pub folders : Array[OrganizeFolder]
+  pub items : Array[OrganizeItem]
+  pub lang : String
+}
+
+fn str_field(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) { Some(Str(s)) => Some(s); _ => None }
+}
+
+fn list_of(j : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(j, key) { Some(Arr(a)) => a; _ => [] }
+}
+
+fn obj(j : base_codec::Json) -> Bool { match j { Obj(_) => true; _ => false } }
+
+/// What an organizing asks, checked (`organizeInput`).
+pub fn organize_input(raw : base_codec::Json) -> OrganizeInput {
+  let folders : Array[OrganizeFolder] = []
+  let fs = list_of(raw, "folders")
+  for i in 0..<(if fs.length() < WS_RECORDS_ORGANIZE_MOST { fs.length() } else { WS_RECORDS_ORGANIZE_MOST }) {
+    let f = fs[i]
+    if !obj(f) { continue }
+    let id = match str_field(f, "id") { Some(x) if is_id(x) => x; _ => continue }
+    let realm = match str_field(f, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => continue }
+    let name = match str_field(f, "name") { Some(x) if js_trim(x) != "" => cut_units(js_trim(x), 80); _ => continue }
+    folders.push(OrganizeFolder::{ id, realm, name })
+  }
+  let items : Array[OrganizeItem] = []
+  let keys : Map[String, Bool] = Map::new()
+  let is_ = list_of(raw, "items")
+  for i in 0..<(if is_.length() < WS_RECORDS_ORGANIZE_MOST { is_.length() } else { WS_RECORDS_ORGANIZE_MOST }) {
+    let it = is_[i]
+    if !obj(it) { continue }
+    let key = match str_field(it, "key") { Some(k) if k != "" && units(k) <= 256 && !keys.contains(k) => k; _ => continue }
+    let station = match str_field(it, "station") { Some(s) if is_id(s) => s; _ => continue }
+    let kind = match str_field(it, "targetKind") { Some("screen") => "screen"; Some("terminal") => "terminal"; _ => continue }
+    keys.set(key, true)
+    items.push(OrganizeItem::{
+      key,
+      title: match str_field(it, "title") { Some(t) => cut_units(t, 160); None => "" },
+      station,
+      station_name: match str_field(it, "stationName") { Some(n) if js_trim(n) != "" => cut_units(js_trim(n), 80); _ => "" },
+      target_kind: kind,
+      screen: match str_field(it, "screen") { Some(s) => Some(cut_units(s, 128)); None => None },
+      cwd: match str_field(it, "cwd") { Some(c) => Some(cut_units(c, 1024)); None => None },
+    })
+  }
+  OrganizeInput::{ folders, items, lang: if str_field(raw, "lang") == Some("en") { "en" } else { "zh" } }
+}
+
+fn folded(s : String) -> String { ascii_lower(js_trim(s)) }
+
+fn last_part(path : String) -> String {
+  let mut end = path.length()
+  while end > 0 && (path.code_unit_at(end - 1).to_int() == 47 || path.code_unit_at(end - 1).to_int() == 92) { end -= 1 }
+  let mut start = end
+  while start > 0 && path.code_unit_at(start - 1).to_int() != 47 && path.code_unit_at(start - 1).to_int() != 92 { start -= 1 }
+  path.slice(start, end)
+}
+
+fn names_of(item : OrganizeItem) -> Array[String] {
+  let out : Array[String] = []
+  if item.station_name != "" { out.push(folded(item.station_name)) }
+  if item.target_kind == "terminal" {
+    match item.cwd {
+      Some(c) if c != "" => {
+        let base = folded(last_part(c))
+        if base != "" { out.push(base) }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn folder_of(item : OrganizeItem, folders : Array[OrganizeFolder]) -> Option[OrganizeFolder] {
+  let names = names_of(item)
+  for f in folders { if names.contains(folded(f.name)) { return Some(f) } }
+  None
+}
+
+fn move_json(key : String, folder : Option[String], temp : Option[String], team : Option[String]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key))]
+  match folder { Some(f) => fields.push(("folderId", base_codec::json_str(f))); None => () }
+  match temp { Some(t) => fields.push(("newFolderTempId", base_codec::json_str(t))); None => () }
+  match team { Some(t) => fields.push(("teamFolderId", base_codec::json_str(t))); None => () }
+  base_codec::json_obj(fields)
+}
+
+fn new_folder_json(temp : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([("tempId", base_codec::json_str(temp)), ("scope", base_codec::json_str("personal")), ("name", base_codec::json_str(name))])
+}
+
+fn team_id(item : OrganizeItem, team : Array[OrganizeFolder]) -> Option[String] {
+  match folder_of(item, team) { Some(f) => Some(f.id); None => None }
+}
+
+/// A plan made without a model (`organizeByRules`): `{newFolders, moves}`.
+pub fn organize_by_rules(input : OrganizeInput) -> base_codec::Json {
+  let personal : Array[OrganizeFolder] = []
+  let team : Array[OrganizeFolder] = []
+  for f in input.folders { if f.realm == "personal" { personal.push(f) } else { team.push(f) } }
+  let new_folders : Array[(String, String)] = []
+  let moves : Array[base_codec::Json] = []
+  let left : Array[OrganizeItem] = []
+  for item in input.items {
+    match folder_of(item, personal) {
+      Some(mine) => moves.push(move_json(item.key, Some(mine.id), None, team_id(item, team)))
+      None => left.push(item)
+    }
+  }
+  let order : Array[String] = []
+  let by_station : Map[String, Array[OrganizeItem]] = Map::new()
+  for item in left {
+    match by_station.get(item.station) {
+      Some(list) => list.push(item)
+      None => { order.push(item.station); by_station.set(item.station, [item]) }
+    }
+  }
+  let en = input.lang == "en"
+  for station in order {
+    let items = by_station[station]
+    let mut label = ""
+    for i in items { if label == "" && i.station_name != "" { label = i.station_name } }
+    // non-ui: the default names a plan proposes for new folders, in the asker's language, as the TypeScript says them
+    if label == "" { label = (if en { "Station " } else { "机器 " }) + cut_units(station, 6) }
+    let mut screens = true
+    let mut terminals = true
+    for i in items {
+      if i.target_kind != "screen" { screens = false }
+      if i.target_kind != "terminal" { terminals = false }
+    }
+    // non-ui: as above
+    let name = if screens { label + (if en { " Desktops" } else { " 桌面" }) } else if terminals { label + (if en { " Terminals" } else { " 终端" }) } else { label }
+    let mut same : Option[OrganizeFolder] = None
+    for f in personal { if same.is_none() && (folded(f.name) == folded(name) || folded(f.name) == folded(label)) { same = Some(f) } }
+    let mut temp = ""
+    if same.is_none() {
+      for nf in new_folders { if temp == "" && folded(nf.1) == folded(name) { temp = nf.0 } }
+      if temp == "" {
+        temp = "new-" + (new_folders.length() + 1).to_string()
+        new_folders.push((temp, cut_units(name, 80)))
+      }
+    }
+    for item in items {
+      match same {
+        Some(f) => moves.push(move_json(item.key, Some(f.id), None, team_id(item, team)))
+        None => moves.push(move_json(item.key, None, Some(temp), team_id(item, team)))
+      }
+    }
+  }
+  let nf : Array[base_codec::Json] = []
+  for f in new_folders { nf.push(new_folder_json(f.0, f.1)) }
+  base_codec::json_obj([("newFolders", base_codec::json_arr(nf)), ("moves", base_codec::json_arr(moves))])
+}
+
+/// Another's plan kept only as far as it holds (`organizeCleaned`); None when it is no plan.
+pub fn organize_cleaned(raw : base_codec::Json, input : OrganizeInput) -> Option[base_codec::Json] {
+  let (raw_new, raw_moves) = match (base_codec::json_get(raw, "newFolders"), base_codec::json_get(raw, "moves")) {
+    (Some(Arr(n)), Some(Arr(m))) if obj(raw) => (n, m)
+    _ => return None
+  }
+  let keys : Map[String, Bool] = Map::new()
+  for i in input.items { keys.set(i.key, true) }
+  let personal : Map[String, Bool] = Map::new()
+  let team : Map[String, Bool] = Map::new()
+  for f in input.folders { if f.realm == "personal" { personal.set(f.id, true) } else { team.set(f.id, true) } }
+  let temps : Map[String, Bool] = Map::new()
+  let nf : Array[base_codec::Json] = []
+  for i in 0..<(if raw_new.length() < WS_RECORDS_ORGANIZE_MOST { raw_new.length() } else { WS_RECORDS_ORGANIZE_MOST }) {
+    let f = raw_new[i]
+    if !obj(f) { continue }
+    let temp = match str_field(f, "tempId") { Some(t) if t != "" && units(t) <= 64 && !temps.contains(t) => t; _ => continue }
+    let name = match str_field(f, "name") { Some(n) if js_trim(n) != "" => cut_units(js_trim(n), 80); _ => continue }
+    temps.set(temp, true)
+    let fields : Array[(String, base_codec::Json)] = [("tempId", base_codec::json_str(temp)), ("scope", base_codec::json_str("personal")), ("name", base_codec::json_str(name))]
+    match str_field(f, "note") { Some(n) if n != "" => fields.push(("note", base_codec::json_str(cut_units(n, 1000)))); _ => () }
+    nf.push(base_codec::json_obj(fields))
+  }
+  let moved : Map[String, Bool] = Map::new()
+  let moves : Array[base_codec::Json] = []
+  for m in raw_moves {
+    if !obj(m) { continue }
+    let key = match str_field(m, "key") { Some(k) if keys.contains(k) && !moved.contains(k) => k; _ => continue }
+    let fid = str_field(m, "folderId")
+    let folder = match fid { Some(f) if personal.contains(f) => Some(f); _ => None }
+    let temp = if folder.is_some() { None } else { match str_field(m, "newFolderTempId") { Some(t) if temps.contains(t) => Some(t); _ => None } }
+    let teamf = match str_field(m, "teamFolderId") {
+      Some(t) if team.contains(t) => Some(t)
+      _ => match fid { Some(f) if team.contains(f) => Some(f); _ => None }
+    }
+    if folder.is_none() && temp.is_none() && teamf.is_none() { continue }
+    moved.set(key, true)
+    moves.push(move_json(key, folder, temp, teamf))
+  }
+  Some(base_codec::json_obj([("newFolders", base_codec::json_arr(nf)), ("moves", base_codec::json_arr(moves))]))
+}

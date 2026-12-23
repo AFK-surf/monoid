@@ -11,9 +11,9 @@ const exists = (db: DatabaseSync, type: string, name: string) =>
   db.prepare("SELECT 1 FROM sqlite_master WHERE type=? AND name=?").get(type, name) !== undefined;
 
 /// A WITHOUT ROWID table keeps each row in its primary key's tree: the lookup reads nothing else.
-export const JOBS_ENDS = "SELECT id, state, ended_at FROM job_ends WHERE id IN (SELECT value FROM json_each(?1))";
+export const JOBS_ENDS = "SELECT job_ends.id, job_ends.state, job_ends.ended_at FROM json_each(?1) k CROSS JOIN job_ends ON job_ends.id = k.value";
 /// Until the old jobs are copied, the jobs table answers.
-export const JOBS_ENDS_BEFORE_BACKFILL = "SELECT id, state, ended_at FROM jobs WHERE id IN (SELECT value FROM json_each(?1))";
+export const JOBS_ENDS_BEFORE_BACKFILL = "SELECT jobs.id, jobs.state, jobs.ended_at FROM json_each(?1) k CROSS JOIN jobs ON jobs.id = k.value";
 /// Latest notices per job for batched `push_missed` startup checks (capped per job at PUSH_NOTICES_LIMIT).
 /// Reverse order on `(job_id, at)` lets SQLite stream directly from `job_notices_by_job` with no temp B-tree sort;
 /// `Store.addJobNotice` / `station_store::add_job_notice` already prune each job to at most 50 rows on insert.

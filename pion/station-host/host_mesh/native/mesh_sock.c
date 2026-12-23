@@ -797,3 +797,43 @@ int mesh_list_ipv4_interfaces(char *out, int out_cap) {
   return pos;
 }
 #endif
+
+#ifdef _WIN32
+// Writes bytes to stderr: returns 0 on success, 1 on closed-stream error, 2 on transient error.
+int mesh_write_stderr(const char *bytes, int length) {
+    if (!bytes || length <= 0) return 0;
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return 1;
+    int off = 0;
+    while (off < length) {
+        DWORD wrote = 0;
+        if (!WriteFile(h, bytes + off, (DWORD)(length - off), &wrote, NULL)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA || err == ERROR_INVALID_HANDLE || err == ERROR_BAD_PIPE) {
+                return 1;
+            }
+            return 2;
+        }
+        if (wrote == 0) return 1;
+        off += (int)wrote;
+    }
+    return 0;
+}
+#else
+// Writes bytes to stderr (fd 2): returns 0 on success, 1 on closed-stream error (EIO/EPIPE/EBADF), 2 on transient error.
+int mesh_write_stderr(const char *bytes, int length) {
+    if (!bytes || length <= 0) return 0;
+    int off = 0;
+    while (off < length) {
+        ssize_t n = write(2, bytes + off, (size_t)(length - off));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EIO || errno == EPIPE || errno == EBADF) return 1;
+            return 2;
+        }
+        if (n == 0) return 1;
+        off += (int)n;
+    }
+    return 0;
+}
+#endif

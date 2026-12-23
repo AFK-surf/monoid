@@ -73,7 +73,8 @@ fn ajf_finish_upgrade(db : sql_db::Db, limit : Int, max_iters : Int) -> Unit {
   debug_assert(db.has_schema("table", "active_other_jobs") is Ok(true), "active_other_jobs must be published")
 }
 
-test "parity(active-jobs): RUNNING_JOBS_AT_LEAST O(1) vm_steps, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, and stop_waiting_jobs" {
+test "parity(active-jobs): RUNNING_JOBS_AT_LEAST O(1) vm_steps, RUNNING_WAIT_JOBS, UP_JOBS_OF_SESSION, and stop_waiting_jobs" (w : World) {
+  station_sys::set_world(w)
   // Verify O(1) vm_steps invariance across 50 vs 500 unrelated/completed jobs.
   let lim_steps : Array[Int] = []
   let wait_steps : Array[Int] = []
@@ -158,9 +159,7 @@ test "parity(active-jobs): RUNNING_JOBS_AT_LEAST O(1) vm_steps, RUNNING_WAIT_JOB
         }
       }
       for j in [mk_job("watch", true, None, 1001L), mk_job("command", false, None, 1002L), mk_job("service", false, Some(47123), 1003L)] {
-        jobs.jobs.set(j.id, j)
-        jobs.job_ids.push(j.id)
-        jobs.token_to_job.set(j.token, j.id)
+        let _ = jobs.load_from_store(j)
       }
       // Also seed an unknown SQLite-only running job to ensure stop_waiting_jobs does NOT falsely report it as stopped.
       debug_assert(db.exec("INSERT INTO jobs(id,session_key,state,watch,token,port,started_at,name,command,cwd,log) VALUES('ghost-wait','a','running',0,'ghost-wait',NULL,1007,'','','','')").is_ok(), "seed ghost-wait")
@@ -184,7 +183,8 @@ test "parity(active-jobs): RUNNING_JOBS_AT_LEAST O(1) vm_steps, RUNNING_WAIT_JOB
   debug_assert(up_steps[1] <= up_steps[0] + 60, "UP_JOBS_OF_SESSION vm_steps O(1) 50 vs 500: " + up_steps[0].to_string() + " vs " + up_steps[1].to_string())
 }
 
-test "parity(active-jobs): remote stop propagates job query error without clearing wait, and retry stops watch+command leaving service running" {
+test "parity(active-jobs): remote stop propagates job query error without clearing wait, and retry stops watch+command leaving service running" (w : World) {
+  station_sys::set_world(w)
   let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
   let dir = scratch("ajf-remote-stop-retry")
@@ -227,9 +227,7 @@ test "parity(active-jobs): remote stop propagates job query error without cleari
     }
   }
   for j in [mk_job("watch", true, None, 1001L), mk_job("command", false, None, 1002L), mk_job("service", false, Some(47123), 1003L)] {
-    jobs.jobs.set(j.id, j)
-    jobs.job_ids.push(j.id)
-    jobs.token_to_job.set(j.token, j.id)
+    let _ = jobs.load_from_store(j)
   }
   // 1. Break job query (corrupt active_watch_jobs schema while meta says complete=1): remote stop must return Err and keep wait intact.
   debug_assert(db.exec("ALTER TABLE active_watch_jobs RENAME TO active_watch_jobs_bak; CREATE TABLE active_watch_jobs(broken INT)").is_ok(), "break active_watch_jobs")
@@ -271,12 +269,12 @@ test "parity(active-jobs-upgrade-bounded): per-step vm_steps stay O(1) bounded a
       ajf_drop_active_tables(db)
       let w_val = if watched { 1L } else { 0L }
       let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        for i in 0..<n {
-          let _ = t.run(
-            "INSERT INTO jobs(id,session_key,state,watch,token,name,command,cwd,started_at,log) VALUES(?1,'s','running',?2,?3,'','','',1,'')",
-            [base_codec::json_str("job-" + i.to_string()), sql_db::int64_to_json(w_val), base_codec::json_str("tok-" + i.to_string())],
-          )?
-        }
+        let _ = t.run(
+          "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+          "INSERT INTO jobs(id,session_key,state,watch,token,name,command,cwd,started_at,log) " +
+          "SELECT 'job-' || i,'s','running',?2,'tok-' || i,'','','',1,'' FROM seq",
+          [base_codec::json_int(n), sql_db::int64_to_json(w_val)],
+        )?
         Ok(())
       })
       if !watched {
@@ -306,12 +304,12 @@ test "parity(active-jobs-upgrade-bounded): per-step vm_steps stay O(1) bounded a
     debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
     ajf_drop_active_tables(db)
     let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<n {
-        let _ = t.run(
-          "INSERT INTO jobs(id,session_key,state,watch,token,name,command,cwd,started_at,log) VALUES(?1,'s','running',?2,?3,'','','',1,'')",
-          [base_codec::json_str("job-" + i.to_string()), sql_db::int64_to_json((i % 2).to_int64()), base_codec::json_str("tok-" + i.to_string())],
-        )?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO jobs(id,session_key,state,watch,token,name,command,cwd,started_at,log) " +
+        "SELECT 'job-' || i,'s','running',i % 2,'tok-' || i,'','','',1,'' FROM seq",
+        [base_codec::json_int(n)],
+      )?
       Ok(())
     })
     debug_assert(station_store::install_active_watches(db).is_ok(), "install watches")
@@ -349,15 +347,16 @@ fn ajf_make_legacy_file(tag : String) -> (String, String, sql_db::Db) {
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
   st.close()
   let old = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = old.exec("PRAGMA synchronous = OFF;")
   ajf_drop_active_tables(old)
   debug_assert(old.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'mine','test',1)").is_ok(), "seed thread_sessions")
   let _ = old.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<120 {
-      let _ = t.run(
-        "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log,watch,queued) VALUES(?1,'other',?1,'true','/',NULL,?2,'running',?3,'/dev/null',0,0)",
-        [base_codec::json_str("other-" + i.to_string()), base_codec::json_str("tok-" + i.to_string()), sql_db::int64_to_json(i.to_int64())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 120) " +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log,watch,queued) " +
+      "SELECT 'other-' || i,'other','other-' || i,'true','/',NULL,'tok-' || i,'running',i,'/dev/null',0,0 FROM seq",
+      [],
+    )?
     let _ = t.exec("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log,watch,queued) VALUES('watch','mine','watch','true','/',NULL,'watch-tok','running',200,'/dev/null',1,0),('command','mine','command','true','/',NULL,'cmd-tok','running',201,'/dev/null',0,0),('remote_queue','mine','remote','true','/',NULL,'rem-tok','running',202,'/dev/null',0,1),('service','mine','service','true','/',5432,'svc-tok','running',203,'/dev/null',0,0),('restart','mine','restart','true','/',5433,'rst-tok','exited',204,'/dev/null',0,0)")?
     Ok(())
   })
@@ -392,7 +391,8 @@ fn ajf_assert_answers(db : sql_db::Db, old : sql_db::Db) -> Unit {
   debug_assert(ajf_eq(got_q, exp_q), "list_remote_queue_jobs matches ground truth")
 }
 
-test "parity(active-jobs-upgrade-integration): concurrent old-connection writes, tie-breaking across publication, reopen resume, and handover wait" {
+test "parity(active-jobs-upgrade-integration): concurrent old-connection writes, tie-breaking across publication, reopen resume, and handover wait" (w : World) {
+  station_sys::set_world(w)
   // 1. Concurrent old-connection writes throughout multi-step preparation and after verified publication.
   let (dir1, path1, old1) = ajf_make_legacy_file("conc")
   let st1 = match station_store::Store::open(path1) { Ok(s) => s; Err(e) => panic(e.message) }

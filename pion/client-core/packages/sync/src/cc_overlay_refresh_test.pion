@@ -1,0 +1,168 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+import "sqlite_shell"
+
+fn overlay_test_take(core : ClientCore, events : Array[CoreEvent], subs : Array[(Int64, protocol::Topic)] = []) -> ChatTally {
+  let t = ChatTally::new()
+  let s = StationTally::new()
+  for ev in events {
+    if !core.tally_chat_event(t, ev) { let _ = core.tally_station_event(s, t, ev) }
+  }
+  let _ = core.station_tally_refresh(s, t, subs)
+  t
+}
+
+test "overlay scope: overview, pending and unmarked uploads include both ends of moves and waiting pages" {
+  let (core, _, a) = page_test_seed(effect::Runtime::new(), "over-stations")
+  let b = ch_st("st2")
+  let sub = fn(st : String) { protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st))] } }
+  let subs = [(1L, sub(a)), (2L, sub(b)), (3L, sub(a)), (4L, sub(b)), (5L, sub(b))]
+  core.note_chat_sub_target(1L, a, Some(7))
+  core.note_chat_sub_target(2L, a, Some(8))
+  core.note_chat_sub_target(3L, b, Some(42))
+  core.note_chat_sub_target(4L, b, Some(7))
+  core.note_chat_sub_target(5L, b, None)
+  for ev in [CoreEvent::OverlayApplied(a, "overview", "overview"), CoreEvent::OverviewChanged(a, ["chat", "profiles", "part"]),
+    CoreEvent::OverlayApplied(a, "new:k", "pending_queue"), CoreEvent::OverlayApplied(a, "k", "pending_queue"),
+    CoreEvent::OverlayApplied(a, "outbox", "upload")] {
+    let t = overlay_test_take(core, [ev], subs)
+    tch_must(t.chat && !t.chat_all && t.non_row_touch && t.threads.length() == 3, "all unresolved and three resolved pages")
+    tch_must(t.threads.contains(chat_thread_key(a, 7)) && t.threads.contains(chat_thread_key(a, 8)) && t.threads.contains(chat_thread_key(b, 42)), "source and destination")
+    tch_must(!t.threads.contains(chat_thread_key(b, 7)), "same number on a different station")
+    tch_must(overlay_test_take(core, [ev, CoreEvent::OverlayApplied(b, "thread:7", "chat_window")], subs).chat_all, "mixed station and thread")
+  }
+  tch_must(overlay_test_take(core, [CoreEvent::OverviewChanged(a, ["formerly"])]).chat_all, "formerly")
+  tch_must(overlay_test_take(core, [CoreEvent::OverlayApplied(a, "new:k", "pending_made")]).chat_all, "made can rebind a pending reader")
+  tch_must(overlay_test_take(core, [CoreEvent::OverlayApplied("", "outbox", "upload")]).chat_all, "unknown station")
+  for ev in [CoreEvent::OverlayApplied(a, "", "chat.pin"), CoreEvent::OverlayApplied(a, "new:x", "chat.rename"),
+    CoreEvent::OverlayRolledBack(a, "m", "chat.send", "discarded", ""), CoreEvent::OverlayRolledBack(a, "new:k", "session.new", "pending_gone", "")] {
+    let t = overlay_test_take(core, [ev])
+    tch_must(t.chat_all && t.all_dirty, "a key without a proved thread")
+  }
+  core.stop()
+}
+
+test "overlay scope: identical upload payloads retain distinct targets across partial frame takes" {
+  let (core, _, st) = page_test_seed(effect::Runtime::new(), "over-uploads")
+  let box = core.local_outbox
+  let _ = core.drain_frame()
+  for th in [7, 8] {
+    let _ = box.queue_message(page_test_message(st, th))
+    box.upload_changed("pic" + th.to_string(), [("sent", base_codec::json_int(1))])
+  }
+  for th in [7, 8] {
+    let batch = core.drain_frame(most=Some(1))
+    tch_must(batch.length() == 1 && batch[0] is CoreEvent::OverlayApplied(_, "outbox", "upload"), "compatible payload")
+    let t = overlay_test_take(core, batch)
+    tch_must(!t.chat_all && t.threads.length() == 1 && t.threads.contains(chat_thread_key(st, th)) && !t.chats, "upload's own thread")
+  }
+  box.tell_target(CoreEvent::OverlayApplied(st, "outbox", "upload"), Some(7))
+  core.outbox.clear()
+  core.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
+  tch_must(overlay_test_take(core, core.drain_frame()).threads.length() == 0, "no stale association")
+  box.tell_target(CoreEvent::OverlayApplied(st, "outbox", "upload"), Some(7))
+  let _ = core.auth.bump_aggregate()
+  tch_must(overlay_test_take(core, core.drain_frame()).chat_all, "authorization changed after enqueue")
+  core.stop()
+}
+
+test "overlay scope: rollback belongs to the refused write and held archive waits for reconnect" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let at = ch_st("st1")
+  pra_put_card_chat(core, at, "one", 7, "null")
+  let _ = core.drain_frame()
+  let params = "{\"station\":\"" + at + "\",\"thread\":7,"
+  for i in 0..<2 {
+    let _ = ch_call(core, 20 + i, "chat.hide", params + "\"hidden\":" + (if i == 0 { "true" } else { "false" }) + "}")
+  }
+  let _ = rt.run_ready()
+  let t = overlay_test_take(core, core.drain_frame())
+  tch_must(t.all_dirty && !t.chat_all && t.threads.contains(chat_thread_key(at, 7)), "two writes, one thread")
+  station.answer("PUT", "/threads/7/hidden", 403, "{}")
+  let _ = rt.run_ready()
+  let undo = overlay_test_take(core, core.drain_frame())
+  tch_must(undo.marks && !undo.chat_all && undo.threads.contains(chat_thread_key(at, 7)) && core.local_outbox.queued_overlays.length() == 1, "first rollback retains the second write")
+  core.set_online(false)
+  let _ = ch_ok(core, 22, "chat.archive", params + "\"session\":\"one\",\"archived\":true}")
+  tch_must(core.local_outbox.held_archives(at).length() == 1, "held offline")
+  let _ = core.drain_frame()
+  core.set_online(true)
+  core.local_outbox.flush_station_offline(rt, at)
+  let _ = rt.run_ready()
+  tch_must(station.count("POST", "/threads/7/archive") == 1, "once on reconnect")
+  station.answer("POST", "/threads/7/archive", 403, "{}")
+  let _ = rt.run_ready()
+  let rejected = overlay_test_take(core, core.drain_frame())
+  tch_must(rejected.marks && rejected.chats && core.local_outbox.held_archives(at).length() == 0, "held archive rolled back")
+  core.stop()
+}
+
+test "overlay scope: unresolved selectors and failed move reads keep the full refresh" {
+  let (core, sim, st) = page_test_seed(effect::Runtime::new(), "over-failure")
+  let _ = core.drain_frame()
+  let take = fn(key : String, th : Int) {
+    core.local_outbox.tell_target(CoreEvent::OverlayApplied(st, key, "chat.pin"), Some(th))
+    overlay_test_take(core, core.drain_frame())
+  }
+  tch_must(take("absent", 7).chat_all, "unknown session")
+  sim.fail_sql_contains = "FROM moved"
+  tch_must(take("thread:7", 7).chat_all, "failed move lookup")
+  sim.fail_sql_contains = ""
+  core.local_outbox.tell_target(CoreEvent::OverlayApplied(st, "thread:7", "archive"), Some(7))
+  core.archive_changed(st)
+  tch_must(overlay_test_take(core, core.drain_frame()).overlay_workspace.is_none(), "archive changed")
+  core.stop()
+}
+
+test "overlay scope: a pin below the window and an archive reproject the whole workspace" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("overlay-window")
+  let db = match store::open_account_db(sh.sh, "overlay-window") {
+    sql::SqlResult::Ok(h) => h.db
+    _ => panic("open")
+  }
+  let mock = ChStation::new()
+  let core = ch_core_db(rt, mock, db)
+  core.attach_station_transport(DL_ST, mock.transport(), workspace=OPS_WS)
+  let ev = match core.station_events(DL_ST) { Some(e) => e; None => panic("no station") }
+  let rows = wr_chats(100)
+  rows.push(gp_parse("{\"id\":\"last-row\",\"session\":\"chat:last\",\"thread\":101,\"title\":\"Last\",\"lastActiveAt\":1700000000000,\"agents\":[{\"key\":\"chat:last\",\"process\":\"cold\"}]}"))
+  tch_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  wr_window(core, 10, "", 20)
+  go_collapse(core, 11, false, ["project:alpha"])
+  let visible = fn(id : Int) {
+    base_codec::json_stringify(wr_same(core, id, "", "by time")).contains("last-row")
+  }
+  tch_must(!visible(12), "below window")
+  let _ = core.drain_frame()
+  let p = "{\"station\":\"" + DL_ST + "\",\"session\":\"chat:last\","
+  let _ = ch_call(core, 20, "chat.pin", p + "\"pinned\":true}")
+  let _ = rt.run_ready()
+  let pin = overlay_test_take(core, core.drain_frame())
+  tch_must(pin.all_dirty && !pin.chat_all && pin.threads.contains(chat_thread_key(DL_ST, 101)), "row id differs from session")
+  tch_must(visible(21), "pin enters window")
+  let _ = wr_same(core, 23, ",\"groupBy\":\"arc\"", "collapsed project")
+  let _ = ch_call(core, 30, "chat.archive", p + "\"archived\":true}")
+  let _ = rt.run_ready()
+  let archived = overlay_test_take(core, core.drain_frame())
+  tch_must(archived.all_dirty && archived.marks && !visible(31), "archive removes row")
+  mock.answer("POST", "/sessions/chat%3Alast/archive", 403, "{}")
+  let _ = rt.run_ready()
+  let restored = overlay_test_take(core, core.drain_frame())
+  tch_must(restored.all_dirty && restored.marks && visible(33), "refusal restores the pinned row")
+  core.local_outbox.tell_target(CoreEvent::OverlayApplied(DL_ST, "chat:last", "chat.hide"), Some(7))
+  tch_must(overlay_test_take(core, core.drain_frame()).chat_all, "thread and session disagree")
+  let dest = ch_st("st2")
+  let _ = store::put_moved(db, DL_ST, "chat:last", Some(store::MovedTo::{ station: dest, thread: Some(101), there: Some(8), at: Some(1L), came: false }))
+  core.local_outbox.tell_target(CoreEvent::OverlayApplied(DL_ST, "outbox", "upload"), Some(101))
+  let moved = overlay_test_take(core, core.drain_frame())
+  tch_must(!moved.chat_all && moved.threads.contains(chat_thread_key(dest, 8)) && moved.threads.contains(chat_thread_key(DL_ST, 101)), "both move endpoints")
+  core.stop()
+  sh.dispose()
+}

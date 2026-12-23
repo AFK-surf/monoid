@@ -1,5 +1,5 @@
 // Linux pressure stall information (/proc/pressure/*) and /proc/vmstat stall parsing
-// and two-sample window delta calculation (1:1 port of `station/src/ops/pressure.ts`).
+// and two-sample window delta calculation.
 
 import "base_codec"
 import "station_sys"
@@ -9,6 +9,8 @@ pub struct Pressure {
   pub cpu_some : Int64
   pub memory_some : Int64
   pub memory_full : Int64
+  pub io_some : Option[Int64]
+  pub io_full : Option[Int64]
   pub compact_stalls : Int64
   pub alloc_stalls : Int64
 }
@@ -24,6 +26,8 @@ pub struct PressureDelta {
   pub window_cpu_wait_ms : Int64
   pub window_memory_wait_ms : Int64
   pub window_memory_stall_ms : Int64
+  pub window_io_wait_ms : Option[Int64]
+  pub window_io_stall_ms : Option[Int64]
   pub window_compact_stalls : Int64
   pub window_alloc_stalls : Int64
 }
@@ -98,6 +102,13 @@ fn delta_us_to_ms(a : Int64, b : Int64) -> Int64 {
   (diff + 500L) / 1000L
 }
 
+fn io_delta_ms(before : Option[Int64], after : Option[Int64]) -> Option[Int64] {
+  match (before, after) {
+    (Some(b), Some(a)) => Some(delta_us_to_ms(b, a))
+    _ => None
+  }
+}
+
 fn clamp_nonneg_i64(v : Int64) -> Int64 {
   if v < 0L { 0L } else { v }
 }
@@ -110,6 +121,8 @@ pub fn pressure_since(before : Option[Pressure], after : Option[Pressure]) -> Op
         window_cpu_wait_ms: delta_us_to_ms(b.cpu_some, a.cpu_some),
         window_memory_wait_ms: delta_us_to_ms(b.memory_some, a.memory_some),
         window_memory_stall_ms: delta_us_to_ms(b.memory_full, a.memory_full),
+        window_io_wait_ms: io_delta_ms(b.io_some, a.io_some),
+        window_io_stall_ms: io_delta_ms(b.io_full, a.io_full),
         window_compact_stalls: clamp_nonneg_i64(a.compact_stalls - b.compact_stalls),
         window_alloc_stalls: clamp_nonneg_i64(a.alloc_stalls - b.alloc_stalls),
       })
@@ -135,6 +148,14 @@ pub fn pressure_now() -> Option[Pressure] {
     Ok(b) => b.to_string()
     Err(_) => return None
   }
+  let io_txt = match station_sys::read_file_strict("/proc/pressure/io") {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+  pressure_sample(cpu_txt, mem_txt, vm_txt, io_txt)
+}
+
+fn pressure_sample(cpu_txt : String, mem_txt : String, vm_txt : String, io_txt : String) -> Option[Pressure] {
   let cpu_some = match stall_total(cpu_txt, "some") {
     Some(v) => v
     None => return None
@@ -147,11 +168,18 @@ pub fn pressure_now() -> Option[Pressure] {
     Some(v) => v
     None => return None
   }
+  // Keep the other counters even if the kernel reports no I/O totals or only one.
+  let (io_some, io_full) = match (stall_total(io_txt, "some"), stall_total(io_txt, "full")) {
+    (Some(s), Some(f)) => (Some(s), Some(f))
+    _ => (None, None)
+  }
   let vm = vm_stalls(vm_txt)
   Some(Pressure::{
     cpu_some: cpu_some,
     memory_some: memory_some,
     memory_full: memory_full,
+    io_some: io_some,
+    io_full: io_full,
     compact_stalls: vm.compact_stalls,
     alloc_stalls: vm.alloc_stalls,
   })
@@ -159,7 +187,11 @@ pub fn pressure_now() -> Option[Pressure] {
 
 /// Concise stall-log suffix for Linux pressure deltas.
 pub fn pressure_delta_summary(d : PressureDelta) -> String {
+  let io = match (d.window_io_wait_ms, d.window_io_stall_ms) {
+    (Some(iw), Some(is_)) => " io_wait=" + iw.to_string() + "ms io_stall=" + is_.to_string() + "ms"
+    _ => ""
+  }
   " (cpu_wait=" + d.window_cpu_wait_ms.to_string() + "ms mem_wait=" + d.window_memory_wait_ms.to_string() +
-  "ms mem_stall=" + d.window_memory_stall_ms.to_string() + "ms compact=" + d.window_compact_stalls.to_string() +
+  "ms mem_stall=" + d.window_memory_stall_ms.to_string() + "ms" + io + " compact=" + d.window_compact_stalls.to_string() +
   " alloc=" + d.window_alloc_stalls.to_string() + ")"
 }

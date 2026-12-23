@@ -1,0 +1,40 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+pub fn vault_empty_item() -> core_bus::TypedVaultItem {
+  core_bus::TypedVaultItem::{
+    id: "", has_name: false, name: Option::None, kind: "", about: "", listed: false, mine: false, env: "", lasts: "",
+    modes: [].take_imm(), hosts: [].take_imm(), kind_text: "", agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: [].take_imm(),
+  }
+}
+
+/// Sensitive values have no last_said entry.
+pub fn vault_items_typed_of(v : codec::Json) -> Option[core_bus::TypedVaultItemsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::VaultItems(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+pub fn vault_items_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedVaultItem] {
+  if v is Some(head) && vault_items_typed_of(head) is Some(snap) { return snap.items }
+  let out : Array[core_bus::TypedVaultItem] = []
+  for row in settings::items(v, "items") {
+    let iv = Some(row)
+    let shut : Array[core_bus::TypedVaultField] = []
+    for f in settings::items(iv, "shut") {
+      let fv = Some(f)
+      shut.push(core_bus::TypedVaultField::{ key: settings::text(fv, "key"), label: settings::text(fv, "label"), value: settings::text(fv, "value") })
+    }
+    out.push(core_bus::TypedVaultItem::{
+      id: settings::text(iv, "id"), has_name: settings::has(iv, "name"), name: settings::opt_text(iv, "name"),
+      kind: settings::text(iv, "kind"), about: settings::text(iv, "about"), listed: settings::flag(iv, "listed"),
+      mine: settings::flag(iv, "mine"), env: settings::text(iv, "env"), lasts: settings::text(iv, "lasts"),
+      modes: settings::strings(iv, "modes").take_imm(), hosts: settings::strings(iv, "hosts").take_imm(), kind_text: settings::text(iv, "kindText"),
+      agent_text: settings::text(iv, "agentText"), line_text: settings::text(iv, "lineText"),
+      how_text: settings::text(iv, "howText"), lasts_text: settings::text(iv, "lastsText"), shut: shut.take_imm(),
+    })
+  }
+  out.take_imm()
+}

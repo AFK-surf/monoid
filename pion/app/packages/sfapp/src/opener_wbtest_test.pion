@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "sfpages"
 import "ui"
 import "utf16"
@@ -541,7 +542,7 @@ test "small: subchats sheet aligns heading, shows header counts, collapses/expan
                   let (x_archived, _, _, _) = collections::opt_unwrap(t.rect_of("已归档"))
                   let (x_row_title, _, _, _) = collections::opt_unwrap(t.rect_of("安卓构建与冒烟测试"))
                   if !((x_archived - x_row_title).abs() <= 1.0) { panic("assertion failed at opener_wbtest.mbt:457: archived head x=\{dmath::format_double_shortest(x_archived)} must align with row titles x=\{dmath::format_double_shortest(x_row_title)}") }
-                  if !(t.find("暂无进行中") is Option::None) { panic("assertion failed at opener_wbtest.mbt:458: expected true") }
+                  if !(t.find("1 已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:458: no done count while active subchats exist") }
                   if !(t.find("1 进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:459: expected running count in sheet head_end") }
                   if !(t.find("1 待处理") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:460: expected need count in sheet head_end") }
                   if !(t.find("正在运行端到端用例") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:461: active subchat stateText must show") }
@@ -867,14 +868,14 @@ test "small: tall sheet folds done and archived under those at work, done-only l
             _ => { panic("abort: fail at opener_wbtest.mbt:723: expected last done subchat s-c4 open") }
           }
 
-          // 2) done-only sheet: none at work, so its 3 done ones lead, whole, with no 已完成 head and no more to show; 暂无进行中
+          // 2) done-only sheet: none at work, so its 3 done ones lead, whole, with no 已完成 head and no more to show; 3 已完成 said
           // said; 已归档 folded under them
           let calls2 : Array[Made] = []
           let t2 = decide_core(calls2, "chat-subchats-done-only")
           t2.run_for(ui::move_most_ms)
           if !(t2.audit() == []) { panic("assert_eq failed at opener_wbtest.mbt:731") }
           if !(t2.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:732: expected true") }
-          if !(t2.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:733: expected true") }
+          if !(t2.find("3 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:733: expected true") }
           if !(t2.find("展开其余") is Option::None) { panic("assertion failed at opener_wbtest.mbt:734: expected true") }
           for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
             if !(t2.query(.Button, label=title) is Some(_)) { panic("assertion failed at opener_wbtest.mbt:736: " + title) }
@@ -946,7 +947,7 @@ test "wide and small: sub-chats that stopped without a state fold into 已完成
 }
 
 ///|
-test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 head, 暂无进行中), 已归档 folded under them" {
+test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 head, 3 已完成), 已归档 folded under them" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-subchats-done-only")
   t.draw()
@@ -955,7 +956,7 @@ test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 
   if !(t.all(.Dialog).length() > 0) { panic("assertion failed at opener_wbtest.mbt:798: expected subchats popover dialog") }
   if !(collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }) == []) { panic("assert_eq failed at opener_wbtest.mbt:799") }
   if !(t.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:800: expected true") }
-  if !(t.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:801: expected true") }
+  if !(t.find("3 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:801: expected true") }
   if !(t.find("展开其余") is Option::None) { panic("assertion failed at opener_wbtest.mbt:802: expected true") }
   for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
     if !(t.query(.Button, label=title) is Some(_)) { panic("assertion failed at opener_wbtest.mbt:804: " + title) }
@@ -985,7 +986,7 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
     }
     if !(t.query(.Button, label="收尾回归与变更日志核对") is Option::None) { panic("assertion failed at opener_wbtest.mbt:829: \{at}: the 14th folded") }
     if !(t.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:830: " + at) }
-    if !(t.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:831: " + at) }
+    if !(t.find("14 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:831: " + at) }
     match t.query(.Button, label="展开其余 11 个") {
       Some(more) => {
 
@@ -994,6 +995,13 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
         t.click(.Button, label="展开其余 11 个")
         t.run_for(ui::move_most_ms)
         if !(faults() == []) { panic("assert_eq failed at opener_wbtest.mbt:837: \{at} open") }
+        // Expanding in place must keep the latest 3 rows at the top of the viewport instead of jumping down to 收起其余.
+        let d_open = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+        let seen_open = collections::arr_map(collections::arr_filter(t
+          .words(), fn(w) { w.5 > 0.5 && w.1 >= d_open.0 && w.1 <= d_open.0 + d_open.2 && w.2 >= d_open.1 && w.2 + w.4 <= d_open.1 + d_open.3 + 0.5 }), fn(w) { w.0 })
+        for title in done_many_first {
+          if !(seen_open.contains(title)) { panic("assertion failed: \{at}: \{title} must remain visible right after 展开其余: \{seen_open.join("|")}") }
+        }
         // (all 14 then, the press under the last: scrolled to)
         scroll(t)
         if !(t.query(.Button, label="收尾回归与变更日志核对") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:840: \{at}: the 14th shown once open") }
@@ -1001,6 +1009,18 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
           Some(less) => {
 
             if !(less.expanded == Some(true)) { panic("assert_eq failed at opener_wbtest.mbt:842: " + at) }
+            // After scrolling to the bottom, no stale press_room gap should remain below the last row (已归档).
+            let d_bot = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+            let foot_top = match t.query(.Button, label="在侧栏查看") {
+              Some(fb) => fb.rect.1
+              Option::None => d_bot.1 + d_bot.3
+            }
+            let last_btn = match t.query(.Button, label="已归档") {
+              Some(ab) => ab.rect
+              Option::None => less.rect
+            }
+            let gap_under = foot_top - (last_btn.1 + last_btn.3)
+            if !(gap_under <= 64.0) { panic("assertion failed: \{at}: stale empty space under bottom row: gap=\{dmath::format_double_shortest(gap_under)} last_bottom=\{dmath::format_double_shortest(last_btn.1 + last_btn.3)} foot_top=\{dmath::format_double_shortest(foot_top)}") }
             if !(faults() == []) { panic("assert_eq failed at opener_wbtest.mbt:843: \{at} scrolled") }
             t.click(.Button, label="收起其余 11 个")
             t.run_for(ui::move_most_ms)
@@ -1084,7 +1104,7 @@ fn composer_right_capsule_check(t : ui::Tester, at : String, labels : Array[Stri
     }
     let lines = collections::arr_filter(t
       .drawn_rects(), fn(d) {
-        d.2 <= 1.01 && d.3 >= 11.5 && d.3 <= 12.5 && d.0 >= cap.0 && d.0 + d.2 <= cap.0 + cap.2 && d.1 >= cap.1 && d.1 + d.3 <= cap.1 + cap.3
+        d.2 <= 1.01 && d.3 >= cap.3 - 1.0 && d.3 <= cap.3 + 0.5 && d.0 >= cap.0 && d.0 + d.2 <= cap.0 + cap.2 && d.1 >= cap.1 - 0.5 && d.1 + d.3 <= cap.1 + cap.3 + 0.5
     })
 
     if !(lines.length() == (labels.length() - 1)) { panic("assert_eq failed at opener_wbtest.mbt:920: \{at}: hairlines in the capsule: \{repr_array(collections::arr_map(lines, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
@@ -1273,4 +1293,216 @@ test "wide popover, side panel, and small sheet: pull-down search hidden by defa
     }
     _ => { { panic("abort: fail at opener_wbtest.mbt:1023: expected popover search after pull down") } }
   }
+}
+
+///|
+test "small: subchats sheet hides same-station mark, shows done count, and keeps fixed two-line height with trailing-corner agent badge" {
+  new_run()
+  let base = sffixture::fixture("chat-subchats-pop")
+  let agent = fn(key : String, maker : String, runtime : String, text : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("key", codec::Json::String(key)),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))]))),
+      ("runtime", codec::Json::String(runtime)),
+      ("agentText", codec::Json::String(text)),
+    ]))
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let raw = (base.topic_read)(name, params)
+    if name != "chat" {
+      return raw
+    }
+    match raw.value {
+      Some(codec::Json::Object(m)) => {
+        let m = m.copy()
+        m.set("opened", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st1")),
+            ("session", codec::Json::String("s-same")),
+            ("title", codec::Json::String("同站已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成")),
+            ("stationName", codec::Json::String("Willow")),
+            ("stationIcon", codec::Json::String("glyph:laptop:teal")),
+            ("agents", codec::Json::Array([agent("c1", "anthropic", "claude", "Claude Sonnet 5.5")])),
+            ("led", codec::Json::True),
+          ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st2")),
+            ("session", codec::Json::String("s-other")),
+            ("title", codec::Json::String("跨站已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成")),
+            ("stationName", codec::Json::String("Maple")),
+            ("stationIcon", codec::Json::String("glyph:desktop:blue")),
+            ("agents", codec::Json::Array([agent("c2", "openai", "codex", "GPT-6.2 Astra")])),
+            ("led", codec::Json::True),
+          ])),
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("station", codec::Json::String("ws1/st1")),
+            ("session", codec::Json::String("s-said")),
+            ("title", codec::Json::String("有回复已完成")),
+            ("stateLead", codec::Json::String("done")),
+            ("stateText", codec::Json::String("已完成：都改好了")),
+            ("stateRest", codec::Json::String("都改好了")),
+            ("stationName", codec::Json::String("Willow")),
+            ("stationIcon", codec::Json::String("glyph:laptop:teal")),
+            ("led", codec::Json::True),
+          ])),
+        ]))
+        sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)) }
+      }
+      _ => raw
+    }
+  } }
+  open_fixture_over("chat-subchats-pop", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/opener_wbtest_test.pion:1325@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("3 已完成") is Some(_)) { panic("assertion failed: done count header shown") }
+  let same_rect = match t.query(.Button, label="同站已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: same-station row shown")
+  }
+  let other_rect = match t.query(.Button, label="跨站已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: cross-station row shown")
+  }
+  let said_rect = match t.query(.Button, label="有回复已完成") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: said row shown")
+  }
+  if !((same_rect.3 - said_rect.3).abs() <= 0.5 && (other_rect.3 - said_rect.3).abs() <= 0.5) {
+    panic("assertion failed: Small sheet bare ended rows must keep fixed two-line height (\{same_rect.3}, \{other_rect.3} vs \{said_rect.3})")
+  }
+  if !(t.query(.Image, label="Willow") is Option::None) { panic("assertion failed: same-station mark must be hidden in Small sheet") }
+  let station = match t.query(.Image, label="Maple") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: cross-station mark Maple must be shown in Small sheet")
+  }
+  let agent_rect = match t.query(.Image, label="GPT-6.2 Astra") {
+    Some(n) => n.rect
+    Option::None => panic("assertion failed: agent badge GPT-6.2 Astra must be shown in Small sheet")
+  }
+  if !(agent_rect.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: Small sheet agent badge must stay in trailing corner below station mark") }
+  if !(t.audit() == []) { panic("assert_eq failed: Small sheet audit faults") }
+}
+
+///|
+test "subchats folded heads and more rows share the panel separator in Comma" {
+  let phone = ("phone", 390.0, 844.0, 2, "")
+  for comma in [false, true] {
+    for case in [("chat-subchats-pop", "已归档"), ("chat-subchats-done-many", "展开其余 11 个")] {
+      let (mode, label) = case
+      let t = screen_in(mode, phone, "zh", comma=comma)
+      t.run_for(ui::move_most_ms)
+      let row = collections::opt_unwrap(t.query(.Button, label=label)).rect
+      let lines = collections::arr_filter(t.boxes_held(), fn(b) {
+        b.bg != 0L && b.h == sf::rule_w && b.w > 250.0 && (b.y - row.1).abs() < 8.0
+      })
+      if lines.length() != 1 || (lines[0].w > row.2) != comma {
+        panic("\{mode} comma \{comma}: expected one separator above \{label}, got \{lines.length()}")
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "small: stretched subchats sheet fills height, reveals search without clipping archived row, and shows elapsed clock from src.now" {
+  let prev_now = sfbase::src_now.v
+  sfbase::src_now.v = fn() { 0.0 }
+  let fake_now = 1_000_000.0
+  let since_at = fake_now - 130_000.0
+  for comma in [false, true] {
+    new_run()
+    sf::set_comma_look(comma)
+    let base = sffixture::fixture("chat-subchats-tall")
+    let src : sfbase::Source = sfbase::Source::{ ..base, now: fn() { fake_now }, topic_read: fn(name, params) {
+      let raw = (base.topic_read)(name, params)
+      if name != "chat" {
+        return raw
+      }
+      match raw.value {
+        Some(codec::Json::Object(m)) => {
+          let m = m.copy()
+          match m.get("opened") {
+            Some(codec::Json::Array(arr)) => {
+              let out : Array[codec::Json] = []
+              for item in arr {
+                match item {
+                  codec::Json::Object(om) => {
+                    let om = om.copy()
+                    if om.get("mark") is Some(codec::Json::String("run")) {
+                      om.set("since", codec::Json::Number(since_at, Option::None))
+                    }
+                    out.push(codec::Json::Object(om))
+                  }
+                  _ => out.push(item)
+                }
+              }
+              m.set("opened", codec::Json::Array(out))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..raw, value: Some(codec::Json::Object(m)) }
+        }
+        _ => raw
+      }
+    } }
+    open_fixture_over("chat-subchats-tall", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/opener_wbtest_test.pion:subchats_stretch@stillfail")
+    t.run_for(ui::move_most_ms)
+    let want_clock = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130_000.0))])
+    let zero_clock = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(0.0))])
+    let clock_ok = t.find(want_clock) is Some(_) && t.find(zero_clock) is Option::None
+    let dlg0 = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+    let cx = dlg0.0 + dlg0.2 / 2.0
+    t.drag(cx, dlg0.1 + 16.0, cx, 30.0)
+    t.run_for(ui::move_most_ms)
+    let dlg = collections::opt_unwrap(collections::arr_last(t.all(.Dialog))).rect
+    let stretched = dlg.3 >= 844.0 * 0.9
+    let first = collections::opt_unwrap(t.query(.Button, label="安卓构建与冒烟测试")).rect
+    t.wheel(cx, first.1 + 80.0, -80.0)
+    t.run_for(ui::move_most_ms)
+    let search_pos = t.find("搜索子会话")
+    let search_ok = match search_pos {
+      Some((_, sy)) => sy >= dlg.1 && sy < dlg.1 + dlg.3
+      Option::None => false
+    }
+    let mut arch_ok = false
+    let mut arch_info = "none"
+    for w in t.words() {
+      if w.0 == "已归档" {
+        arch_ok = w.2 >= dlg.1 && w.2 + w.4 <= dlg.1 + dlg.3 + 0.5 && w.5 >= 0.99
+        arch_info = "y=\{w.2} h=\{w.4} a=\{w.5}"
+      }
+    }
+    let faults = t.audit()
+    sf::set_comma_look(false)
+    if !clock_ok {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: expected running clock '\{want_clock}' (not '\{zero_clock}') from src.now")
+    }
+    if !stretched {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: expected stretched subchats sheet >= 90% viewport, got \{dlg.3}")
+    }
+    if !search_ok {
+      let s_info = match search_pos {
+        Some((sx, sy)) => "(\{sx}, \{sy})"
+        Option::None => "none"
+      }
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: search field not revealed inside stretched sheet (search=\{s_info}, dlg_y=\{dlg.1}, dlg_h=\{dlg.3})")
+    }
+    if !arch_ok {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: archived row clipped or faded after revealing search (arch=\{arch_info}, dlg_y=\{dlg.1}, dlg_h=\{dlg.3})")
+    }
+    if !(faults == []) {
+      sfbase::src_now.v = prev_now
+      panic("comma=\{comma}: unexpected audit faults: " + faults.join("; "))
+    }
+  }
+  sfbase::src_now.v = prev_now
 }

@@ -26,6 +26,7 @@ import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
 import { loadMesh, type Connection } from "../src/mesh/native.ts";
 import { Reader } from "../src/mesh/wire.ts";
 import { GrantKey } from "./fake-control-plane.ts";
+import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
 const addon = (() => {
@@ -35,9 +36,7 @@ const addon = (() => {
     return null;
   }
 })();
-const skip = binary === null ? NO_STATION
-  : process.platform === "win32" ? "the launcher's descriptors and signals are Unix's"
-  : false;
+const skip = process.platform === "win32" ? "the launcher's descriptors and signals are Unix's" : givenElsewhere(binary, NO_STATION);
 const skipMesh = skip !== false ? skip : addon === null ? "the mesh addon is not built here (scripts/native.ts run mesh)" : false;
 
 const dirs: string[] = [];

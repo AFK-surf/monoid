@@ -1,0 +1,129 @@
+// Tests for `classic.pion` and `apply_prefs_patch`'s `classic` handling.
+
+import "base_codec"
+import "sql"
+
+fn cl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn cl_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn cl_text(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+test "classic_of: omitted when absent or empty, keeps only known true switches sorted" {
+  cl_must(classic_of(None) is None, "none")
+  cl_must(classic_of(Some(cl_parse("[]"))) is None, "array")
+  cl_must(classic_of(Some(cl_parse("{}"))) is None, "empty")
+  cl_must(classic_of(Some(cl_parse("{\"stopOnEmpty\":false,\"nope\":true,\"escStop\":1}"))) is None, "only false/unknown/bad")
+  match classic_of(Some(cl_parse("{\"workingStop\":true,\"nope\":true,\"stopOnEmpty\":true,\"escStop\":false}"))) {
+    Some(j) => cl_must(cl_text(j) == "{\"stopOnEmpty\":true,\"workingStop\":true}", "got: " + cl_text(j))
+    None => panic("expected Some")
+  }
+}
+
+test "prefs.set: classic validates ids and bools, merges true, drops false/null, omits empty" {
+  let ok = fn(cur : String, patch : String) -> String {
+    match apply_prefs_patch(cl_parse(cur), cl_parse(patch), false, 1L) {
+      Ok(j) => {
+        let fs : Array[(String, base_codec::Json)] = []
+        for k in ["classic", "appearance"] {
+          match base_codec::json_get(j, k) {
+            Some(v) => fs.push((k, v))
+            None => ()
+          }
+        }
+        cl_text(base_codec::json_obj(fs))
+      }
+      Err(e) => panic("refused: " + e)
+    }
+  }
+  let refused = fn(cur : String, patch : String) -> String {
+    match apply_prefs_patch(cl_parse(cur), cl_parse(patch), false, 1L) {
+      Ok(j) => panic("taken: " + cl_text(j))
+      Err(e) => e
+    }
+  }
+  cl_must(ok("{}", "{\"classic\":{\"stopOnEmpty\":true}}") == "{\"classic\":{\"stopOnEmpty\":true}}", "enable one")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"escStop\":true}}") == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true}}", "merge sorted")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true,\"escStop\":true}}", "{\"classic\":{\"stopOnEmpty\":false}}") == "{\"classic\":{\"escStop\":true}}", "false drops key")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"stopOnEmpty\":false}}") == "{}", "last false removes classic")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true}}", "{\"classic\":{\"stopOnEmpty\":null}}") == "{}", "null removes classic")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":false,\"nope\":true}}", "{\"appearance\":\"dark\"}") == "{\"appearance\":\"dark\"}", "load cleans invalid/false")
+  cl_must(ok("{\"classic\":{\"stopOnEmpty\":true,\"nope\":true}}", "{\"appearance\":\"dark\"}") == "{\"classic\":{\"stopOnEmpty\":true},\"appearance\":\"dark\"}", "load keeps valid true")
+  cl_must(refused("{}", "{\"classic\":{\"nope\":true}}") == "invalid:classic.nope", "unknown id refused")
+  cl_must(refused("{}", "{\"classic\":{\"stopOnEmpty\":1}}") == "invalid:classic.stopOnEmpty", "non-bool refused")
+  cl_must(refused("{}", "{\"classic\":{\"stopOnEmpty\":\"yes\"}}") == "invalid:classic.stopOnEmpty", "string refused")
+}
+
+test "classic_sync: patch validation, overlay, JSON and SQLite round-trip" {
+  match validate_classic_patch(cl_parse("null")) {
+    Ok(xs) => cl_must(xs.length() == 7 && xs[0] == ("autoScroll", false) && xs[4] == ("modelInstant", false) && xs[6] == ("workingStop", false), "null clears all 7")
+    Err(e) => panic("null failed: " + e)
+  }
+  match validate_classic_patch(cl_parse("{\"stopOnEmpty\":true,\"escStop\":null,\"workingStop\":false}")) {
+    Ok(xs) => cl_must(xs.length() == 3 && xs[0] == ("stopOnEmpty", true) && xs[1] == ("escStop", false) && xs[2] == ("workingStop", false), "valid obj")
+    Err(e) => panic("obj failed: " + e)
+  }
+  cl_must(validate_classic_patch(cl_parse("[]")) is Err("invalid:classic"), "array refused")
+  cl_must(validate_classic_patch(cl_parse("{\"nope\":true}")) is Err("invalid:classic.nope"), "unknown refused")
+  cl_must(validate_classic_patch(cl_parse("{\"stopOnEmpty\":1}")) is Err("invalid:classic.stopOnEmpty"), "num refused")
+
+  let parsed = match classic_sync_from_json(cl_parse("{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true,\"nope\":true},\"rev\":4,\"pending\":{\"stopOnEmpty\":false,\"autoScroll\":true,\"nope\":true}}")) {
+    Some(d) => d
+    None => panic("expected doc")
+  }
+  cl_must(parsed.rev == 4, "rev")
+  match classic_sync_effective(parsed) {
+    Some(j) => cl_must(cl_text(j) == "{\"autoScroll\":true,\"escStop\":true}", "effective got: " + cl_text(j))
+    None => panic("expected Some effective")
+  }
+  let serialized = cl_text(classic_sync_to_json(parsed))
+  cl_must(serialized == "{\"classic\":{\"escStop\":true,\"stopOnEmpty\":true},\"rev\":4,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{},\"next_op_seq\":0}", "serialized got: " + serialized)
+
+  let parsed_ops = match classic_sync_from_json(cl_parse("{\"classic\":{\"escStop\":true},\"rev\":2,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{\"autoScroll\":\"dev1:3:100\",\"escStop\":\"orphan-op\"},\"next_op_seq\":3}")) {
+    Some(d) => d
+    None => panic("expected ops doc")
+  }
+  let ops_serialized = cl_text(classic_sync_to_json(parsed_ops))
+  cl_must(ops_serialized == "{\"classic\":{\"escStop\":true},\"rev\":2,\"pending\":{\"autoScroll\":true,\"stopOnEmpty\":false},\"pending_ops\":{\"autoScroll\":\"dev1:3:100\"},\"next_op_seq\":3}", "ops serialized got: " + ops_serialized)
+
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  match get_classic_sync_doc(db) {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("expected empty classic_sync")
+  }
+  match put_classic_sync_doc(db, parsed) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put: " + e.to_string())
+  }
+  match get_classic_sync_doc(db) {
+    sql::SqlResult::Ok(Some(got)) => {
+      cl_must(got.rev == 4, "round-trip rev")
+      cl_must(cl_text(classic_sync_to_json(got)) == serialized, "round-trip json")
+    }
+    _ => panic("expected round-trip doc")
+  }
+  match put_classic_sync_doc(db, parsed_ops) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put ops: " + e.to_string())
+  }
+  match get_classic_sync_doc(db) {
+    sql::SqlResult::Ok(Some(got)) => {
+      cl_must(got.rev == 2, "ops round-trip rev")
+      cl_must(got.next_op_seq == 3, "ops round-trip seq")
+      cl_must(cl_text(classic_sync_to_json(got)) == ops_serialized, "ops round-trip json")
+    }
+    _ => panic("expected ops round-trip doc")
+  }
+}

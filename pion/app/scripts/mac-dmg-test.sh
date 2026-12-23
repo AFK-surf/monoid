@@ -1,8 +1,8 @@
 #!/bin/bash
 # mac-dmg.sh over a stand-in hdiutil, swift, tiffutil, ditto and codesign (no disk image, signing or Apple call; macOS
-# or Linux): an eject that fails after the unmount, an image detached though hdiutil said it failed, an attach that
-# failed yet attached, a run failing with its image attached, two runs at once (create to verify one at a time, each
-# letting go before it signs), a holder killed, and one never letting go.
+# or Linux): an eject that fails after the unmount, Spotlight kept off the volume, converts answered EAGAIN, an image detached though hdiutil said it failed, an attach that
+# failed yet attached, a run failing with its image attached, two runs at once (create to detach one at a time, each
+# letting go before it compresses), a holder killed, and one never letting go.
 #   bash pion/app/scripts/mac-dmg-test.sh [mac-dmg.sh to test]
 # Ordered by FIFOs, never by time; a run not done in WATCHDOG_S (60) fails as hung.
 set -euo pipefail
@@ -34,7 +34,11 @@ mode, path = sys.argv[1], sys.argv[2]
 ancestors, pid = set(), os.getppid()
 while pid > 1:
     ancestors.add(pid)
-    pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 1)
+    try:  # (Linux: the parent from /proc, not a ps that reads every process's)
+        with open(f"/proc/{pid}/stat") as stat:
+            pid = int(stat.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        pid = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() or 1)
 try:
     owner = int(open(path).read().split()[0])
 except (OSError, IndexError, ValueError):
@@ -58,8 +62,9 @@ cat > "$T/bin/hdiutil" <<'EOF'
 cmd=$1; shift
 echo "${ROLE:-x} $cmd $*" >> "$STATE/events"
 case "$cmd" in create|attach|detach|convert|verify)
-  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" held "$LOCKFILE"); then
-    echo "${ROLE:-x} hdiutil $cmd outside the lock: $why" >> "$STATE/violations"
+  case "$cmd" in convert|verify) mode=free ;; *) mode=held ;; esac
+  if [ "${CHECK_LOCK:-0}" = 1 ] && ! why=$(python3 "$BIN/lockcheck.py" "$mode" "$LOCKFILE"); then
+    echo "${ROLE:-x} hdiutil $cmd expected lock $mode: $why" >> "$STATE/violations"
   fi ;;
 esac
 last() { for a do :; done; printf '%s' "$a"; }
@@ -71,7 +76,9 @@ entry_of() {  # image path, device or mount point -> entry file
   return 1
 }
 case "$cmd" in
-  create) : > "$(last "$@")" ;;
+  create)
+    [ "${ROLE:-}" != a ] || echo locked > "$SYNC/a-locked"
+    : > "$(last "$@")" ;;
   attach)
     img=$(last "$@")
     ! entry_of "$img" >/dev/null || { echo "hdiutil: attach failed - Resource busy" >&2; exit 16; }
@@ -82,7 +89,7 @@ case "$cmd" in
     if [ "${ATTACH_PARTIAL:-0}" = 1 ] && [ ! -e "$STATE/attach-partial" ]; then
       : > "$STATE/attach-partial"; echo "hdiutil: attach failed - Resource temporarily unavailable" >&2; exit 35
     fi
-    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/a-attached"
+    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     printf '/dev/disk%s          \tGUID_partition_scheme          \t\n/dev/disk%ss1        \tApple_HFS                      \t%s\n' "$n" "$n" "$mnt" ;;
   info)
     printf 'framework       : 710\ndriver          : 710\n'
@@ -107,10 +114,14 @@ case "$cmd" in
     fi
     echo "\"$target\" ejected." ;;
   convert)
+    # (CONVERT_EAGAIN: as many converts, this one counted, answered EAGAIN whatever is attached)
+    if [ "${CONVERT_EAGAIN:-0}" -ge "$(grep -c ' convert ' "$STATE/events")" ]; then
+      echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35
+    fi
     ! entry_of "$1" >/dev/null || { echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35; }
-    while [ "$#" -gt 0 ]; do [ "$1" != -o ] || { shift; printf 'udzo\n' > "$1"; }; shift; done ;;
+    [ "$2 $3 $4 $5" = "-format ULMO -ov -o" ] || { echo "unexpected conversion: $*" >&2; exit 2; }
+    printf 'ulmo\n' > "$6" ;;
   verify)
-    [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     [ "${ROLE:-}" != b ] || echo verified > "$SYNC/b-verified" ;;
   *) echo "hdiutil: $cmd unknown" >&2; exit 2 ;;
 esac
@@ -127,11 +138,14 @@ esac
 EOF
 cat > "$T/bin/ditto" <<'EOF'
 #!/bin/sh
+[ -f "$(dirname "$2")/.metadata_never_index" ] && echo "${ROLE:-x} ditto unindexed" >> "$STATE/events"
 cp -R "$1" "$2"
-[ "${ROLE:-}" != b ] || echo arrived > "$SYNC/a-attached"
 EOF
 cat > "$T/bin/swift" <<'EOF'
 #!/bin/sh
+# Let b approach the lock only after a holds it.
+[ "${ROLE:-}" != b ] || read -r _ < "$SYNC/a-locked"
+echo swift >> "$STATE/events"
 printf 'png\n' > "$2"; printf 'png2\n' > "$3"
 EOF
 cat > "$T/bin/tiffutil" <<'EOF'
@@ -149,7 +163,7 @@ start() {
   mkdir -p "$at/state/images" "$at/Volumes" "$at/out"
   env PATH="$T/bin:$PATH" BIN="$T/bin" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
     SYNC="$T/sync" LOCKFILE="${LOCKFILE:-$at/hdiutil.lock}" SF_MAC_DMG_LOCK="${LOCKFILE:-$at/hdiutil.lock}" \
-    TMPDIR="$at" MAC_SIGN_IDENTITY= "$@" \
+    TMPDIR="$at" MAC_SIGN_IDENTITY= SF_MAC_DMG_RETRY_SLEEPS="0 0 0 0 0" "$@" \
     bash "$T/scripts/mac-dmg.sh" "$T/app/Test.app" "$at/out/Test.dmg" "Test $name" > "$at/out.log" 2> "${ERR:-$at/err}" &
   PID=$!
 }
@@ -175,6 +189,19 @@ ok() {  # NAME: exited 0, a DMG made, nothing left attached
 }
 mkdir -p "$T/sync"
 
+# Warm once without touching hdiutil, then consume the TIFF from another output directory.
+export SF_MAC_DMG_BG_CACHE_DIR="$T/shared background"
+unset SF_MAC_DMG_SKIP_PRE_VERIFY
+PATH="$T/bin:$PATH" STATE="$T" bash "$T/scripts/mac-dmg.sh" --render-bg "$SF_MAC_DMG_BG_CACHE_DIR"
+PATH="$T/bin:$PATH" STATE="$T" bash "$T/scripts/mac-dmg.sh" --render-bg
+[ "$(cat "$T/events")" = swift ] || fail "render: expected just one Swift invocation"
+run cached CHECK_LOCK=1 SF_MAC_DMG_SKIP_PRE_VERIFY=1
+ok cached
+[ "$(cat "$T/cached/out/Test.dmg")" = ulmo ] || fail "cached: wrong format"
+grep -Eq '^swift$|^x verify ' "$T/cached/state/events" && fail "cached: repeated render or verify"
+grep -q '^x codesign --verify' "$T/cached/state/events" || fail "cached: no signature check"
+unset SF_MAC_DMG_BG_CACHE_DIR
+
 # An eject failing after the unmount: the device detached again, never the mount point it no longer has.
 run flaky DETACH_FLAKY=1 CHECK_LOCK=1
 ok flaky
@@ -182,6 +209,26 @@ grep -q "hdiutil detach /dev/disk7 failed (attempt 1/6): hdiutil: couldn't eject
   || fail "flaky: hdiutil's own words not said: $(cat "$T/flaky/err")"
 grep -q 'No such file or directory' "$T/flaky/err" && fail "flaky: detached by a mount point gone: $(cat "$T/flaky/err")"
 [ "$(grep -c ' detach ' "$T/flaky/state/events")" = 2 ] || fail "flaky: not detached twice: $(cat "$T/flaky/state/events")"
+
+# Create an empty image and keep Spotlight off the volume before copying the app.
+grep -q '^x create .* -type UDIF ' "$T/flaky/state/events" || fail "flaky: expected a UDIF image"
+grep -q '^x create .* -srcfolder ' "$T/flaky/state/events" && fail "flaky: created from a folder"
+grep -q '^x ditto unindexed' "$T/flaky/state/events" || fail "flaky: copied without .metadata_never_index: $(cat "$T/flaky/state/events")"
+
+# diskimagesiod answering EAGAIN to four converts (three tries gave up): made at the fifth, each try after a detach.
+run eagain CONVERT_EAGAIN=4 CHECK_LOCK=1
+ok eagain
+[ "$(grep -c ' convert ' "$T/eagain/state/events")" = 5 ] || fail "eagain: not converted five times: $(cat "$T/eagain/state/events")"
+grep -q 'hdiutil convert failed (attempt 4/6); retrying in 0s' "$T/eagain/err" || fail "eagain: tries not said: $(cat "$T/eagain/err")"
+
+# EAGAIN to all six: a failure, what hdiutil has attached said, nothing left attached.
+run eagain6 CONVERT_EAGAIN=6 CHECK_LOCK=1
+[ "$(status eagain6)" != 0 ] || fail "eagain6: six failed converts succeeded"
+[ "$(grep -c ' convert ' "$T/eagain6/state/events")" = 6 ] || fail "eagain6: not converted six times: $(cat "$T/eagain6/state/events")"
+grep -q 'hdiutil convert failed 6 times; hdiutil info:' "$T/eagain6/err" || fail "eagain6: no diagnosis: $(cat "$T/eagain6/err")"
+grep -q '^framework' "$T/eagain6/err" || fail "eagain6: hdiutil info not said: $(cat "$T/eagain6/err")"
+[ "$(attached eagain6)" = 0 ] || fail "eagain6: an image left attached"
+[ ! -e "$T/eagain6/state/violations" ] || fail "eagain6: $(cat "$T/eagain6/state/violations")"
 
 # hdiutil saying a detach failed that did detach: done, not tried again.
 run gone DETACH_GONE=1 CHECK_LOCK=1
@@ -199,14 +246,14 @@ run broken LAYOUT_FAIL=1
 [ "$(attached broken)" = 0 ] || fail "broken: its image left attached"
 python3 "$T/bin/lockcheck.py" free "$T/broken/hdiutil.lock" > /dev/null || fail "broken: the lock still held"
 
-# Two at once on one lock and one hdiutil: a holds it from create to verify while b waits on it; a signs only once b
+# Two at once on one lock and one hdiutil: a holds it from create to detach while b waits on it; a signs only once b
 # has verified (so a let it go before signing).
-mkfifo "$T/sync/a-attached" "$T/sync/b-waiting" "$T/sync/b-verified"
+mkfifo "$T/sync/a-locked" "$T/sync/b-waiting" "$T/sync/b-verified"
 mkdir -p "$T/pair/state/images" "$T/pair/Volumes"
 export SHARED_STATE="$T/pair/state" SHARED_VOLUMES="$T/pair/Volumes" LOCKFILE="$T/pair/hdiutil.lock"
 mkdir -p "$T/a" "$T/b"
 mkfifo "$T/b/errpipe"
-# (b's stderr read as it comes: its saying it waits on the lock is what lets a's verify end)
+# (b's stderr read as it comes: its saying it waits on the lock is what lets a's attach end)
 ( while IFS= read -r line; do
     printf '%s\n' "$line" >> "$T/b/err.seen"
     case $line in *"waiting up to"*) echo waiting > "$T/sync/b-waiting" ;; esac
@@ -226,9 +273,9 @@ ok a
 ok b
 grep -q 'waiting up to 90 s' "$T/b/err" || fail "pair: b never waited on the lock: $(cat "$T/b/err")"
 events=$T/pair/state/events
-last_a_verify=$(grep -n '^a verify' "$events" | tail -1 | cut -d: -f1)
+last_a_detach=$(grep -n '^a detach' "$events" | tail -1 | cut -d: -f1)
 first_b_create=$(grep -n '^b create' "$events" | head -1 | cut -d: -f1)
-[ "$last_a_verify" -lt "$first_b_create" ] || fail "pair: b's create before a's verify: $(cat "$events")"
+[ "$last_a_detach" -lt "$first_b_create" ] || fail "pair: b's create before a's detach: $(cat "$events")"
 # (a's signing waits on b's verify: had a kept the lock into signing, b could never have verified, and both hang)
 grep -q '^a codesign --force' "$events" || fail "pair: a never signed: $(cat "$events")"
 

@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for station/test/traces.test.ts: W3C traceparent, route redaction, tail-only/slowMs/alwaysKeep,
 // OTLP batch formatting (keys + exact stringValues), scheduled 3s flush/retry/drop/10-min rate limit, and internal root spans.
 import "base_codec"
@@ -47,7 +48,8 @@ test "parity(traces): a traceparent is read as W3C says" {
   }
 }
 
-test "parity(traces): spans only when on and sampled" {
+test "parity(traces): spans only when on and sampled" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   debug_assert(Traces::new(false).start(parent).is_none(), "disabled traces returns None")
   let on = Traces::new(true)
@@ -82,7 +84,8 @@ test "parity(traces): routes hide ids" {
   debug_assert(trace_route("/admin/api/sessions/slack:T1:C1/files?name=a.pdf") == "/admin/api/sessions/:id/files", "session id hidden")
 }
 
-test "parity(traces): where only the tail is kept: a failed or slow span, never a quick one that did not fail" {
+test "parity(traces): where only the tail is kept: a failed or slow span, never a quick one that did not fail" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let tail = Traces::new(true, tail_only=true, mono_ns=fn() -> Int64 { clk.ns })
@@ -112,7 +115,8 @@ test "parity(traces): where only the tail is kept: a failed or slow span, never 
   off.close()
 }
 
-test "parity(traces): a batch sent is not said; one that fails once goes at the next flush" {
+test "parity(traces): a batch sent is not said; one that fails once goes at the next flush" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -141,7 +145,8 @@ test "parity(traces): a batch sent is not said; one that fails once goes at the 
   tr.close()
 }
 
-test "parity(traces): a batch that fails again is dropped, said once in 10 min; a 4xx is not sent again" {
+test "parity(traces): a batch that fails again is dropped, said once in 10 min; a 4xx is not sent again" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -251,7 +256,8 @@ test "parity(traces): an OTLP batch says what describes the station, an empty on
   debug_assert(attr_str(attrs[3]) == ("os.type", "darwin"), "attr 3 exact key+value")
 }
 
-test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect tailOnly + alwaysKeep + slowMs, and no-op when off" {
+test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect tailOnly + alwaysKeep + slowMs, and no-op when off" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000L }
   let off = Traces::new(false, mono_ns=fn() -> Int64 { clk.ns })
   debug_assert(off.start_root().is_none(), "off start_root is None")
@@ -328,7 +334,8 @@ test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect
   tail.close()
 }
 
-test "parity(traces): Comma provider skips trace export with zero HTTP requests; Stillfail posts signed OTLP to /v1/telemetry/traces" {
+test "parity(traces): Comma provider skips trace export with zero HTTP requests; Stillfail posts signed OTLP to /v1/telemetry/traces" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir() + "/stillfail-traces-prov-" + trace_unique_hex(8)
   let mesh_dir = tmp + "/mesh"
   debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh dir")
@@ -366,6 +373,19 @@ test "parity(traces): Comma provider skips trace export with zero HTTP requests;
   debug_assert(got_hdrs.contains("x-stillfail-station: st-sf-1"), "signed header includes station")
   debug_assert(got_hdrs.contains("x-stillfail-signature:"), "signed header includes signature")
   debug_assert(got_body.contains("\"stillfail.station\"") && got_body.contains("\"st-sf-1\""), "OTLP body carries station")
+  let doc = match base_codec::json_parse(got_body) { Ok(v) => v; Err(_) => panic("invalid OTLP") }
+  let resources = match base_codec::json_get(doc, "resourceSpans") { Some(Arr(xs)) => xs; _ => panic("missing resource spans") }
+  let resource = base_codec::json_get(resources[0], "resource").unwrap_or(base_codec::json_null())
+  let attrs = match base_codec::json_get(resource, "attributes") { Some(Arr(xs)) => xs; _ => panic("missing resource attributes") }
+  let mut versions = 0
+  for attr in attrs {
+    let (key, value) = attr_str(attr)
+    if key == "service.version" {
+      versions += 1
+      debug_assert(value == "1.2.3", "OTLP resource has the running station version")
+    }
+  }
+  debug_assert(versions == 1, "exactly one service.version")
 
   let _ = station_sys::unlink(mesh_dir + "/cloud.json")
   let _ = station_sys::unlink(mesh_dir + "/secret.key")
@@ -373,7 +393,8 @@ test "parity(traces): Comma provider skips trace export with zero HTTP requests;
   let _ = station_sys::rmdir(tmp)
 }
 
-test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -1 when idle or closed" {
+test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -1 when idle or closed" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000000000L }
   let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns })
   debug_assert(tr.next_flush_delay_ms() == -1L, "idle returns -1")
@@ -393,7 +414,8 @@ test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -
   debug_assert(tr.next_flush_delay_ms() == -1L, "closed returns -1")
 }
 
-test "parity(traces): Traces close drops pending spans without flushing when stopped" {
+test "parity(traces): Traces close drops pending spans without flushing when stopped" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000L }
   let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns })
   let mut calls = 0
@@ -406,7 +428,8 @@ test "parity(traces): Traces close drops pending spans without flushing when sto
   debug_assert(!tr.flush_if_due() && calls == 0, "closed traces does not flush waiting batch")
 }
 
-test "parity(traces): buffer overflow during backoff is reported in drop log" {
+test "parity(traces): buffer overflow during backoff is reported in drop log" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -424,5 +447,70 @@ test "parity(traces): buffer overflow during backoff is reported in drop log" {
   fail = false
   flush_step(tr, clk)
   debug_assert(drops.length() == 1 && drops[0].error == "trace buffer full" && drops[0].count == 5, "reports 5 overflowed spans on recovery")
+  tr.close()
+}
+
+test "parity(traces): replica.level payloads keep only allowed enums, flags and counts, in order, tail-sampled at slowMs" (w : World) {
+  station_sys::set_world(w)
+  let clk = TestClockNs::{ ns: 1000L }
+  let tr = Traces::new(true, tail_only=true, mono_ns=fn() -> Int64 { clk.ns })
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let level = fn(attrs : Array[(String, base_codec::Json)], start : Int, end : Int, failed : Bool, always : Bool) -> Unit {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str("replica.level")),
+      ("startMs", base_codec::json_int(start)),
+      ("endMs", base_codec::json_int(end)),
+      ("attributes", base_codec::json_obj(attrs)),
+      ("failed", base_codec::json_bool(failed)),
+      ("alwaysKeep", base_codec::json_bool(always)),
+    ]
+    if !always { fields.push(("slowMs", base_codec::json_int(500))) }
+    record_trace_payload(Some(tr), base_codec::json_obj(fields))
+  }
+  // A quick success is dropped under tail sampling; a slow one is kept.
+  level([("stillfail.target_kind", base_codec::json_str("station")), ("stillfail.missing", base_codec::json_int(0))], 100, 599, false, false)
+  debug_assert(tr.spans.length() == 0, "quick ok dropped at slowMs=500")
+  level([("stillfail.target_kind", base_codec::json_str("station")), ("stillfail.missing", base_codec::json_int(2))], 100, 600, false, false)
+  debug_assert(tr.spans.length() == 1, "500ms ok kept")
+  // A quick failure is kept, its values filtered.
+  level([
+    ("stillfail.target_kind", base_codec::json_str("station")),
+    ("stillfail.reason", base_codec::json_str("error")),
+    ("stillfail.answers", base_codec::json_bool(true)),
+    ("stillfail.refused_copies", base_codec::json_bool(true)),
+    ("error.type", base_codec::json_str("network")),
+    ("stillfail.peer", base_codec::json_str(peer)),
+    ("stillfail.workspace", base_codec::json_str("ws-secret")),
+    ("error.message", base_codec::json_str("connect to " + peer + " failed")),
+    ("stillfail.reason", base_codec::json_str("offline")),
+  ], 100, 110, true, false)
+  debug_assert(tr.spans.length() == 2, "failed kept")
+  let a = match base_codec::json_get(tr.spans[1], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes") }
+  let keys : Array[String] = []
+  for x in a { keys.push(attr_str(x).0) }
+  debug_assert(keys.join(",") == "stillfail.target_kind,stillfail.reason,stillfail.answers,stillfail.refused_copies,error.type", "allowed, in order, once: " + keys.join(","))
+  debug_assert(attr_str(a[1]).1 == "error", "first reason kept")
+  debug_assert(!base_codec::json_stringify(tr.spans[1]).contains(peer) && !base_codec::json_stringify(tr.spans[1]).contains("ws-secret"), "no peer or workspace")
+  debug_assert(base_codec::json_get(base_codec::json_get(tr.spans[1], "status").unwrap_or(base_codec::json_null()), "code") is Some(Num(n, _)) && n == 2.0, "status error")
+  // Values outside the enums, wrong types and negative or fractional counts are dropped.
+  level([
+    ("stillfail.target_kind", base_codec::json_str("bucket-secret")),
+    ("stillfail.reason", base_codec::json_str("S3 answered 403")),
+    ("error.type", base_codec::json_str("export")),
+    ("stillfail.answers", base_codec::json_str("true")),
+    ("stillfail.missing", base_codec::json_num(-1.0)),
+    ("stillfail.not_lan", base_codec::json_int(1)),
+  ], 100, 110, true, false)
+  let b = match base_codec::json_get(tr.spans[2], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes b") }
+  debug_assert(b.length() == 0, "nothing outside the allow list")
+  level([("stillfail.missing", base_codec::json_num(1.5))], 100, 110, true, false)
+  let c = match base_codec::json_get(tr.spans[3], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes c") }
+  debug_assert(c.length() == 0, "fractional count dropped")
+  // A stale export is always kept, quick or not.
+  level([("stillfail.target_kind", base_codec::json_str("s3")), ("stillfail.reason", base_codec::json_str("stale_export"))], 100, 101, true, true)
+  debug_assert(tr.spans.length() == 5, "stale export kept")
+  let d = match base_codec::json_get(tr.spans[4], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes d") }
+  debug_assert(attr_str(d[1]) == ("stillfail.reason", "stale_export"), "stale_export kept")
+  debug_assert(base_codec::json_get(tr.spans[4], "name") is Some(Str("replica.level")), "name")
   tr.close()
 }

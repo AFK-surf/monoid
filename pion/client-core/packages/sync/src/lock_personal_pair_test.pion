@@ -10,6 +10,7 @@ import "effect"
 import "form"
 import "lock"
 import "protocol"
+import "sql"
 import "vault_core"
 
 fn pp_must(cond : Bool, msg : String) -> Unit {
@@ -28,10 +29,10 @@ fn pp_genesis(pseed : Bytes, base : Bytes, sign : Bytes) -> form::Json {
 
 /// The `pt_world` of two of alice's devices, each with its own lock's host: the trusted one on her own lock (`chain`),
 /// the new one with no key made yet (`n_id`: made by the new device as it asks).
-fn pp_world(name : String, chain : Array[form::Json], t_pseed : Bytes, n_pseed : Bytes, safe : Bool = true) -> (PtWorld, PlHost, PlHost) {
+fn pp_world(name : String, chain : Array[form::Json], t_pseed : Bytes, n_pseed : Bytes, safe : Bool = true, disk : Option[sql::Sql] = None) -> (PtWorld, PlHost, PlHost) {
   let k = pt_keys()
   let workspace_chain = if safe { [pt_genesis(k, PT_WS, [])] } else { [] }
-  let w = pt_world(name, "u-alice", "alice@example.com", "owner", workspace_chain, k)
+  let w = pt_world(name, "u-alice", "alice@example.com", "owner", workspace_chain, k, disk=disk)
   let th = PlHost::new(t_pseed)
   th.id = Some(ed25519_key_id(t_pseed))
   w.trusted.set_personal_host(th.host())

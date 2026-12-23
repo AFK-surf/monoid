@@ -1,0 +1,730 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfnoel"
+import "sfpages"
+import "ui"
+import "utf16"
+import "view"
+
+// End-to-end native keyboard & mouse tests for `/noel` in a real `sfapp` chat composer:
+// - Single Enter on `/noel` triggers locally (even when skills menu is active) without sending any chat.send / composer.take
+// - Clicking the Send button on `/noel` triggers locally without sending
+// - Pure `/noel` with attachments or quotes neither triggers nor sends nor clears the draft
+// - IME composing `/noel` neither triggers nor sends on Send click; normal IME text still sends
+// - Normal messages and `/noel <args>` still send normally (regression)
+
+///|
+fn noel_skill_at_reply(params : codec::Json) -> Option[codec::Json] {
+  let text = settings::text(Some(params), "text")
+  let caret = settings::number(Some(params), "caret").to_int()
+  if caret > 0 && caret <= utf16::len(text) && sfnoel::parse_noel_command(text) {
+    let mut slash = caret - 1
+    while slash >= 0 && utf16::code_unit_at(text, slash).to_int() != 47 {
+      slash = slash - 1
+    }
+    if slash >= 0 {
+      let query = utf16::clamped_view(text, start=slash + 1, end=caret)
+      return Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("at", codec::Json::Object(collections::ordered_map_from_array([
+          ("start", codec::Json::Number(slash.to_double(), Option::None)),
+          ("query", codec::Json::String(query)),
+        ]))),
+      ])))
+    }
+  }
+  Option::None
+}
+
+///|
+fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  sfnoel::noel_reset()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "skill.at" {
+      match noel_skill_at_reply(params) {
+        Some(reply) => {
+          done(Ok(reply))
+          return
+        }
+        Option::None => ()
+      }
+    }
+    (base.call)(name, params, done)
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+fn noel_mounted_writing() -> sfbase::Writing {
+  collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+}
+
+///|
+test "real chat composer: typing /noel and pressing Enter once triggers locally without sending" {
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  desk_field_tap(t)
+  t.type_text("/noel")
+  t.draw()
+  // Single Enter must trigger directly without any skill menu swallowing it.
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 {
+    panic("expected 0 chat.send calls for /noel, got \{named(calls, "chat.send").length()}")
+  }
+  if named(calls, "composer.take").length() != 0 {
+    panic("expected 0 composer.take calls for /noel, got \{named(calls, "composer.take").length()}")
+  }
+  let w = noel_mounted_writing()
+  if w.field.text() != "" {
+    panic("expected /noel draft cleared after local trigger, got text=\{w.field.text()}")
+  }
+  // In headless Tester without GPU capture, noel_trigger falls back cleanly to the static star.
+  if !sfnoel::noel_star_shown("ws1/st1:s-c1") && !sfnoel::noel_open() {
+    panic("expected /noel to trigger (overlay or static star fallback)")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: typing /noel and clicking Send triggers locally without sending" {
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  desk_field_tap(t)
+  t.type_text("/NOEL")
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 {
+    panic("expected 0 chat.send calls on Send click for /NOEL")
+  }
+  if named(calls, "composer.take").length() != 0 {
+    panic("expected 0 composer.take calls on Send click for /NOEL")
+  }
+  let w = noel_mounted_writing()
+  if w.field.text() != "" {
+    panic("expected /NOEL draft cleared after Send click trigger, got text=\{w.field.text()}")
+  }
+  if !sfnoel::noel_star_shown("ws1/st1:s-c1") && !sfnoel::noel_open() {
+    panic("expected /NOEL Send click to trigger")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: pure /noel with attachment does not trigger, send, or clear draft" {
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let w = noel_mounted_writing()
+  sfbase::writing_add(src, w, "ws1/st1", "report.pdf", utf16::encode_utf8("report"))
+  t.run_for(ui::move_most_ms)
+  if w.files.untracked().length() != 1 {
+    panic("setup: expected 1 attachment in mounted writing, got \{w.files.untracked().length()}")
+  }
+
+  desk_field_tap(t)
+  t.type_text("/noel")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 || named(calls, "composer.take").length() != 0 {
+    panic("pure /noel with attachment must not send")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("pure /noel with attachment must not trigger")
+  }
+  if w.field.text() != "/noel" || w.files.untracked().length() != 1 {
+    panic("pure /noel with attachment must preserve draft text and attachment (text=\{w.field.text()}, files=\{w.files.untracked().length()})")
+  }
+  let want_toast = sf::t("web-main.noel.plainOnly")
+  if want_toast == "" || want_toast == "web-main.noel.plainOnly" {
+    panic("expected localized web-main.noel.plainOnly copy, got: \{want_toast}")
+  }
+  if sfbase::toast_words() != want_toast {
+    panic("expected plain-only refusal toast for attachment, want=\{want_toast}, got=\{sfbase::toast_words()}")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: pure /noel with quote does not trigger, send, or clear draft" {
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let w = noel_mounted_writing()
+  sfbase::writing_quote(
+    src,
+    w,
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("author", codec::Json::String("Claude")),
+      ("text", codec::Json::String("quoted")),
+      ("ts", codec::Json::String("ts3")),
+    ])),
+  )
+  t.run_for(ui::move_most_ms)
+  if w.quotes.untracked().length() != 1 {
+    panic("setup: expected 1 quote in mounted writing, got \{w.quotes.untracked().length()}")
+  }
+
+  desk_field_tap(t)
+  t.type_text("/noel")
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 || named(calls, "composer.take").length() != 0 {
+    panic("pure /noel with quote must not send")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("pure /noel with quote must not trigger")
+  }
+  if w.field.text() != "/noel" || w.quotes.untracked().length() != 1 {
+    panic("pure /noel with quote must preserve draft text and quote (text=\{w.field.text()}, quotes=\{w.quotes.untracked().length()})")
+  }
+  let want_toast = sf::t("web-main.noel.plainOnly")
+  if want_toast == "" || want_toast == "web-main.noel.plainOnly" {
+    panic("expected localized web-main.noel.plainOnly copy, got: \{want_toast}")
+  }
+  if sfbase::toast_words() != want_toast {
+    panic("expected plain-only refusal toast for quote, want=\{want_toast}, got=\{sfbase::toast_words()}")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: IME composing /noel neither triggers nor sends, while normal IME sends" {
+  let calls : Array[Made] = []
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 2)
+  let w = noel_mounted_writing()
+  desk_field_tap(t)
+  if !t.ime().0 {
+    panic("setup: expected t.ime().0 == true on platform=2")
+  }
+  t.ime_state("/noel", 5, 5, ca=0, cb=5)
+  t.draw()
+  if !w.field.composing() {
+    panic("setup: expected field composing /noel (text=\{w.field.text()}, ime=\{t.ime().0})")
+  }
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 {
+    panic("IME composing /noel must not send on Send click")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("IME composing /noel must not trigger")
+  }
+
+  // Normal IME composing sentence must still commit and send cleanly.
+  t.ime_state("你好世界", 4, 4, ca=0, cb=4)
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  let sent = named(calls, "chat.send")
+  if sent.length() != 1 {
+    panic("expected normal IME sentence to send once, got \{sent.length()}")
+  }
+  if settings::text(Some(sent[0].params), "text") != "你好世界" {
+    panic("expected sent text to match committed IME text")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: normal messages and /noel with arguments still send normally" {
+  let calls : Array[Made] = []
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  desk_field_tap(t)
+  t.type_text("/noel hello")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  let sent = named(calls, "chat.send")
+  if sent.length() != 1 {
+    panic("expected /noel hello to send normally, got \{sent.length()}")
+  }
+  if settings::text(Some(sent[0].params), "text") != "/noel hello" {
+    panic("expected exact /noel hello text in chat.send")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("/noel hello must not trigger Easter egg")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: U+00A0 and U+3000 pasted /noel triggers locally, and with attachment does not send" {
+  let calls : Array[Made] = []
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let w = noel_mounted_writing()
+  desk_field_tap(t)
+  t.paste("\u{00a0}/noel\u{3000}")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 || named(calls, "composer.take").length() != 0 {
+    panic("U+00A0/U+3000 padded /noel must not send")
+  }
+  if w.field.text() != "" {
+    panic("expected U+00A0/U+3000 padded /noel draft cleared, got text=\{w.field.text()}")
+  }
+  if !sfnoel::noel_star_shown("ws1/st1:s-c1") && !sfnoel::noel_open() {
+    panic("expected U+00A0/U+3000 padded /noel to trigger locally")
+  }
+  sfnoel::noel_reset()
+
+  // With attachment, U+00A0/U+3000 padded /noel must neither trigger nor send nor clear.
+  let calls2 : Array[Made] = []
+  let (t2, src2) = noel_app_tester(calls2, 1280.0, 800.0, 0)
+  let w2 = noel_mounted_writing()
+  sfbase::writing_add(src2, w2, "ws1/st1", "report.pdf", utf16::encode_utf8("report"))
+  t2.run_for(ui::move_most_ms)
+  if w2.files.untracked().length() != 1 {
+    panic("setup: expected 1 attachment, got \{w2.files.untracked().length()}")
+  }
+  desk_field_tap(t2)
+  t2.paste("\u{00a0}/noel\u{3000}")
+  t2.draw()
+  tap_send(t2)
+  t2.run_for(ui::move_most_ms)
+  if named(calls2, "chat.send").length() != 0 || named(calls2, "composer.take").length() != 0 {
+    panic("U+00A0/U+3000 /noel with attachment must not send")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("U+00A0/U+3000 /noel with attachment must not trigger")
+  }
+  if w2.field.text() != "\u{00a0}/noel\u{3000}" || w2.files.untracked().length() != 1 {
+    panic("U+00A0/U+3000 /noel with attachment must preserve draft (text=\{w2.field.text()}, files=\{w2.files.untracked().length()})")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real new chat composer: Enter on /noel triggers locally with 0 newChat.create/composer.take/chat.send, normal text still routes" {
+  let calls : Array[Made] = []
+  new_run()
+  sfnoel::noel_reset()
+  let base = sffixture::fixture("newchat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/noel_wbtest_test.pion:245@stillfail")
+  open_mode("newchat")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+
+  let new_key = sfpages::new_chat_drafts + "ws1"
+  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, new_key))
+  w.field.focus()
+  t.draw()
+  t.type_text("/noel")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "newChat.create").length() != 0 {
+    panic("new chat /noel must not call newChat.create, got \{named(calls, "newChat.create").length()}")
+  }
+  if named(calls, "composer.take").length() != 0 {
+    panic("new chat /noel must not call composer.take, got \{named(calls, "composer.take").length()}")
+  }
+  if named(calls, "chat.send").length() != 0 {
+    panic("new chat /noel must not call chat.send, got \{named(calls, "chat.send").length()}")
+  }
+  if w.field.text() != "" {
+    panic("expected new chat /noel draft cleared, got text=\{w.field.text()}")
+  }
+  if !sfnoel::noel_star_shown(new_key) && !sfnoel::noel_open() {
+    panic("expected new chat /noel to trigger locally")
+  }
+  sfnoel::noel_reset()
+
+  // Normal message in new chat still routes to newChat.create.
+  w.field.focus()
+  t.draw()
+  t.type_text("hello new chat")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "newChat.create").length() != 1 {
+    panic("expected normal new chat message to call newChat.create once, got \{named(calls, "newChat.create").length()}")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: leading-space /noel hides skill menu and triggers locally without sending" {
+  let calls : Array[Made] = []
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  desk_field_tap(t)
+  t.type_text("  /noel")
+  t.run_for(ui::move_most_ms)
+  if sfbase::skills_at("ws1/st1:s-c1") is Option::None {
+    panic("setup: expected sfbase::skills_at active for leading-space /noel")
+  }
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  if named(calls, "chat.send").length() != 0 || named(calls, "composer.take").length() != 0 {
+    panic("leading-space /noel must not send")
+  }
+  let w = noel_mounted_writing()
+  if w.field.text() != "" {
+    panic("expected leading-space /noel draft cleared, got text=\{w.field.text()}")
+  }
+  if !sfnoel::noel_star_shown("ws1/st1:s-c1") && !sfnoel::noel_open() {
+    panic("expected leading-space /noel to trigger locally")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "real chat composer: recalling history edited to /noel shows refusal toast and Esc/Down restores original draft" {
+  let calls : Array[Made] = []
+  new_run()
+  sfnoel::noel_reset()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "chat.said.mine" {
+      let item = codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("s:5")),
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("text", codec::Json::String("历史消息")),
+        ("when", codec::Json::String("14:06")),
+      ]))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+        ("items", codec::Json::Array([item])),
+        ("first", codec::Json::True),
+        ("ceiling", codec::Json::Number(10.0, Option::None)),
+      ]))))
+      return
+    }
+    if name == "skill.at" {
+      match noel_skill_at_reply(params) {
+        Some(reply) => {
+          done(Ok(reply))
+          return
+        }
+        Option::None => ()
+      }
+    }
+    (base.call)(name, params, done)
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/noel_wbtest_test.pion:375@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t.tap_text("发消息")
+  t.run_for(ui::move_most_ms)
+  let f = recall_field(src)
+  t.type_text("my draft")
+  t.draw()
+  if f.text() != "my draft" { panic("setup: expected draft text 'my draft', got '\{f.text()}'") }
+
+  // Recall a history message with Up, then select all and type /noel via real keyboard input.
+  recall_up(t)
+  t.run_for(ui::move_most_ms)
+  if f.text() != "历史消息" { panic("setup: expected recalled history text, got '\{f.text()}'") }
+
+  f.pick(0, utf16::len(f.text()))
+  t.type_text("/noel")
+  t.run_for(ui::move_most_ms)
+  if f.text() != "/noel" {
+    panic("setup: expected field text '/noel' after typing, got '\{f.text()}'")
+  }
+  if sfbase::skills_at(recall_key) is Option::None {
+    panic("setup: expected sfbase::skills_at(recall_key) to be Some(_) after typing /noel (text='\{f.text()}')")
+  }
+  // Submitting /noel during history recall shows localized refusal toast, sends nothing, and keeps history + draft.
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "chat.send").length() != 0 || named(calls, "composer.take").length() != 0 {
+    panic("recalled /noel must not send")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("recalled /noel must not trigger Easter egg")
+  }
+  let want_toast = sf::t("web-main.noel.recallOnly")
+  if want_toast == "" || want_toast == "web-main.noel.recallOnly" {
+    panic("expected localized web-main.noel.recallOnly copy, got: \{want_toast}")
+  }
+  if sfbase::toast_words() != want_toast {
+    panic("expected recall refusal toast, want=\{want_toast}, got=\{sfbase::toast_words()}")
+  }
+  if f.text() != "/noel" {
+    panic("expected recalled /noel text preserved after refusal, got '\{f.text()}'")
+  }
+  if sfbase::skills_at(recall_key) is Option::None {
+    panic("setup before Esc: expected sfbase::skills_at(recall_key) to still be Some(_)")
+  }
+
+  // Esc must exit recall and restore original draft (not swallowed by hidden skill menu).
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if f.text() != "my draft" {
+    panic("expected Esc to restore original draft 'my draft', got '\{f.text()}'")
+  }
+
+  // Recall again, select all + type /noel, assert skills_at is active, and verify Down restores original draft.
+  recall_up(t)
+  t.run_for(ui::move_most_ms)
+  f.pick(0, utf16::len(f.text()))
+  t.type_text("/noel")
+  t.run_for(ui::move_most_ms)
+  if sfbase::skills_at(recall_key) is Option::None {
+    panic("setup before Down: expected sfbase::skills_at(recall_key) to be Some(_)")
+  }
+  recall_down(t)
+  t.run_for(ui::move_most_ms)
+  if f.text() != "my draft" {
+    panic("expected Down to restore original draft 'my draft', got '\{f.text()}'")
+  }
+  if named(calls, "chat.send").length() != 0 {
+    panic("recall Esc/Down flow must produce 0 chat.send calls")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+fn recap_max_blur(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn() {
+    if d.blur > most {
+      most = d.blur
+    }
+  }
+  most
+}
+
+///|
+test "christmasRecap: experimental switch, auto-onboarding once, Escape persists christmasRecapSeen, replay in settings and desktop rail" {
+  sfnoel::recap_reset()
+  let calls : Array[Made] = []
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  // Default off: overlay closed, no desktop rail replay button
+  if sfnoel::recap_open() {
+    panic("recap must be closed when christmasRecap is off")
+  }
+  if t.query(.Button, label="重播 2026 圣诞回顾") is Some(_) {
+    panic("rail replay button must not be mounted when christmasRecap is off")
+  }
+  // Enable christmasRecap -> auto-opens onboarding overlay once in main window
+  (src.call)(
+    "prefs.set",
+    codec::Json::Object(
+      collections::ordered_map_from_array([
+        ("experimental", codec::Json::Object(collections::ordered_map_from_array([("christmasRecap", codec::Json::True)]))),
+      ]),
+    ),
+    fn(_) { },
+  )
+  t.run_for(ui::move_most_ms)
+  if !sfnoel::recap_open() {
+    panic("expected recap overlay to auto-open when christmasRecap is enabled and unseen")
+  }
+  if recap_max_blur(t) != 0.0 {
+    panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{recap_max_blur(t)}")
+  }
+  // Escape closes overlay and persists christmasRecapSeen
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfnoel::recap_open() {
+    panic("Escape must close recap overlay")
+  }
+  let seen_persisted = settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "christmasRecapSeen")
+  if !seen_persisted {
+    panic("expected christmasRecapSeen to be persisted after closing onboarding")
+  }
+  // Desktop rail now shows replay button; clicking it opens overlay manually
+  if t.query(.Button, label="重播 2026 圣诞回顾") is Option::None {
+    panic("expected rail replay button when christmasRecap is enabled")
+  }
+  t.click(.Button, label="重播 2026 圣诞回顾")
+  t.run_for(ui::move_most_ms)
+  if !sfnoel::recap_open() {
+    panic("clicking rail replay button must open recap overlay")
+  }
+  // Disabling feature closes overlay immediately
+  (src.call)(
+    "prefs.set",
+    codec::Json::Object(
+      collections::ordered_map_from_array([
+        ("experimental", codec::Json::Object(collections::ordered_map_from_array([("christmasRecap", codec::Json::Null)]))),
+      ]),
+    ),
+    fn(_) { },
+  )
+  t.run_for(ui::move_most_ms)
+  if sfnoel::recap_open() {
+    panic("disabling christmasRecap must close open overlay")
+  }
+  sfnoel::recap_reset()
+}
+
+///|
+test "christmasRecap: Windows app_tree Skip button clears window controls in wide/narrow and default/Comma looks" {
+  let prev_host = hostapi::host_ext()
+  let fake_player = sfnoel::Recap3dPlayer::{
+    create: fn(_) { 7 },
+    resize: fn(h, w, ht, _) { h == 7 && w > 0 && ht > 0 },
+    render_to_rgba: fn(h, _, _) { if h == 7 { Some((2, 2, Bytes::new(16))) } else { Option::None } },
+    dispose: fn(_) { },
+    step: Option::None,
+  }
+  let cases : Array[(String, Double, Bool)] = [
+    ("win-default-wide", 1280.0, false),
+    ("win-comma-wide", 1280.0, true),
+    ("win-default-narrow", 500.0, false),
+    ("win-comma-narrow", 500.0, true),
+  ]
+  for c in cases {
+    let (name, w, comma) = c
+    new_run()
+    sfnoel::noel_reset()
+    sfnoel::recap_reset()
+    sfnoel::recap_register_3d_player(fake_player)
+    let base = sffixture::fixture("chat")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(op, params, done) { (base.call)(op, params, done) } }
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(
+      fn(ctx) { view(ctx, src) },
+      tree=app_tree(src),
+      w=w,
+      h=800.0,
+      platform=3,
+      window_inset=true,
+      window_corner=8.0,
+      loc="src/sfapp/noel_wbtest_test.pion:597@stillfail",
+    )
+    t.run_for(ui::move_most_ms)
+    if recap_max_blur(t) != 0.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur 0.0 before opening recap, got \{recap_max_blur(t)}")
+    }
+    hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
+    let exp_pairs : Array[(String, codec::Json)] = if comma {
+      [("christmasRecap", codec::Json::True), ("commaLook", codec::Json::True)]
+    } else {
+      [("christmasRecap", codec::Json::True)]
+    }
+    (src.call)(
+      "prefs.set",
+      codec::Json::Object(
+        collections::ordered_map_from_array([
+          ("experimental", codec::Json::Object(collections::ordered_map_from_array(exp_pairs))),
+        ]),
+      ),
+      fn(_) { },
+    )
+    t.draw()
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !sfnoel::recap_open() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected recap overlay to open")
+    }
+    let open_blur = recap_max_blur(t)
+    if open_blur < 9.9 || open_blur > 10.1 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur ~10.0 while native recap is open, got \{open_blur}")
+    }
+    let stage_hit = "[WINDOW_KEYS_K1] icon/shape at (0,0 \{w.to_int()}×800)"
+    let wk_faults = collections::arr_filter(t.window_keys_faults(), fn(f) {
+      !(f.contains(stage_hit) && f.contains("recap_native.pion"))
+    })
+    if !wk_faults.is_empty() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: window_keys_faults: \{wk_faults.join("; ")}")
+    }
+    let skip_rect = match t.query(.Button, label=sf::t("web-main.recap.skip")) {
+      Some(s) => s.rect
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        sfnoel::recap_unregister_3d_player()
+        sfnoel::recap_reset()
+        panic("\{name}: Skip button not found")
+      }
+    }
+    let min_rect = match t.query(.Button, label=sf::t("desktop.menu.minimize")) {
+      Some(s) => s.rect
+      Option::None => {
+        sf::set_comma_look(false)
+        hostapi::set_host_ext(prev_host)
+        sfnoel::recap_unregister_3d_player()
+        sfnoel::recap_reset()
+        panic("\{name}: minimize button not found")
+      }
+    }
+    if skip_rect.0 + skip_rect.2 > min_rect.0 - 10.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: Skip right=\{skip_rect.0 + skip_rect.2} overlaps minimize x=\{min_rect.0}")
+    }
+    let dark_skip = collections::arr_any(t.drawn(), fn(d) {
+      (d.x - skip_rect.0).abs() <= 0.5 &&
+      (d.y - skip_rect.1).abs() <= 0.5 &&
+      (d.w - skip_rect.2).abs() <= 0.5 &&
+      (d.h - skip_rect.3).abs() <= 0.5 &&
+      d.ground == 0x0A10226BL
+    })
+    if !dark_skip {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected Skip pill ground 0x0A10226B")
+    }
+    t.tap(skip_rect.0 + skip_rect.2 / 2.0, skip_rect.1 + skip_rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sfnoel::recap_open() {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: clicking Skip center must close recap")
+    }
+    if recap_max_blur(t) != 0.0 {
+      sf::set_comma_look(false)
+      hostapi::set_host_ext(prev_host)
+      sfnoel::recap_unregister_3d_player()
+      sfnoel::recap_reset()
+      panic("\{name}: expected backdrop blur 0.0 after closing recap, got \{recap_max_blur(t)}")
+    }
+    sf::set_comma_look(false)
+    hostapi::set_host_ext(prev_host)
+    sfnoel::recap_unregister_3d_player()
+    sfnoel::recap_reset()
+  }
+  sf::set_comma_look(false)
+}

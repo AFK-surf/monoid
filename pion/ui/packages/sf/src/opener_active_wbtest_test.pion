@@ -1,0 +1,151 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+test "opener active: controls keep their ground across pointer transfer in either look" {
+  for comma in [false, true] {
+    for kind in ["icon", "bar", "tool", "button", "pill", "context", "hold"] {
+      presenters_reset()
+      let finger = kind == "hold"
+      let t = ui::Tester::new(fn(_) { }, w=if finger { 390.0 } else { 1280.0 }, h=800.0, platform=0)
+      t.check_looks(false)
+      t.host_says_finger(Some(finger))
+      let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      ui::set_view_app(fn(root) {
+        set_comma_look(comma)
+        root.box(fn(row) {
+          row.row(.Is(true)).padding(.Is((50.0, 50.0, 0.0, 0.0))).lines_up(.Is(Some(.Start))) |> ignore
+          let items = [Some(menu_item_of("Inspect", fn() { }))]
+          let press = fn() {
+            let b = collections::opt_unwrap(made.v)
+            match kind {
+              "bar" => pick("Options", [choice("x", "Inspect")], "", fn(_) { }, from=.Node(b))
+              "tool" => panel_nodes("Inspect", fn(_, _) { }, from=.Node(b))
+              _ => menu(items, from=.Node(b))
+            }
+          }
+          let label = fn() { "Open" }
+          made.v = Some(match kind {
+            "icon" => icon_button_node(row, "more", label, press)
+            "bar" => bar_key_node(row, fn() { "more" }, label, press)
+            "tool" => tool_node(row, fn() { ToolSaid::{ icon: "copy", label: "Open", on: false, disabled: false } }, page_viewer_ink, .Is(tool_side / 2.0), press)
+            "button" => button_node(row, label, press, tone=.Ghost)
+            _ =>
+            row.box(fn(b) {
+              b.width(.Is(Some(40.0))).height(.Is(Some(40.0))).radius(.Is(8.0)) |> ignore
+              if kind == "pill" {
+                presses_node(b, press)
+                bar_pill_key_press_node(b)
+              } else {
+                menu_presses_node(b, fn() { }, fn(x, y, _) { menu(items, from=at_point(x, y)) })
+                hover_ground_node(b)
+              }
+            })
+          })
+        })
+        presented_nodes(root)
+      }, theme=ui_theme_now)
+      t.draw()
+      let v = collections::opt_unwrap(made.v)
+      let row = collections::opt_unwrap(v.parent())
+      let rest = look_drawn(v).0
+      let (x, y, w, h) = v.placed_window_now()
+      let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+      if finger {
+        t.touch_at(0, cx, cy, t.time())
+        t.run_for(ui::long_press_ms + 1.0)
+        t.touch_at(2, cx, cy, t.time())
+      } else if kind == "context" {
+        t.right_click(cx, cy)
+      } else {
+        t.tap(cx, cy)
+      }
+      t.run_for(ui::move_most_ms)
+      let (mx, my) = collections::opt_unwrap(t.find("Inspect"))
+      t.move_to(mx, my)
+      t.run_for(ui::move_most_ms)
+      if !v.opener_active() || !row.opener_active_in() || row.opener_active() || look_drawn(v).0 == rest {
+        panic("lost opener or ground: " + kind)
+      }
+      close_all_presented()
+      t.draw()
+      if v.opener_active() || row.opener_active_in() { panic("stuck opener: " + kind) }
+      t.run_for(ui::move_most_ms)
+      if look_drawn(v).0 != rest { panic("stuck ground: " + kind) }
+    }
+  }
+  set_comma_look(false)
+}
+
+test "opener active: centered dialogs only return focus" {
+  for comma in [true, false] {
+    for kind in ["confirm", "ask", "panel"] {
+      let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let t = presenting_tester((0, 1280.0, 800.0), fn(from) {
+        if from is .Node(v) { made.v = Some(v) }
+        match kind {
+          "confirm" => confirm("Title", "Body", "OK", fn() { }, from=from)
+          "ask" => ask("Title", "OK", fn(_) { }, from=from)
+          _ => panel_nodes("Title", fn(_, _) { }, from=.Unanchored, opener=from)
+        }
+      }, comma=comma)
+      open_it(t)
+      if !presenting() || collections::opt_unwrap(made.v).opener_active() { panic(kind) }
+      close_all_presented()
+      t.run_for(ui::move_most_ms)
+    }
+  }
+}
+
+///|
+test "opener active: a point menu still owns the row after dispatch ends" {
+  for comma in [true, false] {
+    let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = presenting_tester((0, 1280.0, 800.0), fn(from) {
+      if from is .Node(v) { made.v = Some(v) }
+    }, comma=comma)
+    t.tap_text("打开")
+    t.frame()
+    let v = collections::opt_unwrap(made.v)
+    if v.tree.acted_on_now() is Some(_) { panic("input still active") }
+    menu([Some(menu_item_of("Inspect", fn() { }))], from=at_point(220.0, 90.0), opener=v)
+    t.run_for(ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find("Inspect"))
+    t.move_to(x, y)
+    t.run_for(ui::move_most_ms)
+    if !v.opener_active() { panic("delayed menu lost the row") }
+    close_all_presented()
+    t.draw()
+    if v.opener_active() { panic("delayed menu did not release the row") }
+  }
+}
+
+test "opener active: pointer release supplies the button for a menu at a rectangle" {
+  presenters_reset()
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  t.host_says_finger(Some(false))
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  ui::set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).padding(.Is((50.0, 50.0, 0.0, 0.0))).lines_up(.Is(Some(.Start))) |> ignore
+      made.v = Some(button_node(row, fn() { "Open" }, fn() {
+        menu([Some(menu_item_of("Inspect", fn() { }))], from=Beside::At(200.0, 120.0, 80.0, 40.0))
+      }, tone=.Ghost))
+    })
+    presented_nodes(root)
+  }, theme=ui_theme_now)
+  t.draw()
+  let v = collections::opt_unwrap(made.v)
+  let (x, y, w, h) = v.placed_window_now()
+  let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+  t.touch_at(0, cx, cy, t.time())
+  t.draw()
+  if presenting() || v.opener_active() { panic("menu opened before release") }
+  t.touch_at(2, cx, cy, t.time())
+  t.draw()
+  if !presenting() || !v.opener_active() { panic("release lost the button") }
+  close_all_presented()
+  t.draw()
+  if presenting() || v.opener_active() { panic("closed menu kept its opener") }
+}

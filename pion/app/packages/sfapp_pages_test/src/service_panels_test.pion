@@ -162,7 +162,7 @@ fn svc_close(t : ui::Tester, at : String, wide~ : Bool) -> Unit {
 /// wide window, where 移动页面 shows, none or exactly one, its switch's track in the panel's bottom right corner, 16 and 15 from
 /// its edges. Known (2026-11-11): the old panel drew it where it stands, the same to a point,
 /// and the old rule passed it over, its body in an old view's scroller (corner_exempt's scrolls_between, said whether
-/// or not it scrolls); the body of a panel of nodes is passed over only where it scrolls (mbui's corners_tree_wbtest,
+/// or not it scrolls); the body of a panel of nodes is passed over only where it scrolls (Invar's corners_tree_wbtest,
 /// rows in a node that scrolls). Left for the library to make what ends a row in a panel's corner stand there, every
 /// panel's at once; anything else the rule finds fails here.
 fn svc_corners(t : ui::Tester, at : String, wide~ : Bool) -> Unit {

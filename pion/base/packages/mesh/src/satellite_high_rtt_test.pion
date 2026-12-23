@@ -1,0 +1,211 @@
+// Deterministic high-RTT (satellite) resilience tests for mesh ping_k, check_woken, and dial_all_k hedge grace.
+import "effect"
+
+fn mesh_sat_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("mesh satellite high-rtt: " + msg) }
+}
+
+test "satellite high-rtt: mesh ping_k survives 4500ms jitter on 1800ms RTT link without counting missed" {
+  let net = SimNet::new()
+  // One-way 900 ms => 1800 ms RTT.
+  let r1 = net.relay(sim_r1, 900)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("sat-ping"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => link_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(12000)
+  let link = match link_box[0] {
+    Some(l) => l
+    None => panic("mesh satellite high-rtt: link did not open over 1800ms RTT")
+  }
+  // Let two pings complete at 1800 ms RTT so answered_ms/srtt are populated.
+  net.rt.advance(tick_ms * 2 + 5000)
+  mesh_sat_must(link.missed == 0, "steady 1800ms RTT pings succeed: missed=" + link.missed.to_string())
+  let eff = link.effective_ping_timeout_ms()
+  mesh_sat_must(eff >= 5000 && eff <= 12000, "effective_ping_timeout_ms relaxed for 1800ms RTT: " + eff.to_string())
+  // Spike RTT to 4500 ms (one-way 2250 ms) for the next ping (> old 3000 ms ping_timeout_ms, < effective timeout).
+  r1.ms = 2250
+  let ping_done = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.ping_k(link, fn(_ex : effect::Exit[Unit]) -> Unit {
+      ping_done[0] = true
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(4600)
+  mesh_sat_must(ping_done[0], "4500ms ping completed")
+  mesh_sat_must(link.missed == 0, "4500ms jitter on 1800ms RTT link must NOT count missed: " + link.missed.to_string())
+  woke_close(net, client, server)
+}
+
+test "satellite high-rtt: mesh short-wake check_woken survives 3500ms reply on 1800ms RTT link without racing" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 900)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("sat-woke"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => link_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(12000)
+  let link = match link_box[0] {
+    Some(l) => l
+    None => panic("mesh satellite high-rtt: link did not open")
+  }
+  // Complete one ping so link.answered_ms is ~1800 ms (effective check_woken timeout = min(8000, 3 * 1800) = 5400 ms).
+  net.rt.advance(tick_ms + 3000)
+  mesh_sat_must(link.answered_ms.is_some(), "answered_ms measured")
+  // Increase one-way latency to 1750 ms (3500 ms RTT > old 1000 ms woken_answer_max_ms).
+  r1.ms = 1750
+  let told = woke_told(net)
+  client.wake(away_ms=5000L, checks=true)
+  net.rt.advance(3600)
+  mesh_sat_must(woke_told(net) == told, "3500ms reply must NOT trigger networkChange")
+  mesh_sat_must(client.racing.length() == 0, "3500ms reply must NOT start a replacement race")
+  match client.current(peer) {
+    Some(cur) => mesh_sat_must(cur.uid == link.uid, "original link kept")
+    None => panic("mesh satellite high-rtt: link lost")
+  }
+  woke_close(net, client, server)
+}
+
+test "satellite high-rtt: mesh dial_all_k defers pinned hedge past 1s/3s when active link has high RTT" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let r1 = net.relay(sim_r1, 900)
+  let _ = net.relay(sim_r2, 900)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let first_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("sat-hedge-1"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => first_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([sim_r2]))
+  })
+  net.rt.advance(12000)
+  let first = match first_box[0] {
+    Some(l) => l
+    None => panic("mesh satellite high-rtt: first link did not open")
+  }
+  // Let one ping populate answered_ms (~1800 ms) so observed_high_rtt_ms() >= 1800 ms -> hedge grace >= 5400 ms.
+  net.rt.advance(tick_ms + 3000)
+  mesh_sat_must(first.answered_ms.is_some(), "active link has high RTT measured")
+  // Blackhole r1 and trigger a wake-triggered dial on a second scope: must NOT spin up pinned hedge at 1 s or 3 s.
+  r1.down = true
+  client.wake(away_ms=60000L)
+  let pinned_before = client.pinned.length()
+  let second_box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("sat-hedge-2"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => second_box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    }, link_scope="b", theirs=Some([sim_r2]))
+  })
+  // Past wake_hedge_dial_ms (1000 ms) and hedge_dial_ms (3000 ms), still below 3 * 1800 = 5400 ms: no pinned hedge yet!
+  net.rt.advance(3500)
+  mesh_sat_must(client.pinned.length() == pinned_before, "no premature pinned hedge at 3.5 s under 1.8 s RTT")
+  // Past 5400 ms grace: pinned hedge launches and succeeds on r2.
+  net.rt.advance(15000)
+  mesh_sat_must(client.pinned.length() > pinned_before, "pinned hedge launches once adaptive grace expires")
+  match second_box[0] {
+    Some(l) => mesh_sat_must(l.usable() && opt_str_is(l.via(), sim_r2), "target scope dial succeeded via sim_r2")
+    None => panic("mesh satellite high-rtt: target scope dial did not succeed via pinned hedge")
+  }
+  woke_close(net, client, server)
+}
+
+test "satellite high-rtt: fast-net dead link keeps 3000ms effective_ping_timeout_ms across 3 consecutive misses" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 25)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link = woke_link(net, client, peer)
+  // Let a healthy fast-net ping complete (50 ms RTT).
+  net.rt.advance(tick_ms + 200)
+  mesh_sat_must(link.missed == 0 && link.effective_ping_timeout_ms() == ping_timeout_ms, "fast link starts at 3000 ms")
+  // Kill the relay and let `steer_k` drive 3 consecutive ping misses: effective_ping_timeout_ms must stay
+  // strictly 3000 ms (never self-amplified by link.note(3000) updating srtt), with the first miss landing
+  // at the exact 3000 ms boundary.
+  r1.down = true
+  let mut waited = 0
+  while !link.pinging && waited < tick_ms + 500 {
+    net.rt.advance(10)
+    waited += 10
+  }
+  mesh_sat_must(link.pinging, "steer_k started first ping after relay down")
+  let to_edge = (link.pinged_at + ping_timeout_ms.to_int64() - 1L - net.rt.now()).to_int()
+  if to_edge > 0 { net.rt.advance(to_edge) }
+  mesh_sat_must(link.missed == 0, "first miss has not fired at 2999 ms")
+  net.rt.advance(1)
+  mesh_sat_must(link.missed == 1, "first miss fired at exact 3000 ms boundary, got " + link.missed.to_string())
+  mesh_sat_must(link.effective_ping_timeout_ms() == ping_timeout_ms, "miss 1 kept 3000 ms timeout")
+  for target in 2..<4 {
+    let mut step_ms = 0
+    while link.missed < target && step_ms < tick_ms + ping_timeout_ms + 500 {
+      net.rt.advance(100)
+      step_ms += 100
+    }
+    mesh_sat_must(link.missed >= target, "steer_k reached miss " + target.to_string() + ", got " + link.missed.to_string())
+    mesh_sat_must(link.effective_ping_timeout_ms() == ping_timeout_ms, "miss " + target.to_string() + " kept 3000 ms timeout: " + link.effective_ping_timeout_ms().to_string())
+  }
+  mesh_sat_must(link.missed >= 3, "reached at least 3 misses: " + link.missed.to_string())
+  woke_close(net, client, server)
+}
+
+test "satellite high-rtt: note_rtt_hint relaxes connect timeout to 20s across retry wake and resets on network wake" {
+  let net = SimNet::new()
+  // One-way 7000 ms => 14000 ms RTT (> 10 s default connect_timeout_ms, < 20 s high-RTT connect timeout).
+  let _ = net.relay(sim_r1, 7000)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  mesh_sat_must(client.effective_connect_timeout_ms() == connect_timeout_ms, "baseline connect timeout is 10 s")
+  client.note_rtt_hint(1800)
+  mesh_sat_must(client.effective_connect_timeout_ms() == 20000, "high RTT hint relaxes connect timeout to 20 s")
+  // A user retry wake (network=false) must NOT clear rtt_hint_ms.
+  client.wake(retry=true)
+  mesh_sat_must(client.effective_connect_timeout_ms() == 20000, "retry wake preserves high-RTT connect timeout")
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("sat-hint"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => box[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(16000)
+  match box[0] {
+    Some(l) => mesh_sat_must(l.usable(), "14 s dial succeeded under 20 s adaptive connect timeout after retry wake")
+    None => panic("mesh satellite high-rtt: 14 s dial failed despite note_rtt_hint(1800) + retry wake")
+  }
+  // A real network change (network=true) clears rtt_hint_ms back to the 10 s baseline.
+  client.wake(network=true)
+  mesh_sat_must(client.rtt_hint_ms == 0, "network=true wake clears rtt_hint_ms")
+  mesh_sat_must(client.effective_connect_timeout_ms() == connect_timeout_ms, "network=true wake restores 10 s connect timeout")
+  client.note_rtt_hint(1800)
+  client.note_rtt_hint(20)
+  mesh_sat_must(client.effective_connect_timeout_ms() == connect_timeout_ms, "fast RTT hint restores 10 s connect timeout")
+  woke_close(net, client, server)
+}

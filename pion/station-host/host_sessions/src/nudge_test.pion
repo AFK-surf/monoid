@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -19,7 +20,8 @@ fn row_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Map[
   match db.first(sql, args) { Ok(Some(r)) => r; _ => panic("no row: " + sql) }
 }
 
-test "a nudge turn is in the thread of the turn it follows, and past the last its first result is forwarded there once" {
+test "a nudge turn is in the thread of the turn it follows, and past the last its first result is forwarded there once" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("nudge-fallback")
   let db = nudge_db(dir)
   let by = nudge_by(row_of(db, "SELECT * FROM sessions WHERE key='s1'", []), row_of(db, "SELECT kind,declared,started_at,thread FROM turns WHERE id='t1'", []))
@@ -35,7 +37,8 @@ test "a nudge turn is in the thread of the turn it follows, and past the last it
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "an agent that posted during the first turn has its result not forwarded after the nudges" {
+test "an agent that posted during the first turn has its result not forwarded after the nudges" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("nudge-posted")
   let db = nudge_db(dir)
   match db.run("INSERT INTO turns (id,session_key,kind,started_at,thread) VALUES ('t2','s1','nudge',1100,7)", []) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -49,4 +52,115 @@ test "an agent that posted during the first turn has its result not forwarded af
 
 fn rows_counted(row : Map[String,base_codec::Json]) -> Int {
   match sql_db::row_val(row, "n") { Num(n, _) => n.to_int(); _ => -1 }
+}
+
+fn check_reply_index(legacy : Bool) -> Unit {
+  let dir = scratch(if legacy { "reply-legacy" } else { "reply-native" })
+  let db = nudge_db(dir)
+  let exec = fn(sql : String) -> Unit {
+    match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  exec(
+    "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES ('t2','s1','nudge',5002,7);" +
+    "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<5001)" +
+    " INSERT INTO entries(thread,n,kind,author_kind,author,at) SELECT 7,n,'message','agent','s1',n FROM seq;" +
+    "INSERT INTO entries(thread,n,kind,author_kind,author,at,target) VALUES" +
+    " (8,1,'message','agent','s1',5002,NULL),(7,5002,'message','agent','other',5002,NULL)," +
+    " (7,5003,'edit','agent','s1',5002,1),(7,5004,'message','person','s1',5002,NULL);"
+  )
+  let thread = base_codec::json_int(7)
+  let since = base_codec::json_int(5002)
+  let none = base_codec::json_null()
+  debug_assert(!replied_since(db, "s1", thread, since), "an edit is not a reply before the index exists")
+  if legacy {
+    exec(
+      "CREATE TABLE legacy_agent_meta(id INTEGER PRIMARY KEY, version INTEGER, scanned INTEGER) WITHOUT ROWID;" +
+      "INSERT INTO legacy_agent_meta VALUES(1,1,0);" +
+      "CREATE TABLE legacy_agent_build(thread INTEGER, at INTEGER, n INTEGER, PRIMARY KEY(thread,at,n)) WITHOUT ROWID;" +
+      "CREATE TABLE legacy_agent_times(thread INTEGER, at INTEGER, n INTEGER, PRIMARY KEY(thread,at,n)) WITHOUT ROWID;" +
+      "CREATE INDEX legacy_agent_times_by_key ON legacy_agent_times(thread,n,at);" +
+      "CREATE TABLE legacy_agent_dirty(thread INTEGER, n INTEGER, old_at INTEGER, PRIMARY KEY(thread,n)) WITHOUT ROWID;"
+    )
+    debug_assert(replied_since(db, "s1", thread, base_codec::json_int(5001)), "incomplete build")
+    exec("UPDATE legacy_agent_meta SET version=2, scanned=1")
+    debug_assert(replied_since(db, "s1", thread, base_codec::json_int(5001)), "unknown version")
+    exec(
+      "UPDATE legacy_agent_meta SET version=1;" +
+      "INSERT INTO legacy_agent_build SELECT thread,at,n FROM entries WHERE kind='message' AND author_kind='agent';" +
+      "CREATE TRIGGER new_reply BEFORE INSERT ON entries WHEN NEW.kind='message' AND NEW.author_kind='agent' BEGIN" +
+      " INSERT INTO legacy_agent_dirty VALUES(NEW.thread,NEW.n,NULL);" +
+      " INSERT INTO legacy_agent_times VALUES(NEW.thread,NEW.at,NEW.n); END;"
+    )
+  } else {
+    exec("CREATE INDEX entries_agent_at ON entries(thread,at) WHERE kind='message' AND author_kind='agent'")
+  }
+  let mut steps = 0
+  let mut query = ""
+  let observe = fn() -> Unit {
+    steps = 0
+    db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+      if sql.contains("entries_agent_at") || sql.contains("legacy_agent_build") {
+        query = sql
+        steps += vm
+      }
+    }))
+  }
+  observe()
+  debug_assert(!replied_since(db, "s1", thread, since), "wrong author, thread, kind or time")
+  db.set_query_observer(None)
+  debug_assert(steps > 0 && steps < 200, "miss steps " + steps.to_string())
+  let plan = ajf_explain(db, query, [thread, since, base_codec::json_str("s1")])
+  debug_assert(!plan.contains("SCAN ") && !plan.contains("TEMP B-TREE"), plan)
+  if legacy {
+    debug_assert(plan.contains("SEARCH s USING PRIMARY KEY (thread=? AND at>?)") && plan.contains("SEARCH t USING PRIMARY KEY (thread=? AND at>?)") && plan.contains("SEARCH d USING PRIMARY KEY") && plan.contains("sqlite_autoindex_entries_1"), plan)
+  } else {
+    debug_assert(plan.contains("entries_agent_at (thread=? AND at>?)"), plan)
+  }
+  debug_assert(!replied_since(db, "s1", thread, none), "NULL time")
+  debug_assert(replied_since(db, "s1", thread, base_codec::json_int(5001)), "inclusive time")
+  debug_assert(replied_since(db, "other", thread, since), "another agent replied")
+  if legacy {
+    // The build still has the old times for a moved message and a deleted one.
+    exec(
+      "UPDATE entries SET at=1 WHERE thread=7 AND n=5001; DELETE FROM entries WHERE thread=7 AND n=5000;" +
+      "INSERT INTO legacy_agent_dirty VALUES(7,5001,5001),(7,5000,5000);" +
+      "INSERT INTO legacy_agent_times VALUES(7,5001,5001),(7,1,5001),(7,5000,5000);"
+    )
+    debug_assert(!replied_since(db, "s1", thread, base_codec::json_int(5000)), "stale times")
+  }
+  let fallback = fn() -> Unit {
+    match fallback_reply(db, "s1", "t2", "answer", none, 5002L) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  for i in 0..<2 {
+    observe()
+    fallback()
+    db.set_query_observer(None)
+    debug_assert(steps > 0 && steps < 200, "fallback steps " + steps.to_string())
+    debug_assert(rows_counted(row_of(db, "SELECT count(*) n FROM entries WHERE text='> answer'", [])) == 1, "fallback once " + i.to_string())
+  }
+  exec("UPDATE turns SET thread=NULL WHERE id='t2'")
+  debug_assert(fallback_reply(db, "s1", "t2", "answer", none, 5002L).is_err(), "invalid thread")
+  exec("UPDATE turns SET thread=7 WHERE id='t2'")
+  let mut reads = 0
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("entries") { reads += 1 }
+  }))
+  exec("UPDATE turns SET ended_at=5003 WHERE id='t2'")
+  fallback()
+  exec("UPDATE turns SET ended_at=NULL,declared='all_done' WHERE id='t2'")
+  fallback()
+  exec("UPDATE turns SET declared=NULL WHERE id='t2'; UPDATE sessions SET archived_at=5003")
+  fallback()
+  exec("UPDATE sessions SET archived_at=NULL,runtime='mar'")
+  fallback()
+  db.set_query_observer(None)
+  debug_assert(reads == 0, "ineligible turns skip entries")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "nudges and fallback replies seek agent messages by time" (w : World) {
+  station_sys::set_world(w)
+  check_reply_index(false)
+  check_reply_index(true)
 }

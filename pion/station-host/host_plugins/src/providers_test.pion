@@ -46,11 +46,13 @@ fn broker_env(net : FakeNet, asked : Array[String], c : TestClock) -> CallEnv {
   }
 }
 
-test "providers: the committed module is the build its manifest names" {
+test "providers: the committed module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
   ck(cred_manifest().contains(crypto::sha256_hex(cred_wasm())), "provider_cred_demo.wasm")
 }
 
-test "credentials provider: its token reaches a connect's handshake, and nothing the server echoes of it the connect" {
+test "credentials provider: its token reaches a connect's handshake, and nothing the server echoes of it the connect" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-connect")
@@ -105,7 +107,8 @@ fn on_disk(path : String, what : String) -> Bool {
   }
 }
 
-test "credentials provider: only one granted, usable here and not the asker itself gives a secret; a failing one is passed over" {
+test "credentials provider: only one granted, usable here and not the asker itself gives a secret; a failing one is passed over" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let asked : Array[String] = []
@@ -152,7 +155,8 @@ test "credentials provider: only one granted, usable here and not the asker itse
   set_station_alpha_for_test(None)
 }
 
-test "credentials provider: what a provider says of a failure is never repeated, and its time is bounded by the clock" {
+test "credentials provider: what a provider says of a failure is never repeated, and its time is bounded by the clock" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-said")
@@ -177,7 +181,8 @@ test "credentials provider: what a provider says of a failure is never repeated,
   set_station_alpha_for_test(None)
 }
 
-test "signal provider: its signals are read by a live decision until their time, and it looks again by its own timer alone" {
+test "signal provider: its signals are read by a live decision until their time, and it looks again by its own timer alone" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-signal")
@@ -210,7 +215,8 @@ test "signal provider: its signals are read by a live decision until their time,
   set_station_alpha_for_test(None)
 }
 
-test "signal provider: one that fails with nothing due is started again after a backoff; one not granted to signal is not run" {
+test "signal provider: one that fails with nothing due is started again after a backoff; one not granted to signal is not run" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 0L }
   let d = temp_data("prov-signal-fail")
@@ -237,7 +243,8 @@ fn claimed_manifest(mode : String) -> String {
   if mode == "external" { m } else { m.replace("\"identityMode\": \"external\"", "\"identityMode\": \"claimed\"").replace("\"capabilities\": {", "\"capabilities\": {\n    \"identityClaim\": true,") }
 }
 
-test "claimed identities: a plugin claims them only where its manifest asks and an owner granted it; a grant taken back runs it anew" {
+test "claimed identities: a plugin claims them only where its manifest asks and an owner granted it; a grant taken back runs it anew" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let claiming = fn(tag : String, mode : String, grant : (String) -> Bool, policy : reg::SafeModePolicy) -> Array[String] {
     let d = temp_data(tag)
@@ -261,7 +268,8 @@ test "claimed identities: a plugin claims them only where its manifest asks and 
   set_station_alpha_for_test(None)
 }
 
-test "connect: an open socket's secret is watched for however many others are given since; a closed one's is let go in turn" {
+test "connect: an open socket's secret is watched for however many others are given since; a closed one's is let go in turn" (w : World) {
+  station_sys::set_world(w)
   let c = TestClock::{ now: 0L }
   let d = temp_data("prov-pinned")
   let posted : Array[ConnectMessage] = []
@@ -295,7 +303,8 @@ fn gate_cloud(data : String) -> station_cloud::CloudStore {
   station_cloud::CloudStore::open(data, test_cloud_fs())
 }
 
-test "claimed identities: only under a lock, for the members it names that may write, closed as it changes" {
+test "claimed identities: only under a lock, for the members it names that may write, closed as it changes" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let now = 1800000000.0
   let data = temp_data("gates")
@@ -345,7 +354,8 @@ test "claimed identities: only under a lock, for the members it names that may w
   set_station_alpha_for_test(None)
 }
 
-test "providers and claims: one built for an API this station does not speak is not run, its module unread, and no trap" {
+test "providers and claims: one built for an API this station does not speak is not run, its module unread, and no trap" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let says = fn(manifest : String, point : String) -> String {

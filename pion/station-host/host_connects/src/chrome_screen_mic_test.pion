@@ -43,3 +43,37 @@ test "Chrome microphone requires the member to enable media sharing" {
   port.client(23,"revoked")
   debug_assert(writes == ["fixture"],"sharing forwards media only while enabled")
 }
+
+test "Chrome microphone watch avoids Runtime.enable and re-adds binding on top-frame navigation" {
+  let state = ChromeScreenMic::new("navmic")
+  let methods : Array[String] = []
+  let request = fn(method : String, _fields : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    methods.push(method)
+    match method {
+      "Page.enable" | "Runtime.addBinding" | "Runtime.evaluate" | "Runtime.removeBinding" | "Page.removeScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([]))
+      "Page.addScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([input_word("identifier","m1")]))
+      _ => Err("unexpected command: "+method)
+    }
+  }
+  let enqueued : Array[(String,String)] = []
+  let enq = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
+    let expr = tab_string(base_codec::json_obj(params),"expression")
+    enqueued.push((method,expr))
+    1
+  }
+  let port = chrome_mic_port(state,request,enq)
+  (port.watch)(true)
+  debug_assert(methods.contains("Page.enable") && methods.contains("Runtime.addBinding"),"watch enables Page and adds mic binding")
+  debug_assert(!methods.contains("Runtime.enable"),"watchMic must never call Runtime.enable")
+  let nav = base_codec::json_obj([
+    input_word("sessionId","driver"),
+    input_word("method","Page.frameNavigated"),
+    ("params",base_codec::json_obj([("frame",base_codec::json_obj([input_word("id","f1")]))])),
+  ])
+  state.hear("driver",nav,enqueue=Some(enq))
+  debug_assert(enqueued.length() == 2 && enqueued[0].0 == "Runtime.addBinding" && enqueued[1].0 == "Runtime.evaluate","top-frame navigation re-adds mic binding and syncs live demand without Runtime.enable")
+  debug_assert(enqueued[1].1.contains(".sync()"),"post-rebind evaluate invokes mic hook sync()")
+  debug_assert(CHROME_MIC_HOOK.contains("if (typeof window[BINDING] === \"function\") say = window[BINDING];"),"CHROME_MIC_HOOK refreshes window[BINDING] after navigation")
+  debug_assert(CHROME_MIC_HOOK.contains("sync() {") && CHROME_MIC_HOOK.contains("if (live.size > 0) tell();"),"CHROME_MIC_HOOK exposes sync() for early getUserMedia")
+  (port.watch)(false)
+}

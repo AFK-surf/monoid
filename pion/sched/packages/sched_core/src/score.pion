@@ -2,8 +2,9 @@
 ///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
 ///| `PreferNoSchedule` taints, fair share) and, added batch by batch after (`hook_scores`), any plugin scores, every part
 ///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then
-///| account profile id (bytewise); a rule with `strictScorerOrder` ranks them by its scorers' own unrounded keys one
-///| after another instead (`candidate_cmp_ordered`), its score shown as ever.
+///| account profile id (bytewise); a `turn_account_route` using default scorers breaks remaining ties before ids by
+///| fewer `globalActiveSessions` (known before unknown). A rule with `strictScorerOrder` ranks them by its scorers' own
+///| unrounded keys one after another instead (`candidate_cmp_ordered`), its score shown as ever.
 
 import "form"
 
@@ -54,18 +55,6 @@ pub fn legacy_busy_effective(t : Target, req : Request) -> Double {
   let shown = !legacy_is_full(t) && req.sticky_station != "" && t.id == req.sticky_station &&
   t.id != req.avoid_station
   base.to_double() - (if shown { legacy_shown_bonus } else { 0.0 })
-}
-
-///| Where `id` is in `order` (-1: not there).
-fn order_index(order : Array[String], id : String) -> Int {
-  let mut i = 0
-  while i < order.length() {
-    if order[i] == id {
-      return i
-    }
-    i = i + 1
-  }
-  -1
 }
 
 pub fn default_scorers(kind : String) -> Array[Scorer] {
@@ -212,18 +201,41 @@ fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account])
   if name == "avoid_recent_station" {
     return if self.req.avoid_station != "" && t.id == self.req.avoid_station { 0.0 } else { 1.0 }
   }
-  if name == "station_order" {
-    let n = self.req.station_order.length()
-    let i = order_index(self.req.station_order, t.id)
-    return if i >= 0 { (n - i).to_double() / n.to_double() } else { 0.0 }
-  }
   0.0
+}
+
+///| Both the normalized score and the strict key use the first occurrence. Build the index only when scored,
+///| writing backwards so earlier entries win. A missing station ranks just past the original list.
+fn Ctx::station_order_score(self : Ctx, id : String) -> (Double, Double) {
+  let order = self.req.station_order
+  let n = order.length()
+  if n == 0 {
+    return (0.0, 0.0)
+  }
+  let ranks = match self.station_ranks {
+    Some(ranks) => ranks
+    None => {
+      let ranks : Map[String, Int] = Map::new()
+      let mut i = n
+      while i > 0 {
+        i = i - 1
+        ranks.set(order[i], i)
+      }
+      self.station_ranks = Some(ranks)
+      ranks
+    }
+  }
+  let i = match ranks.get(id) {
+    Some(i) => i
+    None => n
+  }
+  ((n - i).to_double() / n.to_double(), 0.0 - i.to_double())
 }
 
 ///| A scorer's own key for `strictScorerOrder`, larger first: today's comparators' values for the legacy scorers
 ///| (never rounded nor squeezed into [0, 1], so 500 agents still rank apart from 501), every other scorer's value
 ///| unrounded.
-fn Ctx::scorer_rank_key(self : Ctx, name : String, t : Target, a : Option[Account]) -> Double {
+fn Ctx::scorer_rank_key(self : Ctx, name : String, t : Target, value : Double) -> Double {
   if name == "legacy_busy_weight" {
     return 0.0 - legacy_busy_effective(t, self.req)
   }
@@ -231,15 +243,7 @@ fn Ctx::scorer_rank_key(self : Ctx, name : String, t : Target, a : Option[Accoun
     // (an unknown share is -1, below a station with none free: `connect_peer_routing.pion` `mem_ratio`)
     return if t.has_free_mem_ratio { t.free_mem_ratio } else { -1.0 }
   }
-  if name == "station_order" {
-    let n = self.req.station_order.length()
-    if n == 0 {
-      return 0.0
-    }
-    let i = order_index(self.req.station_order, t.id)
-    return 0.0 - (if i >= 0 { i } else { n }).to_double()
-  }
-  self.scorer_value(name, t, a)
+  value
 }
 
 ///| Scores one candidate. `fair_penalty` (>= 0) is the fair-share cost every candidate of an over-share requester
@@ -251,11 +255,16 @@ pub fn Ctx::score(self : Ctx, t : Target, a : Option[Account], tier : Tier, scor
   let mut i = 0
   while i < scorers.length() {
     let s = scorers[i]
-    let v = round4(s.weight * self.scorer_value(s.name, t, a))
+    let (value, key) = if s.name == "station_order" {
+      if s.weight == 0.0 { (0.0, 0.0) } else { self.station_order_score(t.id) }
+    } else {
+      let value = self.scorer_value(s.name, t, a)
+      (value, self.scorer_rank_key(s.name, t, value))
+    }
+    let v = round4(s.weight * value)
     parts.push((s.name, v))
     total = total + v
     // (a weight's sign says which way its key ranks; a weight of 0 ranks nothing)
-    let key = self.scorer_rank_key(s.name, t, a)
     keys.push(if s.weight > 0.0 { key } else if s.weight < 0.0 { 0.0 - key } else { 0.0 })
     i = i + 1
   }
@@ -397,18 +406,96 @@ fn ids_cmp(x : Candidate, y : Candidate) -> Int {
   }
 }
 
+///| Fewer reported `globalActiveSessions` first, known before unknown; 0 when equal or both unset.
+fn active_sessions_cmp(x : Candidate, y : Candidate) -> Int {
+  match (x.account, y.account) {
+    (Some(a), Some(b)) =>
+    if a.has_global_active && b.has_global_active {
+      if a.global_active < b.global_active {
+        -1
+      } else if a.global_active > b.global_active {
+        1
+      } else {
+        0
+      }
+    } else if a.has_global_active != b.has_global_active {
+      if a.has_global_active { -1 } else { 1 }
+    } else {
+      0
+    }
+    _ => 0
+  }
+}
+
+fn candidate_cmp_active(x : Candidate, y : Candidate) -> Int {
+  if x.score > y.score {
+    return -1
+  }
+  if x.score < y.score {
+    return 1
+  }
+  let l = active_sessions_cmp(x, y)
+  if l != 0 {
+    return l
+  }
+  ids_cmp(x, y)
+}
+
+fn candidate_cmp_strict_active(x : Candidate, y : Candidate) -> Int {
+  let m = metered_cmp(x, y)
+  if m != 0 {
+    return m
+  }
+  candidate_cmp_active(x, y)
+}
+
+fn candidate_cmp_ordered_active(x : Candidate, y : Candidate, metered : Bool) -> Int {
+  if metered {
+    let m = metered_cmp(x, y)
+    if m != 0 {
+      return m
+    }
+  }
+  if x.penalty != y.penalty {
+    return if x.penalty < y.penalty { -1 } else { 1 }
+  }
+  let n = if x.rank_keys.length() < y.rank_keys.length() { x.rank_keys.length() } else { y.rank_keys.length() }
+  let mut i = 0
+  while i < n {
+    if x.rank_keys[i] != y.rank_keys[i] {
+      return if x.rank_keys[i] > y.rank_keys[i] { -1 } else { 1 }
+    }
+    i = i + 1
+  }
+  if x.plugin_points != y.plugin_points {
+    return if x.plugin_points > y.plugin_points { -1 } else { 1 }
+  }
+  let l = active_sessions_cmp(x, y)
+  if l != 0 {
+    return l
+  }
+  ids_cmp(x, y)
+}
+
 ///| `ordered`: the rule ranks by its scorers' keys (`strictScorerOrder`, `candidate_cmp_ordered`).
-pub fn rank(cs : Array[Candidate], strict : Bool, ordered : Bool = false) -> Unit {
+///| `tie_active`: break remaining score/priority ties before ids by fewer `globalActiveSessions`.
+pub fn rank(cs : Array[Candidate], strict : Bool, ordered : Bool = false, tie_active : Bool = false) -> Unit {
   if ordered {
-    stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered(x, y, strict) })
+    if tie_active {
+      stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered_active(x, y, strict) })
+    } else {
+      stable_sort(cs, fn(x : Candidate, y : Candidate) -> Int { candidate_cmp_ordered(x, y, strict) })
+    }
+  } else if tie_active {
+    stable_sort(cs, if strict { candidate_cmp_strict_active } else { candidate_cmp_active })
   } else {
     stable_sort(cs, if strict { candidate_cmp_strict } else { candidate_cmp })
   }
 }
 
 ///| Ranks and keeps the best `most`: what a decision holds while it scores stays bounded however many pairs there are.
-pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool, ordered : Bool = false) -> Array[Candidate] {
-  rank(cs, strict, ordered=ordered)
+pub fn keep_best(cs : Array[Candidate], most : Int, strict : Bool, ordered : Bool = false, tie_active : Bool = false) -> Array[Candidate] {
+  rank(cs, strict, ordered=ordered, tie_active=tie_active)
   if cs.length() <= most {
     return cs
   }

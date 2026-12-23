@@ -31,11 +31,11 @@ fn pane_pages(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
   // (what waits in its place giving back the focus as it goes, to what had it as it came: the page under it kept, laid
   // out nowhere meanwhile (none of it built, pressed or read out), the focus in it let go of then, after it is kept)
   v.show(gated, at_once=true, fn(g) {
-    g.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").focus_returns() |> ignore
-    pane_gate_node(g, src)
+    g.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").focus_returns() |> ignore
+    pane_gate_node(g, src, tips)
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   v.box(fn(s) {
-    s.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").laid_nowhere(.By(gated), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").laid_nowhere(.By(gated), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
     pane_stack(s, src, tips)
   }, loc="src/sfdesk/page_pane.pion@stillfail")
   |> ignore
@@ -46,19 +46,29 @@ fn pane_pages(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
 /// once for the workspace in view: on the page's ground, sfpages' page (lock_wait_node); over its top the window's
 /// title bar where its buttons are in the app's top row (pane_made_host's), and the workspace's button where the
 /// system's tabs are the rail (gate_heading_node).
-fn pane_gate_node(g : view::View, src : sfbase::Source) -> Unit {
+fn pane_gate_node(g : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   g.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-  g.switch_by(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, _id) {
+  g.switch_by(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, pane_gate_kind(src, w)) }) }, fn(p, gate) {
     // (all of the pane, as the page it is in the place of; what waits clear of the column of the system's bars down
     // the window's trailing edge, an iPhone Duo's on its side (@sf.native_clear), the page's ground on under it)
     p.over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail").padding(.By(fn() { (0.0, 0.0, sf::native_clear(), 0.0) }), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
     guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) else { return }
     let core = sfbase::settings_core(src, w)
-    sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name)).grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-    p.show(fn() { ui::window_inset() }, fn(t) {
+    let here = fn() { settings::here_of(core, w.id, w.name) }
+    let content = match gate {
+      Some((_, sfbase::PaneGate::Lock)) => sfpages::lock_wait_node(p, core, here())
+      Some((_, sfbase::PaneGate::NoStation)) => sfpages::first_station_gate_node(p, core, here, clear=fn() { if sf::native_on() { sf::wide_bar_h() + sf::window_keys_bar_over_now() } else { sf::wide_bar_h() + sf::window_keys_bar_over_now() + 16.0 } })
+      _ => return
+    }
+    content.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+    let first = gate == Some((w.id, sfbase::PaneGate::NoStation))
+    if first {
+      p.show(fn() { !sf::native_on() }, fn(bar) { first_station_bar_node(bar, src, tips) }, loc="src/sfdesk/page_pane.pion@stillfail")
+    }
+    p.show(fn() { ui::window_inset() && (!first || sf::native_on()) }, fn(t) {
       t
       .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-      .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+      .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
       .presses(.Is(true))
       .moves_window(.Is(true))
       |> ignore
@@ -141,6 +151,7 @@ fn pane_stack(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
   sfbase::configure_wide_kept_left_limits(src)
   ui::nav_flat_view(v, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (fold_goes.ready)(p) }, fold_goes.most, bg=fn() { 0L }, stacks=fn() { false }, made=fn(p) { pane_made(src, p, tips) }, shown=fn(ks) {
     fold_goes.shown = ks
+    fold_goes.shown_head.set(collections::arr_get(ks, 0))
     shown_keys.set(ks)
   }, keeps_left=fn(p) { sfbase::wide_page_left_key(src, p) }, keeps_made=true)
   |> ignore
@@ -148,7 +159,7 @@ fn pane_stack(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
 
 ///|
 /// The pages of the library's made once as nodes in the pane off the tape (Large), in the place of their old view
-/// (nav_flat_view's `made`): 关于, 记忆, 更新日志, 一台 station 的记忆; 归档, a station's own archiving, 自动决策; 用量,
+/// (nav_flat_view's `made`): 关于, 记忆, 更新日志, 一台 station 的记忆; 归档, a station's own archiving; 用量,
 /// 价目表; a chat (and the new chat that becomes it), its old view in it as yet (chat_page_made). Laid out by the width the frame gives the pane (the window's less the block's column where its move goes:
 /// fold_target's, never what the page last laid out), narrow or wide (page_node), each made again only as that
 /// arrangement changes. What the old view's island did for the page done by its node (pane_made_host).
@@ -169,7 +180,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             let here = fn() { settings::here_of(core, w.id, w.name) }
             settings::frame(core, signals::untracked(here))
             // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-            settings_fixture(src, core)
+            run_settings_fixture(src, core)
             pane_made_host(p, src, k)
             // (back over it only under another settings page or a place of the rail's: setting_page's; a place of the
             // rail's itself, none, whatever is under it: place_page's; its words read as they are said, in the
@@ -181,7 +192,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                   (_, Some(u)) if (match u { .Setting(_) | sfbase::Page::Place(_) => true, _ => false }) => Some(sfbase::back_label(u))
                   _ => Option::None
                 },
-                top: 0.0,
+                // (the new 远程's machines' page names itself in its own title at its top: under the window's own buttons'
+                // band where they are the app's, never under them)
+                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 },
                 foot: 0.0,
                 named: false,
               }
@@ -194,7 +207,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               }
             }
             p.box(fn(a) {
-              a.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+              a.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
               f(a, core, here, stint, frame, width, k)
             }, loc="src/sfdesk/page_pane.pion@stillfail")
             |> ignore
@@ -212,7 +225,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     sfbase::Page::Home => Some(board_home_made(src, tips))
     // (the settings come to beside their list: its first row's page, made once as that page is)
     // (the settings come to beside their list: its first row's page, made once as that page is)
-    .Settings | .Setting(settings::Route::Home) => collections::opt_map(pane_made(src, .Setting(settings_landing), tips), fn(m) { ("settings/" + m.0, m.1) })
+    .Settings | .Setting(settings::Route::Home) => collections::opt_map(pane_made(src, .Setting(signals::untracked(fn() { settings_landing(src) })), tips), fn(m) { ("settings/" + m.0, m.1) })
     .Setting(.About) =>
     made("about", fn(a, core, _here, _stint, frame, width) {
       sfpages::about_node(a, core, on_back=core.pop, frame=frame, width=width)
@@ -231,7 +244,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     })
     .Setting(.Jobs) =>
     made("jobs", fn(a, core, here, _stint, frame, width) {
-      sfpages::jobs_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+      sfpages::jobs_page_node(a, core, here, src=src, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Changelog) =>
     made("changelog", fn(a, core, _here, _stint, frame, width) {
@@ -249,48 +262,78 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("place/stations", fn(a, core, here, stint, frame, width) {
       stations_place_node(a, src, core, here, stint, frame, width, tips=tips)
     })
+    // (远程: its canvas beside its list, the machines (remote_hub_node) while no tab is shown, its tabs' bars
+    // the pane's top row, clear of the folded sidebar's keys and the window's corner as a chat's bar is)
     sfbase::Page::Place("remote") =>
-    Some(("place/remote", fn(v, _page, _under, _stint, k) {
-      v.switch_by(fn() {
-        sfbase::workspace_owners_version.get() |> ignore
-        collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::workspace_explicit_owner_of(w.id)) })
-      }, fn(p, ws_id) {
-        guard ws_id is Some((wid, _)) else { return }
-        sfbase::record_entry_identity(k, wid)
-        pane_made_host(p, src, k)
-        let ends = pane_chat_bar_ends(src, p)
-        let width = fn() {
-          let ww = p.window_w()
-          match sfbase::workspace_in_view(src).0 {
-            Some(w) => ww - fold_target(src, w, ww).1.col
-            Option::None => ww
-          }
+    made_k("place/remote", fn(a, core, here, _stint, frame, width, k) {
+      let ends = pane_chat_bar_ends(src, a)
+      let bar_ends = sf::BarEnds::{
+        start: fn() { sf::dmax(12.0, (ends.start)(true)) },
+        end: fn() { (ends.end)(false, false) },
+        over: ends.over,
+      }
+      // (实验性功能's remoteWorkspace off: its workbench, the tabs of the station's views opened from the list beside
+      // it, as it was)
+      a.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+        b.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+        if on {
+          sfpages::remote_arc_canvas_node(b, src, fn() { here().workspace }, tips, fn(c) {
+            sfpages::remote_hub_node(c, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips)
+          }, bar_ends=bar_ends, width=width, shown=pane_shows(k))
+        } else {
+          sfpages::remote_workbench_node(b, src, fn() { here().workspace }, tips, bar_ends=bar_ends, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+            side_screen_shown(src, st, sc) ||
+            (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
+          })
         }
-        sfpages::remote_workbench_node(p, src, fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }, tips, bar_ends=sf::BarEnds::{
-          start: fn() { sf::dmax(12.0, (ends.start)(true)) },
-          end: fn() { (ends.end)(false, false) },
-          over: ends.over,
-        }, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
-          side_screen_shown(src, st, sc) ||
-          (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-        })
       }, loc="src/sfdesk/page_pane.pion@stillfail")
-    }),)
+    })
+    // (连接远程 come over from a phone's frame (its window made wide): the machines' page, as 远程's canvas has it while no
+    // tab is shown, gone back from to 远程)
+    sfbase::Page::RemoteConnect =>
+    made("remote-connect", fn(a, core, here, _stint, frame, width) {
+      sfpages::remote_hub_node(a, src, fn() { here().workspace }, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
     // (a place of the rail's whose page is one of those: that page, at the stack's root (no back over it, place_page's),
     // made under its own kind)
     // (a place of the rail's whose page is one of those: that page, at the stack's root (no back over it, place_page's),
     // made under its own kind)
-    // (a plugin's sidebar applet: its plugin's page beside it, of the station its views are read of)
+    // (a plugin's view: full-width main_page in the main pane, or sidebar applet with its plugin's settings page beside it;
+    // dispatched reactively via `a.pick` so cold-start / late-arriving `plugins` topic never leaves a main_page stuck on Settings)
     sfbase::Page::Place(name) if name.starts_with("plugin:") && !sfbase::plugins_feature.get() => Option::None
     sfbase::Page::Place(name) if name.starts_with("plugin:") =>
     match (sfbase::plugin_place_of(name), signals::untracked(fn() { sfbase::workspace_in_view(src).0 })) {
-      (Some((id, _)), Some(w)) =>
-      match signals::untracked(fn() { sfbase::plugin_views_station(src, w.id) }) {
-        "" => Option::None
-        st => collections::opt_map(pane_made(src, .Setting(.Plugin(sfbase::plugin_route(st, id))), tips), fn(m) { ("place/" + m.0, m.1) })
-      }
+      (Some((id, view)), Some(w)) =>
+      made("place/plugin/" + w.id + "/" + id + "/" + view, fn(a, core, here, _stint, frame, width) {
+        a.pick(at_once=true, fn() {
+          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+        }, fn(slot, state) {
+          slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+          if state.0 {
+            plugin_main_node(slot, src, w.id, id, view)
+          } else if state.1 != "" {
+            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.1, id), on_back=core.pop, frame=frame, width=width, tips=tips)
+          }
+        }, loc="src/sfdesk/page_pane.pion@stillfail")
+      })
       _ => Option::None
     }
+    // (待处理: dual-pane main prompt when `inbox` is ON; legacy page when `inbox` is OFF)
+    sfbase::Page::Place("attention") =>
+    made("place/attention", fn(a, core, _here, _stint, frame, width) {
+      // (followed as 收件箱 is turned on or off, never read once as the pane is made)
+      a.pick(at_once=true, fn() { sfbase::inbox_on(src) }, fn(slot, on) {
+        slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+        if on {
+          attention_main_node(slot, src)
+        } else {
+          match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+            Some(w) => attention_page_node(slot, src, w, on_back=core.pop, frame=frame, width=width, tips=tips)
+            Option::None => ()
+          }
+        }
+      }, loc="src/sfdesk/page_pane.pion@stillfail")
+    })
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)
@@ -358,10 +401,6 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("progress", fn(a, core, here, _stint, frame, width) {
       sfpages::progress_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(a, core, here, _stint, frame, width) {
-      sfpages::decisions_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
-    })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.StationArchiving(st)) =>
@@ -400,29 +439,26 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(a, core, here, _stint, frame, width) {
       sfpages::memory_doc_node(a, core, here, address, skill, at, on_back=core.pop, frame=frame, width=width)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(a, core, here, _stint, frame, width) {
-      sfpages::policy_node(a, core, here, st, on_back=core.pop, frame=frame, width=width)
-    })
     .Setting(.Appearance) =>
     made("appearance", fn(a, core, _here, _stint, frame, width) { sfpages::appearance_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Experimental) =>
     made("experimental", fn(a, core, here, _stint, frame, width) { sfpages::experimental_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
-    .Setting(.Projects) =>
-    made("projects", fn(a, core, here, _stint, frame, width) { sfpages::projects_page_node(a, src, core, here(), on_back=core.pop, frame=frame, width=width) })
-    .Setting(.Project(name)) =>
-    made("project/" + name, fn(a, core, here, _stint, frame, width) { sfpages::project_detail_page_node(a, src, core, here(), name, on_back=core.pop, frame=frame, width=width) })
+    .Setting(.Classic) =>
+    made("classic", fn(a, core, here, _stint, frame, width) { sfpages::classic_node(a, core, here, on_back=core.pop, frame=frame, width=width) })
+    .Setting(.Tags) =>
+    // (where it is as the page is made, the settings' `here` then: a creation snapshot, untracked, as the pages' frame takes it)
+    made("tags", fn(a, core, here, _stint, frame, width) { sfpages::tags_page_node(a, src, core, signals::untracked(here), on_back=core.pop, frame=frame, width=width) })
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
     // stations (sfpages' stations_list.mbt, profiles_list.mbt)
     // the stations' list, the profiles' (by station: another station's another page) and an account's on several
     // stations (sfpages' stations_list.mbt, profiles_list.mbt)
     .Setting(.Stations) =>
     made("stations", fn(a, core, here, _stint, frame, width) {
-      sfpages::stations_list_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::stations_list_node(a, core, here, src=src, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.StationsOverview) =>
     made("stations-overview", fn(a, core, here, _stint, frame, width) {
-      sfpages::stations_overview_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+      sfpages::stations_overview_node(a, core, here, open_updates=fn() { sfpages::station_updates_dialog(src, core, here().workspace) }, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.Hub) =>
     made("hub", fn(a, core, here, _stint, frame, width) {
@@ -466,6 +502,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("local-station", fn(a, core, _here, _stint, frame, width) {
       sfpages::local_station_node(a, core, on_back=core.pop, frame=frame, width=width)
     })
+    .Setting(.Skydive) =>
+    made("skydive", fn(a, core, here, _stint, frame, width) {
+      sfpages::skydive_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+    })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Station(address)) =>
@@ -499,6 +539,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.VaultItems) =>
     made("vault-items", fn(a, core, here, _stint, frame, width) {
       sfpages::vault_items_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
+    })
+    .Setting(.VaultGrants) =>
+    made("vault-grants", fn(a, core, here, _stint, frame, width) {
+      sfpages::vault_grants_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
     })
     .Setting(.KeptFiles) =>
     made("kept", fn(a, core, _here, _stint, frame, width) { settings::kept_node(a, core, on_back=core.pop, frame=frame, width=width, tips=tips) })
@@ -540,21 +584,9 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("connect/" + station + "/" + id, fn(a, core, here, stint, frame, width) {
       sfpages::connect_node(a, src, core, here, station, id, on_back=core.pop, frame=frame, stint=stint, width=width, tips=tips)
     })
-    .Setting(.AutoCompletion) =>
-    made("auto-completion", fn(a, core, here, _stint, frame, width) {
-      sfpages::completion_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
-    })
     .Setting(.Usage) =>
     made("usage", fn(a, core, here, _stint, frame, width) {
       sfpages::usage_node(a, core, src, here, on_back=core.pop, frame=frame, width=width, tips=tips)
-    })
-    // (待处理 as a phone's place, come to this frame as the window widened: its page, as the phone's is)
-    sfbase::Page::Place("attention") =>
-    made("place/attention", fn(a, core, _here, _stint, frame, width) {
-      match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-        Some(w) => attention_page_node(a, src, w, on_back=core.pop, frame=frame, width=width, tips=tips)
-        Option::None => ()
-      }
     })
     // (by its days: another's of other days another page)
     // (by its days: another's of other days another page)
@@ -567,7 +599,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     page if sfbase::chat_page_is(page) =>
     Some((sfbase::chat_page_kind(), fn(v, _page, _under, stint, k) {
       // (beside it its side panel, the tree's, reading by the page's source, let go with it: side_panel_node)
-      v.row(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
+      v.row(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
       let page_src : signals::Ref[sfbase::Source] = signals::ref_new(src)
       match signals::untracked(fn() {
         match sfbase::app.nav.page_of(k) {
@@ -607,7 +639,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               b.show(fn() { ui::window_inset() }, fn(t) {
                 t
                 .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-                .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+                .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
                 .presses(.Is(true))
                 .moves_window(.Is(true))
                 |> ignore
@@ -626,7 +658,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
 
 ///|
 /// Where a chat's bar in the pane off the tape keeps clear at its ends (chat_bar_wide_node's, node `n` its page's): as a
-/// page's bar there (page_bar_room), where the block's move has it as the bar is drawn (fold_along's, as
+/// page's bar there (page_bar_room), where the block's committed move has it as the bar is drawn (`fold_committed`'s, as
 /// pane_aside_at's): its start past the rail and the window's buttons as the block is closed, its margins while it is
 /// shown a while; its end at the window's corner while no panel is open beside it (window_end_in: its buttons'
 /// corner the window's, followed), clear of a corner too square for ⌘F's field (a capsule: window_corner_past), the
@@ -636,10 +668,7 @@ fn pane_chat_bar_ends(src : sfbase::Source, n : view::View, page? : () -> Option
 
   let look = fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) => {
-        let (_, now) = fold_target(src, w, n.window_w())
-        Some(fold_along(fold_drawn_at(n), now))
-      }
+      Some(w) => Some(fold_committed(fold_drawn_at(n), src, w, n.window_w()).1)
       Option::None => Option::None
     }
   }
@@ -757,6 +786,8 @@ fn pane_made_host(p : view::View, src : sfbase::Source, k : Int) -> Unit {
   }
   p
   .grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail")
   .width(.By(lock_target_w), loc="src/sfdesk/page_pane.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail")
   .offset_snapped(.By(fn() { (pane_aside_at(src, p), 0.0) }), loc="src/sfdesk/page_pane.pion@stillfail")
@@ -773,7 +804,7 @@ fn pane_made_host(p : view::View, src : sfbase::Source, k : Int) -> Unit {
   p.show(fn() { ui::window_inset() }, fn(t) {
     t
     .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
-    .height(.By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+    .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
     .presses(.Is(true))
     .moves_window(.Is(true))
     |> ignore
@@ -803,11 +834,24 @@ fn pane_made_chat(col : view::View, k : Int) -> Unit {
 /// it), where the block's move has it then.
 fn pane_aside_at(src : sfbase::Source, n : view::View) -> Double {
   match sfbase::workspace_in_view(src).0 {
-    Some(w) => {
-      let (_, now) = fold_target(src, w, n.window_w())
-      fold_along(fold_drawn_at(n), now).aside
-    }
+    Some(w) => fold_committed(fold_drawn_at(n), src, w, n.window_w()).1.aside
     Option::None => 0.0
+  }
+}
+
+///|
+/// Whether nav entry `serial` is using `side_narrower` at timestamp `at` (either `NewChat`, or a `Chat` whose right
+/// side panel is actively sliding/setting off alongside a pane `pane` wide), rather than holding width via
+/// `pane_fold_held` during a sidebar fold.
+fn pane_chat_side_active_at(src : sfbase::Source, serial : Int, pane : Double, at : Double) -> Bool {
+  match sfbase::app.nav.page_of(serial) {
+    Some((.Chat(r), _)) if pane >= side_both_least => {
+      let key = sfpages::chat_key(r)
+      let way = side_way(key)
+      (at != dmath::inf() && way.goes_at(at)) || side_setting_off(key, side_drawn_open(src, r))
+    }
+    Some((.NewChat, _)) => true
+    _ => false
   }
 }
 
@@ -820,14 +864,12 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
   let pane = pane_w_at(src, n)
   let side_active = match sfbase::app.nav.page_of(serial) {
     Some((.Chat(r), _)) if pane >= side_both_least => {
-      let key = sfpages::chat_key(r)
-      let way = side_way(key)
+      let way = side_way(sfpages::chat_key(r))
       way.said()
       let t = n.drawn_while(fn(at) { way.goes_at(at) })
-      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r, key))
+      pane_chat_side_active_at(src, serial, pane, t)
     }
-    Some((.NewChat, _)) => true
-    _ => false
+    _ => pane_chat_side_active_at(src, serial, pane, dmath::inf())
   }
   if side_active {
     return side_narrower(src, n, serial, pane)
@@ -848,9 +890,8 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
 fn pane_fold_held(src : sfbase::Source, n : view::View, serial : Int) -> sfbase::ColumnLaid {
   let ww = n.window_w()
   guard sfbase::workspace_in_view(src).0 is Some(w) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: ww, toward: ww, toward_by: 0.0 } }
-  let (_, now) = fold_target(src, w, ww)
   let t = fold_drawn_at(n)
-  let pane = ww - fold_along(t, now).col
+  let pane = ww - fold_committed(t, src, w, ww).1.col
   guard sfbase::app.nav.page_of(serial) is Some((.Chat(_), _)) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: pane, toward: pane, toward_by: 0.0 } }
   // (what of the pane the chat's page does not have: its side panel's column beside it, as it is at that moment)
   let beside = pane - pane_page_w(src, n, serial, pane)
@@ -878,10 +919,49 @@ fn pane_page_w(src : sfbase::Source, n : view::View, serial : Int, pane : Double
 fn pane_w_at(src : sfbase::Source, n : view::View) -> Double {
   let ww = n.window_w()
   match sfbase::workspace_in_view(src).0 {
-    Some(w) => {
-      let (_, now) = fold_target(src, w, ww)
-      ww - fold_along(fold_drawn_at(n), now).col
-    }
+    Some(w) => ww - fold_committed(fold_drawn_at(n), src, w, ww).1.col
     Option::None => ww
   }
+}
+
+///|
+fn first_station_bar_node(bar : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
+  bar
+  .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
+  .row(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
+  .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfdesk/page_pane.pion@stillfail")
+  .padding(.By(fn() {
+    let roots = ui::tree_corner_roots_now()
+    let comma = sf::comma_look_now()
+    let left = if ui::window_keys_left() {
+      window_buttons_in + window_buttons_w + 12.0
+    } else if comma {
+      sf::bar_keys_top() - sf::bar_group_pad
+    } else {
+      sf::dmax(bar_in, sf::window_key_in(bar_in, roots=roots))
+    }
+    let end_room = sf::window_end_in(bar_in, roots=roots)
+    let right = if ui::window_keys_own_now() || comma { end_room } else { sf::dmax(bar_in, end_room) }
+    (left, sf::window_keys_bar_over_now(), right, 1.0)
+  }), loc="src/sfdesk/page_pane.pion@stillfail")
+  .gap(.Is(8.0), loc="src/sfdesk/page_pane.pion@stillfail")
+  .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/page_pane.pion@stillfail")
+  |> ignore
+  bar.show(fn() { sfbase::inbox_on(src) && sfbase::attention_allowed(src) }, fn(left) {
+    sf::bar_pill_group_node(left, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(pill) {
+      sf::icon_button_node(pill, "bell", fn() { sfbase::tr("web-main.attention.inboxTitle") }, attention_open_place, tips=tips, loc="src/sfdesk/page_pane.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/page_pane.pion@stillfail")
+    |> ignore
+  }, loc="src/sfdesk/page_pane.pion@stillfail")
+  bar.box(fn(space) {
+    space.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").height(.By(fn() { Some(sf::wide_bar_h() - 1.0) }), loc="src/sfdesk/page_pane.pion@stillfail").presses(.By(fn() { ui::window_inset() })).moves_window(.By(fn() { ui::window_inset() })) |> ignore
+  }, loc="src/sfdesk/page_pane.pion@stillfail")
+  |> ignore
+  sfpages::workspace_pill_node(bar, src, fn() { sfbase::workspace_in_view(src).0 }, desktop=true)
+  sf::bar_pill_group_node(bar, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(pill) {
+    sf::icon_button_node(pill, "settings", fn() { sfbase::tr("android-chat.home.settings") }, rail_gear, tips=tips, loc="src/sfdesk/page_pane.pion@stillfail")
+    |> ignore
+  }, loc="src/sfdesk/page_pane.pion@stillfail")
+  |> ignore
 }

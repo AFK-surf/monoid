@@ -1,9 +1,11 @@
+import "station_sys"
 // The member writes the full-stack test's station answers too (pion/fullstack's `station_sim_test.pion`): what this
 // host answers a message and a read mark, and the frames its event log tells of them, held to station_store's shapes
 // (`member_write_drift`, `member_frame_of`), which the full-stack test holds its station's to. A field or event renamed
 // on either side without the other fails one of them.
 
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_store"
 
@@ -37,7 +39,8 @@ fn mwc_told(ev : MemberEvents, since : String) -> Array[(String, base_codec::Jso
   out
 }
 
-test "contract(member writes): a message and a read mark are answered and told in the shapes the full-stack station says" {
+test "contract(member writes): a message and a read mark are answered and told in the shapes the full-stack station says" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("member-writes-contract")
   let st = match station_store::Store::open(dir + "/s.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -62,8 +65,11 @@ test "contract(member writes): a message and a read mark are answered and told i
 
   // A read mark: answered and told the same, kept as the furthest read.
   let at = ev.log.at()
+  let bridge = host_connects::CommaBridge::new()
+  ev.on_rows = comma_sink(bridge)
   let r = put_read_mark(db, ev, "lin@example.com", "w1", tid, base_codec::json_obj([("n", base_codec::json_int(3))]), sql_db::int64_to_json(6000L))
   mwc_must(r.status == 200, "the read mark answered " + r.status.to_string())
+  mwc_must(bridge.take_moved() == ["{\"ws\":\"\",\"station\":\"\",\"threads\":[7],\"sessions\":[]}"], "only the read thread moved")
   let answered = mwc_body(r)
   mwc_shape("read.reply", answered, "the read mark's answer")
   let reads = mwc_told(ev, at)
@@ -74,5 +80,6 @@ test "contract(member writes): a message and a read mark are answered and told i
   mwc_must(base_codec::json_stringify(mwc_body(back)) == base_codec::json_stringify(answered), "a read mark never goes back")
   let bad = put_read_mark(db, ev, "lin@example.com", "w1", tid, base_codec::json_obj([("n", base_codec::json_str("3"))]), sql_db::int64_to_json(6002L))
   mwc_must(bad.status == 400, "an entry number that is no number refused " + bad.status.to_string())
+  mwc_must(bad.body == "{\"error\":\"invalid entry number\",\"errorCode\":{\"key\":\"station.admin.badN\"}}", "its refusal says its code after the words: " + bad.body)
   db.close()
 }

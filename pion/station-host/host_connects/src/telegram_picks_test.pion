@@ -1,0 +1,41 @@
+// A multi-select card's overlay beside the answered set (`telegram_answered.pion`).
+
+test "telegram picks: the state a press last set is kept by connect and card, dropped once the card is claimed, and bounded" {
+  debug_assert(telegram_picks_shown("tgp", "-100", "7", "u1") is None, "a card no press was seen of has none")
+  telegram_picks_keep("tgp", "-100", "7", 5, "u1")
+  debug_assert(telegram_picks_shown("tgp", "-100", "7", "u1") == Some(5), "a press's state kept")
+  telegram_picks_keep("tgp", "-100", "7", 1, "u1")
+  debug_assert(telegram_picks_shown("tgp", "-100", "7", "u1") == Some(1), "the last press stands")
+  debug_assert(telegram_picks_shown("other", "-100", "7", "u1") is None && telegram_picks_shown("tgp", "-100", "8", "u1") is None, "another connect's or message's card is another")
+  debug_assert(telegram_claim_answered("tgp", "-100", "7"), "the card is claimed")
+  debug_assert(telegram_picks_shown("tgp", "-100", "7", "u1") is None, "a claimed card is let go")
+  telegram_picks_keep("tgp", "-100", "7", 3, "u1")
+  debug_assert(telegram_picks_shown("tgp", "-100", "7", "u1") is None, "a press that lands after the card was claimed writes nothing back")
+  for i in 0..<(TG_PICKS_MOST + 1) {
+    telegram_picks_keep("manypicks", "1", i.to_string(), 3, "u1")
+  }
+  debug_assert(telegram_picks_shown("manypicks", "1", "0", "u1") is None, "the oldest let go once there are many")
+  debug_assert(telegram_picks_shown("manypicks", "1", TG_PICKS_MOST.to_string(), "u1") == Some(3), "the newest kept")
+  telegram_picks_keep("manypicks", "1", "1", 2, "u1")
+  debug_assert(telegram_picks_shown("manypicks", "1", "2", "u1") == Some(3), "a key written again lets go of no other")
+}
+
+test "telegram picks: what one person set is no base for another's press, an unknown edit forgets, a connect's worker clears its cards" {
+  telegram_picks_keep("tgu", "-100", "9", 1, "alice")
+  debug_assert(telegram_picks_shown("tgu", "-100", "9", "bob") is None, "bob's press does not take what alice ticked, toggle or Submit")
+  debug_assert(telegram_picks_shown("tgu", "-100", "9", "alice") == Some(1), "alice's press takes her own")
+  telegram_picks_forget("tgu", "-100", "9")
+  debug_assert(telegram_picks_shown("tgu", "-100", "9", "alice") is None, "an edit of unknown outcome leaves the keyboard alone as the state")
+  telegram_picks_keep("tgu", "-100", "10", 2, "alice")
+  telegram_picks_keep("tgu2", "-100", "10", 2, "alice")
+  telegram_picks_clear_connect("tgu")
+  debug_assert(telegram_picks_shown("tgu", "-100", "10", "alice") is None, "the connect's cards are let go")
+  debug_assert(telegram_picks_shown("tgu2", "-100", "10", "alice") == Some(2), "another connect, even one whose name starts alike, keeps its own")
+}
+
+test "telegram picks: a card is claimed once, by one of a Submit and an end, and what was kept goes with the claim" {
+  telegram_picks_keep("tgc2", "-100", "11", 4, "alice")
+  debug_assert(telegram_claim_answered("tgc2", "-100", "11"), "the first to claim has the card")
+  debug_assert(!telegram_claim_answered("tgc2", "-100", "11"), "the second does not")
+  debug_assert(telegram_picks_shown("tgc2", "-100", "11", "alice") is None, "the claim let go of its picks in the same step")
+}

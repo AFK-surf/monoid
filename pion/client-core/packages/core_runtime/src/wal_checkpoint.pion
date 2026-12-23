@@ -1,0 +1,62 @@
+// The account's write-ahead log moved into its database a little after the app is hidden (`wal_focus_moved`), on the
+// one reckoning of `sync`'s `cc_maint_wal.pion` (`wal_checkpoint_hidden_now`): what it gave back cleared from what the
+// database owes (`Sql::wal_dirty_writes`) and the next held off, so the quiet checkpoint a wake makes
+// (`core_runtime.pion` `wal_checkpoint_wake`, the one that runs while the app is shown or stays hidden) finds nothing
+// owed after it and never makes a second. SQLite's own checkpoint (`wal_autocheckpoint = 4000`, sql_native.pion) stays
+// the bound; left to it alone, the commit that crosses it copies up to 16 MB and syncs it while the person waits (a
+// frame's step held the core 114-374 ms on Android).
+//
+// PASSIVE waits for no one and fails open: whatever it answers, nothing else waits on it.
+
+import "effect"
+
+/// How long the app stays hidden before its log is checkpointed: the system's hiding animation goes first, and a
+/// person switching straight back costs nothing.
+let WAL_HIDE_DELAY_MS : Int = 200
+
+/// Only the current account of a running session may schedule or run a checkpoint.
+fn wal_may_checkpoint(sess : RuntimeSession) -> Bool {
+  !sess.stopped && sess.core.db_account_sub.is_some()
+}
+
+/// Whether `sess`'s account database owes its log a checkpoint now.
+fn wal_owed(sess : RuntimeSession) -> Bool {
+  sess.core.wal_checkpoint_hidden_ready(sess.sh.rt.now(), sess.core.maint_web())
+}
+
+/// The checkpoint waiting for the app to stay hidden let go of (shown again, hidden anew, the session stopping).
+fn wal_hidden_let_go(sess : RuntimeSession) -> Unit {
+  sess.wal_ckpt_gen += 1
+  match sess.wal_ckpt_fiber {
+    Some(f) => {
+      sess.wal_ckpt_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// `client.focus` told: shown, any checkpoint waiting let go of; hidden with enough writes after the cooldown, one
+/// checkpoint after `WAL_HIDE_DELAY_MS` if the app is still hidden, under the same account.
+fn wal_focus_moved(sess : RuntimeSession, shown : Bool) -> Unit {
+  wal_hidden_let_go(sess)
+  if shown || !wal_may_checkpoint(sess) || !wal_owed(sess) {
+    return
+  }
+  let gen = sess.wal_ckpt_gen
+  let epoch = sess.core.account_epoch
+  sess.wal_ckpt_fiber = Some(sess.core.rt.fork_quiet_named("wal-checkpoint-hidden", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a debounce (the app hidden long enough for the system's animation to end)
+    effect::sleep_k(WAL_HIDE_DELAY_MS, fn(slept : effect::Exit[Unit]) -> Unit {
+      if slept is effect::Exit::Interrupted || sess.wal_ckpt_gen != gen {
+        done(effect::Exit::Succeeded(()))
+        return
+      }
+      sess.wal_ckpt_fiber = None
+      if sess.core.account_epoch == epoch && !sess.core.attend_shown() && wal_may_checkpoint(sess) {
+        let _ = sess.core.wal_checkpoint_hidden_now(sess.sh.rt.now(), sess.core.maint_web(), clock_ms=Some(fn() -> Int64 { pion_core_mono_us() / 1000L }))
+      }
+      done(effect::Exit::Succeeded(()))
+    })
+  }))
+}

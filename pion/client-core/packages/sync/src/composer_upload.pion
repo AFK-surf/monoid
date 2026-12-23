@@ -191,8 +191,8 @@ fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[base_codec::J
 }
 
 /// What is said of file `id`, in whichever composer it is in by then and in what was taken of it to be put back
-/// (`#patch`): the keys it changed in.
-fn ComposerManager::patch_file(self : ComposerManager, id : String, change : (ComposerFile) -> ComposerFile) -> Array[String] {
+/// (`#patch`): the keys it changed in. `persist: false` where it changes only what no draft keeps (`sent`).
+fn ComposerManager::patch_file(self : ComposerManager, id : String, change : (ComposerFile) -> ComposerFile, persist : Bool = true) -> Array[String] {
   let keys : Array[String] = []
   let snap = self.state_order.copy()
   for i in 0..<snap.length() {
@@ -219,7 +219,7 @@ fn ComposerManager::patch_file(self : ComposerManager, id : String, change : (Co
       }
     }
     if here {
-      let _ = self.changed(k, s, count=true, edited=false)
+      let _ = self.changed(k, s, count=true, edited=false, persist=persist)
       let ak = self.alias_keys(k)
       for ai in 0..<ak.length() {
         if !keys.contains(ak[ai]) {
@@ -270,7 +270,6 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
     match draft_at_key(keys[i]) {
       Some(p) => {
         pairs.push(p)
-        self.rows_memo.invalidate_station(p.0)
       }
       None => ()
     }
@@ -303,8 +302,7 @@ fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
     }
     match self.router.refresh_sub(sid) {
       Some(ev) => {
-        let (j, b) = self.encode_sub_event(t, ev)
-        self.emit_wire_out(j, bytes=b)
+        self.emit_sub_out(t, ev)
       }
       None => ()
     }
@@ -695,7 +693,10 @@ fn ClientCore::composer_upload(
       return
     }
     said[0] = sent
-    change(fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(sent), f.done, f.error, f.waits) })
+    // (only its bytes sent so far, which no draft keeps: nothing written)
+    if stands() {
+      self.composer_told(self.composers.patch_file(id, fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(sent), f.done, f.error, f.waits) }, persist=false))
+    }
     // (and on the rows of the messages that wait for it: `uploadChanged`)
     if stands() {
       self.composer_went(id, sent)
@@ -1151,7 +1152,7 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
   if !failed {
     return Some(s.version)
   }
-  let v = self.composers.changed(key, s, count=true)
+  let v = self.composers.changed(key, s, count=true, edited=false)
   match source {
     Some(b) => {
       let _ = self.composer_upload(station, id, name, b)

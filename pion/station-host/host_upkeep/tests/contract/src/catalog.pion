@@ -7,6 +7,7 @@ import "station_store"
 import "upkeep_routes_wire"
 
 fn setup_store(data : String) -> Result[Unit,String] {
+  if clone_template_db(data + "/stillfail.db") { return Ok(()) }
   match station_store::Store::open(data + "/stillfail.db") {
     Ok(s) => { s.close(); Ok(()) }; Err(e) => Err(e.message)
   }

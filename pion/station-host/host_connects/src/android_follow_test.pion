@@ -1,0 +1,283 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_sys"
+
+extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+extern "C" fn setenv(name : Ptr, v : Ptr, overwrite : Int) -> Int
+extern "C" fn unsetenv(name : Ptr) -> Int
+
+fn android_follow_screens() -> AndroidScreens {
+  match AndroidScreens::new(ScreenViews::new()) { Ok(s) => s; Err(e) => panic("AndroidScreens::new failed: " + e) }
+}
+
+fn android_follow_close(screens : AndroidScreens) -> Unit {
+  screens.start.stop()
+  screens.look_bell.stop()
+}
+
+// A script that stands for adb: a file that can be run.
+fn android_follow_script(w : World, name : String, body : String) -> String {
+  let dir = station_sys::tmpdir() + "/android-follow-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0") + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let path = dir + "/" + name
+  debug_assert(fs_write(w, path, "#!/bin/sh\n" + body).is_ok(), "write the script")
+  let _ = chmod(path.as_cstr(), 493)
+  path
+}
+
+// The looks claimed now at the serials of a list that has just come.
+fn android_follow_claimed(screens : AndroidScreens, serials : Array[String]) -> Array[AndroidLook] {
+  screens.heard(serials)
+  screens.claim(host_runtime::CancelToken::new(),clock_monotonic_us())
+}
+
+test "Android roster: a serial listed again is checked before its device is present; another device on it is another" {
+  let old = android_test_screen("android:OLD","emulator-5554")
+  let held = android_test_screen("android:HELD","192.168.1.20:5555")
+  let entries : ImmArray[AndroidEntry] = [AndroidEntry::{screen:old,missing_since:100L},android_test_present(held)]
+  let (next,candidates) = android_roster_seen(entries,["emulator-5554","192.168.1.20:5555"],500L)
+  debug_assert(next[0].missing() && next[0].missing_since == 100L,"listed again, still away until it is seen")
+  debug_assert(!next[1].missing(),"a present one is matched by its serial, no look")
+  debug_assert(candidates == ["android:OLD"],"only the one away is a candidate")
+  // another device is on that serial: added, the old one keeps its grace and is never given the new one's views
+  let other = android_test_screen("android:NEW","emulator-5554")
+  let (bound,how) = android_roster_bind(next.to_imm(),other)
+  debug_assert(how is Added && bound.length() == 3,"another device is added")
+  debug_assert(bound[0].screen.id == "android:OLD" && bound[0].missing() && bound[0].missing_since == 100L,"the old one stays away, from when it was")
+  debug_assert(!host_runtime::cancelled(old.stop),"its views are not told gone yet")
+  // the serial a present entry holds is its: the old one is no candidate again
+  let (again,none) = android_roster_seen(bound.to_imm(),["emulator-5554","192.168.1.20:5555"],600L)
+  debug_assert(none.length() == 0 && again[0].missing_since == 100L,"the serial is the new one's now")
+}
+
+test "Android roster: a device back on another serial changes the serial its views hold, and its size" {
+  let old = android_test_screen("android:SER","192.168.1.20:5555")
+  old.size.set((5,5))
+  let fresh = AndroidScreen::{..android_test_screen("android:SER","192.168.1.20:41234"),title:"renamed"}
+  fresh.size.set((720,1600))
+  let (next,how) = android_roster_bind([AndroidEntry::{screen:old,missing_since:10L}],fresh)
+  debug_assert(how is Rebound && !next[0].missing(),"back in place")
+  debug_assert(old.serial_now() == "192.168.1.20:41234" && next[0].screen.serial_now() == old.serial_now(),"the serial is shared with the views")
+  let (width,height) = old.size.lock()
+  old.size.unlock()
+  debug_assert(width == 720 && height == 1600,"and its size")
+  let keys = android_shown_key([android_test_present(old)])
+  let wider = AndroidScreen::{..old,panels:[AndroidPanel::{width:1,height:2,corners:[]}]}
+  debug_assert(keys != android_shown_key([android_test_present(wider)]),"the list shows its panels")
+  old.size.set((1,1))
+  debug_assert(keys != android_shown_key([android_test_present(old)]),"and its size")
+}
+
+test "Android roster: only a probe of a serial adb still lists binds anything" {
+  let screens = android_follow_screens()
+  let gone = android_test_screen("android:emulator-5554","emulator-5554")
+  debug_assert(!screens.take(gone,0),"no list: no look is anyone's")
+  debug_assert(screens.shown().length() == 0 && screens.sticky.load() == 0,"nothing is bound, nothing is followed for good")
+  debug_assert(screens.take(gone,android_follow_claimed(screens,["emulator-5554"])[0].id),"taken")
+  debug_assert(screens.shown().length() == 1 && screens.sticky.load() == 1,"listed: bound")
+  // adb's tracking ended while another was looked at: its late result binds nothing
+  let late = android_follow_claimed(screens,["emulator-5554","emulator-5556"])
+  debug_assert(late.length() == 1 && late[0].serial == "emulator-5556","only the one no present device holds is looked at")
+  screens.lost()
+  debug_assert(screens.state_now().wanted.length() == 0 && host_runtime::cancelled(late[0].stop),"nothing is wanted of adb any more, the look is stopped")
+  debug_assert(!screens.take(android_test_screen("android:emulator-5556","emulator-5556"),late[0].id),"not taken")
+  debug_assert(screens.shown().length() == 1,"a late probe binds nothing")
+  debug_assert(screens.entries()[0].missing(),"what was there is away for the moment")
+  android_follow_close(screens)
+}
+
+test "Android rounds: a request that wakes the idle follower begins a round no stale settle answers" {
+  let screens = android_follow_screens()
+  screens.asked()
+  let first = screens.state_now()
+  debug_assert(first.on && !first.settled && first.round == 1,"woken: a new round, not settled")
+  screens.asked()
+  debug_assert(screens.state_now().round == 1,"asked while it runs: the same round")
+  screens.lost()
+  debug_assert(screens.state_now().settled,"its run of adb's tracking ended: nobody waits for it")
+  screens.finish()
+  debug_assert(!screens.state_now().on && screens.state_now().settled,"it ended: nobody waits for it")
+  screens.asked()
+  let second = screens.state_now()
+  debug_assert(second.on && !second.settled && second.round == 2,"idle again: asked begins a new round")
+  android_follow_close(screens)
+}
+
+test "Android rounds: a request between two runs of adb's tracking begins the next at once, and waits for its list" {
+  let screens = android_follow_screens()
+  screens.asked()
+  screens.heard([])
+  let _ = screens.start.try_recv()
+  screens.lost()
+  let over = screens.state_now()
+  debug_assert(over.on && over.settled && over.round == 1,"it waits to try again")
+  screens.asked()
+  let next = screens.state_now()
+  debug_assert(!next.settled && next.round == 2 && screens.start.try_recv() is Ok(Some(())),"the next round, for which the follower is rung")
+  screens.asked()
+  debug_assert(screens.state_now().round == 2,"begun once")
+  android_follow_close(screens)
+}
+
+test "Android follower: letting a device go is not left to a follow that runs" {
+  let screens = android_follow_screens()
+  let a = android_test_screen("android:emulator-5554","emulator-5554")
+  let b = android_test_screen("android:emulator-5556","emulator-5556")
+  screens.publish([a,b])
+  let now = clock_monotonic_us()
+  // `a` has been away its whole grace, `b` is present
+  screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    [AndroidEntry::{..entries[0],missing_since:now-ANDROID_GONE_AFTER_US-1L},entries[1]]
+  })
+  let changes = screens.views.change.load()
+  screens.expire()
+  debug_assert(host_runtime::cancelled(a.stop) && !host_runtime::cancelled(b.stop),"the one away too long is told gone")
+  debug_assert(screens.shown().length() == 1 && screens.views.change.load() > changes,"and leaves the list")
+  let quiet = screens.views.change.load()
+  screens.expire()
+  debug_assert(screens.views.change.load() == quiet && screens.shown().length() == 1,"nothing to let go: nothing changes")
+  let present : ImmArray[AndroidEntry] = [android_test_present(b)]
+  debug_assert(android_retry_ms(present,now) == 1500,"the follower retries every 1.5 s")
+  debug_assert(android_retry_ms([AndroidEntry::{screen:b,missing_since:now+400000L-ANDROID_GONE_AFTER_US}],now) == 400,"sooner where a grace ends sooner")
+  android_follow_close(screens)
+}
+
+test "Android tracking: a line too long to keep is dropped to its real end, across reads" {
+  let mut text = ""
+  for _ in 0..<(ANDROID_SAID_KEPT+10) { text = text+"x" }
+  let long = text.to_bytes()
+  let list = android_test_block("emulator-5554\tdevice\n")
+  let (none,rest,junk,dropping) = android_track_blocks(long,false)
+  debug_assert(none.length() == 0 && rest.length() == 0 && junk == 1 && dropping,"dropped, and still being dropped")
+  // its tail holds what looks like a header: it is not one
+  let tail = station_common::bytes_concat_all(["0004ab\n".to_bytes(),list])
+  let (lists,rest2,_,again) = android_track_blocks(station_common::bytes_concat_all(["0004ab".to_bytes()]),true)
+  debug_assert(lists.length() == 0 && rest2.length() == 0 && again,"still no end: nothing is read")
+  let (after,left,_,over) = android_track_blocks(tail,true)
+  debug_assert(after == [["emulator-5554"]] && left.length() == 0 && !over,"read again after the line's real end")
+}
+
+test "Android view's end: the client's link outranks the capture and the device" {
+  // (started, link broken, device gone, capture failed, strikes allow, device away)
+  debug_assert(android_link_end(true,true,true,true,false,false) is Quiet,"broken link: never said gone, never a strike's word")
+  debug_assert(android_link_end(true,true,false,true,false,false) is Quiet,"broken link, capture failed, strikes refused: nothing said")
+  debug_assert(android_link_end(false,true,false,true,true,true) is Quiet,"broken link before it opened")
+}
+
+test "Android drain: bounded, and keeps the tail" (w : World) {
+  station_sys::set_world(w)
+  let script = android_follow_script(w,"loud","head -c 300000 /dev/zero | tr '\\0' x >&2\n")
+  let trace = AndroidTrace::new()
+  let rest = AtomicInt::new(0)
+  let _ = host_runtime::with_child(w,[script],proc::spawn_options(),fn(child : proc::Child) -> Result[Unit,String] {
+    proc::child_close_stdin(w,child)
+    android_drain(w,child,trace,1000,false)
+    let said = trace.said.lock()
+    trace.said.unlock()
+    debug_assert(said.length() == ANDROID_SAID_KEPT,"the tail is kept")
+    // (more is left: a call reads at most 16 chunks)
+    match proc::child_read_stderr_timeout(w,child,4096,1000) {
+      Ok(Data(_)) => rest.store(1)
+      _ => ()
+    }
+    Ok(())
+  })
+  debug_assert(rest.load() == 1,"a call is bounded")
+}
+
+test "Android follower: stderr is read before the tracking's end is logged, and a list then its end leaves nothing wanted" (w : World) {
+  station_sys::set_world(w)
+  let screens = android_follow_screens()
+  screens.asked()
+  let stop = host_runtime::CancelToken::new()
+  let sad = android_follow_script(w,"sad","echo 'adb: no devices permission' >&2\nexit 0\n")
+  debug_assert(screens.follow(w,stop,sad) == "adb: no devices permission","what adb said as it ended")
+  debug_assert(screens.state_now().settled,"settled at its end")
+  // a list, then its end: the device is away for the moment, nothing is wanted, no bell rings
+  let a = android_test_screen("android:emulator-5554","emulator-5554")
+  screens.publish([a])
+  let listing = android_follow_script(w,"list","printf '001femulator-5554\\tdevice product:x\\n'\nexit 0\n")
+  let _ = screens.follow(w,stop,listing)
+  let state = screens.state_now()
+  debug_assert(state.wanted.length() == 0,"its end clears what was wanted")
+  debug_assert(state.entries.length() == 1 && state.entries[0].missing() && !host_runtime::cancelled(a.stop),"away for the moment, not gone")
+  debug_assert(screens.look_bell.try_recv() is Err(_),"and the looker's bell is drained")
+  // not started at all: the grace of what is away still ends
+  let _ = screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    [AndroidEntry::{..entries[0],missing_since:clock_monotonic_us()-ANDROID_GONE_AFTER_US-1L}]
+  })
+  let _ = screens.follow(w,stop,"/nonexistent/adb")
+  debug_assert(screens.shown().length() == 0 && host_runtime::cancelled(a.stop),"adb did not start: its grace still ends")
+  android_follow_close(screens)
+}
+
+test "Android looker: probes each serial on a thread of its own and checks the id before a device is present" (w : World) {
+  station_sys::set_world(w)
+  let script = android_follow_script(w,"adb","if [ \"$1\" = \"-s\" ]; then serial=\"$2\"; shift; shift; fi\ncase \"$1\" in\n  shell)\n    case \"$2\" in\n      getprop*) printf '1\\n%s\\nPixel\\n16\\nnull\\nPhysical size: 1080x2400\\n' \"$serial\" ;;\n    esac ;;\nesac\nexit 0\n")
+  let _ = setenv("STILLFAIL_ADB".as_cstr(),script.as_cstr(),1)
+  let screens = android_follow_screens()
+  let stop = host_runtime::CancelToken::new()
+  // the same device back: restored in place, the same screen
+  let same = android_test_screen("android:emulator-5554","emulator-5554")
+  // another device on a serial an old one held
+  let reused = android_test_screen("android:OLD","emulator-5556")
+  screens.publish([same,reused])
+  let now = clock_monotonic_us()
+  screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] {
+    [AndroidEntry::{..entries[0],missing_since:now},AndroidEntry::{..entries[1],missing_since:now}]
+  })
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,wanted:["emulator-5554","emulator-5556"],on:true,round:1,listed:1} })
+  scope(w,fn(sc : Scope) -> Unit { screens.look(w,stop,sc) })
+  let state = screens.state_now()
+  debug_assert(state.settled,"the first list of its round looked at: settled")
+  debug_assert(state.entries.length() == 3,"the new device is another entry")
+  debug_assert(!state.entries[0].missing() && state.entries[0].screen.id == "android:emulator-5554" && !host_runtime::cancelled(same.stop),"the same id: back in place")
+  debug_assert(state.entries[1].missing() && state.entries[1].screen.id == "android:OLD" && !host_runtime::cancelled(reused.stop),"another id on its serial: the old one stays away, its views go on")
+  debug_assert(!state.entries[2].missing() && state.entries[2].screen.id == "android:emulator-5556","listed as a new device")
+  debug_assert(screens.sticky.load() == 1,"a device was listed")
+  // no list in this round yet: nothing settles
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,settled:false,round:2,listed:0} })
+  scope(w,fn(sc : Scope) -> Unit { screens.look(w,stop,sc) })
+  debug_assert(!screens.state_now().settled,"a look before its round's first list settles nothing")
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+test "Android roster: a device back with only its size changed tells the list" {
+  let screens = android_follow_screens()
+  let old = android_test_screen("android:emulator-5554","emulator-5554")
+  screens.publish([old])
+  screens.update(fn(entries : ImmArray[AndroidEntry]) -> Array[AndroidEntry] { [AndroidEntry::{..entries[0],missing_since:5L}] })
+  let look = android_follow_claimed(screens,["emulator-5554"])[0]
+  let before = screens.views.change.load()
+  let fresh = android_test_screen("android:emulator-5554","emulator-5554")
+  fresh.size.set((720,1600))
+  let _ = screens.take(fresh,look.id)
+  debug_assert(!screens.entries()[0].missing(),"back")
+  debug_assert(screens.views.change.load() > before,"its size alone changed: the list is told")
+  android_follow_close(screens)
+}
+
+test "Android rounds: asked and the follower's end decide in one step with `on`" {
+  let screens = android_follow_screens()
+  // (a) a second request while it runs, its first list already here: no new round, nothing lost
+  screens.asked()
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{..s,listed:s.round} })
+  screens.asked()
+  let running = screens.state_now()
+  debug_assert(running.round == 1 && running.listed == 1,"the round and its list are kept")
+  // (b) it left its loop with a request already in: it goes on, nobody is told settled
+  let again = screens.end_or_again()
+  let next = screens.state_now()
+  debug_assert(again && next.on && !next.settled && next.round == 2,"a new round, not an empty answer")
+  // nobody needs it: it is idle, and nobody waits
+  let _ = screens.until.lock()
+  screens.until.set(clock_monotonic_us()-1L)
+  screens.until.unlock()
+  screens.publish([])
+  debug_assert(!screens.end_or_again(),"nobody needs it")
+  let idle = screens.state_now()
+  debug_assert(!idle.on && idle.settled,"idle, settled")
+  android_follow_close(screens)
+}

@@ -1,3 +1,5 @@
+import "crypto"
+import "host_native"
 // Workspace, station builtin, and deployment skills synchronization (1:1 with
 // `station/src/sessions/agent-home.ts`: `siteSkills`, `writeBuiltinSkills`,
 // `linkSiteSkills`, `unlinkAgentHome`, and `sessionSkills`).
@@ -6,7 +8,7 @@ import "nodepath"
 import "station_ops"
 import "station_sys"
 
-let BUILTIN_SKILL_NAMES : Array[String] = [
+let BUILTIN_SKILL_NAMES : ImmArray[String] = [
   "stillfail-chats",
   "stillfail-jobs",
   "stillfail-show",
@@ -18,13 +20,18 @@ let BUILTIN_SKILL_NAMES : Array[String] = [
   "stillfail-github-ci",
   "stillfail-move",
   "stillfail-leading",
-  "stillfail-projects",
 ]
 
 let FEEDBACK_SKILL_NAME : String = "stillfail-feedback"
 let MOVE_SKILL_NAME : String = "stillfail-move"
-let RETIRED_SKILL_NAMES : Array[String] = ["stillfail-retire"]
-let SESSION_SKILL_HOMES : Array[String] = [".claude/skills", ".agents/skills"]
+let RETIRED_SKILL_NAMES : ImmArray[String] = ["stillfail-retire", "stillfail-projects"]
+let SESSION_SKILL_HOMES : ImmArray[String] = [".claude/skills", ".agents/skills"]
+
+fn shipped_project_skill(digest : String) -> Bool {
+  digest == "6e98327036f3933f033e17b0fab2ebfa7e1ecfb718123cfb04ee8008e6060fb1" ||
+  digest == "ac3f3611e714c4be0248763df7a7100710f36452befeee387ae868c8613fa0ac" ||
+  digest == "c1eca55d718d2ba30403da9700383ab3c2f5bc0b96931a1fcd27afd1253670ad"
+}
 
 fn is_symlink_path(path : String) -> Bool {
   match station_sys::lstat_raw(path) {
@@ -176,6 +183,11 @@ pub fn write_builtin_skills(
   }
   for retired in RETIRED_SKILL_NAMES {
     if only_skill_md(skills + "/" + retired) {
+      if retired == "stillfail-projects" {
+        let path = skills + "/" + retired + "/SKILL.md"
+        if is_symlink_path(path) { continue }
+        guard station_sys::read_file_strict(path) is Ok(body) && shipped_project_skill(bytes_hex_lower(crypto::sha256(body))) else { continue }
+      }
       remove_tree_if_exists(skills + "/" + retired)
     }
   }
@@ -303,7 +315,7 @@ fn agent_homes_of(root : String) -> Array[String] {
 
 /// Production startup and profile-change sync for all agent homes (custom `agentHome` + joined workspaces)
 /// and legacy profile-home symlinks with normalized relative profile paths (`station/src/agenthome/module.ts`).
-fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[String], channel_env : Option[String]) -> Array[String] {
+fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[String], feedback_enabled : Bool) -> Array[String] {
   let errs : Array[String] = []
   if data == "" { return errs }
   let root = match agent_root(data) {
@@ -312,7 +324,7 @@ fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[
   }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let site = site_skills(site_env)
-  let feedback = assets != "" && path_exists_stat(assets + "/skills/" + FEEDBACK_SKILL_NAME + ".md") && channel_env.unwrap_or("") == "stable"
+  let feedback = assets != "" && path_exists_stat(assets + "/skills/" + FEEDBACK_SKILL_NAME + ".md") && feedback_enabled
   for home in agent_homes_of(root) {
     if assets != "" {
       match write_builtin_skills(home, assets, feedback, site=site) {
@@ -330,8 +342,8 @@ fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[
     }
   }
   let homes : Array[String] = []
-  match station_sys::read_file_strict(data + "/config.json") {
-    Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+  match host_native::config_snapshot(data) {
+    Ok(bytes) => match base_codec::json_parse(bytes.raw) {
       Ok(cfg) => {
         for p in values(prop(cfg, "profiles")) {
           let h = field(p, "home")
@@ -348,8 +360,9 @@ fn sync_agent_home_skills_sys(data : String, assets : String, site_env : Option[
   errs
 }
 
-fn sync_agent_home_skills(w : World, data : String, assets : String) -> Unit {
-  for e in sync_agent_home_skills_sys(data, assets, env_get(w, "STILLFAIL_SITE_SKILLS"), env_get(w, "STILLFAIL_CHANNEL")) {
+fn sync_agent_home_skills(w : World, data : String, assets : String, app~ : String = "") -> Unit {
+  let offered = feedback_offered(w, data, app)
+  for e in sync_agent_home_skills_sys(data, assets, session_env_get(w, "STILLFAIL_SITE_SKILLS"), offered) {
     io_eprintln(w, e)
   }
 }
@@ -372,6 +385,7 @@ struct AgentSkillsSyncJob {
   syncer : AgentSkillsSyncer
   data : String
   assets : String
+  app : String
 }
 
 fn AgentSkillsSyncer::new() -> AgentSkillsSyncer {
@@ -381,42 +395,45 @@ fn AgentSkillsSyncer::new() -> AgentSkillsSyncer {
   }
 }
 
-fn AgentSkillsSyncer::maybe_sync(self : AgentSkillsSyncer, waits : WaitPool, data : String, assets : String) -> Bool {
+fn AgentSkillsSyncer::maybe_sync(self : AgentSkillsSyncer, waits : WaitPool, data : String, assets : String, app~ : String = "") -> Bool {
   let g = host_upkeep::config_generation()
-  let st = self.state.lock()
-  if g > st.desired_gen { st.desired_gen = g }
-  let should_dispatch = st.desired_gen > st.done_gen && !st.inflight
-  if should_dispatch { st.inflight = true }
-  self.state.unlock()
+  let should_dispatch = self.state.with_lock(fn(st) {
+    if g > st.desired_gen { st.desired_gen = g }
+    let should_dispatch = st.desired_gen > st.done_gen && !st.inflight
+    if should_dispatch { st.inflight = true }
+    should_dispatch
+  })
   if !should_dispatch { return false }
-  let job = AgentSkillsSyncJob::{ syncer: self, data: data, assets: assets }
+  let job = AgentSkillsSyncJob::{ syncer: self, data: data, assets: assets, app: app }
   if waits.submit(Job::SyncAgentSkills(job)) {
     true
   } else {
-    let st2 = self.state.lock()
-    st2.inflight = false
-    self.state.unlock()
+    self.state.with_lock(fn(st2) {
+      st2.inflight = false
+    })
     false
   }
 }
 
 fn AgentSkillsSyncer::cancel_inflight(self : AgentSkillsSyncer) -> Unit {
-  let st = self.state.lock()
-  st.inflight = false
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.inflight = false
+  })
 }
 
 fn AgentSkillsSyncJob::run(self : AgentSkillsSyncJob, w : World) -> Unit {
   while true {
-    let st = self.syncer.state.lock()
-    let target = st.desired_gen
-    self.syncer.state.unlock()
-    sync_agent_home_skills(w, self.data, self.assets)
-    let st2 = self.syncer.state.lock()
-    if target > st2.done_gen { st2.done_gen = target }
-    let finished = st2.desired_gen <= st2.done_gen
-    if finished { st2.inflight = false }
-    self.syncer.state.unlock()
+    let target = self.syncer.state.with_lock(fn(st) {
+      let target = st.desired_gen
+      target
+    })
+    sync_agent_home_skills(w, self.data, self.assets, app=self.app)
+    let finished = self.syncer.state.with_lock(fn(st2) {
+      if target > st2.done_gen { st2.done_gen = target }
+      let finished = st2.desired_gen <= st2.done_gen
+      if finished { st2.inflight = false }
+      finished
+    })
     if finished { break }
   }
 }

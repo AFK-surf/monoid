@@ -1,0 +1,385 @@
+import "base_codec"
+import "sql"
+
+/// Only the top-level marker is ours. A nested object or a quoted string may have the same text.
+pub fn overview_profiles_marker(raw : String) -> Option[(Int, Int)] {
+  let end = raw.length()
+  if end < 2 || raw.code_unit_at(0) != 123 { return None }
+  let key = "\"profiles\":"
+  let mut depth = 1
+  let mut i = 1
+  while i < end - 1 {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
+      let start = i
+      i += 1
+      while i < end && raw.code_unit_at(i) != 34 {
+        if raw.code_unit_at(i) == 92 { i += 1 }
+        i += 1
+      }
+      i += 1
+      if depth == 1 && i + 1 - start == key.length() && i < end && raw.slice(start, i + 1) == key {
+        i += 1
+        let first = i
+        while i < end && raw.code_unit_at(i) >= 48 && raw.code_unit_at(i) <= 57 { i += 1 }
+        if first < i && i < end && (raw.code_unit_at(i) == 44 || raw.code_unit_at(i) == 125) { return Some((first, i)) }
+        return None
+      }
+      continue
+    }
+    if c == 123 || c == 91 { depth += 1 }
+    if c == 125 || c == 93 { depth -= 1 }
+    i += 1
+  }
+  None
+}
+
+pub fn merge_overview_profiles_json(raw : String, profiles : Option[String]) -> String {
+  let ps = match profiles { None => return raw; Some(s) => s }
+  match overview_profiles_marker(raw) {
+    Some((first, last)) => raw.slice(0, first) + ps + raw.slice(last, raw.length())
+    None => raw
+  }
+}
+
+pub struct StationOverviewLoaded {
+  raw : String
+  profiles_json : Option[String]
+  fields_json : Option[String]
+  merged : String
+  split_proven : Bool
+}
+
+fn overview_row_of(r : sql::SqlRow) -> StationDocRow {
+  let profiles = r.col_opt_text(4)
+  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_fields_and_profiles_json(r.col_text(2), r.col_opt_text(5), profiles), confirmed: r.col_opt_int64(3) }
+}
+
+pub fn has_overview_profiles(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("station_profile") || db.verified_tables.contains("station_overview_profiles")
+}
+
+// An external writer can leave made unchanged when it replaces the slim document.
+fn profile_array_sql(alias : String, legacy : Bool) -> String {
+  let address = alias + ".address"
+  let value = if legacy {
+    "(SELECT json FROM station_overview_profiles WHERE address=" + address + ")"
+  } else {
+    "(SELECT CASE WHEN count(*)=json_extract(" + alias + ".json,'$.profiles') AND coalesce(sum(json_valid(json)),0)=count(*) THEN coalesce('[' || group_concat(json, ',') || ']', '[]') END FROM (SELECT sp.json FROM station_profile sp WHERE sp.address=" + address + " ORDER BY sp.ord))"
+  }
+  "CASE WHEN " + alias + ".made IN (2,-2) AND " + alias + ".kind='overview' THEN CASE WHEN json_valid(" + alias + ".json) THEN CASE WHEN json_type(" + alias + ".json,'$.profiles')='integer' THEN " + value + " END END END"
+}
+
+pub fn overview_profiles_sql(db : sql::Sql) -> String {
+  profile_array_sql("s", db.verified_tables.contains("station_overview_profiles"))
+}
+
+fn overview_rows(db : sql::Sql, predicate : String) -> String {
+  let ps = if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }
+  "SELECT s.address, s.kind, s.json, s.confirmed, " + ps + ", " + overview_fields_json_sql(db) + " FROM station s WHERE " + predicate
+}
+
+pub fn get_station_overview_json(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  match get_station_doc(db, address) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(row)) => sql::SqlResult::Ok(Some(row.json))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+  }
+}
+
+/// Use the complete document only where a projection needs to be made again.
+fn overview_source(db : sql::Sql, binary : Bool = false) -> String {
+  let doc = overview_fields_sql(db)
+  let raw = if binary { "jsonb(" + doc + ")" } else { doc }
+  if !has_overview_profiles(db) { return raw }
+  let f = if binary { "jsonb" } else { "json" }
+  "coalesce((SELECT " + f + "_set(" + doc + ", '$.profiles', " + f + "(ps)) FROM (SELECT " + overview_profiles_sql(db) + " AS ps LIMIT 1 OFFSET 0) WHERE json_valid(ps)), " + raw + ")"
+}
+
+/// Check the whole contract before trusting a companion on a read-only handle.
+fn verify_overview_profiles(db : sql::Sql, defs : Map[String, String]) -> Unit {
+  let legacy = defs.contains("station_overview_profiles") && !defs.contains("station_profile")
+  if defs.get("station") != Some("made") { return }
+  for pair in overview_profile_defs(legacy~) {
+    if defs.get(pair.0) != Some(pair.1) { return }
+  }
+  if legacy { db.verified_tables.set("station_overview_profiles", true) } else { db.verified_tables.set("station_profile", true) }
+}
+
+/// An unfamiliar table belongs to another layout. Leave it and its triggers alone.
+fn overview_profile_install(db : sql::Sql, names : Map[String, Bool], defs : Map[String, String]) -> String {
+  if !db.verified_tables.contains("station_part_made") || !names.contains("station") { return "" }
+  let migrate = names.contains("station_overview_profiles")
+  if migrate && (names.contains("station_profile") || defs.get("station_overview_profiles") != Some(overview_profile_defs(legacy=true)[0].1)) { return "" }
+  let changes : Array[String] = []
+  for pair in overview_profile_defs() {
+    if defs.get(pair.0) == Some(pair.1) { continue }
+    if names.contains(pair.0) {
+      if pair.0 == "station_profile" { return "" }
+      changes.push(if pair.0 == "station_profile_pid" { "DROP INDEX station_profile_pid;" } else { "DROP TRIGGER " + pair.0 + ";" })
+    }
+    changes.push(pair.1 + ";")
+  }
+  if migrate {
+    // json_each.value decodes scalars. Keep their original quotes, numbers and null.
+    changes.push("INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;")
+  }
+  changes.join(" ")
+}
+
+let STATION_PROFILE_PUT : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["pid", "json"])
+
+pub fn sql_station_profile_put() -> String {
+  STATION_PROFILE_PUT
+}
+
+// Previous slots are supplied only for this handle and the same committed generation.
+fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Json, texts : Option[OverviewTexts], previous : Option[Array[OverviewProfileText]]) -> sql::SqlResult[Int] {
+  let old = previous.unwrap_or([])
+  let items = match texts { Some(t) => texts_profiles(t); None => None }
+  let ps = match base_codec::json_get(value, "profiles") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let address = sql::SqlParam::Text(station)
+  let mut changed = 0
+  if previous.is_none() || ps.length() < old.length() {
+    match b.run_typed("DELETE FROM station_profile WHERE address = ? AND ord >= ?", params=[address, sql::SqlParam::Int(ps.length())]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+  }
+  // On reconnect, bind each profile to the same guarded statement. An equal slot keeps its derived rows.
+  for i in 0..<ps.length() {
+    if i < old.length() && physical_equal(old[i].value, ps[i]) { continue }
+    let (id, text) = match items {
+      Some(xs) => (xs[i].id, xs[i].text)
+      None => {
+        let key = match base_codec::json_get(ps[i], "id") { Some(base_codec::Json::Str(k)) => Some(k); _ => None }
+        (key, base_codec::json_stringify(ps[i]))
+      }
+    }
+    if i < old.length() && text == old[i].text { continue }
+    let pid = match id { Some(k) => sql::SqlParam::Text(k); None => sql::SqlParam::Null }
+    let json = sql::SqlParam::Text(text)
+    let ord = sql::SqlParam::Int(i)
+    let wrote = if i < old.length() {
+      // Naming pid in SET makes SQLite maintain station_profile_pid even when the key is unchanged.
+      if id == old[i].id {
+        b.run_typed("UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", params=[json, address, ord])
+      } else {
+        b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
+      }
+    } else {
+      b.run_typed(STATION_PROFILE_PUT, params=[address, ord, pid, json])
+    }
+    match wrote {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+  }
+  sql::SqlResult::Ok(changed)
+}
+
+// The primary and its small overrides can answer a readings-only patch without touching the slots.
+pub let OVERVIEW_ONE : String = "SELECT s.address, s.kind, s.json, s.confirmed, s.made, EXISTS(SELECT 1 FROM station_overview_field WHERE address = s.address) FROM station s WHERE s.address = ? AND s.kind = ?"
+let OVERVIEW_BASE_NO_FIELDS : String = "SELECT s.address, s.kind, s.json, s.confirmed, s.made, 0 FROM station s WHERE s.address = ? AND s.kind = ?"
+pub let STATION_PROFILES_LIST : String = "SELECT ord, typeof(ord), pid, json FROM station_profile WHERE address = ? ORDER BY ord"
+
+pub struct StationOverviewBaseLoaded {
+  row : StationDocRow
+  split : Bool
+  original : Option[Array[(String, base_codec::Json)]]
+  fields : Option[Array[(String, base_codec::Json)]]
+  rows : Array[base_codec::Json]
+  edits : Option[Array[(String, base_codec::Json)]]
+}
+
+pub struct StationOverviewProfiles {
+  fields : Option[Array[(String, base_codec::Json)]]
+  items : Array[OverviewProfileText]
+  profiles_json : Option[String]
+  split_proven : Bool
+}
+
+pub fn get_station_overview_base(db : sql::Sql, address : String) -> sql::SqlResult[Option[StationOverviewBaseLoaded]] {
+  let args = [sql::SqlParam::Text(address), sql::SqlParam::Text("overview")]
+  let modern = db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles")
+  let result = if modern {
+    let stmt = if has_overview_fields(db) { OVERVIEW_ONE } else { OVERVIEW_BASE_NO_FIELDS }
+    row_typed(db, stmt, args, fn(r : sql::SqlRow) -> (StationDocRow, Bool, Bool) {
+      let made = r.col_double(4)
+      (station_doc_row_of(r), made == 2.0 || made == -2.0, r.col_int(5) != 0)
+    })
+  } else if !has_overview_profiles(db) && !has_overview_fields(db) {
+    row_typed(db, sql_station_doc_one(), args, fn(r : sql::SqlRow) -> (StationDocRow, Bool, Bool) {
+      (station_doc_row_of(r), false, false)
+    })
+  } else {
+    row_typed(db, overview_rows(db, "s.address = ? AND s.kind = ?"), args, fn(r : sql::SqlRow) -> (StationDocRow, Bool, Bool) {
+      (overview_row_of(r), false, false)
+    })
+  }
+  let (row, split, has_fields) = match result {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(x)) => x
+  }
+  let original = match base_codec::json_parse(row.json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(fs)
+    _ => None
+  }
+  let rows = if has_fields {
+    match rows_typed(db, OVERVIEW_FIELDS_LIST, [args[0]], read_overview_edit) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(xs) => xs
+    }
+  } else { [] }
+  let values : Array[(String, base_codec::Json)] = []
+  let edits = parse_overview_edits(rows, values)
+  let fields = match (original, edits) {
+    (Some(fs), Some(xs)) if xs.length() > 0 => Some(apply_overview_fields(fs, xs, values))
+    _ => original
+  }
+  sql::SqlResult::Ok(Some(StationOverviewBaseLoaded::{ row, split, original, fields, rows, edits }))
+}
+
+fn overview_without_slots(base : StationOverviewBaseLoaded) -> sql::SqlResult[StationOverviewProfiles] {
+  sql::SqlResult::Ok(StationOverviewProfiles::{ fields: base.fields, items: [], profiles_json: None, split_proven: false })
+}
+
+// A parsed object keeps the last duplicate, whereas SQLite looks up the first. On already
+// validated JSON find the first top-level count and whether a later key shadows its replacement.
+fn overview_slot_count(raw : String) -> Option[(Int, Bool)] {
+  let end = raw.length()
+  let mut depth = 0
+  let mut i = 0
+  let mut count = -1
+  while i < end {
+    let c = raw.code_unit_at(i)
+    i += 1
+    if c == 123 || c == 91 { depth += 1 }
+    if c == 125 || c == 93 { depth -= 1 }
+    if c != 34 { continue }
+    let start = i - 1
+    let mut escaped = false
+    while i < end && raw.code_unit_at(i) != 34 {
+      if raw.code_unit_at(i) == 92 { escaped = true; i += 1 }
+      i += 1
+    }
+    i += 1
+    if depth != 1 { continue }
+    let after = i
+    while i < end && raw.code_unit_at(i) <= 32 { i += 1 }
+    if i >= end || raw.code_unit_at(i) != 58 { continue }
+    if escaped {
+      match base_codec::json_parse(raw.slice(start, after)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Str("profiles")) => ()
+        _ => continue
+      }
+    } else if after - start != 10 || !raw.view(start + 1, after - 1).eq_str("profiles") { continue }
+    if count >= 0 { return Some((count, true)) }
+    i += 1
+    while i < end && raw.code_unit_at(i) <= 32 { i += 1 }
+    let first = i
+    if i < end && raw.code_unit_at(i) == 45 { i += 1 }
+    while i < end && raw.code_unit_at(i) >= 48 && raw.code_unit_at(i) <= 57 { i += 1 }
+    if i == first || i >= end { return None }
+    let delim = raw.code_unit_at(i)
+    if delim > 32 && delim != 44 && delim != 125 { return None }
+    let n = base_codec::parse_int64_str(raw.slice(first, i)).unwrap_or(-1L)
+    if n < 0L || n > 2147483647L { return None }
+    count = n.to_int()
+  }
+  if count < 0 { None } else { Some((count, false)) }
+}
+
+pub fn load_station_overview_profiles(db : sql::Sql, address : String, base : StationOverviewBaseLoaded) -> sql::SqlResult[StationOverviewProfiles] {
+  read_overview_slots(db, address, base, true)
+}
+
+// Text readers need only the id. json_parse_fields still validates every skipped value
+// and the trailing delimiter. The sync reader needs every field to seed the parsed cache.
+fn read_overview_slots(db : sql::Sql, address : String, base : StationOverviewBaseLoaded, keep_values : Bool) -> sql::SqlResult[StationOverviewProfiles] {
+  let fs = match base.fields { Some(xs) if base.split => xs; _ => return overview_without_slots(base) }
+  let (count, duplicate) = match overview_slot_count(base.row.json) {
+    Some(pair) => pair
+    None => return overview_without_slots(base)
+  }
+  let rows = match rows_typed(db, STATION_PROFILES_LIST, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Int64, String, Option[String], String) {
+    (r.col_int64(0), r.col_text(1), r.col_opt_text(2), r.col_text(3))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(xs) => xs
+  }
+  if rows.length() != count { return overview_without_slots(base) }
+  let size = if keep_values { count } else { 0 }
+  let items : Array[OverviewProfileText] = Array::with_capacity(size)
+  let values : Array[base_codec::Json] = Array::with_capacity(size)
+  let keys = ["id"]
+  let texts : Array[String] = Array::with_capacity(count)
+  let mut split_proven = base.edits.is_some()
+  for i in 0..<count {
+    let (ord, kind, pid, text) = rows[i]
+    let selected = if keep_values { None } else { base_codec::json_parse_fields(text, keys) }
+    let value = match selected {
+      Some(v) => v
+      None => match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(v) => v
+        _ => return overview_without_slots(base)
+      }
+    }
+    // A valid scalar or array is still readable but cannot prove an object slot.
+    if !(value is base_codec::Json::Obj(_)) { split_proven = false }
+    // Both parsers take the last duplicate id. The canonical text check rejects duplicates before seeding.
+    let id = match base_codec::json_get(value, "id") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+    if kind != "integer" || ord != i.to_int64() || id != pid { split_proven = false }
+    if keep_values {
+      items.push(OverviewProfileText::{ id, value, text })
+      values.push(value)
+    }
+    texts.push(text)
+  }
+  let profiles_json = Some("[" + texts.join(",") + "]")
+  if !keep_values { return sql::SqlResult::Ok(StationOverviewProfiles::{ fields: None, items, profiles_json, split_proven }) }
+  let fields : Array[(String, base_codec::Json)] = []
+  // Applying overrides rewrites escaped keys and whitespace in the primary as compact JSON.
+  let replace = !duplicate && (overview_profiles_marker(base.row.json).is_some() || (base.rows.length() > 0 && base.edits.is_some() && base.original.is_some()))
+  for pair in fs {
+    fields.push(if replace && pair.0 == "profiles" { ("profiles", base_codec::json_arr(values)) } else { pair })
+  }
+  sql::SqlResult::Ok(StationOverviewProfiles::{ fields: Some(fields), items, profiles_json, split_proven })
+}
+
+fn overview_document(base : StationOverviewBaseLoaded, slots : StationOverviewProfiles) -> String {
+  let raw = base.row.json
+  let text = match (base.original, base.edits) {
+    (Some(fs), Some(xs)) if base.rows.length() > 0 => overview_fields_text(fs, xs)
+    _ => raw
+  }
+  merge_overview_profiles_json(text, slots.profiles_json)
+}
+
+pub fn get_station_overview_split(db : sql::Sql, address : String) -> sql::SqlResult[Option[StationOverviewLoaded]] {
+  let base = match get_station_overview_base(db, address) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(b)) => b
+  }
+  match read_overview_slots(db, address, base, false) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slots) => {
+      let fields_json = if base.rows.length() > 0 { Some(base_codec::json_stringify(base_codec::json_arr(base.rows))) } else { None }
+      sql::SqlResult::Ok(Some(StationOverviewLoaded::{ raw: base.row.json, fields_json, profiles_json: slots.profiles_json, merged: overview_document(base, slots), split_proven: slots.split_proven }))
+    }
+  }
+}
+
+pub fn get_station_overview_doc(db : sql::Sql, address : String) -> sql::SqlResult[Option[StationDocRow]] {
+  let base = match get_station_overview_base(db, address) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(b)) => b
+  }
+  match read_overview_slots(db, address, base, false) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(slots) => sql::SqlResult::Ok(Some(StationDocRow::{ address, kind: "overview", json: overview_document(base, slots), confirmed: base.row.confirmed }))
+  }
+}

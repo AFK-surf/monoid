@@ -6,8 +6,11 @@ import "lock"
 import "sql_db"
 import "station_cloud"
 import "station_common"
+import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
+import "station_sys"
+import "station_store"
 
 // Shared Ed25519 lock & vault-record signing helpers for security-mode unit & E2E tests.
 
@@ -129,7 +132,7 @@ fn test_make_box_cert(ws : String, dev_id : String, box_key : String, seed : Byt
   test_sign_vault_record(obj, station_vault::TAG_BOX, seed)
 }
 
-test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unverified/foreign vault_boxes" {
+test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unverified/foreign vault_box_signers" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
   let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
@@ -137,7 +140,7 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER)")
   let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
-  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER NOT NULL DEFAULT 0, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -171,12 +174,12 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   debug_assert(request_describe_in_db(db, stranger_caller, "w1", desc_args, now_ms, is_plain=false, lock_state=Some(lock_st)).is_err(), "non-member refuses describe")
   debug_assert(request_delete_in_db(db, stranger_caller, "w1", del_args, now_ms, is_plain=false, lock_state=Some(lock_st)).is_err(), "non-member refuses delete")
 
-  // 3. Forged/unverified vault_boxes cert (signed by attacker key, NOT owner's lock device key) MUST be rejected!
+  // 3. Forged/unverified vault_box_signers cert (signed by attacker key, NOT owner's lock device key) MUST be rejected!
   let dev_priv = test_seed32(55)
   let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519") }
   let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
   let forged_cert = test_make_box_cert("w1", dev_id, box_key, other_seed)
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(forged_cert))])
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(base_codec::json_stringify(forged_cert))])
   debug_assert(request_save_in_db(db, alice_caller, "w1", staged_args, now_ms, false, Some(unsaved), lock_state=Some(lock_st)).is_err(), "forged box cert MUST fail closed")
 
   let cnt = match db.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1'", []) {
@@ -187,8 +190,8 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
 
   // 4. Replace with valid lock-signed box cert -> staged save succeeds, X25519 sealed roundtrips, describe includes `describe.was`!
   let valid_cert = test_make_box_cert("w1", dev_id, box_key, owner_seed)
-  let _ = db.run("DELETE FROM vault_boxes WHERE ws='w1'", [])
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
+  let _ = db.run("DELETE FROM vault_box_signers WHERE ws='w1'", [])
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
 
   let saved = match request_save_in_db(db, alice_caller, "w1", staged_args, now_ms + 10L, false, Some(unsaved), lock_state=Some(lock_st)) {
     Ok(c) => c
@@ -221,6 +224,35 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   let desc_j = match base_codec::json_parse(desc_raw) { Ok(j) => j; Err(_) => panic("desc json") }
   let was_j = base_codec::json_get(base_codec::json_get(desc_j, "describe").unwrap_or(base_codec::json_null()), "was").unwrap_or(base_codec::json_null())
   debug_assert(field(was_j, "name") == "Encrypted Key" && field(was_j, "about") == "Old desc", "describe.was preserves original name and about")
+
+  // The cards say their words in the station's language as they are posted, the agent's reply stays English.
+  let said_in = fn(l : station_ops::Lang) -> ((String, Array[(String, String)]) -> String) {
+    fn(key : String, args : Array[(String, String)]) -> String { station_ops::tr_with_product(l, station_ops::stillfail_product(), key, args) }
+  }
+  let said_en = Some(said_in(station_ops::Lang::En))
+  let said_ja = Some(said_in(station_ops::Lang::Ja))
+  debug_assert(desc_card.text.contains("申请修改密钥") && desc_card.text.contains("Encrypted Key"), "describe card text in the default language: " + desc_card.text)
+  debug_assert(desc_card.reply_text.starts_with("Asked "), "describe reply to the agent stays English")
+  let desc_en = match request_describe_in_db(db, alice_caller, "w1", desc_args, now_ms + 21L, is_plain=false, lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("describe en failed: " + grant_error(e))
+  }
+  debug_assert(desc_en.text.contains("Request to change the name and description of secret “Encrypted Key”: Update") && desc_en.text.contains("New name: New Name") && desc_en.text.contains("New description: New desc"), "describe card text in en: " + desc_en.text)
+  debug_assert(desc_en.card_json.contains("\"Confirm the change\"") && desc_en.card_json.contains("\"Leave unchanged\""), "describe card options in en: " + desc_en.card_json)
+  debug_assert(desc_en.reply_text.starts_with("Asked "), "describe reply to the agent stays English in en")
+  let del_ja = match request_delete_in_db(db, alice_caller, "w1", del_args, now_ms + 30L, is_plain=false, lock_state=Some(lock_st), said=said_ja) {
+    Ok(c) => c
+    Err(e) => panic("delete ja failed: " + grant_error(e))
+  }
+  debug_assert(del_ja.text == station_ops::tr_with_product(station_ops::Lang::Ja, station_ops::stillfail_product(), "station.vault.card.removeTitle", [("name", "Encrypted Key"), ("reason", "Retire")]), "delete card text in ja: " + del_ja.text)
+  debug_assert(del_ja.reply_text.starts_with("Asked ") && del_ja.reply_text.contains("(request "), "delete reply to the agent stays English in ja")
+  let save_en = match request_save_in_db(db, alice_caller, "w1", staged_args, now_ms + 40L, false, Some(unsaved), lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("save en failed: " + grant_error(e))
+  }
+  debug_assert(save_en.text.contains("Request to save “Prod Token” (Token) to the vault: Keep") && save_en.text.contains("Description: Prod key"), "save card text in en: " + save_en.text)
+  debug_assert(save_en.card_json.contains("\"Save to the vault\"") && save_en.card_json.contains("\"Refuse\""), "save card options in en: " + save_en.card_json)
+  debug_assert(save_en.reply_text.starts_with("Asked "), "save reply to the agent stays English")
   db.close()
 }
 
@@ -238,8 +270,8 @@ fn test_mem_cloud_fs(files : Map[String, String]) -> station_cloud::CloudFs {
 
 test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vault/described, /vault/removed end-to-end" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "e2e" }
-  let dir = "/tmp/stillfail-vault-locked-e2e-" + suffix
-  let db_path = "/tmp/stillfail-vault-locked-e2e-" + suffix + ".db"
+  let dir = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix + ".db"
   let station_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let owner_seed = test_seed32(33)
   let (_, genesis_raw, dev_id, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, owner_seed)
@@ -251,27 +283,23 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   files.set(station_cloud::lock_path(dir), "{\"entries\":[" + genesis_raw + "]}")
 
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
-  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
-  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
-  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)")
-  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  deep_ok(station_store::init_schema(db), "store")
   let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
-  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER NOT NULL DEFAULT 0, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
-  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
-  let _ = db.run("INSERT INTO threads(id,surface) VALUES(1,'chat')", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session) VALUES(1,'s1')", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,connect,scope,runtime,profile,workspace,created_at,last_active_at) VALUES('s1','w1','tok1','alice@example.com','c','thread','claude','p','/tmp',1,1)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1)", [])
   let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
 
   let dev_priv = test_seed32(61)
   let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519") }
   let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
   let valid_cert = test_make_box_cert("w1", dev_id, box_key, owner_seed)
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
   db.close()
 
   let now_ms = 1700001000000L
@@ -283,7 +311,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let door = VaultDoor::{ data: dir, actor: actor, stop: stop, station: station_id }
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let alice = Member::{ sub: "sub_alice", email: "alice@example.com", workspace: "w1", role: "owner", device: dev_id, lock_base: None, lock_proof: None }
@@ -297,7 +325,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_save_in_db failed: " + grant_error(e))
   }
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','s1','save',?,1700001000000)", [text(save_card.card_json)])
+  record_locked_card(d1, 1, save_card.request_id, save_card.card_json)
   let r_save_raw = match d1.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(save_card.request_id)]) { Ok(Some(r)) => row_text(r, "body"); _ => panic("missing save req") }
   let r_save_j = match base_codec::json_parse(r_save_raw) { Ok(j) => j; Err(_) => panic("json") }
   let item_id = field(r_save_j, "item")
@@ -350,7 +378,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_describe_in_db failed: " + grant_error(e))
   }
-  let _ = d2.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','s1','desc',?,1700001000100)", [text(desc_card.card_json)])
+  record_locked_card(d2, 2, desc_card.request_id, desc_card.card_json)
   d2.close()
   let desc_post = base_codec::json_stringify(base_codec::json_obj([("request", text(desc_card.request_id))]))
   let (st_desc_early, _) = door.member_with(alice, "POST", "/described", "", desc_post, now_ms + 100L, "w1", fn() -> Bool { false }, lock_fn)
@@ -369,7 +397,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_delete_in_db failed: " + grant_error(e))
   }
-  let _ = d3.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,3,'message','agent','s1','del',?,1700001000200)", [text(del_card.card_json)])
+  record_locked_card(d3, 3, del_card.request_id, del_card.card_json)
   d3.close()
   let del_post = base_codec::json_stringify(base_codec::json_obj([("request", text(del_card.request_id))]))
   let (st_del_early, _) = door.member_with(alice, "POST", "/removed", "", del_post, now_ms + 200L, "w1", fn() -> Bool { false }, lock_fn)
@@ -390,7 +418,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(c) => c
     Err(e) => panic("request_save_in_db 2 failed: " + grant_error(e))
   }
-  let _ = d_end.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,4,'message','agent','s1','save2',?,1700001000300)", [text(save_card2.card_json)])
+  record_locked_card(d_end, 4, save_card2.request_id, save_card2.card_json)
   let req2_body = match d_end.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(save_card2.request_id)]) {
     Ok(Some(r)) => row_text(r, "body")
     _ => panic("save_card2 request row missing")
@@ -422,17 +450,13 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(listed2) => debug_assert(listed2.contains("\"grant\":\"" + save_card2.request_id + "\""), "list_locked includes second immediate grant")
     Err(e) => panic("list_locked 2 failed: " + grant_error(e))
   }
-  let held_before = actor.held.lock()
-  let present_before = held_before.contains(held_key("w1", save_card2.request_id))
-  actor.held.unlock()
+  let present_before = actor.held.with_lock(fn(held_before) { held_before.contains(held_key("w1", save_card2.request_id)) })
   debug_assert(present_before, "immediate grant present in held before end_session")
   actor.end_session("s1")
-  let held_after = actor.held.lock()
-  let present_after = held_after.contains(held_key("w1", save_card2.request_id))
-  actor.held.unlock()
+  let present_after = actor.held.with_lock(fn(held_after) { held_after.contains(held_key("w1", save_card2.request_id)) })
   debug_assert(!present_after, "end_session evicted immediate grant from held")
 
-  // Verify all 3 requests settled as granted and all 3 cards closed!
+  // The first decision must also install the outbox on a fresh store.
   let d4 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let settled_cnt = match d4.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws='w1' AND status='granted'", []) {
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
@@ -442,6 +466,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1
   }
+  deliver_locked_cards(d4, 4, "granted")
   d4.close()
   debug_assert(settled_cnt == 4, "all 4 requests settled granted")
   debug_assert(closed_cnt == 4, "all 4 chat cards closed in closed_cards")
@@ -478,8 +503,8 @@ fn assert_client_card_contract(card_json : String, expected_req : String, expect
 
 test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards and POST /vault/denials end-to-end" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "deny" }
-  let dir = "/tmp/stillfail-vault-deny-e2e-" + suffix
-  let db_path = "/tmp/stillfail-vault-deny-e2e-" + suffix + ".db"
+  let dir = station_sys::tmpdir() + "/stillfail-vault-deny-e2e-" + suffix
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-deny-e2e-" + suffix + ".db"
   let station_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let owner_seed = test_seed32(41)
   let stranger_seed = test_seed32(88)
@@ -491,20 +516,16 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   files.set(station_cloud::lock_path(dir), "{\"entries\":[" + genesis_raw + "]}")
 
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)")
-  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
-  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
-  let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)")
-  let _ = db.exec("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread, n, viewer))")
+  deep_ok(station_store::init_schema(db), "store")
   let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_items (ws TEXT, vault TEXT, id TEXT, body TEXT)")
-  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
+  let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER NOT NULL DEFAULT 0, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
-  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES('s1','w1','tok1','alice@example.com',NULL)", [])
-  let _ = db.run("INSERT INTO threads(id,surface) VALUES(1,'chat')", [])
-  let _ = db.run("INSERT INTO thread_sessions(thread,session) VALUES(1,'s1')", [])
+  let _ = db.run("INSERT INTO sessions(key,ws,token,created_by,connect,scope,runtime,profile,workspace,created_at,last_active_at) VALUES('s1','w1','tok1','alice@example.com','c','thread','claude','p','/tmp',1,1)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1)", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1)", [])
   let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"epoch\":1,\"members\":[\"sub_alice\"]}')", [])
   let _ = db.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v_enc','i_exist','{\"epoch\":1,\"listing\":{\"name\":\"Existing API\",\"about\":\"Old about\",\"kind\":\"token\",\"modes\":[\"proxy\"],\"hosts\":[\"api.example.com\"]}}')", [])
 
@@ -512,7 +533,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   let dev_pub = match crypto::x25519_public_key(dev_priv) { Ok(b) => b; Err(_) => panic("x25519") }
   let box_key = "x25519:" + crypto::bytes_to_hex(dev_pub)
   let valid_cert = test_make_box_cert("w1", dev_id, box_key, owner_seed)
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
+  let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_id), text(base_codec::json_stringify(valid_cert))])
   db.close()
 
   let now_ms = 1700002000000L
@@ -524,7 +545,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let door = VaultDoor::{ data: dir, actor: actor, stop: stop, station: station_id }
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let alice = Member::{ sub: "sub_alice", email: "alice@example.com", workspace: "w1", role: "owner", device: dev_id, lock_base: None, lock_proof: None }
@@ -552,9 +573,9 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
   assert_client_card_contract(desc_card.card_json, desc_card.request_id, "describe")
   assert_client_card_contract(del_card.card_json, del_card.request_id, "remove")
 
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,1,'message','agent','s1','save',?,1700002000000)", [text(save_card.card_json)])
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,2,'message','agent','s1','desc',?,1700002000010)", [text(desc_card.card_json)])
-  let _ = d1.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,3,'message','agent','s1','del',?,1700002000020)", [text(del_card.card_json)])
+  record_locked_card(d1, 1, save_card.request_id, save_card.card_json)
+  record_locked_card(d1, 2, desc_card.request_id, desc_card.card_json)
+  record_locked_card(d1, 3, del_card.request_id, del_card.card_json)
   d1.close()
 
   let make_deny = fn(req_id : String, seed : Bytes) -> String {
@@ -600,9 +621,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
 
   // Verify in-memory unsaved and Held::Pending cleaned up, all 3 DB rows status='denied', all 3 cards closed + outcome='denied'!
   debug_assert(unsaved_get(Some(actor.unsaved), "w1", save_card.request_id).is_none(), "unsaved dropped on save denial")
-  let hm = actor.held.lock()
-  let still_held = hm.contains(held_key("w1", save_card.request_id))
-  actor.held.unlock()
+  let still_held = actor.held.with_lock(fn(hm) { hm.contains(held_key("w1", save_card.request_id)) })
   debug_assert(!still_held, "Held::Pending box dropped on save denial")
 
   let d2 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -614,6 +633,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1
   }
+  deliver_locked_cards(d2, 3, "denied")
   let outcome_cnt = match d2.first("SELECT COUNT(*) AS c FROM entries WHERE thread=1 AND json_extract(card,'$.vault.outcome.status')='denied'", []) {
     Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
     _ => -1
@@ -671,9 +691,8 @@ test "R5 P1: grant_device_active requires current sign_key across primary and ex
   debug_assert(!grant_device_active(lock_st, mk_grant("sub_charlie", dev_id, bob_cur_key)), "non-member signer is rejected")
 }
 
-test "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by (device, sig.key) taking latest at" {
+test "R5 P1-3: seal_save_for_devices uses the current box of the owner when device ids collide" {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("CREATE TABLE vault_boxes (ws TEXT, device TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_box_signers (ws TEXT, device TEXT, signer TEXT, body TEXT)")
   let station_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let owner_seed = test_seed32(61)
@@ -699,13 +718,13 @@ test "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by
     ])
     (box_k, test_sign_vault_record(obj, station_vault::TAG_BOX, seed))
   }
-  // Older signer-table cert for Alice (at=100), newer legacy vault_boxes cert for Alice (at=200, rotated box), plus colliding Bob cert (at=300).
+  // Rotate Alice’s box while Bob has a certificate for the same device id.
   let (old_box, old_cert) = make_cert_at(71, 100.0, owner_seed)
   let (new_box, new_cert) = make_cert_at(72, 200.0, owner_seed)
   let (_, bob_cert) = make_cert_at(73, 300.0, bob_seed)
   let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,?,?)", [text(dev_id), text(alice_key), text(base_codec::json_stringify(old_cert))])
   let _ = db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w1',?,?,?)", [text(dev_id), text(bob_key), text(base_codec::json_stringify(bob_cert))])
-  let _ = db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w1',?,?)", [text(dev_id), text(base_codec::json_stringify(new_cert))])
+  let _ = db.run("UPDATE vault_box_signers SET body=? WHERE ws='w1' AND device=? AND signer=?", [text(base_codec::json_stringify(new_cert)), text(dev_id), text(alice_key)])
 
   let staged = base_codec::json_obj([("value", text("sk_test_merged"))])
   let sealed = match seal_save_for_devices(db, "w1", "req1", staged, lock_st, "sub_alice", [dev_id]) {
@@ -719,7 +738,7 @@ test "R5 P1-3: seal_save_for_devices merges vault_box_signers and vault_boxes by
 
 test "R6 P1-3: approve_locked attributes lease to authenticated viewer under shared sign_key and enforces member revocation" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "lease" }
-  let db_path = "/tmp/stillfail-vault-lease-e2e-" + suffix + ".db"
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-lease-e2e-" + suffix + ".db"
   let station_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let shared_seed = test_seed32(81)
   let (lock_st, _, dev_id, shared_key) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, shared_seed)
@@ -774,10 +793,8 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), handover: VaultHandover::new() }
-  let hm = actor.held.lock()
-  hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L))
-  actor.held.unlock()
+  let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
+  actor.held.with_lock(fn(hm) { hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L)) })
 
   let lv = station_vault::lock_view_of(lock_st)
   // Separate non-member, unadmitted device, and invalid signature refusal texts + errorCodes
@@ -800,12 +817,12 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
     Ok(_) => ()
     Err(e) => panic("approve_locked for sub_bob failed: " + grant_error(e))
   }
-  let hm2 = actor.held.lock()
-  let (lease_signer, lease_dev, lease_key) = match hm2.get(held_key("w1", "r1")) {
-    Some(Held::Granted(l, _, _)) => (l.signer, l.device, l.sign_key)
-    _ => panic("expected Held::Granted")
-  }
-  actor.held.unlock()
+  let (lease_signer, lease_dev, lease_key) = actor.held.with_lock(fn(hm2) {
+    match hm2.get(held_key("w1", "r1")) {
+      Some(Held::Granted(l, _, _)) => (l.signer, l.device, l.sign_key)
+      _ => panic("expected Held::Granted")
+    }
+  })
   debug_assert(lease_signer == "sub_bob", "lease MUST be attributed to authenticated viewer sub_bob, never first-listed sub_alice")
   debug_assert(lease_dev == bob_dev && lease_key == shared_key, "lease MUST record sub_bob's device and sign_key")
 

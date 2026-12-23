@@ -28,7 +28,7 @@ fn osr_make_warm(key : String, stamp : String) -> WarmRunner {
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: -1L,
+    idle_at: -1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
@@ -55,6 +55,8 @@ fn osr_make_running(turn : String, opening : Bool) -> Running {
     thread_id: 1L,
     trigger_ts: "1.1",
     opening: opening,
+    direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -105,7 +107,8 @@ fn osr_pending_count(db : sql_db::Db) -> Int {
   }
 }
 
-test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives" {
+test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-open-stuck-stop-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let db = osr_seed_db(dir)
@@ -216,10 +219,10 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   osr_insert_pending(db, 5, "cap-queued-msg")
   let mark_cap = match pending_newest_for(db, owner, "s-open") { Ok(Some(m)) => m; _ => panic("expected mark_cap") }
   owner.failed_input.set("s-open", mark_cap)
-  let cq = owner.failover.cap_queue.state.lock()
-  cq.order.push("s-open")
-  cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap })
-  owner.failover.cap_queue.state.unlock()
+  owner.failover.cap_queue.state.with_lock(fn(cq) {
+    cq.order.push("s-open")
+    cq.queued.set("s-open", CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap, turn: "", offered: false, choice: None, switch_wanted: None })
+  })
   debug_assert(owner.failover.cap_queue.is_queued("s-open"), "cap_queue holds s-open before stop")
   notices[0] = 0
   debug_assert(stop_session_at(db, owner, "s-open", jobs, 2850L, post).is_ok(), "stop cap-queued session")
@@ -261,8 +264,11 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_at discards late process and next turn resumes original session" {
-  let tmp_root = if station_sys::os_name() == "win32" { station_sys::tmpdir() } else { "/tmp" }
+test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_at discards late process and next turn resumes original session" (w : World) {
+  station_sys::set_world(w)
+  // Leave 53 bytes for /sf-osr-<pid>-<stamp>/run/runners/claude-s-open.sock below the 96-byte direct socket limit.
+  let tmp = station_sys::tmpdir()
+  let tmp_root = if station_sys::os_name() == "win32" || tmp.to_bytes().length() <= 42 { tmp } else { "/tmp" }
   let dir = tmp_root + "/sf-osr-" + host_shim::pid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let db = osr_seed_db(dir)
@@ -318,6 +324,8 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       effort: "",
       instructions: "",
       skills_dir: None,
+      ws: "",
+      share: None,
       resume: resume_sid,
       sessions: req_box,
       inbox: ib,
@@ -433,7 +441,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     spec,
     dir,
     "s-open",
-    WarmTurn::{ input: input1, prompt: "again", warm_only: false },
+    WarmTurn::{mar: None, input: input1, prompt: "again", warm_only: false },
     fn() -> Bool { host_runtime::cancelled(retry_stop) },
     fn() -> Bool { false },
     fn() -> String { "run-1" },

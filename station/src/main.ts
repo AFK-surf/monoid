@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { type AddressInfo, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
 import { join } from "node:path";
-import { Effect, Fiber, Layer, SubscriptionRef } from "effect";
+import { Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
 import { enroll, id, isRig, joinWorkspace, lockCommand, staysIn, status } from "./cli.ts";
 import { readState } from "./cloud/state.ts";
 import { loadKey } from "./cloud/key.ts";
@@ -24,18 +24,18 @@ import { dataDir, flag, ownData, positionals, tellInRun } from "./ops/files.ts";
 import { setStationLang, stationLang, tr } from "./ops/i18n.ts";
 import { SLEEP_EXIT, type Control, launcher, sleepAction } from "./ops/launcher.ts";
 import { HELD, heldBy } from "./ops/held.ts";
-import { hearErrors, hearLines, log } from "./ops/log.ts";
+import { watchDarkWake } from "./ops/power.ts";
+import { hearLines, log } from "./ops/log.ts";
 import { exitWords, recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/launcher-events.ts";
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { InvalidJsonFile } from "./ops/json-file.ts";
-import { ErrorReports, builtKey } from "./ops/telemetry.ts";
 import { answer, langOfBrowser } from "./ops/loopback.ts";
 import { ownPorts } from "./ops/own.ts";
 import { version } from "./ops/version.ts";
-import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up } from "./services.ts";
+import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DarkWake, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up } from "./services.ts";
 import { VaultLive } from "./vault/module.ts";
 import { PasswordsLive } from "./passwords/module.ts";
 import { AdbLive } from "./adb/module.ts";
@@ -58,6 +58,7 @@ import { FeishuLive } from "./feishu/module.ts";
 import { CommaLive } from "./comma/module.ts";
 import { GroupLive } from "./group/module.ts";
 import { WeixinLive } from "./weixin/module.ts";
+import { TelegramLive } from "./telegram/module.ts";
 import { WorkspaceConnectsLive } from "./connects/workspace.ts";
 import { ModelsLive } from "./models/module.ts";
 import { CopiesLive } from "./replica/module.ts";
@@ -88,13 +89,16 @@ import { longestWaits } from "./ops/waits.ts";
 import { takeQueries } from "./store/timed.ts";
 import { platform } from "./platform/index.ts";
 import { MbProcess } from "./read/mb-reader.ts";
-import { readerTelemetry } from "./read/reader-telemetry.ts";
+import { createTelemetryFlusher, readerTelemetry } from "./read/reader-telemetry.ts";
 import { keepRunnerIn } from "./platform/processes.ts";
 import { becomeOther } from "./ops/restart.ts";
 import { MixedRigLive, RigLive, RigMeshLive } from "./rig/main.ts";
 import { RigsLive } from "./rigs/module.ts";
+import { EnrollLive } from "./enroll/module.ts";
+import { FoldersOrganizeLive } from "./folders/module.ts";
 import { DevicesLive } from "./devices/module.ts";
 import { StatusLive } from "./api/status.ts";
+import { AccountLeaseLive } from "./api/account-lease.ts";
 
 // What reads HOME (the machine's logins, its transcripts) finds the user's home there, where the machine names it
 // otherwise (Windows: USERPROFILE).
@@ -241,7 +245,6 @@ function run() {
   // read at each start; probed now, off the way.
   agentScopes.configure({ enabled: () => settings.raw()?.agentCgroup === true });
   void agentScopes.probe();
-  // Error lines to still.fail's error tracking, while config.json says so (telemetry.errors) and the build has a key.
   // The station's id as cloud.json says it, held here: read once before the station serves, then as the control plane's
   // state says it changed (`main`). Read from the disk at each of the log's batches (every 5 s), a file of 3 KB held the
   // main thread a second at a time on a station whose disk was kept busy (2026-11-02).
@@ -250,12 +253,6 @@ function run() {
     stationKey = JSON.parse(readFileSync(join(data, "mesh", "cloud.json"), "utf8")).station ?? null; // sync: before it serves
   } catch {}
   const stationId = () => stationKey;
-  const reports = new ErrorReports({
-    key: builtKey(join(app, "dist", "admin")),
-    enabled: () => settings.raw()?.telemetry?.errors === true,
-    station: stationId,
-  });
-  hearErrors((line, error) => reports.report(line, error));
   // Every line to still.fail, scrubbed, unless config.json turns it off (telemetry.logs: false); sent once the mesh is up.
   stationLog.configure({
     enabled: () => settings.raw()?.telemetry?.logs !== false, station: stationId, version,
@@ -271,7 +268,14 @@ function run() {
   const paths = Layer.succeed(Paths)({ data, app, beforeStore, onHubSleep, ...(control.restartFront ? { restartFront: control.restartFront } : {}) });
   // still.fail Helper, one for the screens and the drive, and one look at its grants.
   const configLayer = StationPacked.layer.pipe(Layer.provideMerge(StationConfig.layer));
-  const base = Layer.mergeAll(Key.layer, ReadersAndStore, MeshNative.layer, Up.layer, ScreenRegistry.layer.pipe(Layer.provideMerge(Grants.layer), Layer.provideMerge(Helper.layer))).pipe(Layer.provideMerge(configLayer), Layer.provideMerge(Previous.layer), Layer.provideMerge(paths));
+  const power = Layer.effect(DarkWake, Effect.gen(function* () {
+    const paused = yield* SubscriptionRef.make(false);
+    const watch = yield* Effect.acquireRelease(Effect.sync(() => watchDarkWake({ paused })), (watch) => Effect.sync(() => watch.close()));
+    // timer: seed presence and hub before their first dial, but a silent helper cannot hold up startup.
+    yield* Effect.timeoutOption(Effect.promise(() => watch.ready), "1 second");
+    return paused;
+  }));
+  const base = Layer.mergeAll(power, Key.layer, ReadersAndStore, MeshNative.layer, Up.layer, ScreenRegistry.layer.pipe(Layer.provideMerge(Grants.layer), Layer.provideMerge(Helper.layer))).pipe(Layer.provideMerge(configLayer), Layer.provideMerge(Previous.layer), Layer.provideMerge(paths));
   const parts = ControlPlane.layer.pipe(Layer.provideMerge(base));
   // A rig (a station that only runs tasks: cloud.json's `rig`, written by `enroll --rig`) is another program of the same release: of a station's
   // parts only what another station asks of it (rig/main.ts). What a machine is, is read once, as it starts; enrolled
@@ -285,9 +289,9 @@ function run() {
     Layer.provideMerge(Parts.layer),
     Layer.provideMerge(parts),
   );
-  const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
+  const station = Layer.mergeAll(MeshLive, Loopback(control), StatusLive, AccountLeaseLive, AwakeLive, CheckpointsLive, BecameRig).pipe(
     // The station's parts in its own process (parts.ts), made before the mesh answers anyone: each says what it adds.
-    Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, GitIdentityLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WeixinLive, WorkspaceConnectsLive, ModelsLive, RigsLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
+    Layer.provideMerge(Layer.mergeAll(VaultLive, PasswordsLive, AdbLive, BrowserLive, LinksLive, FeedbackLive, AgentHomeLive, LoginsLive, GitIdentityLive, DriveTransfersLive, UsageLive, ElevationLive, ScreenServiceLive, ResourcesLive, SearchLive, SlackLive, FeishuLive, CommaLive, GroupLive, WeixinLive, TelegramLive, WorkspaceConnectsLive, ModelsLive, RigsLive, EnrollLive, FoldersOrganizeLive, MixedRigLive, DevicesLive, CopiesLive, MovesLive, TerminalsLive, FeaturesLive)),
     Layer.provideMerge(AdminApi.layer),
     Layer.provideMerge(AgentsLive(control)),
     Layer.provideMerge(RigSide.layer),
@@ -313,15 +317,42 @@ function run() {
   );
   // What the parts hold only in memory (the vault's grants), carried over to the next process at a handover.
   let carry = async () => {};
+  // Presence retires first as the station stops or hands over: its presence socket ends at once (presence.ts), while
+  // the carry and the parts' drains take seconds and the next process connects with the same key; a socket of this
+  // one's then replaced the next one's at the cloud, three in a row read as another station on the key. `Up` stays
+  // true so mesh and hub requests keep being answered until the fiber stops. Handing over, presence.json is the next
+  // process's from then on.
+  let retire = (_handover: boolean) => {};
+  // Said to the parts as the station hands over (services.ts MeshSide `handingOver`), before its fiber is interrupted.
+  let markHandover = () => {};
   // Said of this process in <data>/run/health.json (ops/health.ts) until it stops or hands over: what the next one says
   // from then on.
   let healthSaid = true;
   // The samples' timers (one says the heartbeat), stopped as the process stops.
   const timers: (() => void)[] = [];
+  // Each window's reader engine summaries, the last one said as the process stops.
+  const telemetryFlusher = createTelemetryFlusher(readerTelemetry, (summary) => log.info("readers", "engine summary", summary));
   const running = Effect.gen(function* () {
-    yield* SubscriptionRef.set(yield* Up, true);
+    const up = yield* Up;
+    yield* SubscriptionRef.set(up, true);
     const stationParts = yield* Parts;
+    // A task-only rig has no agents side. Look up the current jobs at each wake.
+    const agents = yield* Effect.serviceOption(AgentsSide);
+    const checkSchedules = () => {
+      if (agents._tag === "Some") agents.value.current?.jobs.checkSchedulesWallClock();
+    };
+    const darkWake = yield* DarkWake;
+    let wasPaused = SubscriptionRef.getUnsafe(darkWake);
+    yield* Effect.forkScoped(SubscriptionRef.changes(darkWake).pipe(
+      Stream.runForEach((paused) => Effect.sync(() => {
+        if (wasPaused && !paused) checkSchedules();
+        wasPaused = paused;
+      })),
+    ));
     const plane = yield* ControlPlane;
+    retire = (handover) => plane.retirePresence(handover);
+    const meshSide = yield* MeshSide;
+    markHandover = () => { meshSide.handingOver = true; };
     stationKey = plane.state.state?.station ?? null;
     plane.state.listen((s) => void (stationKey = s?.station ?? null));
     control.carried((what) => stationParts.takeUp(what));
@@ -451,16 +482,18 @@ function run() {
         void runPeerProbe("online");
       }
     });
+    const readers = yield* Readers;
+    yield* Effect.promise(() => readers.waitWarm(2000));
     control.ready(version());
     takingOver((yield* Previous).gone, sayHealth);
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
+    (yield* AdminHost).markWorkloadFlushReady();
     // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
     void reportLauncherEvents(data).catch(() => {});
     // What ended the process before this one, if it was a fatal error (`recordCrash` above): said in this log, once.
     void reportNodeCrash(data).catch(() => {});
     // Where the memory goes, in MB: the main thread's (and resident), and each reader's heap. Every ten minutes, or
     // every ten seconds with STILLFAIL_MEMLOG (for measuring).
-    const readers = yield* Readers;
     // `stillfail heap`: a snapshot of this thread's heap, asked for from the command line.
     answerHeapRequests(data);
     // `stillfail cpu-profile [seconds]`: a V8 CPU profile of this thread, asked for from the command line.
@@ -505,6 +538,7 @@ function run() {
     timers.push(wall.every(HELD_EVERY_MS, () => { // timer: a sample of this thread
       // Its loop runs: said to the launcher, which ends a process that says nothing for long (lifecycle.rs heartbeat).
       control.heartbeat();
+      checkSchedules();
       const now = wall.now();
       const ms = held.max > 0 ? held.max / 1e6 : 0;
       heldMs = ms;
@@ -583,16 +617,10 @@ function run() {
       });
     }));
     const telemetryMs = Math.max(1_000, Number(process.env.STILLFAIL_TELEMETRY_MS) || 600_000);
-    timers.push(wall.every(telemetryMs, () => { // timer: a sample of this machine (reader engine telemetry summary)
-      void rssNow().then(() => {
-        for (const summary of readerTelemetry.flushWindow(wall.now())) {
-          log.info("readers", "engine summary", summary);
-        }
-      });
-    }));
+    timers.push(wall.every(telemetryMs, () => telemetryFlusher.onTick(rssNow))); // timer: a sample of this machine (reader engine telemetry summary)
     return yield* Effect.never;
   });
-  const main = asRig ? running.pipe(Effect.provide(rigStation)) : running.pipe(Effect.provide(station));
+  const main = asRig ? running.pipe(Effect.scoped, Effect.provide(rigStation)) : running.pipe(Effect.scoped, Effect.provide(station));
   const fiber = Effect.runFork(main);
 
   let stopping = false;
@@ -602,12 +630,17 @@ function run() {
     healthSaid = false;
     // No more heartbeats or samples while it stops: the launcher may have closed the channel already.
     timers.splice(0).forEach((stopTimer) => stopTimer());
+    // The window not yet full is said now, before the log shuts down.
+    telemetryFlusher.stop();
     log.info("station", "stopping", { why });
     process.exitCode = exitCode;
-    Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void Promise.all([reports.shutdown(), stationLog.shutdown()]).finally(() => process.exit()));
+    retire(false);
+    Effect.runFork(Fiber.interrupt(fiber)).addObserver(() => void stationLog.shutdown().finally(() => process.exit()));
   }
   control.on("stop", () => stop("asked to stop"));
   control.on("handover", () => {
+    retire(true);
+    markHandover();
     // (what the parts carry is given first: some is asked of the sessions' program, which answers at once)
     void (stopping ? Promise.resolve() : carry().catch((error) => log.warn("station", "nothing carried over", { error: (error as Error).message }))).then(() => stop("handed over to the next station process"));
   });
@@ -641,6 +674,11 @@ switch (command) {
     // A rig (a station that only runs tasks): its person's own lock's hash, which the command that adds it names.
     const rig = flag(args, "--rig");
     if (!origin || !token || !PROVIDERS.includes(provider) || (lock !== undefined && !/^[0-9a-f]{64}$/.test(lock)) || (rig !== undefined && !/^[0-9a-f]{64}$/.test(rig))) usage();
+    // (a pairing code, six characters where a token has 43: the Pion station's to take, host_main's enroll_pair.pion)
+    if (/^[ -]*(?:[0-9A-Za-z][ -]*){6}$/.test(token)) {
+      console.error(tr(stationLang(), "station.cli.pair.unsupported"));
+      process.exit(1);
+    }
     // One more workspace, staying in those it is in: at the control plane it is enrolled with.
     // --stay (the installers'): joins when the station is in a workspace already, else enrolls; at the control plane it
     // is enrolled with whatever host the command names (the test channel's app.youdid.wtf is still.fail's API too), a

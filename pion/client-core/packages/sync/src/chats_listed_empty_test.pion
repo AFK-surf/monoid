@@ -1,0 +1,142 @@
+// An empty station (`GET /chats` returning `[]`) marks `list(station, 'chats')`
+// on its first listing; even with 0 changed rows, it must emit `chats_listed`
+// so `chats` refreshes its header from `connecting: 1` to `online: 1`.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+fn cle_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chats_listed_empty_test failed: " + msg)
+  }
+}
+
+fn cle_open_core(rt : effect::Runtime, name : String, ws : String, addr : String) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(ws, addr, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let st_id = addr.slice(ws.length() + 1, addr.length())
+  let ws_json = "{\"id\":\"" + ws + "\",\"name\":\"Probe\",\"rev\":1,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + st_id + "\",\"name\":\"probe-station\",\"online\":true}]}"
+  match store::upsert_workspace(db, ws, ws_json, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let _ = core.membership.bind_station_checked(ws, addr)
+  core.attach_station_transport(addr, st.transport(), workspace=ws)
+  let _ = store::upsert_station_doc(db, addr, "overview", "{\"capabilities\":{\"folders\":true,\"projects\":true},\"profiles\":[]}")
+  core.note_station_link(addr, ConnectionState::Connected)
+  core
+}
+
+fn cle_chats_glyph(core : ClientCore, id : Int, ws : String) -> (Int, Int) {
+  let wire = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}"
+  let body = match core.handle_wire(wire) {
+    Some((reply, _)) => match base_codec::json_parse(reply) {
+      base_codec::JsonParseResult::Ok(v) => base_codec::json_get(v, "value").unwrap_or(base_codec::Json::Null)
+      base_codec::JsonParseResult::Err(e) => panic("bad chats reply: " + e)
+    }
+    None => panic("no chats reply")
+  }
+  let glyph = present::cj_at(body, "glyph")
+  let online = present::pt_u64(base_codec::json_get(glyph, "online")).unwrap_or(-1.0).to_int()
+  let connecting = present::pt_u64(base_codec::json_get(glyph, "connecting")).unwrap_or(-1.0).to_int()
+  (online, connecting)
+}
+
+fn cle_drain_tally(core : ClientCore) -> (Bool, Bool) {
+  let evs = core.outbox.take(most=Some(1000))
+  let mut saw_chats_listed = false
+  let s = StationTally::new()
+  let t = ChatTally::new()
+  for ev in evs {
+    if ev is CoreEvent::OverlayApplied(_, _, "chats_listed") {
+      saw_chats_listed = true
+    }
+    let _ = core.tally_chat_event(t, ev) || core.tally_station_event(s, t, ev)
+  }
+  let mut has_chats_head = false
+  for r in core.station_tally_refresh(s, t, []) {
+    if r is ChatRefresh::ChatsHead {
+      has_chats_head = true
+    }
+  }
+  (saw_chats_listed, has_chats_head)
+}
+
+test "empty chats listing: first empty snapshot emits chats_listed and moves header connecting to online" {
+  let rt = effect::Runtime::new()
+  let ws = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let addr = ws + "/st-empty"
+  let core = cle_open_core(rt, "acct-cle-1", ws, addr)
+
+  // Before the first chats listing, overview is present but chats_listed is false:
+  // the chats header shows online: 0, connecting: 1.
+  cle_must(!core.chats_listed(addr), "station must start unlisted")
+  let (online_before, conn_before) = cle_chats_glyph(core, 1, ws)
+  cle_must(online_before == 0 && conn_before == 1, "expected connecting before first listing, got online=" + online_before.to_string() + " connecting=" + conn_before.to_string())
+
+  // Clear any startup outbox events, then apply an empty first snapshot `[]`.
+  let _ = core.outbox.take(most=Some(1000))
+  match core.events.apply_snapshot(base_codec::json_arr([])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  cle_must(core.chats_listed(addr), "empty first snapshot must mark station chats_listed")
+
+  let (saw_ev, has_head) = cle_drain_tally(core)
+  cle_must(saw_ev, "first empty snapshot must emit OverlayApplied(_, \"\", \"chats_listed\")")
+  cle_must(has_head, "chats_listed must produce ChatRefresh::ChatsHead")
+
+  let (online_after, conn_after) = cle_chats_glyph(core, 2, ws)
+  cle_must(online_after == 1 && conn_after == 0, "expected online after first empty listing, got online=" + online_after.to_string() + " connecting=" + conn_after.to_string())
+
+  // A subsequent empty snapshot when already listed must NOT emit chats_listed again.
+  match core.events.apply_snapshot(base_codec::json_arr([])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let (saw_again, head_again) = cle_drain_tally(core)
+  cle_must(!saw_again && !head_again, "second empty snapshot must not re-emit chats_listed")
+  core.stop()
+}
+
+test "empty chats listing: staged empty snapshot waits for marks then emits chats_listed" {
+  let rt = effect::Runtime::new()
+  let ws = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let addr = ws + "/st-empty-staged"
+  let core = cle_open_core(rt, "acct-cle-2", ws, addr)
+
+  core.events.marks_pending = true
+  let _ = core.outbox.take(most=Some(1000))
+  match core.events.apply_snapshot(base_codec::json_arr([]), shared_fence=Some("f1")) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  cle_must(!core.chats_listed(addr), "staged empty snapshot while marks_pending must not mark chats_listed yet")
+  let (saw_waiting, head_waiting) = cle_drain_tally(core)
+  cle_must(!saw_waiting && !head_waiting, "waiting snapshot must not emit chats_listed")
+
+  let marks_json = match base_codec::json_parse("{\"reads\":{},\"pins\":{},\"hidden\":[],\"muted\":[],\"dismissed\":[]}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match core.events.apply_marks_to_db(marks_json, true, shared_fence="f1", pending_auth_confirm=false) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  cle_must(core.chats_listed(addr), "apply_shared_marks committing staged empty snapshot must mark chats_listed")
+  let (saw_after, head_after) = cle_drain_tally(core)
+  cle_must(saw_after && head_after, "staged empty snapshot committed with marks must emit chats_listed and ChatsHead")
+
+  let (online_after, conn_after) = cle_chats_glyph(core, 3, ws)
+  cle_must(online_after == 1 && conn_after == 0, "expected online after staged empty listing, got online=" + online_after.to_string() + " connecting=" + conn_after.to_string())
+  core.stop()
+}

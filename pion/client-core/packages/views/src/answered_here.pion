@@ -1,0 +1,256 @@
+// What a chat's row asks, once a person's words after it reached its station: settled as the station settles it
+// (`pion/station/packages/readops_core/src/cards.pion` `answer_after_sql`), whatever its kept row still says. A row
+// kept from before can outlive the station's newer one (a row told late, a page subscribed again, the app opened again
+// while its stream catches up), so the chat's page (its cards, asks and footer), its list's row, its whole row and
+// 待处理 read it through one rule: `answered_after`, of what this device knows the station took.
+
+import "base_codec"
+import "session_state"
+import "sql"
+import "store"
+
+/// The seq of what `row` asks that a person's words settle (its conversational card, decision or need, let go or
+/// not); none where it asks nothing or a system card waits, which words never settle (`decisions.ts` `system`).
+pub fn answerable_seq(row : base_codec::Json) -> Option[Int] {
+  let asked = match asked_of_row(row) {
+    Some(d) => d
+    None => return None
+  }
+  if is_system_card(base_codec::json_get(asked, "card").unwrap_or(base_codec::Json::Null)) { return None }
+  j_opt_int(asked, "seq")
+}
+
+/// How many answers of `person_said_after` `MarksMemo` holds before letting all go.
+let SAID_AFTER_HELD : Int = 512
+
+/// Whether the station took a person's words in `station`'s `thread` after what was asked at `seq`: words sent here
+/// that answer it (`sending`: on their way sent knowing it, or taken after it), the newest the station said it took of
+/// what was sent here this run (`MarksMemo::sent_in_of`), or a person's message after it held of a still.fail chat
+/// (`store::person_said_after`, read once as `entry` and `thread` stand: `answered_ahead` reads many in one). A read
+/// that fails answers no.
+pub fn answered_after(db : sql::Sql, memo : MarksMemo, station : String, thread : Int, seq : Int, sending : Bool) -> Bool {
+  if sending || memo.sent_in_of(station, thread) > seq { return true }
+  let key = said_after_key(station, thread, seq)
+  match memo.said_held(db, station, thread, key) {
+    Some(said) => return said
+    None => ()
+  }
+  let losses = db.soon_rollback_count()
+  let gens = answer_gens(db, station, thread)
+  let said = match store::person_said_after(db, station, thread, seq) {
+    sql::SqlResult::Ok(b) => b
+    sql::SqlResult::Err(_) => return false
+  }
+  if memo.said_after.length() >= SAID_AFTER_HELD { memo.said_after.clear() }
+  memo.said_keep(db, station, thread, key, losses, gens, said)
+  said
+}
+
+/// What `asked` (each a station, its thread and the seq it asks at) say of `store::person_said_after`, read together in
+/// one statement where neither what the station took nor what is held already says it (`answered_after` reads it after).
+pub fn answered_ahead(db : sql::Sql, memo : MarksMemo, asked : Array[(String, Int, Int)]) -> Unit {
+  // (room made before what is held is looked at, so what this read finds held and what it reads stand together for the
+  // reads after it; a read of more than is held at most is let go of by the next one)
+  if memo.said_after.length() + asked.length() > SAID_AFTER_HELD { memo.said_after.clear() }
+  let unknown : Array[(String, Int, Int)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for a in asked {
+    if memo.sent_in_of(a.0, a.1) > a.2 { continue }
+    let key = said_after_key(a.0, a.1, a.2)
+    if seen.contains(key) || memo.said_held(db, a.0, a.1, key).is_some() { continue }
+    seen.set(key, true)
+    unknown.push(a)
+  }
+  if unknown.length() == 0 { return }
+  let losses = db.soon_rollback_count()
+  let gens : Array[(Int64, Int64)] = []
+  for a in unknown { gens.push(answer_gens(db, a.0, a.1)) }
+  match store::person_said_after_many(db, unknown) {
+    sql::SqlResult::Ok(said) => {
+      for i, a in unknown {
+        memo.said_keep(db, a.0, a.1, said_after_key(a.0, a.1, a.2), losses, gens[i], said.contains(i))
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+}
+
+fn said_after_key(station : String, thread : Int, seq : Int) -> String {
+  station + "\u{1}" + thread.to_string() + "\u{1}" + seq.to_string()
+}
+
+fn answer_gens(db : sql::Sql, station : String, thread : Int) -> (Int64, Int64) {
+  (store::entry_answer_gen_sync(db, station, thread), store::thread_surface_gen_sync(db, station, thread))
+}
+
+fn answer_stands(db : sql::Sql, station : String, thread : Int, losses : Int64, e : Int64, t : Int64) -> Bool {
+  losses == db.soon_rollback_count() && e >= 0L && store::row_cache_trusted(db) &&
+  e == store::entry_answer_gen_sync(db, station, thread) && t == store::thread_surface_gen_sync(db, station, thread)
+}
+
+fn MarksMemo::said_held(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String) -> Option[Bool] {
+  match self.said_after.get(key) {
+    Some((id, losses, e, t, said)) if id == db.id && answer_stands(db, station, thread, losses, e, t) => Some(said)
+    _ => None
+  }
+}
+
+fn MarksMemo::said_keep(self : MarksMemo, db : sql::Sql, station : String, thread : Int, key : String, losses : Int64, gens : (Int64, Int64), said : Bool) -> Unit {
+  if answer_stands(db, station, thread, losses, gens.0, gens.1) {
+    self.said_after.set(key, (db.id, losses, gens.0, gens.1, said))
+  }
+}
+
+/// `row` as its station says it once it took the answer: what it asked gone, and the agent that asked it (the author of
+/// its post, waiting on a person: `block`) given the answer to work on (`pending`), so what it asked never stands over
+/// the work it starts. Another agent waiting on its own ask is left as it is.
+pub fn row_answered(row : base_codec::Json) -> base_codec::Json {
+  let asker = match asked_of_row(row) {
+    Some(d) => j_opt_str(base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null), "author")
+    None => None
+  }
+  let out = match cl_without(row, ["card", "decision", "need"]) {
+    base_codec::Json::Obj(fs) => fs.copy()
+    other => return other
+  }
+  for i in 0..<out.length() {
+    if out[i].0 != "agents" { continue }
+    let agents : Array[base_codec::Json] = []
+    for a in session_state::raw_sessions_of_row(row) {
+      let asked_it = asker.is_some() && Some(a.key()) == asker && session_state::shown_status(a) == "block"
+      agents.push(if asked_it { cl_with(a.as_json(), "pending", base_codec::json_int(1)) } else { a.as_json() })
+    }
+    out[i] = ("agents", base_codec::json_arr(agents))
+  }
+  base_codec::json_obj(out)
+}
+
+/// `row` of `station` as `answered` says it stands: answered where what it asks was answered (`row_answered`).
+pub fn row_answered_by(row : base_codec::Json, station : String, answered : Option[(String, Int, Int) -> Bool]) -> base_codec::Json {
+  match (answered, j_opt_int(row, "thread"), answerable_seq(row)) {
+    (Some(f), Some(th), Some(seq)) if f(station, th, seq) => row_answered(row)
+    _ => row
+  }
+}
+
+/// Whether a list's row as made says its chat asks someone (its state line led by a card, a need or a wait on a
+/// colleague, or its mark waiting): one kept so is made again of its record, which `answerable_seq` reads.
+fn listed_asks(row : base_codec::Json) -> Bool {
+  match j_opt_str(row, "stateLead") {
+    Some("decision") | Some("need") | Some("wait") => return true
+    _ => ()
+  }
+  j_opt_str(row, "tone") == Some("wait")
+}
+
+/// Whether a message sent here (`item`, as its outbox keeps it, not failed) answers what was asked at `seq` (said at
+/// `ts`): taken by its station after it (`seq`); else sent knowing it (`after` at or past it, read as it was made or
+/// first sent: `afterKnown`), or quoting it. One whose `after` an older core never read answers as it always did.
+pub fn outbox_answers(item : base_codec::Json, seq : Int, ts : String) -> Bool {
+  match j_opt_int(item, "seq") {
+    Some(n) => return n > seq
+    None => ()
+  }
+  if ts.length() > 0 {
+    for q in j_arr(item, "quotes") {
+      if j_opt_str(q, "ts") == Some(ts) { return true }
+    }
+  }
+  let after = j_opt_int(item, "after").unwrap_or(0)
+  if j_bool(item, "afterKnown") || after > 0 { after >= seq } else { true }
+}
+
+/// A row 待处理 read (`read_marked_row`) as the station settles what it asks: read again answered where a person's
+/// words after its card or need reached the station (`answered_after`), else as it is.
+/// What a row 待处理 read asks that words answer: its thread and seq, where it waits on a card not the system's.
+fn marked_asks(row : MarkedRow) -> Option[(Int, Int)] {
+  match (row.waits && !row.system, row.thread, row.decision_seq) {
+    (true, Some(th), Some(seq)) => Some((th, seq))
+    _ => None
+  }
+}
+
+/// What the rows of `station` 待处理 read ask, read together (`answered_ahead`) before each is read answered.
+fn MarksMemo::marked_ahead[T](self : MarksMemo, db : sql::Sql, station : String, read : Array[(MarkedRow, T)]) -> Unit {
+  let asked : Array[(String, Int, Int)] = []
+  for pair in read {
+    match marked_asks(pair.0) { Some((th, seq)) => asked.push((station, th, seq)); None => () }
+  }
+  answered_ahead(db, self, asked)
+}
+
+fn MarksMemo::marked_answered(self : MarksMemo, db : sql::Sql, station : String, row : MarkedRow, id : String, last_active : Int64, text : String,
+  unread : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  match marked_asks(row) {
+    Some((th, seq)) if answered_after(db, self, station, th, seq, false) =>
+    // (its record as a list reads it, `opened` counted where it stands, so what is written and read again is small)
+    read_marked_row(station, id, last_active, base_codec::json_stringify(row_answered(parse_json_or_null(text))), unread, me, lang, said)
+    _ => Some(row)
+  }
+}
+
+/// The rows of a list taken as kept that ask (`kept_asking`: each row, its thread and the seq it asks at), read together:
+/// one whose ask was answered since is let go of as kept; warm rows holding `raw_json` reuse it in `payloads`
+/// without re-reading SQLite, while cold rows are queued in `need`.
+fn kept_answered_since(
+  kept_asking : Array[(store::ChatWindowRow, Int, Int)],
+  kept : Map[String, MemoEntry],
+  need : Array[store::ChatWindowRow],
+  answered : Option[(String, Int, Int) -> Bool],
+  ahead : Option[(Array[(String, Int, Int)]) -> Unit],
+  payloads : Map[String, (String, Option[Int])],
+  fresh_rows : Map[String, Bool],
+  db : sql::Sql,
+  trusted : Bool,
+  row_gen : Int64,
+  memo : RowsMemo,
+) -> Unit {
+  let f = match answered { Some(f) if kept_asking.length() > 0 => f; _ => return }
+  let asked : Array[(String, Int, Int)] = []
+  for k in kept_asking { asked.push((k.0.station, k.1, k.2)) }
+  match ahead { Some(a) => a(asked); None => () }
+  for k in kept_asking {
+    if f(k.0.station, k.1, k.2) {
+      let dk = memo_key(k.0.station, k.0.id)
+      match kept.get(dk) {
+        Some(e) => {
+          kept.remove(dk)
+          if memo.rows_reused > 0 { memo.rows_reused -= 1 }
+          if e.raw_json.length() > 0 {
+            payloads.set(dk, (e.raw_json, e.db_unread))
+            if memo_fresh(e, db, trusted, row_gen) { fresh_rows.set(dk, true) }
+          } else {
+            need.push(k.0)
+          }
+        }
+        None => need.push(k.0)
+      }
+    }
+  }
+}
+
+/// What the rows of a list read of their records (`payloads`, not those `kept`) ask, read together ahead of each being
+/// made; the records parsed for it, by row, so none is parsed twice (one held as made already says what it asks).
+fn listed_ahead(selected : Array[(store::ChatWindowRow, Bool, String)], kept : Map[String, MemoEntry], payloads : Map[String, (String, Option[Int])],
+  memo : RowsMemo, workspace : String, answered : Option[(String, Int, Int) -> Bool], ahead : Option[(Array[(String, Int, Int)]) -> Unit]) -> Map[String, base_codec::Json] {
+  let parsed : Map[String, base_codec::Json] = Map::new()
+  let read_ahead = match (answered, ahead) { (Some(_), Some(a)) => a; _ => return parsed }
+  let asked : Array[(String, Int, Int)] = []
+  for item in selected {
+    let wr = item.0
+    let dk = memo_key(wr.station, wr.id)
+    if kept.contains(dk) { continue }
+    let (raw_json_str, _) = match payloads.get(dk) { Some(pair) => pair; None => continue }
+    let (thread, seq) = match memo.rows.get(scoped_memo_key(workspace, wr.station, wr.id)) {
+      Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => (p.thread, p.asked)
+      _ => {
+        let raw = parse_json_or_null(raw_json_str)
+        parsed.set(dk, raw)
+        (j_opt_int(raw, "thread"), answerable_seq(raw))
+      }
+    }
+    match (thread, seq) { (Some(th), Some(n)) => asked.push((wr.station, th, n)); _ => () }
+  }
+  read_ahead(asked)
+  parsed
+}

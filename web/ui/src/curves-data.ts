@@ -1,4 +1,4 @@
-// The web's curves, the app's (pion/ui's motion: Out and Leave, Move's spring and length), kept the same by hand.
+// The web's curves, the app's (pion/ui's motion: Out and Leave, Move's spring), kept the same by hand.
 
 /** What comes (Out). */
 export const EASE_OUT = [0.2, 0.7, 0.2, 1] as const;
@@ -6,5 +6,3 @@ export const EASE_OUT = [0.2, 0.7, 0.2, 1] as const;
 export const EASE_LEAVE = [0.4, 0, 1, 1] as const;
 /** Where a move's spring rests: ω·T (Move). */
 export const MOVE_K = 7.4;
-/** The longest a move takes (move_most_ms). */
-export const MOVE_MOST_MS = 500;

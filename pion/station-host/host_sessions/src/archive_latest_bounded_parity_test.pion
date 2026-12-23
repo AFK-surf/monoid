@@ -1,7 +1,5 @@
 // Parity tests for:
-// - `station/test/archive-policy-current-bounded.test.ts` (full parity)
 // - `station/test/latest-message-bounded.test.ts` (full parity on readops_chats::last_message + observer VM_STEP + production SQL plans)
-// - `station/test/archive-policy-read.test.ts` (incremental: production dec_gather_undecided_page)
 // - `station/test/latest-thread-bounded.test.ts` (incremental: station_store::latest_thread fallback)
 
 import "base_codec"
@@ -46,109 +44,6 @@ fn alb_open_mem() -> sql_db::Db {
     Err(e) => panic("init_schema: " + e.message)
   }
   db
-}
-
-test "parity(archive-policy-current-bounded): archive_policy_by_ws and legacy archive_policy_lookup seek per workspace after ANALYZE" {
-  let targets : Array[(String, Option[String], Bool)] = [
-    ("mine", Some("mine"), true),
-    ("home", None, true),
-    ("missing", Some("missing"), false),
-  ]
-  for tc in targets {
-    let (label, target, has_mine) = tc
-    let target_j = match target { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-    for other_changes in [40, 400] {
-      let db = alb_open_mem()
-      match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        if has_mine {
-          let _ = t.run(
-            "INSERT INTO archive_policy(id, at, policy, author, summary, ws) VALUES(1, 1, ?1, ?2, 'mine', ?3)",
-            [
-              base_codec::json_str("{\"policy\":\"mine-rule\",\"options\":[{\"id\":\"keep\",\"name\":\"Keep\",\"rubric\":\"keep\",\"archive\":false}]}"),
-              base_codec::json_str("{\"kind\":\"agent\"}"),
-              target_j,
-            ],
-          )?
-        }
-        for i in 0..<other_changes {
-          let id = (i + 2).to_int64()
-          let _ = t.run(
-            "INSERT INTO archive_policy(id, at, policy, author, summary, ws) VALUES(?1, ?1, ?2, ?3, 'other', 'other')",
-            [
-              sql_db::int64_to_json(id),
-              base_codec::json_str("{\"policy\":\"other-rule\",\"options\":[{\"id\":\"keep\",\"name\":\"Keep\",\"rubric\":\"keep\",\"archive\":false}]}"),
-              base_codec::json_str("{\"kind\":\"person\"}"),
-            ],
-          )?
-        }
-        Ok(())
-      }) {
-        Ok(_) => ()
-        Err(e) => panic("seed tx failed: " + e.message)
-      }
-      alb_exec(db, "ANALYZE")
-      let plan = alb_plan(db, station_store::ARCHIVE_POLICY_SQL, [target_j])
-      debug_assert(plan.contains("archive_policy_by_ws"), label + " (" + other_changes.to_string() + ") must seek archive_policy_by_ws: " + plan)
-      debug_assert(!plan.contains("SCAN archive_policy"), label + " must not SCAN archive_policy: " + plan)
-      debug_assert(!plan.contains("USE TEMP B-TREE"), label + " must not use TEMP B-TREE: " + plan)
-      let (id, pol, meta) = match dec_read_policy_for_key(db, target) {
-        Ok(r) => r
-        Err(e) => panic(label + " dec_read_policy_for_key failed: " + e)
-      }
-      if has_mine {
-        debug_assert(id == 1L && pol.policy == "mine-rule", label + " returned expected policy")
-        match meta {
-          Some((at, summary, _)) => debug_assert(at == 1L && summary == "mine", label + " metadata exact")
-          None => panic(label + " missing metadata")
-        }
-      } else {
-        debug_assert(id == 0L && meta is None, label + " missing workspace returns default/None")
-      }
-
-      // Also verify legacy DB path (archive_policy_lookup + archive_policy_lookup_ws) when >= 64 rows exist.
-      if other_changes >= 400 {
-        alb_exec(db, "DROP INDEX archive_policy_by_ws;")
-        match station_store::install_archive_policy_index(db) {
-          Ok(_) => ()
-          Err(e) => panic("install_archive_policy_index: " + e.message)
-        }
-        let mut done = false
-        for _ in 0..<256 {
-          match builders_legacy::policy_step(db) {
-            Ok(true) => { done = true; break }
-            Ok(false) => ()
-            Err(e) => panic("policy_step: " + step_error_text(e))
-          }
-        }
-        debug_assert(done, "legacy policy backfill completed")
-        debug_assert(match station_store::has_legacy_archive_policy(db) { Ok(true) => true; _ => false }, label + " has_legacy_archive_policy == Ok(true)")
-        let comp = match db.first("SELECT complete FROM archive_policy_lookup_meta WHERE id = 1", []) {
-          Ok(Some(r)) => match r.get("complete") { Some(Num(v, _)) => v.to_int64(); _ => -1L }
-          _ => -1L
-        }
-        debug_assert(comp == 1L, label + " archive_policy_lookup_meta.complete == 1")
-        alb_exec(db, "ANALYZE")
-        let mut saw_legacy_sql = false
-        let mut saw_plain_sql = false
-        db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _vm_steps : Int) -> Unit {
-          if sql.contains("archive_policy_lookup") { saw_legacy_sql = true }
-          if sql == station_store::ARCHIVE_POLICY_SQL { saw_plain_sql = true }
-        }))
-        let (lid, lpol, lmeta) = match dec_read_policy_for_key(db, target) {
-          Ok(r) => r
-          Err(e) => panic(label + " legacy dec_read_policy_for_key failed: " + e)
-        }
-        db.set_query_observer(None)
-        debug_assert(saw_legacy_sql && !saw_plain_sql, label + " dec_read_policy_for_key must execute legacy archive_policy_lookup query")
-        if has_mine {
-          debug_assert(lid == 1L && lpol.policy == "mine-rule" && !(lmeta is None), label + " legacy read exact")
-        } else {
-          debug_assert(lid == 0L && lmeta is None, label + " legacy missing read exact")
-        }
-      }
-      db.close()
-    }
-  }
 }
 
 test "parity(latest-message-bounded): trailing edits, legacy letters, DROP INDEX entries_letters, and EXPLAIN QUERY PLAN" {
@@ -282,21 +177,6 @@ test "parity(latest-message-bounded): trailing edits, legacy letters, DROP INDEX
   alb_exec(db2, "DELETE FROM entries WHERE thread = 1 AND n = 7;")
   check_vs_merged("after DELETE n=7")
   db2.close()
-}
-
-test "parity(archive-policy-read): dec_gather_undecided_page returns undecided session" {
-  let db = alb_open_mem()
-  alb_exec(db, "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES('s', 'cl', 'default', 'claude', 'cc', '/w/s', 'tok-s', 1, 1);")
-  alb_exec(db, "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'cl', 'cl', 'chat', 1);")
-  alb_exec(db, "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's', 'cl', 1);")
-  alb_exec(db, "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, at) VALUES(1, 1, 'message', NULL, 'person', 'u', 'hi', 1);")
-  alb_exec(db, "INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('done', 's', 'message', 1, 2, 'completed', 'all_done');")
-  let page = match dec_gather_undecided_page(db, false, 0L, "") {
-    Ok(rs) => rs
-    Err(e) => panic("dec_gather_undecided_page: " + e)
-  }
-  debug_assert(page.length() == 1 && text_column(page[0], "key") == "s", "session surfaced by undecided page")
-  db.close()
 }
 
 test "parity(latest-thread-bounded): station_store::latest_thread ignores orphan memberships and orders by joined_at DESC, rowid DESC" {

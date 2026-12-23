@@ -34,6 +34,7 @@ import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome, workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
 import { HUB_PEER } from "../mesh/hub-protocol.ts";
+import { peerSyncUnavailable } from "../mesh/peer.ts";
 import type { HubMirror } from "../mesh/hub-sync.ts";
 
 type Json = any;
@@ -44,8 +45,14 @@ type Json = any;
 /// look), merged with another such without a version both were made from.
 export type Rec = { hash: string; at: number; by: string; prev: string[]; size: number; mode: number; origin?: true };
 /// `dir`: where in the agents' home the files were last looked at ("" the home itself, `workspaces/<id>` a joined
-/// workspace's), so that a change of the station's home workspace is not taken for edits (`#placed`).
+/// workspace's, `"evicted"` when another workspace took its directory — legacy `null` is read as `"evicted"`,
+/// `undefined` legacy record from before `dir` was kept), so that a change of the station's home workspace is not
+/// taken for edits (`#placed`).
+const EVICTED_DIR = "evicted";
+const MOVING_ROOT_OWNER = "!moving";
 type Kept = { clock: number; files: Record<string, Rec>; dir?: string };
+type RootOwner = { kind: "missing" } | { kind: "invalid" } | { kind: "owner"; ws: string };
+const WS_ID = /^[0-9A-Za-z_-]{1,128}$/;
 
 /// A file is shared up to this size, a skill up to SKILL_MOST bytes and SKILL_FILES files: past them it is kept here
 /// as it is and not sent (its copies elsewhere stay as they were).
@@ -272,9 +279,9 @@ export function memoryFollowed(rel: string): boolean {
 const newer = (a: Rec, b: Rec): boolean =>
   a.at !== b.at ? a.at > b.at : a.by !== b.by ? a.by > b.by : a.hash > b.hash;
 
-/// A station from before the memory was shared: nothing to bring level with it.
+/// A station from before the memory was shared, or one refusing it: nothing to bring level with it.
 /// (Before 0.1.9133 a station answers a method it does not know as a task's request it lacks the keys of.)
-const before = (e: unknown) => /unsupported peer method|unknown memory method|session and task key are required/i.test((e as Error)?.message ?? "");
+const before = (e: unknown) => peerSyncUnavailable(e);
 
 export class MemorySync {
   readonly #deps: MemoryDeps;
@@ -360,7 +367,8 @@ export class MemorySync {
         const rec = recOf(r);
         if (rec !== null && memoryPath(path)) files[path] = rec;
       }
-      kept = { clock: Number.isSafeInteger(raw?.clock) ? raw.clock : 0, files, ...(typeof raw?.dir === "string" ? { dir: raw.dir } : {}) };
+      const dir = raw?.dir === null || raw?.dir === EVICTED_DIR ? EVICTED_DIR : typeof raw?.dir === "string" ? raw.dir : undefined;
+      kept = { clock: Number.isSafeInteger(raw?.clock) ? raw.clock : 0, files, ...(dir !== undefined ? { dir } : {}) };
     } catch {}
     const fresh = kept === null;
     kept ??= { clock: 0, files: {} };
@@ -368,12 +376,57 @@ export class MemorySync {
     return { ...kept, fresh };
   }
 
+  #file(ws: string): PrivateFile {
+    let file = this.#files.get(ws);
+    if (!file) this.#files.set(ws, (file = new PrivateFile(join(this.#root(), `${ws}.json`))));
+    return file;
+  }
+
   #save(ws: string): void {
     const kept = this.#kept.get(ws);
     if (!kept) return;
-    let file = this.#files.get(ws);
-    if (!file) this.#files.set(ws, (file = new PrivateFile(join(this.#root(), `${ws}.json`))));
-    void file.write(JSON.stringify(kept)).catch((e) => log.warn("memory", "the memory's records not written", { workspace: ws, error: (e as Error).message }));
+    void this.#file(ws).write(JSON.stringify(kept)).catch((e) => log.warn("memory", "the memory's records not written", { workspace: ws, error: (e as Error).message }));
+  }
+
+  async #saveNow(ws: string): Promise<void> {
+    const kept = this.#kept.get(ws);
+    if (!kept) return;
+    await this.#file(ws).write(JSON.stringify(kept));
+  }
+
+  async #readRootOwner(): Promise<RootOwner> {
+    const path = join(this.#root(), "root-owner");
+    try {
+      const raw = (await readFile(path, "utf8")).trim();
+      return WS_ID.test(raw) ? { kind: "owner", ws: raw } : { kind: "invalid" };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
+      throw e;
+    }
+  }
+
+  async #writeRootOwnerRaw(value: string): Promise<void> {
+    await mkdir(this.#root(), { recursive: true });
+    const full = join(this.#root(), "root-owner");
+    const tmp = join(this.#root(), `.sf-owner-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+    try {
+      const fh = await open(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+      try {
+        await fh.writeFile(value, "utf8");
+        await fh.chmod(0o600);
+      } finally {
+        await fh.close();
+      }
+      await renameRetrying(tmp, full);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  async #writeRootOwner(ws: string): Promise<void> {
+    if (!WS_ID.test(ws)) throw new Error(`not a workspace id: ${JSON.stringify(ws)}`);
+    await this.#writeRootOwnerRaw(ws);
   }
 
   /// Once what was kept is written (tests).
@@ -476,12 +529,20 @@ export class MemorySync {
   async #placed(ws: string, dir: string, fresh: boolean): Promise<boolean> {
     const kept = this.#kept.get(ws)!;
     const at = this.#at(dir);
-    if (kept.dir === at) return false;
     const was = kept.dir;
-    // (records from before `dir` was kept were made here)
-    if (was === undefined && !(fresh && (await this.#claimed(ws, at)))) {
+    const rootOwner: RootOwner = at === "" ? await this.#readRootOwner() : { kind: "missing" };
+    if (at === "" ? (was === "" && rootOwner.kind === "owner" && rootOwner.ws === ws) : was === at) return false;
+    const others = await this.#claimants(ws, at);
+    const mustMove =
+      was === EVICTED_DIR ||
+      (at === "" && rootOwner.kind !== "missing" && !(rootOwner.kind === "owner" && rootOwner.ws === ws)) ||
+      others.length > 0 ||
+      (typeof was === "string" && was !== at);
+    if (!mustMove) {
+      const changed = kept.dir !== at;
       kept.dir = at;
-      if (!fresh) this.#save(ws);
+      if (changed && !fresh) await this.#saveNow(ws);
+      if (at === "") await this.#writeRootOwner(ws);
       return false;
     }
     const aside = join(this.#root(), "aside", `${ws}-${this.#time.now()}`);
@@ -489,6 +550,9 @@ export class MemorySync {
     let lost = 0;
     // (cut short, what is kept here let go of: read again at the next look as it was before it, the move done again)
     try {
+      // Mark root-owner invalid before touching any root file so an interrupted placement never lets the previous
+      // owner hit the fast-path and broadcast deletions for files already moved aside.
+      if (at === "") await this.#writeRootOwnerRaw(MOVING_ROOT_OWNER);
       const { files, held } = await this.#read(dir, kept.files);
       for (const [path, f] of files) {
         if (f.empty === true || kept.files[path]?.hash === f.hash) continue;
@@ -504,7 +568,7 @@ export class MemorySync {
       }
       for (const [path, rec] of Object.entries(kept.files)) {
         if (rec.hash === "" || files.get(path)?.hash === rec.hash) continue;
-        const old = was === undefined ? null : await readFile(join(this.#deps.agentHome(), ...was.split("/"), ...path.split("/"))).catch(() => null);
+        const old = typeof was === "string" && was !== EVICTED_DIR ? await readFile(join(this.#deps.agentHome(), ...was.split("/"), ...path.split("/"))).catch(() => null) : null;
         const content = (await this.#content(rec.hash)) ?? (old !== null && sha(old) === rec.hash ? old : null);
         if (content === null || held.has(path) || [...held].some((h) => h.endsWith("/") && path.startsWith(h))) {
           delete kept.files[path];
@@ -524,14 +588,17 @@ export class MemorySync {
         }
         await this.#keepBlob(rec.hash, content);
       }
+      // Save this workspace's updated index before evicting rivals or writing root-owner so any crash retries cleanly
+      // without broadcasting deletions for records forgotten above.
+      kept.dir = at;
+      this.#mendedClean.delete(ws);
+      await this.#saveNow(ws);
+      for (const other of others) await this.#evictOther(other, at);
+      if (at === "") await this.#writeRootOwner(ws);
     } catch (error) {
       this.#kept.delete(ws);
       throw error;
     }
-    // (where it is now only once all of it is there: one cut short is brought again at the next look)
-    kept.dir = at;
-    this.#mendedClean.delete(ws);
-    this.#save(ws);
     log.info("memory", "the memory's files brought to where the workspace's now are", { workspace: ws, from: was ?? null, to: at, aside: moved === 0 ? null : aside, forgotten: lost });
     return true;
   }
@@ -541,23 +608,59 @@ export class MemorySync {
     return relative(this.#deps.agentHome(), dir).split(sep).join("/");
   }
 
-  /// Whether another workspace's records say `at` of the agents' home is where its files are.
-  async #claimed(ws: string, at: string): Promise<boolean> {
+  /// Other workspaces whose records say `at` of the agents' home is where their files are.
+  async #claimants(ws: string, at: string): Promise<string[]> {
     let names: string[] = [];
     try {
       names = await readdir(this.#root());
     } catch {
-      return false;
+      return [];
     }
+    const found: string[] = [];
     for (const name of names) {
       const other = name.endsWith(".json") ? name.slice(0, -".json".length) : null;
       if (other === null || other === ws) continue;
       const dir = this.#kept.has(other)
         ? this.#kept.get(other)!.dir
-        : await readFile(join(this.#root(), name), "utf8").then((t) => JSON.parse(t)?.dir, () => undefined);
-      if (dir === at) return true;
+        : await readFile(join(this.#root(), name), "utf8").then((t) => JSON.parse(t)?.dir).catch(() => undefined);
+      if (dir === at) found.push(other);
     }
-    return false;
+    return found;
+  }
+
+  /// Marks another workspace's records evicted (`dir: "evicted"`) in memory and on disk through its `PrivateFile`,
+  /// only if it still claims `at` (preventing a stale eviction from overwriting a concurrent placement elsewhere).
+  async #evictOther(other: string, at: string): Promise<void> {
+    const loaded = this.#kept.get(other);
+    if (loaded !== undefined) {
+      if (loaded.dir !== at) return;
+      loaded.dir = EVICTED_DIR;
+      await this.#saveNow(other);
+      return;
+    }
+    const file = this.#file(other);
+    await file.written();
+    const text = await readFile(file.path, "utf8").catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return null;
+      throw e;
+    });
+    const nowLoaded = this.#kept.get(other);
+    if (nowLoaded !== undefined) {
+      if (nowLoaded.dir !== at) return;
+      nowLoaded.dir = EVICTED_DIR;
+      await this.#saveNow(other);
+      return;
+    }
+    if (text === null) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!isObject(parsed) || parsed.dir !== at) return;
+    parsed.dir = EVICTED_DIR;
+    await file.write(JSON.stringify(parsed));
   }
 
   /// Runs `#look(ws)` unless a look started strictly after `needAfter` already completed cleanly for `ws`.
@@ -854,9 +957,9 @@ export class MemorySync {
   /// The workspace a page's write is of (null: the home workspace's), refused while the station stops or is not enrolled.
   #pageWorkspace(workspace: string | null): string {
     if (this.#stopped) throw new Refused(503, "station stopping");
-    const ws = workspace ?? this.#deps.cloud.home();
-    if (ws === null) throw new Refused(503, "station not enrolled");
-    return ws;
+    const home = this.#deps.cloud.home();
+    if (home === null) throw new Refused(503, "station not enrolled");
+    return workspace ?? home;
   }
 
   /// In `ws`'s lane, before a page's write: no link on the way to its files (not to the agents' home nor a joined
@@ -864,8 +967,10 @@ export class MemorySync {
   /// workspace changed since the last look), so what is written is not taken for another workspace's and moved aside
   /// after. Where its files are.
   async #pageHome(ws: string): Promise<string> {
+    const home = this.#deps.cloud.home();
+    if (home === null) throw new Refused(503, "station not enrolled");
     const agentHome = this.#deps.agentHome();
-    const homePath = workspaceAgentHomePath(agentHome, ws, this.#deps.cloud.home());
+    const homePath = workspaceAgentHomePath(agentHome, ws, home);
     const outer = homePath === agentHome ? [agentHome] : [agentHome, join(agentHome, "workspaces"), homePath];
     for (const d of outer) {
       const st = await lstat(d).catch(() => null);
@@ -881,7 +986,7 @@ export class MemorySync {
     const dirs = [home, join(home, "skills"), join(home, "skills", skill)];
     for (const [i, d] of dirs.entries()) {
       const st = await lstat(d).catch(() => null);
-      if (st === null) throw new Refused(404, i === dirs.length - 1 ? "no such skill" : "no skills here");
+      if (st === null) throw codedRefusal(404, i === dirs.length - 1 ? "no such skill" : "no skills here", "station.refused.memory.skillGone");
       if (st.isSymbolicLink() || !st.isDirectory()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
     }
     return dirs[2]!;
@@ -950,7 +1055,7 @@ export class MemorySync {
   /// other stations have it without waiting for the watch.
   async create(workspace: string | null, name: unknown, text: unknown): Promise<{ path: string; hash: string; size: number }> {
     const ws = this.#pageWorkspace(workspace);
-    if (!skillName(name)) throw new Refused(400, "not a name of a skill a person makes");
+    if (!skillName(name)) throw codedRefusal(400, "not a name of a skill a person makes", "station.refused.memory.badName");
     if (typeof text !== "string") throw new Refused(400, "text must be a string");
     const bytes = Buffer.from(text, "utf8");
     if (bytes.length > FILE_MOST) throw codedRefusal(413, `a file of the memory is at most ${FILE_MOST} bytes`, "station.refused.memory.tooLarge", { most: FILE_MOST });
@@ -1008,7 +1113,7 @@ export class MemorySync {
       } else {
         const full = join(dir, parts[2]!);
         const now = await lstat(full).catch(() => null);
-        if (now === null) throw new Refused(404, "no such file");
+        if (now === null) throw codedRefusal(404, "no such file", "station.refused.memory.fileGone");
         if (now.isSymbolicLink() || !now.isFile()) throw new Refused(403, "not a plain file");
         if (own(now.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
         if (base !== null && !(await sameAs(full, true, base, false))) throw codedRefusal(409, "the file changed since it was read", "station.refused.memory.changed");
@@ -1256,16 +1361,20 @@ export class MemorySync {
     const cloud = this.#deps.cloud;
     const st = cloud.state;
     // (a station that only runs tasks keeps no memory and asks nothing of the others)
-    if (this.#stopped || this.#deps.still || !st || !cloud.peersCurrent || st.rig !== undefined) return;
+    if (this.#stopped || this.#deps.still || !st || !cloud.peersCurrent || st.rig !== undefined || this.#me === "") return;
+    const home = cloud.home();
+    if (home === null) return;
     this.#follow();
     for (const m of cloud.fullMemberships()) {
       const viaHub = this.#hub !== null && (this.#hubCarries === null || this.#hubCarries(m.workspace));
       const peers = viaHub ? [{ id: HUB_PEER }] : m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
-      if (peers.length === 0) continue;
-      if (!this.#kept.has(m.workspace)) {
+      const expectedAt = m.workspace === home ? "" : `workspaces/${m.workspace}`;
+      const kept = this.#kept.get(m.workspace);
+      if (kept === undefined || kept.dir !== expectedAt) {
         this.#again(m.workspace);
         continue;
       }
+      if (peers.length === 0) continue;
       for (const p of peers) this.#bring(p.id, m.workspace);
     }
   }

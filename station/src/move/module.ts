@@ -74,7 +74,7 @@ export type Progress = { done: number; total: number; unit: string };
 /// dropped and it stays there, once that station is heard from).
 /// `lentTo`, of one here: the station it is usable on too, lent for what moved there (a login shared with it, this
 /// station its host).
-export type ItemState = { state: State; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
+export type ItemState = { state: State; paused?: true; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
 /// How an item arrives: stopped, waiting for `stoppedFor` (the station it arrives at keeps it stopped).
 /// `history`, `askHistory`: as the move's `Selection` says them (scheduler.ts), for the chats module alone.
 export type Arrive = { stoppedFor?: Waits; history?: "with" | "without"; askHistory?: boolean };
@@ -95,6 +95,8 @@ export type PlanReads = {
   worktrees(dir: string): Promise<{ repo: string; url: string }[]>;
 };
 
+export type PlanContext = { ws?: string; to?: string; reads?: PlanReads };
+
 export interface Module {
   readonly id: string;
   /// The modules its items may need (declared and checked: an item's `needs` names only these).
@@ -107,15 +109,15 @@ export interface Module {
   move(item: Item, to: string, progress: (p: Progress) => void, opts?: Arrive): Promise<void>;
   /// The item here again as it was, from `from`; safe to start again. `stoppedFor`: as `move`'s, here.
   back(item: Item, from: string, opts?: Arrive): Promise<void>;
-  state(item: Item): ItemState;
+  state(item: Item, plan?: PlanContext): ItemState;
   /// Whether the item, moved away, can still be had here (an account this station borrows from where it went).
   /// Absent: it cannot.
   usableHere?(item: Item): boolean;
   /// What needs it can go there though it is not there: e.g. an account the other station borrows. Absent: it cannot.
-  usableThere?(item: Item): boolean;
+  usableThere?(item: Item, plan?: PlanContext): boolean;
   /// Whether the item, needed there, can be made usable there without moving it (a login lent: shared with the other,
   /// this station staying its host). Absent: it cannot.
-  canLend?(item: Item): boolean;
+  canLend?(item: Item, plan?: PlanContext): boolean;
   /// The item made usable at `to` for `forWhom` (the items of the turn that need it there), not moved; answered once it
   /// is (refused in words where it cannot be): `usableThere` says so from then.
   lend?(item: Item, to: string, forWhom: Need[]): Promise<void>;
@@ -129,6 +131,18 @@ export interface Module {
   /// Whether the item is on this station now, from what the module keeps (none: its state says `here` or `failed`):
   /// what lets go, as the station starts, what was stopped waiting for it (scheduler `settleStopped`).
   isHere?(item: Item): boolean;
+  /// Whether the first file pass for this item can still pause.
+  canPause?(key: string): boolean;
+  /// Pause this transfer at the next request boundary and record who asked.
+  pauseFiles?(key: string, by: string | null): boolean;
+  /// Whether this item is waiting for its file transfer to resume.
+  paused?(key: string): boolean;
+  /// Wake the paused file transfer for this item.
+  resumeFiles?(key: string): boolean;
+  /// Whether the final switch has started to acquire the chat hold.
+  switching?(key: string): boolean;
+  /// Whether the sender has acquired the hold for the final pass.
+  movingHeld?(key: string): boolean;
   /// The turn was asked to stop (scheduler `stopTurn`): the item under way gives up where it is not yet past its point
   /// of no return (undone as a failure there is), else completes. None: what is under way completes.
   abandon?(by?: string | null): void;
@@ -139,6 +153,11 @@ export interface Module {
   /// the scheduler keeps it (scheduler.ts `stopped`). A module with nothing to hold has none.
   stop?(item: Item, waitsFor: Waits): Promise<void>;
   resume?(item: Item): Promise<void>;
+  /// Disambiguated label for `waitsFor.label` when another item stops waiting on `item` (e.g. `Cursor · user@example.com`).
+  waitLabel?(item: Item): string;
+  /// Whether stopped `item` still depends on `waitsFor` here (absent: assumed true). False when the item was reconfigured
+  /// onto an available local dependency and can resume immediately.
+  stillNeeds?(item: Item, waitsFor: Waits, ws?: string): boolean;
 }
 
 export const sameItem = (a: Need, b: Need) => a.module === b.module && a.id === b.id;

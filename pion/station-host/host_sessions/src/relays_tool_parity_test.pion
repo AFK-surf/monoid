@@ -76,6 +76,7 @@ test "parity(ways): relays_tool rejects missing workspace, non-hex revoke key, m
       id: "c1",
       args: "{}",
       done: host_http::Pending::waiting(ch),
+      box: None,
     }
   }
   let ok_probe = fn(_url : String) -> Result[Int64, String] { Ok(12L) }

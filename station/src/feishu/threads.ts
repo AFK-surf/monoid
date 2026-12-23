@@ -53,6 +53,12 @@ export class FeishuThreads {
     return this.kept[connect]?.chats?.[chat] ?? null;
   }
 
+  /// A flat chat can move to another conversation. Topics keep their own destination.
+  superseded(connect: string, chat: string, thread: string): boolean {
+    const current = this.current(connect, chat);
+    return !!current && thread !== "" && current !== thread && !this.topicRoot(connect, thread);
+  }
+
   /// A conversation of the chat begins with `message`.
   begin(connect: string, chat: string, message: string) {
     this.of(connect).chats[chat] = message;

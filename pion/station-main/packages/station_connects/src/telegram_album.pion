@@ -1,0 +1,197 @@
+// An album as one message (the pure parts of `station/src/telegram/album.ts`): Telegram sends each photo, video or file of an
+// album as an update of its own with one `media_group_id`, and marks no end of it. The station asks Telegram again from the
+// album's first item while the album may still grow, and never keeps an offset past an item it did not hand over: what Telegram
+// has not been told is taken is kept by Telegram, so a stop, a crash or a hand-over in between loses nothing. Which updates
+// make an album, how a run of them is cut, what one message they merge to and how long a batch's last album is waited for are
+// held to the shared vectors (`station/test/fixtures/telegram-vectors.json`, `albums`) by `telegram_album_test.pion`.
+// No timer and no request here: the worker (`telegram_batch.pion`, `telegram_live.pion`) owns those.
+
+import "base_codec"
+import "station_common"
+
+/// Telegram's most items in an album.
+pub let TG_MAX_ALBUM_ITEMS : Int = 10
+/// One quiet wait for more items of an album at the end of a batch.
+pub let TG_ALBUM_IDLE_MS : Int64 = 500L
+/// The longest an album is held from the first wait.
+pub let TG_ALBUM_MOST_MS : Int64 = 1500L
+
+/// A run of a batch's updates, `[from, to)`: one update on its own, or the items of an album. `closed`: more follows in the
+/// batch, or the album is full, so no later item can join it.
+pub struct TgAlbumRun {
+  pub from : Int
+  pub to : Int
+  pub album : Bool
+  pub closed : Bool
+}
+
+/// An album at the end of a batch that may still grow: its key, the `update_id` of its first item and how many items it has.
+pub struct TgAlbumOpen {
+  pub key : String
+  pub first : Int64
+  pub count : Int
+}
+
+/// The album last held, and when it was first (milliseconds on a monotonic clock).
+pub struct TgAlbumWait {
+  pub key : String
+  pub first : Int64
+  pub count : Int
+  pub since : Int64
+}
+
+/// How long to wait before asking again (0: hand the album over now) and what to remember of it.
+pub struct TgAlbumStep {
+  pub ms : Int64
+  pub wait : TgAlbumWait
+}
+
+/// An item of an album: its message and what its update parsed to.
+pub struct TgAlbumMember {
+  pub msg : base_codec::Json
+  pub parsed : TgParsed
+}
+
+/// The album an update says it is of (`message.media_group_id`), "" for none: an update with no whole `update_id`, an edit
+/// (`edited_message`), or a group id that is not a string or is empty.
+pub fn tg_album_group(update : base_codec::Json) -> String {
+  match tg_whole(update, "update_id") {
+    Some(id) if id >= -9007199254740991L && id <= 9007199254740991L => ()
+    _ => return ""
+  }
+  match tg_truthy_obj(update, "message") {
+    Some(msg) => tg_str_of(msg, "media_group_id").unwrap_or("")
+    None => ""
+  }
+}
+
+/// What items of one album share: chat, thread, sender and group id. None for any update that is not a person's message
+/// (a pairing code, a stranger, an edit, a button): it is never part of an album.
+pub fn tg_album_key(group : String, parsed : TgParsed) -> Option[String] {
+  if group == "" { return None }
+  match parsed {
+    Event(Message(m), _, _) => Some(m.channel + "\n" + m.thread_ts + "\n" + m.user + "\n" + group)
+    _ => None
+  }
+}
+
+/// The run of a batch of `len` updates that begins at `from`: one update on its own (`key_at` none for it), or the items after
+/// it of one key, at most `TG_MAX_ALBUM_ITEMS`. `key_at` is asked of an update only as the cut reaches it.
+pub fn tg_album_next_run(len : Int, from : Int, key_at : (Int) -> Option[String]) -> TgAlbumRun {
+  match key_at(from) {
+    None => TgAlbumRun::{ from: from, to: from + 1, album: false, closed: true }
+    Some(k) => {
+      let mut to = from + 1
+      while to < len && to - from < TG_MAX_ALBUM_ITEMS && key_at(to) == Some(k) { to = to + 1 }
+      TgAlbumRun::{ from: from, to: to, album: true, closed: to < len || to - from == TG_MAX_ALBUM_ITEMS }
+    }
+  }
+}
+
+/// A batch cut into updates on their own and albums.
+pub fn tg_album_runs(keys : Array[Option[String]]) -> Array[TgAlbumRun] {
+  let out : Array[TgAlbumRun] = []
+  let mut at = 0
+  while at < keys.length() {
+    let run = tg_album_next_run(keys.length(), at, fn(i : Int) -> Option[String] { keys[i] })
+    out.push(run)
+    at = run.to
+  }
+  out
+}
+
+fn tg_album_origin(msg : base_codec::Json) -> String {
+  match tg_get(msg, "forward_origin") {
+    Some(o) => tg_forward_name(o)
+    None => ""
+  }
+}
+
+/// What a forwarded item said besides the words saying where it came from (`tg_parse_update` put them first).
+fn tg_album_words(said : String, origin : String, prefix : String) -> String {
+  if origin == "" { return said }
+  if said == prefix { return "" }
+  if station_common::str_has_prefix(said, prefix + "\n") {
+    let b = said.to_bytes()
+    return station_common::slice_bytes_str(b, prefix.to_bytes().length() + 1, b.length())
+  }
+  said
+}
+
+/// The items of an album as one message: the first item's id, chat, sender and title; every item's files in order, each once;
+/// addressed when any item is; the first quote; the words of each item in order, with where a forward came from said once
+/// for as long as it is the same. One item merges to what `tg_parse_update` made of it; no item that is a message, to `Ignore`.
+pub fn tg_album_merge(members : Array[TgAlbumMember], forwarded_from : String) -> TgParsed {
+  let mut first : Option[InboundMessage] = None
+  let mut who : Option[TgUser] = None
+  let mut title : Option[String] = None
+  let mut addressed = false
+  let mut quoted : Option[String] = None
+  let files : Array[InboundFile] = []
+  let lines : Array[String] = []
+  let mut last = ""
+  for m in members {
+    match m.parsed {
+      Event(Message(x), user, t) => {
+        if first is None {
+          first = Some(x)
+          who = Some(user)
+        }
+        match t {
+          Some(s) if s != "" && title is None => title = t
+          _ => ()
+        }
+        if x.addressed { addressed = true }
+        if quoted is None { quoted = x.quoted }
+        for f in x.files {
+          let mut seen = false
+          for g in files {
+            if g.id == f.id { seen = true }
+          }
+          if !seen { files.push(f) }
+        }
+        let origin = tg_album_origin(m.msg)
+        let prefix = tg_forward_prefix(forwarded_from, origin)
+        let words = tg_album_words(x.text, origin, prefix)
+        if origin != "" && origin != last { lines.push(prefix) }
+        last = origin
+        if words != "" { lines.push(words) }
+      }
+      _ => ()
+    }
+  }
+  match (first, who) {
+    (Some(x), Some(user)) =>
+    TgParsed::Event(
+      TgEvent::Message(InboundMessage::{
+        channel: x.channel,
+        thread_ts: x.thread_ts,
+        ts: x.ts,
+        user: x.user,
+        text: lines.join("\n"),
+        addressed: addressed,
+        files: files,
+        quoted: quoted,
+        from_bot: false,
+      }),
+      user,
+      title,
+    )
+    _ => TgParsed::Ignore
+  }
+}
+
+/// What to do with the album at the end of a batch (`open`), `wait` being what was held last, at time `now`: hand it over at
+/// once when the quiet wait brought no new item or it was held `TG_ALBUM_MOST_MS`, else wait again, never past that.
+pub fn tg_album_step(wait : Option[TgAlbumWait], open : TgAlbumOpen, now : Int64) -> TgAlbumStep {
+  let (same, held) = match wait {
+    Some(w) => (w.key == open.key && w.first == open.first, w)
+    None => (false, TgAlbumWait::{ key: "", first: 0L, count: 0, since: 0L })
+  }
+  let since = if same { held.since } else { now }
+  let next = TgAlbumWait::{ key: open.key, first: open.first, count: open.count, since: since }
+  if same && open.count <= held.count { return TgAlbumStep::{ ms: 0L, wait: next } }
+  let left = since + TG_ALBUM_MOST_MS - now
+  if left <= 0L { return TgAlbumStep::{ ms: 0L, wait: next } }
+  TgAlbumStep::{ ms: if left < TG_ALBUM_IDLE_MS { left } else { TG_ALBUM_IDLE_MS }, wait: next }
+}

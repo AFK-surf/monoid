@@ -4,7 +4,7 @@ import "host_upkeep"
 import "station_common"
 import "station_sys"
 
-pub let DESKTOP_GRANTS : Array[String] = ["capture", "control", "documents", "desktop", "downloads", "removable", "network", "localNetwork"]
+pub let DESKTOP_GRANTS : ImmArray[String] = ["capture", "control", "documents", "desktop", "downloads", "removable", "network", "localNetwork"]
 let HELPER_GRANTS_AGAIN_MS : Int64 = 180000L
 let HELPER_GRANTS_FRESH_MS : Int64 = 2000L
 let HELPER_GRANTS_SHOWN_MS : Int64 = 30000L
@@ -46,31 +46,33 @@ pub fn DesktopHelper::status(self : DesktopHelper, w : World, stop : host_runtim
 }
 
 fn DesktopHelper::invalidate_grants(self : DesktopHelper) -> Unit {
-  let meta = self.grants_meta.lock()
-  meta[0] = -1000000000L
-  self.grants_meta.unlock()
+  self.grants_meta.with_lock(fn(meta) {
+    meta[0] = -1000000000L
+  })
 }
 
 fn DesktopHelper::grants_fresh(self : DesktopHelper, max_age_ms : Int64 = HELPER_GRANTS_FRESH_MS) -> Bool {
-  let text = self.grants_text.lock()
-  let meta = self.grants_meta.lock()
-  let ok = text[0] != "" && meta[2] == 0L && self.now_ms() - meta[0] >= 0L && self.now_ms() - meta[0] < max_age_ms
-  self.grants_meta.unlock()
-  self.grants_text.unlock()
-  ok
+  self.grants_text.with_lock(fn(text) {
+    self.grants_meta.with_lock(fn(meta) {
+      let ok = text[0] != "" && meta[2] == 0L && self.now_ms() - meta[0] >= 0L && self.now_ms() - meta[0] < max_age_ms
+      ok
+    })
+  })
 }
 
 fn DesktopHelper::grants_folders_enabled(self : DesktopHelper) -> Bool {
-  let meta = self.grants_meta.lock()
-  let ok = meta[3] != 0L
-  self.grants_meta.unlock()
+  let ok = self.grants_meta.with_lock(fn(meta) {
+    let ok = meta[3] != 0L
+    ok
+  })
   ok
 }
 
 fn DesktopHelper::cached_status(self : DesktopHelper) -> Option[base_codec::Json] {
-  let text = self.grants_text.lock()
-  let raw = text[0]
-  self.grants_text.unlock()
+  let raw = self.grants_text.with_lock(fn(text) {
+    let raw = text[0]
+    raw
+  })
   if raw == "" { return None }
   match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }
 }
@@ -78,30 +80,30 @@ fn DesktopHelper::cached_status(self : DesktopHelper) -> Option[base_codec::Json
 fn DesktopHelper::record_grants_ok(self : DesktopHelper, doc : base_codec::Json) -> Bool {
   let now = self.now_ms()
   let after = base_codec::json_stringify(doc)
-  let text = self.grants_text.lock()
-  let meta = self.grants_meta.lock()
-  let changed = text[0] != after
-  text[0] = after
-  text[1] = ""
-  meta[0] = now
-  meta[1] = now
-  meta[2] = 0L
-  self.grants_meta.unlock()
-  self.grants_text.unlock()
-  changed
+  self.grants_text.with_lock(fn(text) {
+    self.grants_meta.with_lock(fn(meta) {
+      let changed = text[0] != after
+      text[0] = after
+      text[1] = ""
+      meta[0] = now
+      meta[1] = now
+      meta[2] = 0L
+      changed
+    })
+  })
 }
 
 fn DesktopHelper::record_grants_err(self : DesktopHelper, err : String) -> Option[base_codec::Json] {
   let now = self.now_ms()
   let key = without_addresses(err)
-  let text = self.grants_text.lock()
-  let meta = self.grants_meta.lock()
-  text[1] = key
-  meta[1] = now
-  meta[2] = 1L
-  let kept = text[0]
-  self.grants_meta.unlock()
-  self.grants_text.unlock()
+  let kept = self.grants_text.with_lock(fn(text) {
+    self.grants_meta.with_lock(fn(meta) {
+      text[1] = key
+      meta[1] = now
+      meta[2] = 1L
+      text[0]
+    })
+  })
   if kept == "" { None } else { match base_codec::json_parse(kept) { Ok(v) => Some(v); Err(_) => None } }
 }
 
@@ -112,14 +114,13 @@ fn DesktopHelper::refresh_grants_with(
   fetch_status : (Bool) -> Result[base_codec::Json, String],
 ) -> (Option[base_codec::Json], Bool) {
   let now = self.now_ms()
-  let text = self.grants_text.lock()
-  let meta = self.grants_meta.lock()
-  let within = if meta[2] != 0L { HELPER_GRANTS_SHOWN_MS } else { HELPER_GRANTS_FRESH_MS }
-  let last = if meta[2] != 0L { meta[1] } else { meta[0] }
-  let should = force || (now - last >= within)
-  let raw = text[0]
-  self.grants_meta.unlock()
-  self.grants_text.unlock()
+  let (should, raw) = self.grants_text.with_lock(fn(text) {
+    self.grants_meta.with_lock(fn(meta) {
+      let within = if meta[2] != 0L { HELPER_GRANTS_SHOWN_MS } else { HELPER_GRANTS_FRESH_MS }
+      let last = if meta[2] != 0L { meta[1] } else { meta[0] }
+      (force || (now - last >= within), text[0])
+    })
+  })
   if !should {
     let cur = if raw == "" { None } else { match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None } }
     return (cur, false)
@@ -266,13 +267,14 @@ fn DesktopHelper::show_grant_window_with(
   }
   if status_ok && desktop_grant_asking(status, grant) { return ("up", status) }
   let now = self.now_ms()
-  let asked = self.requests.lock()
-  let soon = match asked.get(grant) {
-    Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
-    None => false
-  }
-  if !soon { asked.set(grant, now) }
-  self.requests.unlock()
+  let soon = self.requests.with_lock(fn(asked) {
+    let soon = match asked.get(grant) {
+      Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
+      None => false
+    }
+    if !soon { asked.set(grant, now) }
+    soon
+  })
   if soon { return (if status_ok { "closed" } else { "up" }, status) }
   let fields = [
     ("op", base_codec::json_str("permissions.show")),
@@ -336,7 +338,7 @@ fn DesktopHelper::request_grant_with(
   lan_state : (base_codec::Json) -> String,
   open_local_network : (String) -> Result[Unit, String],
 ) -> Result[HelperGrantOutcome, String] {
-  if !DESKTOP_GRANTS.contains(grant) { return Err("station.permissions.unknown") }
+  if !base_codec::string_in(DESKTOP_GRANTS, grant) { return Err("station.permissions.unknown") }
   if !self.grants_folders_enabled() && grant != "capture" && grant != "control" && grant != "localNetwork" {
     return Err("station.permissions.unknown")
   }
@@ -348,13 +350,14 @@ fn DesktopHelper::request_grant_with(
   if grant_state == "granted" { return answer("granted") }
   if grant == "localNetwork" {
     let now = self.now_ms()
-    let asked = self.requests.lock()
-    let soon = match asked.get(grant) {
-      Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
-      None => false
-    }
-    if !soon { asked.set(grant, now) }
-    self.requests.unlock()
+    let soon = self.requests.with_lock(fn(asked) {
+      let soon = match asked.get(grant) {
+        Some(last) => !user_requested && now - last < HELPER_GRANTS_AGAIN_MS
+        None => false
+      }
+      if !soon { asked.set(grant, now) }
+      soon
+    })
     if soon { return answer("closed") }
     if open_local_network(HELPER_LOCAL_NETWORK).is_err() { return Err("station.permissions.none") }
     return answer("up")

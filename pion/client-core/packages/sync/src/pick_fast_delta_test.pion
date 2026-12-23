@@ -1,0 +1,323 @@
+// A session's model control says what it said when it made every runnable account's line and its choices
+// (`pfd_old_now`, `pfd_old_repick`: what `choose_agent` was read for), and an overview write lets go of only what it
+// moved of the lenders' projections where its delta is proved, all of them where it is not.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pfd_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pick_fast_delta_test failed: " + msg)
+  }
+}
+
+fn pfd_s(v : base_codec::Json) -> String {
+  base_codec::json_stringify(v)
+}
+
+/// `choose_now_of`'s `Session` arm as it was: every runnable line and the session's choices made by `choose_agent`.
+fn pfd_old_now(core : ClientCore, station : String, key : String) -> Option[ChooseNow] {
+  let lang = core.lang
+  let agent = match core.choose_agent(station, key) {
+    Some(a) => a
+    None => return None
+  }
+  let s = present::cj_at(agent, "session")
+  let value : Array[(String, base_codec::Json)] = [
+    ("model", present::cj_opt_str(present::cj_text(s, "model"))),
+    ("runtime", match present::cj_get(s, "runtime") { Some(x) => x; None => base_codec::Json::Null }),
+    ("effort", present::cj_opt_str(present::cj_text(s, "effort"))),
+    ("fast", match present::cj_get(s, "fast") { Some(x) => x; None => base_codec::Json::Null }),
+  ]
+  present::push_speed(value, present::model_speed_of(present::cj_get(s, "speed")))
+  if present::cj_true(s, "tui") {
+    value.push(("tui", base_codec::json_bool(true)))
+  }
+  value.push(("context", present::cj_opt_num(present::context_of(present::cj_get(s, "context")))))
+  if ch_any_field(s, ["profile", "profiles", "profilePinned"]) {
+    present::session_pick_accounts(value, s)
+  }
+  let current = if present::cj_is_obj(present::cj_at(agent, "account")) { present::cj_at(agent, "account") } else { base_codec::Json::Null }
+  let ov = core.choose_model_overview_or_null(station)
+  let list = core.choose_station_options(station, ov)
+  let v = present::normalize_tiered_value(list, base_codec::json_obj(value), lang)
+  Some(ChooseNow::{ options: list, value: v, current, fixed: false, quiet: false, runnable: present::cj_arr(agent, "profiles").length() })
+}
+
+/// What `pick.repick` read of `choose_agent` as it was: the account's id and each runnable line's name.
+fn pfd_old_repick(core : ClientCore, station : String, key : String) -> String {
+  let agent = match core.choose_agent(station, key) { Some(a) => a; None => base_codec::Json::Null }
+  let parts : Array[String] = [cj_string(present::cj_at(agent, "account"), "id").unwrap_or("<none>")]
+  for l in present::cj_arr(agent, "profiles") {
+    parts.push(cj_string(l, "id").unwrap_or("?") + "=" + cj_string(l, "name").unwrap_or("?"))
+  }
+  parts.join("|")
+}
+
+fn pfd_repick(core : ClientCore, station : String, key : String) -> String {
+  let (was, names) = core.choose_repick_names(station, key)
+  let parts : Array[String] = [was.unwrap_or("<none>")]
+  for p in names { parts.push(p.0 + "=" + p.1) }
+  parts.join("|")
+}
+
+fn pfd_now_text(n : Result[Option[ChooseNow], protocol::CoreError]) -> String {
+  match n {
+    Ok(Some(x)) => pfd_now_of(Some(x))
+    Ok(None) => "none"
+    Err(_) => "error"
+  }
+}
+
+fn pfd_now_of(n : Option[ChooseNow]) -> String {
+  match n {
+    Some(x) => pfd_s(base_codec::json_obj([
+      ("options", base_codec::json_arr(x.options)), ("value", x.value), ("current", x.current),
+      ("fixed", base_codec::json_bool(x.fixed)), ("quiet", base_codec::json_bool(x.quiet)), ("runnable", base_codec::json_int(x.runnable)),
+    ]))
+    None => "none"
+  }
+}
+
+fn pfd_profiles(n : Int, runtimes : String) -> String {
+  let ps : Array[String] = []
+  for i in 1..<(n + 1) {
+    let used = if i % 3 == 0 { "100" } else { (i * 7 % 90).to_string() }
+    let id = "p" + i.to_string()
+    ps.push("{\"id\":\"" + id + "\",\"name\":\"dev" + i.to_string() + "@example.com\",\"runtimes\":" + runtimes + ",\"models\":[\"gpt-6-astra\",\"gpt-6-sol\",\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\",\"codexUltrafastModels\":[\"gpt-6-sol\"],\"modelEfforts\":{\"codex\":{\"gpt-6-astra\":[\"low\",\"high\"]}}},\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[{\"label\":\"w\",\"kind\":\"weekly\",\"minutes\":10080,\"usedPercent\":" + used + ",\"resetsAt\":91000000}]}" + (if i == 2 { ",\"enabled\":false" } else { "" }) + "}")
+  }
+  ps.join(",")
+}
+
+fn pfd_session(key : String, runtime : String, model : String, profile : String) -> base_codec::Json {
+  let p = if profile == "" { "" } else { ",\"profile\":\"" + profile + "\"" }
+  pk_json("{\"session\":{\"key\":\"" + key + "\",\"runtime\":\"" + runtime + "\",\"model\":\"" + model + "\",\"effort\":\"high\",\"speed\":\"fast\",\"fast\":true" + p + "},\"turns\":[],\"jobs\":[],\"threads\":[]}")
+}
+
+test "a session's control and repick say what every runnable line and its choices said" {
+  for switchable in [true] {
+    let rt = effect::Runtime::new()
+    let core = ch_core(rt, ChStation::new())
+    let st = ch_st("st1")
+    let flags = if switchable { "\"sessionRuntimeChange\":true," } else { "" }
+    ch_overview(core, "st1", "{" + flags + "\"accountSubsets\":true,\"modelSpeeds\":true,\"profiles\":[" + pfd_profiles(12, "[\"codex\",\"claude\"]") + "]}")
+    // (a hit, an account no runnable line is (disabled: the fallback), one the station has not, none named, another runtime)
+    let cases : Array[(String, String, String, String)] = [
+      ("s-1", "codex", "gpt-6-astra", "p5"),
+      ("s-2", "codex", "gpt-6-astra", "p2"),
+      ("s-3", "codex", "gpt-6-sol", "p99"),
+      ("s-4", "codex", "gpt-6-astra", ""),
+      ("s-5", "claude", "claude-opus-5-5", "p7"),
+      ("s-6", "codex", "gpt-6-astra-high", "p4"),
+    ]
+    for c in cases {
+      let _ = store::session_detail_put(core.db, st, c.0, pfd_session(c.0, c.1, c.2, c.3))
+      let got = pfd_now_text(core.choose_now_of(st, present::ChooseOf::Session(c.0)))
+      let want = pfd_now_of(pfd_old_now(core, st, c.0))
+      pfd_must(got == want && got != "none", c.0 + " switchable=" + switchable.to_string() + ": " + got + "\n vs " + want)
+      pfd_must(pfd_repick(core, st, c.0) == pfd_old_repick(core, st, c.0), c.0 + " repick: " + pfd_repick(core, st, c.0) + " vs " + pfd_old_repick(core, st, c.0))
+    }
+    let fallback = pfd_now_text(core.choose_now_of(st, present::ChooseOf::Session("s-2")))
+    pfd_must(fallback.contains("\"current\":{\"id\":\"p2\""), "a disabled account named shown as the fallback: " + fallback)
+    pfd_must(pfd_repick(core, st, "s-2").starts_with("p2|"), "repick was the fallback account")
+    pfd_must(pfd_now_text(core.choose_now_of(st, present::ChooseOf::Session("s-missing"))) == "none" && pfd_repick(core, st, "s-missing") == "<none>", "an unknown session: none")
+    let shown = ch_pick(core, 1, st, "session:s-1")
+    pfd_must(ch_s(shown, "runtimeFixed") == (if switchable { "false" } else { "true" }) && pick_current(shown) == "p5", "the page reads the same: " + pfd_s(shown))
+  }
+}
+
+// ---- Part 2: what an overview write lets go of of the lenders' projections ----
+
+let PFD_N : Int = 12
+
+fn pfd_open() -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, s) = pcs_open(effect::Runtime::new(), PFD_N)
+  for i in 1..<(PFD_N + 1) {
+    ce_send(core, pcs_address(i), "overview", mm_overview(""))
+  }
+  pfd_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE readable = 1") == PFD_N, "all fits readable")
+  (core, s)
+}
+
+/// Every lender's four projections read, as a model control of a workspace reads them.
+fn pfd_warm(core : ClientCore) -> Unit {
+  for i in 1..<(PFD_N + 1) {
+    let st = pcs_address(i)
+    let _ = core.choose_borrow_overview(st)
+    let _ = core.choose_model_overview_or_null(st)
+    let _ = core.overview_profiled_raw(st)
+    let _ = core.overview_readable_cached(st)
+  }
+}
+
+/// Which of the four projections are kept of `st`: borrow, model, profiled, fit.
+fn pfd_kept(core : ClientCore, st : String) -> String {
+  let c = core.overview_cache
+  (if c.borrow_overviews.contains(st) { "B" } else { "-" }) + (if c.model_overviews.contains(st) { "M" } else { "-" }) +
+  (if c.profiled_overviews.contains(st) { "P" } else { "-" }) + (if c.fit_readable.contains(st) { "F" } else { "-" })
+}
+
+fn pfd_patch(core : ClientCore, i : Int, set : String) -> Option[OverviewDelta] {
+  let st = pcs_address(i)
+  let _ = core.take_station_overview_delta(st)
+  ce_send(core, st, "overview-patch", "{\"set\":" + set + "}")
+  core.take_station_overview_delta(st)
+}
+
+/// What the four projections of every lender read now, then cold (all let go of first): the same where nothing kept
+/// is of rows that no longer stand.
+fn pfd_same_cold(core : ClientCore, what : String) -> Unit {
+  let read = fn() -> String {
+    let parts : Array[String] = []
+    for i in 1..<(PFD_N + 1) {
+      let st = pcs_address(i)
+      parts.push(pfd_s(core.choose_borrow_overview(st)))
+      parts.push(pfd_s(core.choose_model_overview_or_null(st)))
+      parts.push(match core.overview_profiled_raw(st) { Some(v) => pfd_s(v); None => "none" })
+      parts.push(match core.overview_readable_cached(st) { Some(b) => b.to_string(); None => "none" })
+    }
+    parts.join("\n")
+  }
+  let warm = read()
+  core.invalidate_overview_cache("")
+  pfd_must(warm == read(), what + ": what is kept reads as the rows read cold")
+}
+
+/// Statements of `station_fit` and `station_part_profiles` asked from `from` on.
+fn pfd_reads(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int) {
+  let mut fit = 0
+  let mut parts = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.starts_with("SELECT") && q.contains("FROM station_fit") { fit += 1 }
+    if q.starts_with("SELECT") && q.contains("FROM station_part_profiles") { parts += 1 }
+  }
+  (fit, parts)
+}
+
+test "an overview patch moving none of what the lenders read keeps their projections, with no statement read again" {
+  let (core, s) = pfd_open()
+  pfd_warm(core)
+  for i in 1..<(PFD_N + 1) {
+    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "warm " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
+  }
+  let models_runs = core.choose.models_runs
+  for i in 1..<9 {
+    // (counts as `SH_Counts` reads them are held, nothing written: no delta at all, `overview_readings.pion`)
+    pfd_must(pfd_patch(core, i, "{\"counts\":{\"sessions\":" + i.to_string() + ",\"running\":1,\"warm\":0}}").is_none(), "counts held: no delta " + i.to_string())
+    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "counts held " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
+    // (a field none of them reads, written: a delta of nothing the lenders read)
+    let d = match pfd_patch(core, i, "{\"builtAt\":" + (1000 + i).to_string() + "}") {
+      Some(d) => d
+      None => panic("a delta told")
+    }
+    pfd_must(d.trusted && !d.model_changed && !d.profiled_changed && !d.borrow_changed && !d.fit_changed, "builtAt alone: " + i.to_string())
+    pfd_must(pfd_kept(core, pcs_address(i)) == "BMPF", "builtAt kept " + i.to_string() + ": " + pfd_kept(core, pcs_address(i)))
+  }
+  let from = s.ran.length()
+  pfd_warm(core)
+  let (fit, parts) = pfd_reads(s, from)
+  pfd_must(fit == 0 && parts == 0, "nothing read again: fit=" + fit.to_string() + " parts=" + parts.to_string())
+  pfd_must(core.choose.models_runs == models_runs, "no model list made again")
+  pfd_same_cold(core, "counts")
+  s.dispose()
+}
+
+test "an overview patch lets go of what it moved: a quota, sharing, a model" {
+  let (core, s) = pfd_open()
+  pfd_warm(core)
+  let st = pcs_address(3)
+  // (a structural profile field moved: the model and profiled projections, never the lender's or its fit)
+  let ov = store::station_part_parsed(mm_overview(""))
+  let p = present::cj_arr(ov, "profiles")[0]
+  let c = present::cj_with(present::cj_at(p, "check"), "detail", base_codec::json_str("updated"))
+  let moved = base_codec::json_arr([present::cj_with(p, "check", c)])
+  let d = match pfd_patch(core, 3, "{\"profiles\":" + pfd_s(moved) + "}") { Some(d) => d; None => panic("quota delta") }
+  pfd_must(d.trusted && d.model_changed && d.profiled_changed && !d.borrow_changed && !d.fit_changed, "quota delta")
+  pfd_must(pfd_kept(core, st) == "B--F", "quota: " + pfd_kept(core, st))
+  pfd_must(pfd_kept(core, pcs_address(4)) == "BMPF", "another station untouched")
+  pfd_warm(core)
+  // (sharing off: the lender's projection let go of and read again as it now is)
+  let d2 = match pfd_patch(core, 3, "{\"sharing\":false}") { Some(d) => d; None => panic("sharing delta") }
+  pfd_must(d2.trusted && d2.borrow_changed, "sharing delta")
+  pfd_must(!core.overview_cache.borrow_overviews.contains(st), "sharing: lender let go of")
+  pfd_must(present::cj_false(core.choose_borrow_overview(st), "sharing"), "sharing off read")
+  pfd_warm(core)
+  // (a new model: the lender's and the model projections)
+  let q = present::cj_with(present::cj_at(p, "quota"), "windows", base_codec::json_arr([present::cj_with(present::cj_arr(present::cj_at(p, "quota"), "windows")[0], "usedPercent", base_codec::json_int(55))]))
+  let more = base_codec::json_arr([present::cj_with(present::cj_with(p, "quota", q), "models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-sonnet-5-5")]))])
+  let d3 = match pfd_patch(core, 3, "{\"sharing\":true,\"profiles\":" + pfd_s(more) + "}") { Some(d) => d; None => panic("model delta") }
+  pfd_must(d3.trusted && d3.borrow_changed && d3.model_changed, "model delta")
+  pfd_must(!core.overview_cache.borrow_overviews.contains(st) && !core.overview_cache.model_overviews.contains(st), "model: " + pfd_kept(core, st))
+  let models = present::cj_arr(present::cj_arr(core.choose_borrow_overview(st), "profiles")[0], "models")
+  pfd_must(models.length() == 2, "the new model read: " + pfd_s(base_codec::json_arr(models)))
+  pfd_same_cold(core, "model")
+  s.dispose()
+}
+
+test "a write outside the stream before one told again lets go of all: never a projection of what stood between" {
+  for table in ["station", "station_profile", "station_part_profiles", "station_fit"] {
+    let (core, s) = pfd_open()
+    let st = pcs_address(1)
+    // T1: every projection read of V1
+    pfd_warm(core)
+    pfd_must(pfd_kept(core, st) == "BMPF", table + ": warm")
+    // T2: written outside the stream (V2)
+    let target = [base_codec::json_str(st)]
+    match table {
+      "station" => mt_run(core.db, "UPDATE station SET json = json_set(json, '$.sharing', json('false')) WHERE kind = 'overview' AND address = ?", params=target)
+      "station_profile" => mt_run(core.db, "UPDATE station_profile SET address = address WHERE address = ?", params=target)
+      "station_part_profiles" => mt_run(core.db, "UPDATE station_part_profiles SET profiled = json_set(profiled, '$.profiles[0].name', 'Outside') WHERE address = ?", params=target)
+      _ => mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=target)
+    }
+    // T3: read again as it stands
+    pfd_warm(core)
+    // T4: the stream tells a field none of them reads (counts are held, never written: no delta)
+    let d = match pfd_patch(core, 1, "{\"builtAt\":9}") { Some(d) => d; None => panic(table + ": a delta told") }
+    pfd_must(!d.trusted, table + ": not trusted")
+    pfd_must(pfd_kept(core, st) == "----", table + ": all let go of: " + pfd_kept(core, st))
+    // (what is read now is of the rows as they stand)
+    let from = s.ran.length()
+    pfd_warm(core)
+    let (fit, parts) = pfd_reads(s, from)
+    pfd_must(fit + parts > 0, table + ": read again")
+    pfd_same_cold(core, table)
+    s.dispose()
+  }
+}
+
+test "a profiles part written outside the stream, then told by it twice: the lender's projection follows each write" {
+  let (core, s) = pfd_open()
+  let st = pcs_address(1)
+  let name_of = fn() -> String {
+    let ps = present::cj_arr(core.choose_borrow_overview(st), "profiles")
+    if ps.length() == 1 { ch_s(ps[0], "name") } else { "?" }
+  }
+  let told = fn(name : String) -> Option[OverviewDelta] {
+    let ov = store::station_part_parsed(mm_overview(""))
+    let p = j_set_field(present::cj_arr(ov, "profiles")[0], "name", base_codec::json_str(name))
+    pfd_patch(core, 1, "{\"profiles\":" + pfd_s(base_codec::json_arr([p])) + "}")
+  }
+  // T1: read as the stream wrote it
+  pfd_warm(core)
+  pfd_must(name_of() == "Zed", "warm")
+  // T2: the profiles part written outside the stream
+  mt_run(core.db, "UPDATE station_part_profiles SET profiled = json_set(profiled, '$.profiles[0].name', 'Outside') WHERE address = ?", params=[base_codec::json_str(st)])
+  // T3: the stream tells what the part now says, in a burst of its own; then read
+  let d1 = match told("Outside") { Some(d) => d; None => panic("first delta") }
+  pfd_must(!d1.trusted, "the write after the outside one is not trusted")
+  pfd_warm(core)
+  pfd_must(name_of() == "Outside", "read after the first: " + name_of())
+  // T4: a burst of its own puts the name back
+  let d2 = match told("Zed") { Some(d) => d; None => panic("second delta") }
+  pfd_must(d2.borrow_changed, "the lender's projection moved back")
+  pfd_must(!core.overview_cache.borrow_overviews.contains(st), "the lender's projection let go of: " + pfd_kept(core, st))
+  pfd_must(name_of() == "Zed", "read after the second: " + name_of())
+  pfd_same_cold(core, "two bursts")
+  s.dispose()
+}

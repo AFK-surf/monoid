@@ -637,7 +637,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let st = CloudState::{
     ..sample_cloud_state("ws_m1"),
     joined: [
-      Joined::{
+      Joined::{ access: "full", vault_allow: false,
         workspace: "ws_m2",
         workspace_name: "M2",
         workspace_emoji: None,
@@ -649,6 +649,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
         rigs: None,
         ways: None,
         rig: None,
+        garden: None,
       },
     ],
   }

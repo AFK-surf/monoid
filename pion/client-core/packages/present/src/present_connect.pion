@@ -17,6 +17,7 @@ fn pc_connection(state : base_codec::Json, kind : Option[String], lang : String)
       let key = match kind {
         Some("feishu") => "core-logic.format.connection.no_feishu"
         Some("weixin") => "core-logic.format.connection.no_weixin"
+        Some("telegram") => "core-logic.format.connection.no_telegram"
         Some("comma") => "core-logic.format.connection.no_comma"
         Some("group") => "core-logic.format.connection.no_group"
         _ => "core-logic.format.connection.no_slack"
@@ -162,6 +163,8 @@ pub fn present_connect(c : base_codec::Json, lang : String) -> base_codec::Json 
       if cj_string(cj_at(o, "feishu"), "domain") == Some("lark") { "Lark" } else { i18n::tr(lang, "web-pages.connect.feishu.name") }
     } else if kind == Some("weixin") {
       i18n::tr(lang, "web-pages.connect.weixin.name")
+    } else if kind == Some("telegram") {
+      i18n::tr(lang, "web-pages.connect.telegram.name")
     } else if kind == Some("comma") {
       match comma_host {
         Some(h) => h
@@ -206,7 +209,7 @@ pub fn present_connect(c : base_codec::Json, lang : String) -> base_codec::Json 
 /// `views.ts` `connectAuto`: a connect's automatic run as its page shows it (ConnectView `auto`, station
 /// sessions/model-tiers.ts): the decision models its station said with it (`autoModels`, none from a station before
 /// it: then nothing), its own run and its Workers'; nothing where none is verified and none is on.
-pub fn connect_auto(connect : base_codec::Json) -> Option[base_codec::Json] {
+pub fn connect_auto(connect : base_codec::Json, lang : String = "en") -> Option[base_codec::Json] {
   let listed = match cj_get(connect, "autoModels") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return None
@@ -223,7 +226,24 @@ pub fn connect_auto(connect : base_codec::Json) -> Option[base_codec::Json] {
       Some(id) if id != "" => {
         let mut name = id
         for m in models { if m.0 == id { name = m.1; break } }
-        Some(base_codec::json_obj([("decisionModel", base_codec::json_str(id)), ("decisionName", base_codec::json_str(name))]))
+        let tier_fields : Array[(String, base_codec::Json)] = []
+        let tiers_obj = cj_at(cj_at(bind, "auto"), "tiers")
+        for tier in ["high", "medium", "low"] {
+          let t = cj_at(tiers_obj, tier)
+          if cj_is_obj(t) {
+            let rt = match cj_string(t, "runtime") { Some(r) if r != "" => r; _ => "claude" }
+            let label = agent_label(cj_string(t, "model"), cj_string(t, "effort"), lang)
+            tier_fields.push((tier, base_codec::json_str(runtime_label(rt) + " · " + label)))
+          }
+        }
+        let fs : Array[(String, base_codec::Json)] = [
+          ("decisionModel", base_codec::json_str(id)),
+          ("decisionName", base_codec::json_str(name)),
+        ]
+        if tier_fields.length() > 0 {
+          fs.push(("tiers", base_codec::json_obj(tier_fields)))
+        }
+        Some(base_codec::json_obj(fs))
       }
       _ => None
     }

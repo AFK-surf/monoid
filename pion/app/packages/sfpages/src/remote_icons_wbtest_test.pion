@@ -1,0 +1,62 @@
+import "sf"
+import "sfbase"
+
+// 远程's pages, a station's screen and terminal and the strip over a phone's pages draw their marks by name: a name the
+// library has not draws nothing, an empty square where a button's mark should be (「没有图标」: 编辑 a folder by
+// "pencil", 粘贴 by "clipboard"). Every name they draw, and those their rows and keys are made with, is one it has.
+
+///|
+/// The marks 远程's pages (remote_*), a station's screen (screen_*), its terminal (terminal_*) and a phone's strip
+/// (sfapp's active_strip) draw by name.
+let remote_icons_drawn : Array[String] = [
+  "agent", "arrow-down", "arrow-left", "arrow-right", "arrow-up", "arrow-up-right", "bell", "boxes", "camera", "check",
+  "check-circle", "chevron-down", "chevron-left", "chevron-right", "close", "copy", "cursor", "devices", "edit", "expand",
+  "external", "eye", "eye-off", "file-text", "folder", "folder-plus", "info", "key", "key-swap", "keyboard", "keycap",
+  "landscape", "link", "list", "mic", "mic-off", "minus", "monitor", "more", "mouse-left", "mouse-right", "move",
+  "panel-close", "panel-open", "paste", "phone", "play", "plus", "power", "redo", "refresh", "retry", "screen-rotate",
+  "search", "select-all", "send", "settings", "shield-check", "shrink", "sliders", "square", "stop", "terminal",
+  "trackpad", "trash", "unplug", "update", "upload", "users", "view-columns", "volume", "volume-down", "volume-up",
+  "volume-x", "web", "window-dock",
+]
+
+///|
+test "every mark 远程, a station's screen and terminal and the strip draw is one the library has" {
+  for name in remote_icons_drawn {
+    if !(sf::icon_numbers(name) is Some(_)) { panic("no icon \{name}") }
+  }
+  // (what a tab of 远程 is marked by, each kind)
+  let at = fn(screen : String, until_gone : Bool) -> sfbase::Page {
+    .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: screen, title: "", until_gone: until_gone })
+  }
+  let pages : Array[sfbase::Page] = [at("desktop", false), at("browser:T1", false), at("sim:A1", false), at("browser:T2", true), .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "" })]
+  for p in pages {
+    let name = sfbase::remote_page_icon(p)
+    if !(sf::icon_numbers(name) is Some(_)) { panic("no icon \{name} for a tab") }
+  }
+  // (the keys row's)
+  for k in screen_row_keys() {
+    if k.icon != "" && !(sf::icon_numbers(k.icon) is Some(_)) { panic("no icon \{k.icon} for a key") }
+  }
+}
+
+///|
+test "the open web's mark a globe, no stroke across it that reads as 禁止 at a row's end" {
+  let d = match sf::icon_numbers("web") {
+    Some(x) => x
+    Option::None => panic("no web icon")
+  }
+  // (the old one's diagonal, from 19.778, 4.222 to 4.222, 19.778)
+  for i in 0..<(d.length() - 3) {
+    if (d[i] - 19.778).abs() < 0.01 && (d[i + 1] - 4.222).abs() < 0.01 && (d[i + 2] - 4.222).abs() < 0.01 && (d[i + 3] - 19.778).abs() < 0.01 {
+      panic("the web icon still has its slash")
+    }
+  }
+  // (its equator across, 3 to 21 at 12)
+  let mut equator = false
+  for i in 0..<(d.length() - 3) {
+    if d[i] == 3.0 && d[i + 1] == 12.0 && d[i + 2] == 21.0 && d[i + 3] == 12.0 {
+      equator = true
+    }
+  }
+  if !equator { panic("the web icon has no equator") }
+}

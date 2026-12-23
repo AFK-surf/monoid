@@ -1,0 +1,557 @@
+// The mascot: its rounded tile face (`tx`, `nx`), Santa hat (`G2` cap, `j2` cuff, `Z2`
+// pom, `ex` holly, `Du`), collar (`Eu`) and the flying scarf with its fringe (`_u`), driven
+// each frame by `Ru`.
+
+import "threep"
+
+///| `ga(t)`: gusts of wind.
+fn ga(i : Double) -> Double {
+  let e = 1.507 * (i - 1.24) + 0.36 * (0.537 * i - 0.26).sin()
+  (2.43 * (e.cos() - 1.0)).exp() * (0.98 + 0.148 * (0.989 * i).cos()) + 0.195 * (5.83 * ((e - 1.57).cos() - 1.0)).exp()
+}
+
+///| `or(x, p)`: signed power.
+fn spow(i : Double, e : Double) -> Double {
+  js_sign(i) * i.abs().pow(e)
+}
+
+///| `Su(cols, rows, f)`: a grid whose seam columns share averaged normals.
+fn su(i : Int, e : Int, t : (Double, Double, Int, Int) -> Array[Double]) -> threep::BufferGeometry {
+  let n = dn(i, e, t)
+  let s = attr(n, "normal")
+  for o in 0..=e {
+    let l = o * (i + 1)
+    let c = l + i
+    let r = s.get_vector3(l).add(s.get_vector3(c)).normalize()
+    s.set_xyz(l, r.x, r.y, r.z)
+    s.set_xyz(c, r.x, r.y, r.z)
+  }
+  n
+}
+
+///| `Tu` transposed (`z2`): the cap's profile columns.
+let cap_cols : Array[Array[Double]] = {
+  let tu = [
+    [-0.466, 0.391, 0.471, 0.398, 0.004, 0.306],
+    [-0.465, 0.506, 0.462, 0.494, 0.011, 0.314],
+    [-0.425, 0.57, 0.403, 0.591, 0.019, 0.3],
+    [-0.378, 0.631, 0.365, 0.731, 0.022, 0.284],
+    [-0.361, 0.662, 0.256, 0.797, 0.033, 0.254],
+    [-0.383, 0.67, 0.109, 0.894, 0.038, 0.228],
+    [-0.426, 0.631, -0.111, 0.996, 0.077, 0.213],
+    [-0.469, 0.592, -0.292, 1.018, 0.108, 0.178],
+    [-0.518, 0.537, -0.489, 0.956, 0.151, 0.15],
+    [-0.554, 0.469, -0.597, 0.771, 0.187, 0.123],
+    [-0.588, 0.385, -0.653, 0.551, 0.192, 0.088],
+    [-0.609, 0.314, -0.683, 0.376, 0.207, 0.041],
+  ]
+  let out : Array[Array[Double]] = []
+  for e in 0..<6 {
+    let col : Array[Double] = []
+    for row in tu {
+      col.push(row[e])
+    }
+    out.push(col)
+  }
+  out
+}
+
+///| `G2()`: the cap.
+fn hat_cap() -> threep::BufferGeometry {
+  su(72, 43, fn(i, e, _c, _r) {
+    let t = i * je
+    let n = gf(cap_cols[0], e)
+    let s = gf(cap_cols[1], e)
+    let r = gf(cap_cols[2], e)
+    let a = gf(cap_cols[3], e)
+    let o = gf(cap_cols[4], e)
+    let l = gf(cap_cols[5], e)
+    let c = ct(0.545, 0.971, kk(0.05, 0.57, e))
+    let h = 0.84 * (7.0 * t + 2.7 * e).sin() + 0.33 * (11.0 * t - 3.0 * e + 0.271).sin() + 0.47 * (4.0 * t + 2.34).cos()
+    let u = kk(0.04, 0.34, e) * (1.0 - kk(0.46, 0.87, e))
+    let dd = e - 0.274 - 0.063 * t.cos()
+    let d = 0.105 * (-(dd * dd) / 0.0017).exp()
+    let f = 1.0 + (0.052 * h - 0.018) * (mt * e).sin().pow(1.19) - d + 0.047 * u
+    let p = 0.5 + 0.5 * spow(t.cos(), c) * f
+    let b = ct(n, r, p)
+    let g = ct(s, a, p)
+    let m = g - 0.64 - 0.12 * b + 0.233 * b * b
+    let pp = 0.034 * (-(m * m) / 8.3e-4).exp() * kk(0.21, -0.32, b) * kk(0.74, 0.33, e)
+    [b, g, o + (l * f - pp) * spow(t.sin(), c)]
+  })
+}
+
+///| `j2()`: the fur cuff.
+fn hat_cuff() -> threep::BufferGeometry {
+  su(144, 32, fn(i, e, _c, _r) {
+    let t = i * je
+    let n = e * je
+    let s = 0.009 * (8.0 * t - 0.71).sin() + 0.007 * (13.0 * t + 0.43).sin() + 0.004 * (41.0 * t + n).cos() + 0.0026 * (57.0 * t + 1.67).sin()
+    let r = 0.073 * spow(n.cos(), 0.661) + s
+    let a = (0.462 + r) * spow(t.cos(), 0.54)
+    let o = 0.434 + 0.066 * a - 0.022 * t.sin() + (0.102 + 0.01 * (3.0 * t - 0.53).cos()) * spow(n.sin(), 0.758) + 0.013 * (4.0 * t - 0.24).sin() +
+    0.007 * (7.0 * t + 0.963).cos() + s * 0.61
+    [a, o, (0.312 + r) * spow(t.sin(), 0.519) + 0.018]
+  })
+}
+
+///| `Z2()`: the pom-pom.
+fn hat_pom() -> threep::BufferGeometry {
+  let i = threep::SphereGeometry::new(radius=1.0, width_segments=44, height_segments=26)
+  let e = attr(i, "position")
+  let t = attr(i, "normal")
+  for n in 0..<e.count() {
+    let s = e.get_x(n)
+    let r = e.get_y(n)
+    let a = e.get_z(n)
+    let l = 0.159 * (1.0 + 1.46 * (0.039 * (14.0 * s - 2.0 * a).sin() * (9.0 * r + 4.0 * a).cos() + 0.023 * (29.0 * r + 12.0 * a).sin() * (18.0 * s + a).cos()))
+    e.set_xyz(n, -0.638 + s * l, 0.287 + r * l, 0.207 + a * l)
+    t.set_xyz(n, s + 0.083 * (11.0 * r).sin(), r + 0.088 * (9.0 * a).sin(), a + 0.071 * (9.0 * s).cos())
+  }
+  i.compute_bounding_sphere()
+  i
+}
+
+///| `W2(t, pose, aspect, motion, cover, clock, string)`: the hat's drift.
+fn hat_drift(e : Double, t : Pose, n : Double, s : Double, r : Bool, a : Double, o : LightString) -> threep::Vector3 {
+  let mut l = 0.0
+  let mut c = 0.0
+  let mut h = 0.0
+  if !r {
+    let p = rn((e - 0.112).max(0.0), n, s, o, t.entry)
+    l = js_tanh((p.pos.x - t.pos.x) * 1.68)
+    c = js_tanh((p.pos.y - t.pos.y) * 2.29)
+    let b = (e - oe_).max(0.0)
+    h = (-b * 3.47).exp() * (12.42 * b).sin()
+  }
+  let u = ga(a - 0.137)
+  if t.entry is Some(_) {
+    l = l * t.blend
+    c = c * t.blend
+  }
+  let d = fn(p : (Double) -> Double) -> Double {
+    if t.entry is Some(_) {
+      ct(p(t.idle), p(e), t.blend)
+    } else {
+      p(e)
+    }
+  }
+  let f = d(fn(p) { (3.61 * p + 0.31 * (2.571 * p).sin()).sin() })
+  ge(
+    -0.081 * u + 0.049 * l + 0.012 * f,
+    0.046 * u + 0.034 * c + 0.019 * d(fn(p) { (4.2 * p + 0.9).sin() }) - 0.06 * h + 0.031 * t.bank,
+    0.019 * d(fn(p) { (2.716 * p).sin() }) - 0.021 * l,
+  ).multiply_scalar(s)
+}
+
+///| `ex(parent)`: the holly on the hat.
+fn hat_holly(i : threep::Object3D) -> Unit {
+  let e = threep::Group::new()
+  e.set_position(0.292, 0.482, 0.373)
+  set_rot_y(e, 0.34)
+  i.add(e)
+  let none : Map[String, threep::Uniform] = Map::new()
+  let t = shader(HOLLY_LEAF_VS, HOLLY_LEAF_FS, none, double_side=true)
+  let n = shader(HOLLY_BERRY_VS, HOLLY_BERRY_FS, Map::new())
+  let s = [0.0, 0.63, 0.46, 1.0, 0.67, 0.94, 0.46, 0.61, 0.0]
+  for ao in [(-0.123, 0.127), (0.143, 0.069)] {
+    let (a, o) = ao
+    gt(
+      e,
+      dn(8, 2, fn(l, c, h, _r) {
+        let u = c * 2.0 - 1.0
+        let d = s[h] * u
+        [a * l - o * d * 0.352 + 0.016 * l * l, o * l + a * d * 0.352 + 0.009 * (mt * l).sin(), 0.004 + 0.022 * (l * mt).sin() - 0.018 * d.abs() - 0.031 * l * l]
+      }),
+      t,
+    )
+    |> ignore
+  }
+  let r = threep::SphereGeometry::new(radius=0.034, width_segments=16, height_segments=10)
+  for p in [(-0.033, 0.003, 0.024), (0.032, 0.013, 0.017), (0.006, -0.035, 0.039)] {
+    gt(e, r, n, x=p.0, y=p.1, z=p.2) |> ignore
+  }
+}
+
+///| `Du(parent, uniforms, string)`: the Santa hat; returns its per-frame drift.
+fn santa_hat(i : threep::Object3D, e : Map[String, threep::Uniform], t : LightString) -> (Double, Pose, Double, Bool) -> Unit {
+  hat_holly(i)
+  let n = ue_v3(ge(0.0, 0.0, 0.0))
+  let s = ue_f(0.0)
+  let r : Map[String, threep::Uniform] = Map::new()
+  r.set("drift", n)
+  r.set("settle", s)
+  r.set("uNoise", uni(e, "uNoise"))
+  for part in [("CAP", hat_cap), ("CUFF", hat_cuff), ("POM", hat_pom)] {
+    let l = gt(i, (part.1)(), shader(HAT_VS, HAT_FS, r, defines=[part.0], double_side=true))
+    l.name = "Santa hat " + part.0
+  }
+  fn(a, o, l, c) {
+    set_f(s, o.dock)
+    set_v3(n, hat_drift(a, o, l, uf(uni(e, "uMotion")), c, uf(uni(e, "uClock")), t))
+  }
+}
+
+///| `ba(part, uniforms)`: a painted cloth material with its own `litHem`.
+fn cloth(i : String, e : Map[String, threep::Uniform]) -> threep::Material {
+  let u : Map[String, threep::Uniform] = Map::new()
+  u.set("uNoise", uni(e, "uNoise"))
+  u.set("litHem", ue_f(0.0))
+  shader(CLOTH_VS, CLOTH_FS, u, defines=[i], double_side=true)
+}
+
+///| `Eu(parent, uniforms)`: the collar wrapped round the tile.
+fn collar(i : threep::Object3D, e : Map[String, threep::Uniform]) -> threep::Object3D {
+  let t = dn_group(i, y=-0.453)
+  let n = fn(a : Double, o : Double) { spow(a, o) }
+  for a in [false, true] {
+    let o = dn(36, 100, fn(l, c, _i, _j) {
+      let h = je * c
+      let u = je * l
+      let d = n(h.cos(), 0.59)
+      let f = n(h.sin(), 0.59)
+      let p = 0.015 * (3.0 * h + 0.43).sin() + 0.009 * (5.0 * h - 1.5).cos()
+      let b = if a { -0.056 * d + 0.056 * d * d - 0.022 } else { 0.055 * d - 0.006 * (3.0 * h).sin() }
+      let g = if a {
+        let q = u.sin() + 0.136 - 0.086 * d
+        -0.014 * (-(q * q) / 0.104).exp()
+      } else {
+        0.0
+      }
+      let m = 0.068 * n(u.cos(), 0.735) + 0.59 * p + g
+      let pp = ((if a { 0.433 } else { 0.421 }) + m) * d
+      let aa = ((if a { 0.311 } else { 0.286 }) + m + 0.009 * (2.0 * h - 0.76).cos()) * f + 0.006
+      let mm = (if a { 0.103 } else { 0.094 }) * n(u.sin(), 0.777) + b + (if a { 0.026 } else { -0.038 }) - 0.018 * f + p * 0.37
+      [pp, mm, aa]
+    })
+    gt(t, o, cloth(if a { "WRAP" } else { "TUCK" }, e)) |> ignore
+  }
+  let s = gt(t, threep::SphereGeometry::new(radius=1.0, width_segments=48, height_segments=18), cloth("BACK", e))
+  s.set_position(0.0, -0.069, 0.0)
+  s.set_scale(0.453, 0.073, 0.307)
+  let r = gt(t, threep::SphereGeometry::new(radius=1.0, width_segments=32, height_segments=21), cloth("KNOT", e))
+  r.set_position(-0.428, -0.031, 0.069)
+  r.set_scale(0.132, 0.155, 0.169)
+  set_rot_z(r, -0.41)
+  t
+}
+
+///| `_u`'s state: the scarf mesh, its fringe and the vectors it keeps between frames.
+struct Scarf {
+  mesh : threep::Object3D
+  geo : threep::BufferGeometry
+  mat : threep::Material
+  fringes : Array[threep::Object3D]
+  a : Array[threep::Vector3]
+  seam : Array[threep::Vector3]
+  mut u : threep::Vector3
+}
+
+///| `_u(scene, uniforms, string)`.
+fn scarf(i : threep::Object3D, e : Map[String, threep::Uniform]) -> Scarf {
+  let zero = fn(_a : Double, _b : Double, _c : Int, _d : Int) -> Array[Double] { [0.0, 0.0, 0.0] }
+  let r = dn(12, 72, zero)
+  let a = cloth("SCARF", e)
+  let o = cloth("FRINGE", e)
+  let l = gt(i, r, a)
+  l.frustum_culled = false
+  let h : Array[threep::Object3D] = []
+  for _k in 0..<8 {
+    let s = gt(i, dn(2, 5, zero), o)
+    s.frustum_culled = false
+    h.push(s)
+  }
+  let av : Array[threep::Vector3] = []
+  for _k in 0..<11 {
+    av.push(threep::Vector3::zero())
+  }
+  let mv : Array[threep::Vector3] = []
+  for _k in 0..<25 {
+    mv.push(threep::Vector3::zero())
+  }
+  Scarf::{ mesh: l, geo: r, mat: a, fringes: h, a: av, seam: mv, u: threep::Vector3::zero() }
+}
+
+///| The scarf's frame update (`_u`'s returned function).
+fn Scarf::update(
+  self : Scarf,
+  e : Map[String, threep::Uniform],
+  t : LightString,
+  ss : Double,
+  ll : Pose,
+  tq : threep::Quaternion,
+  x : Double,
+  dd : Double,
+  cc : Double,
+  ee : Bool,
+) -> Unit {
+  self.mesh.visible = x > 0.01
+  for f in self.fringes {
+    f.visible = self.mesh.visible
+  }
+  if !self.mesh.visible {
+    return
+  }
+  let rr_ = ll.size * x
+  let uu_ = if ee { 0.0 } else { kk(yt, yt + 0.17, ss) * (1.0 - kk(oe_ - 0.55, oe_ - 0.06, ss)) }
+  self.mat.set_uniform("litHem", threep::UniformValue::Float(uu_))
+  if uu_ > 0.0 {
+    ll.seam = Some(self.seam)
+    ll.hem_glow = uu_
+  }
+  let mut p = ge(-0.395, -0.48, -0.095).multiply_scalar(ll.size).apply_quaternion(tq).add(ll.pos)
+  let clock = uf(uni(e, "uClock"))
+  let ii = tq.invert()
+  for ne in 0..=10 {
+    let ie = if ee { 0.0 } else { kk(yt - 0.63, yt, ss) * (1.0 - kk(oe_ - 0.15, oe_ + 0.22, ss)) }
+    let he = ss - ct(0.057, 0.015, ie) * ne.to_double()
+    let ce = ct(0.116, 0.042, ie)
+    if !ee {
+      self.a[ne] = rn(he, dd, cc, t, ll.entry).pos.sub(rn(he - ce, dd, cc, t, ll.entry).pos).multiply_scalar(1.0 / ce)
+    }
+    if ee || ll.entry is Some(_) {
+      let fe = match ll.entry {
+        Some(en) => if ee { 0.0 } else { kk(0.0, yi * 0.37, he - en.start) }
+        None => 0.0
+      }
+      let eee = if ee { he } else { ll.idle + he - ss }
+      let k = ge(1.02 + 0.155 * (eee * 1.13).cos(), -0.321 * (eee * 1.83).sin(), 0.13)
+      self.a[ne] = self.a[ne].lerp(k, 1.0 - fe)
+    }
+  }
+  let j_ = kk(1.23, 0.63, dd)
+  let w = 1.925 * rr_ * (1.0 - 0.39 * j_) / 72.0
+  let mut j = 0.0
+  let mut ww = 0.0
+  let mut f = threep::Vector3::zero()
+  let mut m = threep::Vector3::zero()
+  let mut d = threep::Vector3::zero()
+  let mut g = threep::Vector3::zero()
+  let c = attr(self.geo, "position")
+  for ne in 0..=72 {
+    let ie = ne.to_double() / 72.0
+    let he = ie * 9.99
+    let ce = he.floor().to_int()
+    let fe = self.a[ce].lerp(self.a[ce + 1], he - ce.to_double())
+    let eee = ga(clock - 0.22 - 0.46 * ie) * cc
+    let k = 1.72 + eee * 4.6
+    let oe = clock * cc
+    ww = 3.98 * oe - 7.38 * ie + 0.63 * (oe * 1.52 - 2.14 * ie).sin() + 0.77 * eee
+    let ce2 = ww.sin() + 0.286 * (ww * 1.731 + 0.35).cos() + 0.115 * (3.29 * ww).sin()
+    let de = kk(0.01, 0.34, ie)
+    let re_ = 1.0 - kk(0.0, 0.17, ie)
+    let se = eee * (2.28 + 1.12 * (0.57 * ww).sin())
+    let mut ke = -k - fe.x * 0.91
+    let mut iy = -1.33 + se - 0.7 * fe.y
+    let mut xz = -0.82 - 0.75 * fe.z
+    ke = ke - 2.37 * re_
+    if !ee {
+      let re = ss - 0.29 * ie
+      let fe2 = kk(21.94, 22.42, re) * (1.0 - kk(22.42, 22.93, re))
+      ke = ct(ke, 1.87 - 0.75 * eee, fe2)
+      iy = ct(iy, -2.12 - 0.82 * re_ + 0.56 * se, fe2)
+      xz = ct(xz, -1.4 - 0.51 * de, fe2)
+      let ne2 = kk(22.31, 22.69, re) * (1.0 - kk(23.19, 23.57, re))
+      ke = ct(ke, -5.6 - 1.34 * eee, ne2)
+      iy = ct(iy, 0.26 + 0.87 * se - 0.64 * de, ne2)
+      xz = ct(xz, -1.51 + 0.29 * de, ne2)
+      let be = kk(yt - 0.4, yt + 0.04, re) * (1.0 - kk(oe_ - 0.52, oe_, re))
+      iy = iy - be * (0.66 + 0.69 * de)
+      xz = ct(xz, -0.92 - 0.265 * fe.z, be * de)
+    }
+    iy = iy - (0.88 * re_ + 0.48 * ie * ie)
+    xz = xz.min(-0.69 - 0.57 * re_)
+    let z_ = (0.83 + 0.68 * ie) * (0.48 + 0.52 * cc) * (0.86 + 0.27 * eee)
+    f = ge(ke, iy, xz).normalize()
+    f = ge(
+      f.x + de * 0.173 * (0.84 * ww).cos(),
+      f.y + de * z_ * (0.52 * ce2 + 0.156 * (2.28 * oe - ie * 4.5).sin()),
+      f.z + de * (0.25 * (ww - 0.2).cos() + 0.17 * (ww * 0.53).sin()),
+    ).normalize()
+    if ne > 0 {
+      p = p.add_scaled(f, w)
+    }
+    let mut b = p.sub(ll.pos).apply_quaternion(ii)
+    if b.x.abs() < 0.57 * rr_ && b.z > -0.41 * rr_ {
+      let re = (1.0 - kk(0.399, 0.57, b.x.abs() / rr_)) * kk(-0.41, -0.27, b.z / rr_)
+      b = b.with_y(ct(b.y, b.y.min(-0.486 * rr_), re))
+      p = b.apply_quaternion(tq).add(ll.pos)
+    }
+    m = p
+    if ne == 0 {
+      self.u = ge(0.0, 1.0, 0.0).apply_quaternion(tq)
+    }
+    self.u = self.u.add_scaled(f, -self.u.dot(f)).normalize()
+    let mut pp = ge(-f.y, f.x, 0.0)
+    if pp.dot(self.u) < 0.0 {
+      pp = pp.negate()
+    }
+    if pp.length_sq() > 0.08 {
+      self.u = self.u.lerp(pp.normalize(), 0.045).normalize()
+    }
+    g = f.cross(self.u).normalize()
+    let z = de * (0.39 * (ww * 0.83 + 0.18).sin() + 0.255 * (oe * 3.24 - 5.15 * ie).cos() + 0.27 * ie * (ww * 1.73).sin())
+    d = self.u.multiply_scalar(z.cos()).add_scaled(g, z.sin())
+    j = rr_ * (0.233 + 0.016 * (mt * ie).sin() - 0.033 * re_)
+    for re in 0..=12 {
+      let fe3 = re.to_double() / 12.0 - 0.5
+      let ne3 = (0.056 * (mt * fe3 * 2.0).cos() + 0.032 * (4.0 * mt * fe3 + 0.76 * ww).sin()) * j
+      let bb = m.add_scaled(d, fe3 * j).add_scaled(g, ne3)
+      c.set_xyz(13 * ne + re, bb.x, bb.y, bb.z)
+      if re == 1 && ne % 3 == 0 {
+        self.seam[ne / 3] = bb
+      }
+    }
+  }
+  c.needs_update()
+  self.geo.compute_vertex_normals()
+  let n8 = self.fringes.length()
+  for ne in 0..<n8 {
+    let ig = drawable_of(self.fringes[ne]).geometry
+    let he = attr(ig, "position")
+    let ce = (ne.to_double() + 0.5) / n8.to_double() - 0.5
+    for fe in 0..=5 {
+      for eee in 0..<3 {
+        let k = fe.to_double() * 0.2
+        let oe = 0.017 * (ww * 1.4 - 0.7 * k + ne.to_double() * 0.41).sin() * k * k
+        let e1 = eee.to_double() - 1.0
+        let mut bb = m
+        .add_scaled(d, j * ce * (1.0 + 0.13 * k) + e1 * 0.0119 * rr_)
+        .add_scaled(f, rr_ * (k * (0.109 + 0.023 * (ne.to_double() * 9.0).cos()) - 0.009))
+        .add_scaled(g, j * (0.056 * (mt * ce * 2.0).cos() + 0.032 * (4.0 * mt * ce + 0.76 * ww).sin()) + 0.16 * (1.0 - e1.abs()) * 0.015 * rr_)
+        bb = bb.with_y(bb.y + rr_ * (oe - 0.023 * k * k))
+        he.set_xyz(fe * 3 + eee, bb.x, bb.y, bb.z)
+      }
+    }
+    he.needs_update()
+    ig.compute_vertex_normals()
+  }
+}
+
+///| `tx()`: the rounded tile (a superellipsoid) with its smooth analytic normals.
+fn tile_geometry() -> threep::BufferGeometry {
+  let i = dn(112, 64, fn(n, s, _c, _r) {
+    let r = n * je
+    let a = mt * (s - 0.5)
+    let o = r.cos()
+    let l = r.sin()
+    let c = (o.abs().pow(4.08) + l.abs().pow(4.08)).pow(-1.0 / 4.08)
+    let h = (a.cos().abs().pow(4.45) + a.sin().abs().pow(4.45)).pow(-1.0 / 4.45)
+    let u = 0.5 * c * h * a.cos()
+    [o * u, l * u, 0.314 * h * a.sin()]
+  })
+  let e = attr(i, "position")
+  let t = attr(i, "normal")
+  for n in 0..<e.count() {
+    let s = e.get_x(n) * 2.0
+    let r = e.get_y(n) * 2.0
+    let a = e.get_z(n) / 0.314
+    let o = (s.abs().pow(4.08) + r.abs().pow(4.08)).pow(0.37 / 4.08)
+    let l = ge(o * js_sign(s) * s.abs().pow(3.08), o * js_sign(r) * r.abs().pow(3.08), 1.592 * js_sign(a) * a.abs().pow(3.45)).normalize()
+    t.set_xyz(n, l.x, l.y, l.z)
+  }
+  i
+}
+
+///| `nx(parent, dark)`: the face; returns its uniforms.
+fn face(i : threep::Object3D, e : Bool) -> Map[String, threep::Uniform] {
+  let t : Map[String, threep::Uniform] = Map::new()
+  t.set("openness", ue_f(1.0))
+  t.set("smile", ue_f(0.0))
+  t.set("look", ue_v2(0.0, 0.0))
+  t.set("darkTile", ue_f(if e { 1.0 } else { 0.0 }))
+  t.set("amber", ue_f(0.0))
+  gt(i, tile_geometry(), shader(FACE_VS, FACE_FS, t)) |> ignore
+  t
+}
+
+///| `Ru`'s pieces.
+struct Mascot {
+  root : threep::Object3D
+  face : Map[String, threep::Uniform]
+  hat : (Double, Pose, Double, Bool) -> Unit
+  collar : threep::Object3D
+  scarf : Scarf
+}
+
+///| `Ru(scene, uniforms, theme, string)`.
+fn mascot(i : threep::Object3D, e : Map[String, threep::Uniform], dark : Bool, n : LightString) -> Mascot {
+  let s = dn_group(i)
+  let r = face(s, dark)
+  let a = santa_hat(s, e, n)
+  let o = collar(s, e)
+  let l = scarf(i, e)
+  Mascot::{ root: s, face: r, hat: a, collar: o, scarf: l }
+}
+
+let blink_film : Array[Double] = [
+  3.48, 4.39, 5.63, 7.54, 8.42, 10.05, 11.87, 13.7, 13.928, 15.39, 16.86, 19.7, 21.43, 21.68, 22.844, 24.83, 26.98, 28.59, 30.97, 33.06,
+  oe_ - 0.035, oe_ + 1.65, oe_ + 4.65, oe_ + 8.263, oe_ + 10.88, oe_ + 14.67,
+]
+
+///| `Ru`'s frame update `(t, pose, camera, cover, yearView)`.
+fn Mascot::update(self : Mascot, e : Map[String, threep::Uniform], n : LightString, h : Double, u : Pose, d : threep::Object3D, f : Bool, p : Double) -> Unit {
+  let b = uf(uni(e, "uMotion"))
+  let aspect = cam_of(d).aspect
+  let s = self.root
+  let from_cover = u.entry is Some(_)
+  s.visible = f || from_cover || h > 1.05
+  s.position = u.pos
+  set_scalar(s, u.size * (if f || from_cover { 1.0 } else { kk(1.05, 1.92, h) }))
+  s.set_rotation(threep::Euler::new(u.pitch, u.yaw + uf(uni(e, "uAngle")), u.bank, order=threep::EulerOrder::YXZ))
+  (self.hat)(h, u, aspect, f)
+  let g = if f { 1.0 - kk(0.21, 0.96, p) } else { 1.0 - kk(-1.25, -0.06, h - oe_) }
+  set_scalar(self.collar, g.max(0.001))
+  self.collar.visible = g > 0.001
+  self.scarf.update(e, n, h, u, s.quaternion(), if h < 1.1 && !f && !from_cover { 0.0 } else { g }, aspect, b, f)
+  let mut m = 0.0
+  let list = if f { [1.48, 4.92] } else { blink_film }
+  for pp in list {
+    let a = (pp - (if f { js_mod(h, 6.6) } else { h })).abs()
+    m = m.max(1.0 - kk(0.018, 0.113, a))
+  }
+  if !f && h > n_end {
+    m = 1.0 - kk(0.016, 0.113, (js_mod(h, 4.9) - 1.92).abs())
+  }
+  if u.entry is Some(_) {
+    let pp = js_mod(u.idle, 6.6)
+    let a = (pp - 1.48).abs().min((pp - 4.92).abs())
+    m = ct(1.0 - kk(0.018, 0.113, a), m, u.blend)
+  }
+  let r = self.face
+  set_f(uni(r, "openness"), 1.0 - m)
+  let smile = if f {
+    0.0
+  } else {
+    let k = fn(a : Double, b : Double, c : Double, d : Double, x : Double) { kk(a, b, x) * (1.0 - kk(c, d, x)) }
+    let mut v = k(4.45, 4.69, 4.91, 5.15, h)
+    for w in [
+      k(6.03, 6.32, 6.67, 7.01, h),
+      k(9.08, 9.29, 9.62, 9.99, h),
+      k(17.64, 18.09, 19.17, 19.62, h),
+      k(22.79, 22.98, 23.24, 23.44, h),
+      k(25.59, 25.79, 26.06, 26.31, h),
+      k(0.01, 0.32, 1.0, 1.36, h - oe_),
+      k(12.09, 12.41, 13.49, 13.87, h - oe_),
+      k(5.44, 5.81, 6.63, 7.09, h - oe_),
+    ] {
+      v = v.max(w)
+    }
+    v
+  }
+  set_f(uni(r, "smile"), smile)
+  let mut lx = if f { 0.015 } else { 0.023 * (1.94 * h).sin() * (1.0 - u.dock) }
+  let mut ly = if f { 0.002 } else { 0.022 * (kk(23.0, 25.0, h) - kk(-1.59, -0.28, h - oe_) + kk(12.0, 12.6, h) - kk(13.48, 13.92, h)) }
+  if !f {
+    let pp = kk(21.49, 21.83, h) * (1.0 - kk(22.19, 22.48, h))
+    let a = kk(22.37, 22.67, h) * (1.0 - kk(23.02, 23.63, h))
+    lx = lx + (0.045 * a - 0.043 * pp)
+    ly = ly - (0.042 * a + 0.03 * pp)
+  }
+  if u.entry is Some(_) {
+    lx = ct(0.015, lx, u.blend)
+    ly = ct(0.002, ly, u.blend)
+  }
+  set_v2(uni(r, "look"), lx, ly)
+  set_f(uni(r, "amber"), if f { 0.0 } else { kk(21.0, oe_, h) })
+}

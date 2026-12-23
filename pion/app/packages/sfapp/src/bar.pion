@@ -100,15 +100,9 @@ fn bar_rad(track : Double) -> Double {
 // moved to 00_init_order.pion: bar_hold_ms
 
 ///|
-/// Horizontal and bottom outer margin of the small-screen Liquid Glass bottom tab bar (also used to align
-/// bottom-left floating overlays flush with the bar and its scroll-collapsed orb).
+/// Horizontal and bottom outer margin of the small-screen Liquid Glass bottom tab bar (also used to align its
+/// scroll-collapsed orb).
 // moved to 00_init_order.pion: bar_inset_edge
-
-///|
-/// Distance from the bottom of the window to the top edge of the small-screen Liquid Glass bottom tab bar.
-fn bar_top_from_foot() -> Double {
-  nav_foot() + bar_inset_edge + bar_laid_now().track
-}
 
 ///|
 /// What a place's top page keeps clear at its foot for the bar in a window `win_w` wide (Places.kt BAR_ROOM: the bar,
@@ -187,7 +181,7 @@ fn imin(a : Int, b : Int) -> Int {
 }
 
 // ── motion ─────────────────────────────────────────────────────────────
-// Motion as data (mbui's motion_data.mbt): each number is said once, as it sets out (where to, by what, from when),
+// Motion as data (Invar's ui/motion_data.pion): each number is said once, as it sets out (where to, by what, from when),
 // and where it is at a moment is a function of that moment alone: the bar's nodes read each where it is at the moment
 // each frame is drawn while it goes, where it went once it is there (bar_node.mbt), so the frames come until it is at
 // rest and none after.
@@ -649,6 +643,9 @@ fn BarModel::held_at(self : BarModel, t : Double) -> Double {
 /// Combined `_UIFlexInteraction` jelly deformation scalar `u` at moment `t` in `[-0.20, 0.20]`
 /// (`u > 0`: horizontal stretch + vertical flatten; `u < 0`: horizontal narrow + vertical bulge).
 fn BarModel::flex_at(self : BarModel, t : Double) -> Double {
+  if !bar_lens_on.v {
+    return 0.0
+  }
   let drag_u = bar_tanh(self.flex_drag.value_at(t) / 0.17) * 0.17
   let launch_x = bar_flex_pos_at(self.flex_launch, self.flex_launch_fire_at, t)
   let brake_x = bar_flex_pos_at(self.flex_brake, self.flex_brake_fire_at, t)
@@ -679,13 +676,6 @@ fn BarModel::pulse_flex_drag(self : BarModel, peak : Double, at : Double) -> Uni
 
 ///|
 // moved to 00_init_order.pion: bar
-
-///|
-/// Whether the bottom bar's menu currently occupies the space directly above its resting track (used by Home's
-/// bottom-left floating group pill to step aside cleanly).
-fn bar_obstructs_above() -> Bool {
-  bar_menu.open.get()
-}
 
 ///|
 /// Whether the lifted-lens icon mirror layer (`bar_places_lens_node`) is mounted.
@@ -1085,6 +1075,16 @@ fn place_label(place : String) -> String {
 }
 
 ///|
+/// A place's page's title in its top bar: place_label's, but 待处理 with the inbox on is 收件箱.
+fn place_title(src : sfbase::Source, place : String) -> String {
+  if place == "attention" && sfbase::inbox_on(src) {
+    sfbase::tr("web-main.attention.inboxTitle")
+  } else {
+    place_label(place)
+  }
+}
+
+///|
 /// The place a page is the top of (none: it is not a place's).
 pub fn place_of(page : sfbase::Page) -> Option[String] {
   match page {
@@ -1113,9 +1113,9 @@ fn bar_place_add(src : sfbase::Source, ws : sfbase::Workspace, active : Option[S
         Option::None => Option::None
       }
     }
-    // (远程: none, each station's heading has its own ＋, sfpages' remote_station_head_node)
-    // (远程: none, each station's heading has its own ＋, sfpages' remote_station_head_node)
-    Some("remote") => Option::None
+    // (远程's ＋ where 实验性功能's remoteWorkspace is on: 连接远程's page over it, as the chats' 令 opens a new chat's;
+    // off, or 远程 hidden by the workspace's org, none, each station's heading its own ＋: sfpages' remote_station_head_node)
+    Some("remote") => if sfbase::remote_workspace_on(src) && sfbase::workspace_feature_allowed(ws.id, "remote") { Some(fn(_) { sfbase::open_page(.RemoteConnect) }) } else { Option::None }
     Some(a) => {
       let core = sfbase::settings_core(src, ws)
       let here = settings::here_of(core, ws.id, ws.name)
@@ -1282,6 +1282,9 @@ fn BarModel::pill_alpha_at(self : BarModel, t : Double) -> Double {
   match bar_menu.pill_at(t) {
     Some(a) => a
     Option::None => {
+      if !bar_lens_on.v {
+        return 1.0
+      }
       let a = sf::dclamp(self.ball_held_up.value_at(t) - self.ball_pill_dn.value_at(t), 0.0, 1.0)
       let b = sf::dclamp(self.tap_lens_up.value_at(t) - self.tap_pill_dn.value_at(t), 0.0, 1.0)
       (1.0 - a) * (1.0 - b)
@@ -1748,35 +1751,37 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     m.width = w
   }
   if sliding {
-    if !bar_mirror_armed.untracked() {
-      bar_mirror_armed.set(true)
-    }
     m.tap_pending_key = ""
-    if !m.ball_held_active {
-      // C0-continuous takeover if a cross-tab tap droplet is still active
-      let cur_h = m.held_at(at)
-      let cur_pill = m.pill_alpha_at(at)
-      m.ball_held_up.put(cur_h, loc="src/sfapp/bar.pion@stillfail")
-      m.ball_held_up.go(1.0, motion::liquid_lens_lift_spring, at=at, loc="src/sfapp/bar.pion@stillfail")
-      m.ball_held_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
-      // (the selection goes on fading from as much of it as shows now)
-      m.ball_pill_dn.put(sf::dclamp(cur_h - (1.0 - cur_pill), 0.0, 1.0), loc="src/sfapp/bar.pion@stillfail")
-      m.ball_pill_dn.go(0.0, motion::liquid_lens_lift_spring, at=at, loc="src/sfapp/bar.pion@stillfail")
-      m.tap_lens_up.put(0.0, loc="src/sfapp/bar.pion@stillfail")
-      m.tap_lens_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
-      m.tap_pill_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
-      m.flex_launch_fire_at = m.cancel_delayed_flex(m.flex_launch, m.flex_launch_fire_at, at)
-      m.flex_brake_fire_at = m.cancel_delayed_flex(m.flex_brake, m.flex_brake_fire_at, at)
-      m.lift_started_at = at
-      m.ball_held_active = true
-      m.pulse_flex_drag(0.045, at)
+    if bar_lens_on.v {
+      if !bar_mirror_armed.untracked() {
+        bar_mirror_armed.set(true)
+      }
+      if !m.ball_held_active {
+        // C0-continuous takeover if a cross-tab tap droplet is still active
+        let cur_h = m.held_at(at)
+        let cur_pill = m.pill_alpha_at(at)
+        m.ball_held_up.put(cur_h, loc="src/sfapp/bar.pion@stillfail")
+        m.ball_held_up.go(1.0, motion::liquid_lens_lift_spring, at=at, loc="src/sfapp/bar.pion@stillfail")
+        m.ball_held_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
+        // (the selection goes on fading from as much of it as shows now)
+        m.ball_pill_dn.put(sf::dclamp(cur_h - (1.0 - cur_pill), 0.0, 1.0), loc="src/sfapp/bar.pion@stillfail")
+        m.ball_pill_dn.go(0.0, motion::liquid_lens_lift_spring, at=at, loc="src/sfapp/bar.pion@stillfail")
+        m.tap_lens_up.put(0.0, loc="src/sfapp/bar.pion@stillfail")
+        m.tap_lens_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
+        m.tap_pill_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
+        m.flex_launch_fire_at = m.cancel_delayed_flex(m.flex_launch, m.flex_launch_fire_at, at)
+        m.flex_brake_fire_at = m.cancel_delayed_flex(m.flex_brake, m.flex_brake_fire_at, at)
+        m.lift_started_at = at
+        m.ball_held_active = true
+        m.pulse_flex_drag(0.045, at)
+      }
     }
   } else {
     if active_key != m.active_was {
       let from_tap = m.tap_pending_key != "" && active_key == m.tap_pending_key
       m.tap_pending_key = ""
       m.active_was = active_key
-      if from_tap && m.placed && !menu.busy_at(at) {
+      if from_tap && bar_lens_on.v && m.placed && !menu.busy_at(at) {
         let trip = (goal_x - prev_x).abs()
         if trip > 4.0 {
           let hang_ms = sf::dclamp(205.0 + trip * 0.35, 225.0, 270.0)
@@ -1797,7 +1802,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     }
     if m.ball_held_active {
       m.ball_held_active = false
-      if w <= 0.0 {
+      if w <= 0.0 || !bar_lens_on.v {
         m.ball_held_up.put(0.0, loc="src/sfapp/bar.pion@stillfail")
         m.ball_held_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
         m.ball_pill_dn.put(0.0, loc="src/sfapp/bar.pion@stillfail")
@@ -1829,7 +1834,7 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
         }
       }
     }
-    if w <= 0.0 {
+    if w <= 0.0 || !bar_lens_on.v {
       m.flex_wall.put(0.0, loc="src/sfapp/bar.pion@stillfail")
     } else if m.flex_wall.target() != 0.0 {
       m.flex_wall.go(0.0, motion::liquid_wall_flex_out_spring, at=at, loc="src/sfapp/bar.pion@stillfail")
@@ -2053,20 +2058,24 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
           }
           let delta_v = v_new - m.drag_speed_ref
           m.drag_speed_ref = v_new
-          let dv_flex = delta_v * bar_drag_flex_gain
-          if (over_edge <= 0.0 || dv_flex < 0.0) && dv_flex.abs() > 0.00001 {
-            let (_, cur_fv) = m.flex_drag.at(t)
-            m.flex_drag.go(0.0, motion::liquid_flex_spring, at=t, velocity=sf::dclamp(cur_fv + dv_flex, -6.0, 6.0), loc="src/sfapp/bar.pion@stillfail")
+          if bar_lens_on.v {
+            let dv_flex = delta_v * bar_drag_flex_gain
+            if (over_edge <= 0.0 || dv_flex < 0.0) && dv_flex.abs() > 0.00001 {
+              let (_, cur_fv) = m.flex_drag.at(t)
+              m.flex_drag.go(0.0, motion::liquid_flex_spring, at=t, velocity=sf::dclamp(cur_fv + dv_flex, -6.0, 6.0), loc="src/sfapp/bar.pion@stillfail")
+            }
           }
           m.drag_last_vx = vx
         }
-        if over_edge > 0.0 {
-          let wall_target = -0.18 * over_edge / (over_edge + 45.0)
-          if (wall_target - m.flex_wall.target()).abs() > 0.0005 {
-            m.flex_wall.go(wall_target, motion::liquid_wall_flex_in_spring, at=t, loc="src/sfapp/bar.pion@stillfail")
+        if bar_lens_on.v {
+          if over_edge > 0.0 {
+            let wall_target = -0.18 * over_edge / (over_edge + 45.0)
+            if (wall_target - m.flex_wall.target()).abs() > 0.0005 {
+              m.flex_wall.go(wall_target, motion::liquid_wall_flex_in_spring, at=t, loc="src/sfapp/bar.pion@stillfail")
+            }
+          } else if m.flex_wall.target() != 0.0 {
+            m.flex_wall.go(0.0, motion::liquid_wall_flex_out_spring, at=t, loc="src/sfapp/bar.pion@stillfail")
           }
-        } else if m.flex_wall.target() != 0.0 {
-          m.flex_wall.go(0.0, motion::liquid_wall_flex_out_spring, at=t, loc="src/sfapp/bar.pion@stillfail")
         }
         // each slot the finger moves on to ticks, as a detent does
         let under = imin(n - 1, nearest(cs, 4, px))
@@ -2167,7 +2176,7 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
 ///|
 /// A finger resting on the last slot at (`x`, `y`) at `t`: the menu opens once it has held still there
 /// `menu_dwell_ms`; stirring further than `dwell_slop` starts the wait again (ShellTabBar.kt armDwell; the rest itself
-/// mbui's: @view.Dwell).
+/// Invar's: @view.Dwell).
 fn bar_arm_dwell(x : Double, y : Double, t : Double) -> Unit {
   let node = match bar_timer_node.v {
     Some(n) => n

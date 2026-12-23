@@ -1,0 +1,231 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+// The speech-to-text providers the app carries built in (`设置 › 插件 › 语音转文字`: 阿里百炼, Google Gemini, xAI Grok;
+// sfbase's `speech_builtin_ids()`), each a standard plugin run on this device by the core (`plugin.stt.device.*`,
+// `station: "builtin"`), off till turned on and never on a browser (whose core runs none). Each has its row on the
+// plugins' page and a page of its own: whether the composer's microphone is heard by it (the prefs' `speechMode`
+// `device`, `speechPlugin` its id, `speechStation` `builtin`: at most one way of hearing at once), what the person
+// chooses for it (the prefs' `speechConfig`, `<id>.<name>`: DashScope's region and model; Gemini's and Grok's one
+// live model said), and its key on this device (`speech_key_row_node` with `scope: "builtin"`: the person's whatever the
+// workspace), sent only to the hosts its manifest names.
+
+///|
+/// A provider built in, as its pages show it: its id, its route's argument, the words of its name and summary, and its
+/// key (key, label, the hosts it goes to joined by commas, as its manifest says).
+struct SpeechBuiltin {
+  id : String
+  route : String
+  name : String
+  summary : String
+  key : (String, String, String)
+}
+
+///|
+fn speech_builtins() -> Array[SpeechBuiltin] {
+  [
+    SpeechBuiltin::{
+      id: "monoid.stt.dashscope",
+      route: "speech-dashscope",
+      name: "web-pages.plugins.cloudStt.dashscope.name",
+      summary: "web-pages.plugins.cloudStt.dashscope.summary",
+      key: ("api_key", "DashScope API Key", "dashscope.aliyuncs.com,dashscope-intl.aliyuncs.com"),
+    },
+    SpeechBuiltin::{
+      id: "monoid.stt.gemini",
+      route: "speech-gemini",
+      name: "web-pages.plugins.cloudStt.gemini.name",
+      summary: "web-pages.plugins.cloudStt.gemini.summary",
+      key: ("api_key", "Gemini API Key", "generativelanguage.googleapis.com"),
+    },
+    SpeechBuiltin::{
+      id: "monoid.stt.grok",
+      route: "speech-grok",
+      name: "web-pages.plugins.cloudStt.grok.name",
+      summary: "web-pages.plugins.cloudStt.grok.summary",
+      key: ("api_key", "xAI API Key", "api.x.ai"),
+    },
+  ]
+}
+
+///|
+/// The page's route argument of provider `id` built in ("" for none).
+fn speech_builtin_route(id : String) -> String {
+  for b in speech_builtins() {
+    if b.id == id {
+      return b.route
+    }
+  }
+  ""
+}
+
+///|
+/// The provider built in whose page route argument `route` is.
+fn speech_builtin_of_route(route : String) -> Option[SpeechBuiltin] {
+  for b in speech_builtins() {
+    if b.route == route {
+      return Some(b)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether provider `id` built in is the composer's voice input now.
+fn speech_builtin_active(core : settings::Core, id : String) -> Bool {
+  settings::pref(core, "speechMode") == "device" && settings::pref(core, "speechPlugin") == id && settings::pref(core, "speechStation") == sfbase::speech_builtin_station
+}
+
+///|
+/// What the person chose for provider `id` (`speechConfig`'s `<id>.<name>`), `dflt` where nothing is.
+fn speech_builtin_choice(core : settings::Core, id : String, name : String, dflt : String) -> String {
+  let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
+  let at = settings::text(settings::field(prefs, "speechConfig"), id + "." + name)
+  if at == "" { dflt } else { at }
+}
+
+///|
+/// Keeps what the person chose for provider `id` (`speechConfig`'s `<id>.<name>`).
+/// (`title`: the key of the words its row is titled by, said where it could not be kept)
+/// (`answered`: told once the core answered, kept or not)
+fn speech_builtin_choose(core : settings::Core, id : String, name : String, value : String, title : String, answered : () -> Unit) -> Unit {
+  let one : Array[(String, codec::Json)] = [(id + "." + name, settings::str(value))]
+  (core.call)("prefs.set", settings::obj([("speechConfig", settings::obj(one))]), fn(r) {
+    answered()
+    match r {
+      Ok(_) => ()
+      Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", sf::t(title)), ("error", settings::error_text(e))]))
+    }
+  })
+}
+
+///|
+/// The rows of the providers built in on the plugins' page (each its name, summary and whether it hears now).
+fn speech_builtin_rows(g : view::View, core : settings::Core) -> Unit {
+  for b in speech_builtins() {
+    sf::row_box_node(g, fn() { sf::t(b.name) }, press=fn() { (core.push)(.Plugin(b.route)) }, fn(r) {
+      r.icon("captions")
+      r.title()
+      r.note(fn() { sf::t(b.summary) })
+      r.value(fn() {
+        if speech_builtin_active(core, b.id) {
+          sf::t("web-pages.plugins.speechDictation.on")
+        } else {
+          sf::t("web-pages.plugins.speechDictation.off")
+        }
+      })
+      r.chevron()
+    }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+  }
+}
+
+///|
+/// A provider built in's page (`设置 › 插件 › <name>`): 语音输入 (its switch and the person's choices for it), its key on
+/// this device, and how it goes.
+fn speech_builtin_detail_node(v : view::View, core : settings::Core, here : () -> settings::Here, b : SpeechBuiltin, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let ws = fn() { here().workspace }
+  let can = sfbase::speech_can()
+  let active = fn() { speech_builtin_active(core, b.id) }
+  // (whether its key is kept on this device, as the core last said)
+  let kept : signals::Signal[Bool] = signals::signal(false)
+  let read_kept = fn() {
+    // (no workspace in view yet: asked as one is)
+    if !can.device || signals::untracked(ws) == "" {
+      return
+    }
+    let params = settings::obj([
+      ("workspace", settings::str(signals::untracked(ws))),
+      ("id", settings::str(b.id)),
+      ("keys", codec::Json::Array([settings::str(b.key.0)])),
+      ("scope", settings::str(sfbase::speech_builtin_station)),
+    ])
+    (core.call)("plugin.stt.device.secretStatus", params, fn(r) {
+      match r {
+        Ok(x) => kept.set(settings::flag(settings::field(Some(x), "configured"), b.key.0))
+        // (said, never taken as none kept)
+        Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", sf::t("web-pages.plugins.ws.speech.statusWhat")), ("error", settings::error_text(e))]))
+      }
+    })
+  }
+  v.reacts(fn() { ws() }, fn(_) { read_kept() })
+  sf::page_node(v, fn() { sf::t(b.name) }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.plugins.cloudStt.lead") }, fn() {
+    if can.device { ["use", "keys", "note"] } else { ["none"] }
+  }, fn(pb, key) {
+    match key {
+      "use" =>
+      sf::section_node(pb, fn() { sf::t("web-pages.plugins.ws.speech.title") }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          sf::switch_row_node(g, fn() { sf::t("web-pages.plugins.ws.speech.use") }, active, fn(on) {
+            if on {
+              settings::set_prefs(core, [("speechMode", "device"), ("speechPlugin", b.id), ("speechStation", sfbase::speech_builtin_station)])
+            } else {
+              settings::set_pref(core, "speechMode", "")
+            }
+          }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+          speech_builtin_choices_node(g, core, b.id)
+        }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      "keys" =>
+      sf::section_node(pb, fn() { sf::t("web-pages.plugins.ws.speech.keys") }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          speech_key_row_node(g, core, ws, b.id, fn() { b.key }, fn() { kept.get() }, read_kept, key_scope=sfbase::speech_builtin_station)
+        }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      "note" =>
+      sf::page_note_node(pb, fn() { sf::t("web-pages.plugins.cloudStt.note", args=[("hosts", b.key.2.split(",").join(sf::t("web-pages.plugins.ws.sep")))]) }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      "none" => sf::page_note_node(pb, fn() { sf::t("web-pages.plugins.ws.speech.whereWeb") }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+      _ => ()
+    }
+  })
+}
+
+///|
+/// What the person chooses for provider `id`, a row each under its switch: DashScope's region and model; Gemini's and
+/// Grok's one live model said.
+fn speech_builtin_choices_node(g : view::View, core : settings::Core, id : String) -> Unit {
+  let rule = fn(r : view::View) {
+    if sf::look_node(r) is .Narrow {
+      sf::card_rule_node(r)
+    }
+  }
+  let choice = fn(r : view::View, title : String, name : String, values : Array[String], words : Array[String]) {
+    rule(r)
+    // (shown as chosen at once, till the core's prefs say it)
+    let picked : signals::Signal[String] = signals::signal("")
+    sf::card_choice_node(r, fn() { sf::t(title) }, fn() { collections::arr_map(words, fn(w) { sf::t(w) }) }, fn() {
+      let kept = speech_builtin_choice(core, id, name, values[0])
+      let now = if picked.get() != "" { picked.get() } else { kept }
+      let mut at = 0
+      for i, x in values {
+        if x == now {
+          at = i
+        }
+      }
+      at
+    }, fn(i) {
+      picked.set(values[i])
+      // (the prefs say it from their answer on, kept or not: another window's choice shown too)
+      speech_builtin_choose(core, id, name, values[i], title, fn() { picked.set("") })
+    }, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+  }
+  let said = fn(r : view::View, model : String) {
+    rule(r)
+    sf::link_row_node(r, fn() { sf::t("web-pages.plugins.cloudStt.model") }, fn() { () }, value=fn() { model }, goes=false, chevron=false, loc="src/sfpages/plugin_builtin_speech.pion@stillfail")
+  }
+  match id {
+    "monoid.stt.dashscope" => {
+      choice(g, "web-pages.plugins.cloudStt.region", "region", ["cn", "intl"], ["web-pages.plugins.cloudStt.regionCn", "web-pages.plugins.cloudStt.regionIntl"])
+      choice(g, "web-pages.plugins.cloudStt.model", "model", ["fun-asr-realtime", "paraformer-realtime-v2"], [
+        "web-pages.plugins.cloudStt.model.funAsr", "web-pages.plugins.cloudStt.model.paraformer",
+      ])
+    }
+    // (one model each takes over its live socket: said, nothing to choose)
+    "monoid.stt.gemini" => said(g, "gemini-transcribe-live-1")
+    _ => said(g, "grok-voice-transcribe-2.0")
+  }
+}

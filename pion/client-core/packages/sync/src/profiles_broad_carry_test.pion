@@ -1,0 +1,233 @@
+// Broad station notices and the lifetime of the two accounts lists on real SQLite.
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sqlite_shell"
+import "wire"
+
+fn pbc_write(core : ClientCore, i : Int, per : Int, used : Int, detail : String = "") -> Unit {
+  let ev = match core.station_events(pow_address(i)) { Some(e) => e; None => panic("missing station") }
+  let raw = pow_overview(i, per, 1, k=1, used~)
+  let data = if detail.length() == 0 {
+    raw
+  } else {
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let ps = present::cj_arr(j, "profiles").copy()
+        if ps.length() > 1 {
+          let c = present::cj_with(present::cj_at(ps[1], "check"), "detail", base_codec::json_str(detail))
+          ps[1] = present::cj_with(ps[1], "check", c)
+        }
+        base_codec::json_stringify(present::cj_with(j, "profiles", base_codec::json_arr(ps)))
+      }
+      _ => raw
+    }
+  }
+  let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: None, name: "overview", data }]))
+}
+
+fn pbc_pair(core : ClientCore) -> (String, String) {
+  let list = ppc_value(core, ppc_topic("profiles"))
+  (list, ppc_value(core, pow_topic()))
+}
+
+fn pbc_open(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, n : Int, per : Int) -> ClientCore {
+  let (core, _) = pow_open_on(rt, sh, n, per)
+  for i in 1..<(n + 1) { pbc_write(core, i, per, 31) }
+  let _ = pbc_pair(core)
+  core.clear_profile_rows_memos()
+  let _ = pbc_pair(core)
+  core
+}
+
+fn pbc_notice(core : ClientCore, link : Bool) -> Unit {
+  let s = StationTally::new()
+  let t = ChatTally::new()
+  if link {
+    s.stations = true
+    s.stations_broad = true
+  } else {
+    let _ = core.tally_station_event(s, t, CoreEvent::OverlayApplied(pow_address(2), "", "overview"))
+    ch_must(s.stations_broad, "whole overview")
+  }
+  let _ = core.station_tally_refresh(s, t, [])
+}
+
+fn pbc_cold(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut count = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("t.address,t.cnt,pi.ord,pi.digest,pi.row") { count += 1 }
+  }
+  count
+}
+
+fn pbc_kept(c : ClientCore, overview : Bool) -> ProfileRowsKept {
+  let cache = if overview { c.profiles_overview_rows_memo } else { c.profile_rows_memo }
+  match cache.get(OPS_WS) { Some(k) => k; None => panic("missing profiles memo") }
+}
+
+test "profiles_broad_carry rechecks both lists and carries unchanged stations" {
+  for link in [false, true] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = pbc_open(rt, sh, 20, 4)
+    let before = pbc_pair(c)
+    let old = [pbc_kept(c, false), pbc_kept(c, true)]
+    let start = sh.ran.length()
+    let p = c.profile_parts.parsed()
+    if link { c.note_station_link(pow_address(2), ConnectionState::Disconnected("offline")) } else { pbc_write(c, 2, 4, 99, detail="slot-99") }
+    pbc_notice(c, link)
+    for i in 0..<2 {
+      let stale = pbc_kept(c, i == 1)
+      ch_must(physical_equal(old[i], stale) && stale.db_gen == PR_STALE, "recheck previous list")
+    }
+    let pair = pbc_pair(c)
+    let changed = if link { 0 } else { 1 }
+    ch_must(c.profile_parts.parsed() - p == changed && pbc_cold(sh, start) == 0, "only changed slots parsed")
+    ch_must(pair.0 != before.0 && pair.1 != before.1, "both topics reflect the change")
+    if link {
+      ch_must(pair.0.contains("\"usable\":false"), "offline account no longer usable")
+    } else {
+      ch_must(pair.0.contains("\"left\":1,"), "one percent left")
+    }
+    for i in 0..<2 {
+      let next = pbc_kept(c, i == 1)
+      let mut same = 0
+      for st in next.stations {
+        if st.station == pow_address(2) { ch_must(st.online == !link, "station link") }
+        match (old[i].built.get(st.station), next.built.get(st.station)) {
+          (Some(a), Some(b)) if physical_equal(a.2, b.2) => same += 1
+          _ => ()
+        }
+      }
+      ch_must(same == 20 - changed && physical_equal(old[i].memo, next.memo), "unchanged station parts carried")
+    }
+    c.profiles_overview.clear()
+    c.clear_profile_rows_memos()
+    let fresh = pbc_pair(c)
+    ch_must(fresh.0 == pair.0 && fresh.1 == pair.1, "both lists match cold bytes")
+    c.stop()
+  }
+}
+
+test "profiles_broad_carry purge and language boundaries cancel eviction and drop station parts" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = pbc_open(rt, sh, 3, 2)
+  for step in 0..<4 {
+    c.topic_hidden(ppc_topic("profiles"))
+    ch_must(c.view_refresh.idle_profile_rows.contains(OPS_WS), "armed")
+    match step {
+      0 => c.invalidate_overview_cache("")
+      1 => c.clear_profile_rows_memos()
+      2 => c.forget_profile_rows_workspace(OPS_WS, drop_parts=true)
+      _ => c.set_row_language(if c.lang == "en" { "zh" } else { "en" })
+    }
+    ch_must(c.view_refresh.idle_profile_rows.is_empty() && c.profile_rows_memo.is_empty() && c.profiles_overview_rows_memo.is_empty(), "boundary")
+    let parsed = c.profile_parts.parsed()
+    let _ = pbc_pair(c)
+    ch_must(c.profile_parts.parsed() - parsed >= 3, "all stations parsed again")
+  }
+  c.stop()
+}
+
+test "profiles_broad_carry idle time starts at the last window and restarts after a return" {
+  let rt = effect::Runtime::new()
+  let c = pbc_open(rt, sqlite_shell::SqliteShell::new(rt), 3, 2)
+  let list = ppc_topic("profiles")
+  let window = protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS)), ("rows", base_codec::json_int(2))] }
+  let show = fn(id : Int64, topic : protocol::Topic) -> Unit {
+    let _ = c.handle_request(protocol::CoreRequest::Subscribe(id, topic, false, None, None, protocol::SubGen::none()))
+  }
+  let hide = fn(id : Int64) -> Unit {
+    let _ = c.handle_request(protocol::CoreRequest::Unsubscribe(id, true, false))
+    let _ = rt.run_ready()
+  }
+  let idle = c.view_refresh.idle_profile_rows
+  show(1L, list)
+  show(2L, window)
+  let kept = pbc_kept(c, false)
+  hide(1L)
+  ch_must(idle.is_empty() && physical_equal(kept, pbc_kept(c, false)), "second window holds list")
+  hide(2L)
+  ch_must(idle.contains(OPS_WS), "last window")
+  rt.advance(VIEW_IDLE_MS - 1)
+  show(3L, list)
+  ch_must(idle.is_empty() && physical_equal(kept, pbc_kept(c, false)), "warm return")
+  hide(3L)
+  rt.advance(VIEW_IDLE_MS - 1)
+  ch_must(c.profile_rows_memo.contains(OPS_WS), "old timer cancelled")
+  rt.advance(1)
+  ch_must(idle.is_empty() && !c.profile_rows_memo.contains(OPS_WS) && c.profiles_overview_rows_memo.contains(OPS_WS), "only list expires")
+  c.stop()
+}
+
+test "profiles_broad_carry rechecks host subscriptions at expiry and cancels timers on shutdown" {
+  let rt = effect::Runtime::new()
+  let c = pbc_open(rt, sqlite_shell::SqliteShell::new(rt), 3, 2)
+  let list = ppc_topic("profiles")
+  let idle = c.view_refresh.idle_profile_rows
+  c.topic_hidden(list)
+  let _ = rt.run_ready()
+  ch_must(idle.contains(OPS_WS), "timer before host window")
+  // A host subscription can appear without a router show callback.
+  c.set_extra_subs_provider(fn() { [list] })
+  rt.advance(VIEW_IDLE_MS)
+  ch_must(idle.is_empty() && c.profile_rows_memo.contains(OPS_WS), "host window at expiry")
+  c.set_extra_subs_provider(fn() { [] })
+  c.topic_hidden(list)
+  let _ = rt.run_ready()
+  c.view_refresh.clear()
+  ch_must(idle.is_empty(), "clear cancels")
+  c.topic_hidden(list)
+  ch_must(idle.contains(OPS_WS), "armed before stop")
+  c.stop()
+  ch_must(idle.is_empty(), "stop cancels")
+}
+
+// Each arm has its own equally warmed database. Time only the two topic reads after the
+// same notice and a short absence. The old arm discards all in-memory rows before reading.
+fn pbc_round(c : ClientCore, sh : sqlite_shell::SqliteShell, link : Bool, cold : Bool, round : Int) -> Unit {
+  let topic = ppc_topic("profiles")
+  if cold { c.profile_rows_memo.remove(OPS_WS) } else { c.topic_hidden(topic) }
+  if link {
+    c.note_station_link(pow_address(2), if round % 2 == 0 { ConnectionState::Disconnected("offline") } else { ConnectionState::Connected })
+  } else {
+    pbc_write(c, 2, 20, 60 + round, detail="slot-" + round.to_string())
+  }
+  pbc_notice(c, link)
+  if cold { c.clear_profile_rows_memos() }
+  c.topic_shown(topic)
+  let start = sh.ran.length()
+  let parsed = c.profile_parts.parsed()
+  let t = clock_monotonic_us()
+  let list = c.evaluate_view_topic(1L, topic)
+  let overview = c.evaluate_view_topic(2L, pow_topic())
+  let us = clock_monotonic_us() - t
+  let steps = cb_steps(sh, start)
+  let calls = pbc_cold(sh, start)
+  let delta = c.profile_parts.parsed() - parsed
+  ch_must(list is Some(protocol::CoreEvent::Value(_, _, _)) && overview is Some(protocol::CoreEvent::Value(_, _, _)), "both topics answered")
+  ch_must(delta == (if cold { 40 } else if link { 0 } else { 1 }), "station parses: " + delta.to_string())
+  ch_must(if cold { calls > 0 } else { calls == 0 }, "cold slot reads")
+  cw_say("pbc " + (if link { "link" } else { "update" }) + " " + (if cold { "A" } else { "B" }) + " " + round.to_string() + " " + us.to_string() + " " + steps.to_string() + " " + calls.to_string() + " " + delta.to_string())
+  ch_must(c.profile_rows_memo.contains(OPS_WS), "read list using station parts")
+}
+
+test "profiles_broad_carry five paired rounds over 20 stations of 20 profiles" {
+  for link in [false, true] {
+    let rt = effect::Runtime::new()
+    let a = sqlite_shell::SqliteShell::new(rt)
+    let b = sqlite_shell::SqliteShell::new(rt)
+    let old = pbc_open(rt, a, 20, 20)
+    let next = pbc_open(rt, b, 20, 20)
+    for round in 0..<5 {
+      for cold in [round % 2 == 0, round % 2 != 0] {
+        if cold { pbc_round(old, a, link, true, round) } else { pbc_round(next, b, link, false, round) }
+      }
+    }
+    old.stop()
+    next.stop()
+  }
+}

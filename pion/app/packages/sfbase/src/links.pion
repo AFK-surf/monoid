@@ -4,14 +4,15 @@ import "sf"
 import "signals"
 import "ui"
 import "utf16"
+import "words"
 
 // A chat's link, as it is given away: from a row's
 // menu, a chat's sheet, an agent's history.
 
 ///|
-/// The cloud's address, for API calls (the app's MBUI_CLOUD, else the web page's origin, else still.fail's own).
+/// The cloud's address, for API calls (the app's STILLFAIL_APP_CLOUD, else the web page's origin, else still.fail's own).
 pub fn cloud_origin() -> String {
-  match ui::env("MBUI_CLOUD") {
+  match ui::env("STILLFAIL_APP_CLOUD") {
     "" =>
     match hostapi::app_said("stillfail.page.origin") {
       "" => "https://app.still.fail"
@@ -28,12 +29,12 @@ pub fn set_test_channel(said : Option[Bool]) -> Unit {
 }
 
 ///|
-/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`
+/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `STILLFAIL_APP_BETA=1`
 /// or the web host's `stillfail.page.beta`.
 pub fn is_test_channel() -> Bool {
   match test_channel_told.v {
     Some(b) => b
-    Option::None => ui::env("MBUI_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
+    Option::None => ui::env("STILLFAIL_APP_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
   }
 }
 
@@ -62,10 +63,10 @@ pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : Str
 
 ///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
-/// MBUI_BETA=1 and MBUI_OWN=1), its own host so opening a link opens the test app.
+/// STILLFAIL_APP_BETA=1 and INVAR_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {
   let cloud = cloud_origin()
-  if ui::env("MBUI_BETA") == "1" && ui::env("MBUI_OWN") == "1" {
+  if ui::env("STILLFAIL_APP_BETA") == "1" && ui::env("INVAR_OWN") == "1" {
     if cloud == "https://app.still.fail" {
       return "https://app.youdid.wtf"
     }
@@ -175,29 +176,49 @@ pub fn message_link(station : String, session : String, seq : Double) -> String 
 }
 
 ///|
-/// Copies a chat's link as a reference is sent (chatLinkText): `[title](link)`, as a press asks it (a menu's item, a
-/// button): on the clipboard, and felt and said so once the system took it (copy_out).
+/// Copies a chat's link as a press asks it (a menu's item, a button): the bare link for plain fields (pasted back here
+/// it is read as the chat it names, `refs`' bare links, a message's `chat_title_of`), with the title as a link in HTML
+/// (chat_link_html) for rich editors (Slack, Feishu, Notion, Notes); felt and said so once the system took it
+/// (copy_html_out).
 pub fn copy_chat_link(title : String, link : String) -> Unit {
-  copy_out(chat_link_text(title, link), said=sf::t("web-main.chat.linkCopied"))
+  copy_html_out(link, chat_link_html(title, link), said=sf::t("web-main.chat.linkCopied"))
 }
 
 ///|
-/// A chat's link as a reference is sent, `[title](link)` (chatLinkText): what copy_chat_link copies, for what copies
-/// it by a way of its own (a chat shared with other workspaces: copy_then in its press, said once its station took
-/// the sharing).
-pub fn chat_link_text(title : String, link : String) -> String {
-  let shown = utf16::trim(title.replace("[", " ").replace("]", " ").replace("\n", " "), chars=" ")
+/// A chat's link put on the clipboard as copy_chat_link puts it (the bare link and its HTML), `done` run once the
+/// system took it (copy_html_then): for what says it was copied by a way of its own (a chat shared with other
+/// workspaces).
+pub fn copy_chat_link_then(title : String, link : String, done : () -> Unit) -> Unit {
+  copy_html_then(link, chat_link_html(title, link), done)
+}
+
+///|
+/// A chat's link as a rich editor pastes it, `<a href="link">title</a>`: the title on one line, trimmed of what
+/// JavaScript's trim takes (tabs, U+3000, no-break spaces), the link where
+/// it has none, its first 120 characters, both escaped; "" for no link.
+pub fn chat_link_html(title : String, link : String) -> String {
+  if link == "" {
+    return ""
+  }
+  let shown = words::js_space_trim(title.replace("\r\n", " ").replace("\r", " ").replace("\n", " "))
   let shown = if shown == "" { link } else { shown }
-  // (its first 120 characters, as Android's chatLinkText cuts it)
   let cut = StringBuilder()
   let mut n = 0
-  { let s = shown; let len = s.length(); let mut at = 0; while at < len { let (c, next) = utf16::cursor_step(s, at); at = next; let ch = c;
-    if n < chat_link_most {
-      cut.write_char(ch)
-    }
+  let len = shown.length()
+  let mut at = 0
+  while at < len && n < chat_link_most {
+    let (ch, next) = utf16::cursor_step(shown, at)
+    at = next
+    cut.write_char(ch)
     n += 1
-  } }
-  "[" + cut.to_string() + "](" + link + ")"
+  }
+  "<a href=\"" + html_escape(link) + "\">" + html_escape(cut.to_string()) + "</a>"
+}
+
+///|
+/// `s` as HTML's text or an attribute's value: `& < > " '` escaped.
+fn html_escape(s : String) -> String {
+  s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
 }
 
 ///|

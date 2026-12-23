@@ -360,7 +360,7 @@ test "大屏, a chat only in Feishu, built as a host builds: words a mouse picke
 }
 
 ///|
-/// 大屏's chat in `dark` (glass drawn solid where `solid`, as MBUI_GLASS=solid makes it), words of a message a mouse
+/// 大屏's chat in `dark` (glass drawn solid where `solid`, as INVAR_GLASS=solid makes it), words of a message a mouse
 /// picked, its 引用 shown: the Tester, the faults it had before the pick and where 引用's words are drawn.
 fn quote_pill_tester(dark : Bool, solid : Bool) -> (ui::Tester, Array[String], (Double, Double, Double, Double)) {
   let calls : Array[Made] = []
@@ -396,7 +396,7 @@ fn holds_middle(x : Double, y : Double, w : Double, h : Double, r : (Double, Dou
 }
 
 ///|
-test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under MBUI_GLASS=solid the panel's ground with a hairline edge" {
+test "大屏, light and dark: 引用 over words a mouse picked is one layer of liquid glass with its shadow outside, its mark and words in the ink; under INVAR_GLASS=solid the panel's ground with a hairline edge" {
   for dark in [false, true] {
     // glass
     let (t, before, q) = quote_pill_tester(dark, false)
@@ -497,4 +497,75 @@ test "大屏, words a mouse picked in a message: a wheel turned over 引用 scro
     }
     _ => { { panic("abort: fail at pick_pill_kept_wbtest.mbt:541: no 引用 over the words picked") } }
   }
+}
+
+///|
+/// Where 引用 and 分享图 are drawn this frame (their tops), wherever they are.
+fn pill_tops(t : ui::Tester) -> Option[(Double, Double)] {
+  let q = collections::arr_filter(t.words(), fn(w) { w.0 == "引用" })
+  let s = collections::arr_filter(t.words(), fn(w) { w.0 == "分享图" })
+  if q.length() >= 1 && s.length() >= 1 { Some((q[0].2, s[0].2)) } else { Option::None }
+}
+
+///|
+/// The host's frames on (Tester::frame_as_host) for `frames` of them, each drawn one checked: 引用 and 分享图 as far over
+/// the picked line as they were (`gap0`); how many drawn frames the line moved in.
+fn pill_rides(label : String, t : ui::Tester, gap0 : Double, frames : Int) -> Int {
+  let mut moved = 0
+  let mut was = words_rect(t, "滚动位置记成").1
+  for f in 0..<frames {
+    let drawn = t.frame_as_host()
+    if !drawn {
+      continue
+    }
+    let sel_y = words_rect(t, "滚动位置记成").1
+    match pill_tops(t) {
+      Some((qy, sy)) => {
+        if !((sel_y - qy - gap0).abs() < 1.0 && (sel_y - sy - gap0).abs() < 1.0) {
+          panic("\{label}: frame \{f}: the line at \{dmath::format_double_shortest(sel_y)} (was \{dmath::format_double_shortest(was)}), 引用 at \{dmath::format_double_shortest(qy)}, 分享图 at \{dmath::format_double_shortest(sy)}: not \{dmath::format_double_shortest(gap0)} over it")
+        }
+      }
+      Option::None => panic("\{label}: frame \{f}: no [引用 | 分享图] drawn")
+    }
+    if sel_y != was {
+      moved = moved + 1
+    }
+    was = sel_y
+  }
+  moved
+}
+
+///|
+test "大屏, built as a host builds: words a mouse picked in a message, a wheel's notches easing the list down and back: 引用 and 分享图 ride over the picked line on every frame" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat")
+  t.check_looks(false)
+  for _ in 0..<12 {
+    match t.run_rects("做了什么") {
+      xs => if xs.length() >= 1 { let el = xs[0]; match (match el { (_, y, _, _) => if (y > 200.0 && y < 500.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match xs { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match xs { _ => t.wheel(900.0, 400.0, -200.0) } }
+    }
+  }
+  let (hx, hy, _, hh) = words_rect(t, "做了什么")
+  let (ix, iy, iw, ih) = words_rect(t, "滚动位置记成")
+  mouse_dragged(t, hx + 1.0, hy + hh / 2.0, ix + iw - 1.0, iy + ih / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.ctx().selected_text().ends_with("滚动位置记成")) { panic("picked: " + t.ctx().selected_text()) }
+  let (gap0, _) = match pill_tops(t) {
+    Some((qy, sy)) => {
+      if !(qy < iy && qy > iy - 60.0 && (qy - sy).abs() < 1.0) { panic("[引用 | 分享图] not over the picked line: 引用 at \{dmath::format_double_shortest(qy)}, 分享图 at \{dmath::format_double_shortest(sy)}, line at \{dmath::format_double_shortest(iy)}") }
+      (iy - qy, sy)
+    }
+    Option::None => panic("no [引用 | 分享图] over the picked line")
+  }
+  // (a mouse's notch, as a desktop host tells it: eased in by the list over the frames after it)
+  t.move_to(ix + iw / 2.0, iy + 80.0)
+  t.frames_owed()
+  t.wheel_phase(ix + iw / 2.0, iy + 80.0, -120.0, 4)
+  let up = pill_rides("notch up", t, gap0, 40)
+  let (_, iy1, _, _) = words_rect(t, "滚动位置记成")
+  t.wheel_phase(ix + iw / 2.0, iy + 80.0, 120.0, 4)
+  let down = pill_rides("notch back", t, gap0, 40)
+  let (_, iy2, _, _) = words_rect(t, "滚动位置记成")
+  if !(up >= 3 && down >= 3) { panic("the notches eased in over frames: \{up}, \{down}") }
+  if !((iy1 - iy).abs() > 30.0 && (iy2 - iy).abs() < 1.0) { panic("the wheel scrolled the list and back: \{dmath::format_double_shortest(iy)} -> \{dmath::format_double_shortest(iy1)} -> \{dmath::format_double_shortest(iy2)}") }
 }

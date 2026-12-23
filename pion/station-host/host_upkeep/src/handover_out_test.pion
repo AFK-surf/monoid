@@ -62,7 +62,8 @@ test "connects_there leaves internal chat/ember/stillfail connects unmapped whil
 
 // handover.ts `accountsOf` / `pastLeft`: the accounts a chat runs on, keeps to and ran on go; one it only ran on before
 // that cannot go (this machine's own login) is no need of it (`nowhere`), said in no `machines`; its own one now is.
-test "a hand-over names every account its chat runs on, keeps to or ran on, one only run on before that cannot go as nowhere" {
+test "a hand-over names every account its chat runs on, keeps to or ran on, one only run on before that cannot go as nowhere" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts")
   let cfg = "{\"profiles\":[" +
   "{\"id\":\"green\",\"name\":\"Green\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-B\"}}," +
@@ -74,15 +75,15 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
   ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
   ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profiles,workspace,token,created_at,last_active_at) VALUES('s1','chat','s1','claude','green','[\"green\",\"teal\"]','/w','t',1,1)", []).is_ok(), "session")
   ho_check(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','r1','blue',1,'claude'),('s1','r0','mach',0,'claude')", []).is_ok(), "runtime sessions")
-  let (accounts, nowhere, machines) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (accounts, nowhere, machines, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   let names = match accounts { Obj(fs) => { let out : Array[String] = []; for kv in fs { let (k, _) = kv; out.push(k) }; out }; _ => [] }
   ho_check(names.length() == 4 && names.contains("green") && names.contains("teal") && names.contains("blue") && names.contains("mach"), "every account: " + base_codec::json_stringify(accounts))
-  ho_check(nowhere == ["mach"], "the machine's own login only run on before is nowhere: " + nowhere.join(","))
+  ho_check(nowhere.length() == 2 && nowhere.contains("blue") && nowhere.contains("mach"), "past-only runtime_sessions logins (historical blue and machine mach) are nowhere: " + nowhere.join(","))
   ho_check(jget(machines, "mach") is Null, "and in no machines: " + base_codec::json_stringify(machines))
   ho_check(base_codec::json_stringify(jget(accounts, "green")) == "{\"share\":\"S-B\",\"name\":\"Green\"}", "the one it runs on as before: " + base_codec::json_stringify(jget(accounts, "green")))
   // (the machine's own login it runs on now: said in machines, as before)
   ho_check(db.run("UPDATE sessions SET profile='mach' WHERE key='s1'", []).is_ok(), "on the machine's own")
-  let (_, nowhere2, machines2) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (_, nowhere2, machines2, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   ho_check(!nowhere2.contains("mach"), "the one it runs on is no past one")
   ho_check(match jget(machines2, "mach") { Str(r) => r == "claude"; _ => false }, "said in machines: " + base_codec::json_stringify(machines2))
   db.close()
@@ -92,7 +93,8 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
 // station.ts `accounts.of`: an account removed here since its runtime session ran goes as the identity
 // `move/accounts-known.json` kept of it (and as nowhere here), so the station taking the chat finds its own account of
 // that share.
-test "a hand-over sends an account removed here as the identity kept of it, which the taker finds as its own" {
+test "a hand-over sends an account removed here as the identity kept of it, which the taker finds as its own" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts-known")
   let cfg = "{\"profiles\":[{\"id\":\"green\",\"name\":\"Green\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-B\"}}]}"
   ho_check(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "config")
@@ -102,7 +104,7 @@ test "a hand-over sends an account removed here as the identity kept of it, whic
   ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
   ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','chat','s1','claude','green','/w','t',1,1)", []).is_ok(), "session")
   ho_check(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s1','r1','blue',1,'claude')", []).is_ok(), "runtime session")
-  let (accounts, nowhere, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let (accounts, nowhere, _, _) = match accounts_of(data, "st-a", db, ["s1"]) { Ok(v) => v; Err(e) => panic(e) }
   let blue = jget(accounts, "blue")
   ho_check(jstr(blue, "share") == "S-A", "the kept identity: " + base_codec::json_stringify(accounts))
   ho_check(nowhere.contains("blue") && !nowhere.contains("green"), "nowhere here: " + nowhere.join(","))
@@ -115,10 +117,32 @@ test "a hand-over sends an account removed here as the identity kept of it, whic
   ch_upkeep_cleanup(data)
 }
 
-test "a hand-over whose chat's rows cannot be read fails, never sends no accounts" {
+test "a hand-over whose chat's rows cannot be read fails, never sends no accounts" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts-err")
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   ho_check(accounts_of(data, "st-a", db, ["s1"]) is Err(_), "no tables: an error")
   db.close()
   ch_upkeep_cleanup(data)
+}
+
+test "handover marks pending messages before and after ANALYZE and without the index" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+  ho_check(db.exec("WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<2001) INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1,n,'s',CASE WHEN n<=2000 THEN 1 END FROM history").is_ok(), "history")
+  let params = [base_codec::json_str("s"), base_codec::json_int(2)]
+  for analyzed in [false, true] {
+    if analyzed { ho_check(db.exec("ANALYZE").is_ok(), "analyze") }
+    let sql = match handover_mark_messages_sql(db) { Ok(s) => s; Err(e) => panic(e.message) }
+    ho_check(sql == HANDOVER_MARK_MESSAGES, sql)
+    let plan = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(r) => r; Err(e) => panic(e.message) }
+    ho_check(plan.length() == 1, "one delivery step")
+    let detail = row_text(plan[0], "detail")
+    ho_check(detail.contains("SEARCH deliveries USING INDEX deliveries_pending (session=?)"), detail)
+  }
+  ho_check(db.exec("DROP INDEX deliveries_pending").is_ok(), "drop index")
+  let fallback = match handover_mark_messages_sql(db) { Ok(s) => s; Err(e) => panic(e.message) }
+  let changed = match db.run(fallback, params) { Ok(n) => n; Err(e) => panic(e.message) }
+  ho_check(changed == 1, "only the pending message")
+  db.close()
 }

@@ -6,12 +6,12 @@
 // 3. `move.tool` Peer/Hub RPC between two real Pion station hosts (`station_move` with `station: "<peer>"`), including
 //    waiting for real final outcome (never masking a failure with `underWay: true`) and `plan` target validation.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
@@ -94,10 +94,11 @@ async function readSseFrames(conn: Connection, path: string, count: number, time
     while (frames.length < count) {
       const rem = deadline - Date.now();
       assert.ok(rem > 0, `timed out waiting for SSE frame ${frames.length + 1}/${count}; got:\n${buf}`);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const chunk = await Promise.race([
         stream.read(65536),
-        new Promise<null>((r) => setTimeout(() => r(null), rem)),
-      ]);
+        new Promise<null>((r) => { timer = setTimeout(() => r(null), rem); }),
+      ]).finally(() => clearTimeout(timer));
       if (!chunk || chunk.length === 0) break;
       buf += chunk.toString("utf8");
       let idx = buf.indexOf("\n\n");
@@ -172,6 +173,8 @@ async function planeWithFeedback(stateOf: (station: string) => object) {
   };
 }
 
+// The two cases use separate stations, data directories and loopback listeners.
+describe("member door parity", { concurrency: 2 }, () => {
 test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset skills, feedback gate, single-session bind", { skip, timeout: 120000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -236,7 +239,7 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     assert.equal((await ask(owner, "PUT", "/archiving", { days: 400, slackDays: 3, reviewed: true })).status, 400);
     const arch = await ask(owner, "PUT", "/archiving", { days: 14, slackDays: 3, reviewed: true });
     assert.equal(arch.status, 200, arch.text);
-    assert.deepEqual(arch.json?.archiving, { days: 14, slackDays: 3, reviewed: true, canEdit: true });
+    assert.deepEqual(arch.json?.archiving, { days: 14, slackDays: 3, reviewed: false, canEdit: true });
 
     // 2 & 3. PUT /connects/:p and DELETE /connects/:p (plus single-session bind propagation)
     assert.equal((await ask(joined, "PUT", "/connects/c-home", { enabled: false })).status, 404, "cross-workspace PUT 404");
@@ -253,7 +256,8 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     // (b) retrying the exact same PUT after clearing the failure returns 200 and converges both config.json and SQLite.
     {
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
-      db.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,model,workspace,ws,created_at,last_active_at) VALUES('c-single','connect','tok-single','c-single','claude','p','claude-opus-5-5',?,'w1',1000,1000)").run(fresh("single-wd"));
+      const singleNow = Date.now();
+      db.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,model,workspace,ws,created_at,last_active_at) VALUES('c-single','connect','tok-single','c-single','claude','p','claude-opus-5-5',?,'w1',?,?)").run(fresh("single-wd"), singleNow, singleNow);
       db.prepare("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES('c-single','c-single')").run();
       db.exec("CREATE TRIGGER fail_single_bind BEFORE UPDATE ON sessions WHEN NEW.key = 'c-single' BEGIN SELECT RAISE(ABORT, 'injected db write failure'); END;");
       db.close();
@@ -361,12 +365,12 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     execFileSync("git", ["commit", "-q", "-m", "add 9MiB blob"], { cwd: seedRepo, env: gitEnv });
     execFileSync("git", ["clone", "--bare", "-q", seedRepo, bareRepo], { env: gitEnv });
 
-    const videoPath = join(wd, "uploads", "clip.mp4");
+    const videoPath = join(realpathSync(join(wd, "uploads")), "clip.mp4");
     writeFileSync(videoPath, Buffer.from("fake-mp4"));
     const posterId = createHash("sha256").update(videoPath).digest("hex").slice(0, 16);
     mkdirSync(join(a.data, "thumbs"), { recursive: true });
-    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-    writeFileSync(join(a.data, "thumbs", `${posterId}.poster.jpg`), fakeJpeg);
+    const jpeg = readFileSync(new URL("../../../../station/test/fixtures/thumbs/photo-small.jpg", import.meta.url));
+    writeFileSync(join(a.data, "thumbs", `${posterId}.poster.jpg`), jpeg);
     db.prepare("INSERT INTO entries(thread,n,at,kind,author_kind,author,text) VALUES(?,1,1000,'message','person','alice@example.com','not a failure')").run(tid);
     db.prepare("INSERT INTO entries(thread,n,at,kind,author_kind,author,text) VALUES(?,2,?,'message','station','station','⚠️ synthetic station failure\ndetails here')").run(tid, failureAt);
     db.close();
@@ -440,7 +444,7 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     const posterOk = await ask(owner, "GET", `/sessions/${ek}/poster?name=clip.mp4`);
     assert.equal(posterOk.status, 200, posterOk.text);
     assert.equal(posterOk.headers["content-type"], "image/jpeg");
-    assert.deepEqual(posterOk.raw, fakeJpeg);
+    assert.deepEqual(posterOk.raw, jpeg);
 
     // 12. POST /threads/:p/report (stable channel -> signed /v1/feedback with agentEnv & scrubbed logs; beta channel -> gated 404/403)
     assert.equal((await ask(viewer, "POST", `/threads/${tid}/report`, { n: 0 })).status, 400, "read-only viewer reaches validation on stable");
@@ -590,10 +594,11 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
       execFileSync("git", ["remote", "add", "origin", "https://example.com/org/unattached.git"], { cwd: unattached });
 
       const dbB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
-      const ins = dbB.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,workspace,ws,created_at,last_active_at) VALUES(?,'chat',?,'chat','claude','p',?,'w1',1000,1000)");
+      const batchNow = Date.now();
+      const ins = dbB.prepare("INSERT INTO sessions(key,scope,token,connect,runtime,profile,workspace,ws,created_at,last_active_at) VALUES(?,'chat',?,'chat','claude','p',?,'w1',?,?)");
       for (let i = 1; i <= 206; i++) {
         const k = `z-chat-${String(i).padStart(3, "0")}`;
-        ins.run(k, `tok-${k}`, join(b.data, "sessions", k));
+        ins.run(k, `tok-${k}`, join(b.data, "sessions", k), batchNow, batchNow);
       }
       dbB.close();
     }
@@ -849,6 +854,19 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "chats", item: betaKey })).json?.outcome?.failed, null);
     assert.equal((await mcpTool(stA.door, tok, "station_move", { action: "back", station: "beta", to: "alpha", module: "vault", item: vaultId })).json?.outcome?.failed, null);
 
+    // Moving the chat restarts the job with a new ID. Stop the last instance on beta.
+    const jobsB = new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 });
+    let watch;
+    try {
+      watch = jobsB.prepare("SELECT id FROM jobs WHERE session_key=? AND name='watch-job' AND state IN ('running','starting')").get(betaKey);
+    } finally {
+      jobsB.close();
+    }
+    assert.ok(watch, "watch-job must be back on beta");
+    const stopWatch = await mcpTool(stB.door, betaRow.token, "job_stop", { id: watch.id });
+    assert.equal(stopWatch.isError, false, stopWatch.text);
+    await given("watch-job stopped on beta", () => !jobRunningOn(b.data, betaKey, "watch-job"), stB.err);
+
     const planPage1 = await mcpTool(stA.door, tok, "station_move", { action: "plan", station: "beta", to: "alpha", module: "chats", limit: 200 });
     assert.equal(planPage1.isError, false, planPage1.text);
     assert.equal(planPage1.json?.items?.length, 200, planPage1.text);
@@ -1025,4 +1043,5 @@ test("2-station: move.tool real outcome & plan validation + PUT /connects/:id cr
     await stA.stop();
     await stB.stop();
   }
+});
 });

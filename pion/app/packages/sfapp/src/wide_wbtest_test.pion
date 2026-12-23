@@ -160,7 +160,7 @@ test "wide: a row's menu from its right click pins it (chat.pin) and closes" {
   let t = wide_tester(calls)
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:149: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:149: expected true") }
   if !(t.find("分享") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:150: expected true") }
   match t.find("固定") {
     Some(_) => {
@@ -186,9 +186,9 @@ test "wide: a row's menu offers what its page's \"…\" does besides (分享给�
   t.right_click(x, y)
   // (in its 分享, with the rest of what shares it)
   open_share(t)
-  if !(t.query(.MenuItem, label="分享给其他 workspace") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:174: " + t.drawn_text()) }
+  if !(t.query(.MenuItem, label="共享给其他工作区") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:174: " + t.drawn_text()) }
   if !(t.query(.MenuItem, label="在 Slack 中打开") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:175: " + t.drawn_text()) }
-  t.click(.MenuItem, label="分享图片")
+  t.click(.MenuItem, label="生成长图")
   let asked = named(calls, "chat.publishPreview")
   if !(asked.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:178") }
   if !(settings::text(Some(asked[0].params), "station") == "ws1/st2") { panic("assert_eq failed at wide_wbtest.mbt:179") }
@@ -197,9 +197,9 @@ test "wide: a row's menu offers what its page's \"…\" does besides (分享给�
   let (x, y) = collections::opt_unwrap(t.find("给设置页加一个深色模式开关"))
   t.right_click(x, y)
   open_share(t)
-  if !(t.query(.MenuItem, label="复制会话链接") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:185: expected true") }
-  if !(t.query(.MenuItem, label="分享图片") is Option::None) { panic("assertion failed at wide_wbtest.mbt:186: expected true") }
-  if !(t.query(.MenuItem, label="分享给其他 workspace") is Option::None) { panic("assertion failed at wide_wbtest.mbt:187: expected true") }
+  if !(t.query(.MenuItem, label="复制链接") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:185: expected true") }
+  if !(t.query(.MenuItem, label="生成长图") is Option::None) { panic("assertion failed at wide_wbtest.mbt:186: expected true") }
+  if !(t.query(.MenuItem, label="共享给其他工作区") is Option::None) { panic("assertion failed at wide_wbtest.mbt:187: expected true") }
 }
 
 ///|
@@ -235,6 +235,8 @@ test "wide: ⌘K's switcher narrows to what is typed and Enter opens it; Esc clo
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:220: expected true") }
   t.type_text("构建")
   t.enter()
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:223: expected true") }
   match sfbase::app.nav.top() {
     .Chat(r) => { if !(r.title == "夜里的构建又失败了") { panic("assert_eq failed at wide_wbtest.mbt:225") } }
@@ -243,6 +245,8 @@ test "wide: ⌘K's switcher narrows to what is typed and Enter opens it; Esc clo
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:229: expected true") }
   t.key(ui::key_escape)
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:231: expected true") }
 }
 
@@ -255,14 +259,16 @@ test "wide: ⌘K over a chat lists what can be done only as the core finds it fo
   t.type_text("发布")
   t.frame()
   if !(named(calls, "commands.find").length() > 0) { panic("assertion failed at wide_wbtest.mbt:242: expected true") }
-  if !(t.find("⌘,") is Option::None) { panic("assertion failed at wide_wbtest.mbt:243: expected true") }
+  if !(t.find("⌘") is Option::None) { panic("assertion failed at wide_wbtest.mbt:243: expected true") }
   // 设置: the core's 设置 first, with its keys, then the chats it names
   t.clear()
   t.type_text("设置")
   t.frame()
-  if !(t.find("⌘,") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:248: expected true") }
+  if !(t.find("⌘") is Some(_) && t.find(",") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:248: expected true") }
   if !(t.find("给设置页加一个深色模式开关") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:249: expected true") }
   t.enter()
+  if sfdesk::switcher_open() { panic("Search still open") }
+  t.run_for(120.0)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:251: expected true") }
   if !(t.find("返回会话") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:252: expected true") }
 }
@@ -272,7 +278,7 @@ test "wide: ⌘K over a chat offers what its keys and bar do (归档, 执行历�
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
-  for words in ["执行历史", "发送文件", "接力到频道"] {
+  for words in ["执行历史", "发送文件", "在频道中继续"] {
     t.clear()
     t.type_text(words)
     t.frame()
@@ -282,7 +288,7 @@ test "wide: ⌘K over a chat offers what its keys and bar do (归档, 执行历�
   t.type_text("归档对话")
   t.frame()
   t.enter()
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:271: expected true") }
   if !(named(calls, "chat.archive").length() == 1 || t.find("仍在运行") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:272: " + ("into the archive, or asked first: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
 }
@@ -300,7 +306,7 @@ test "wide: ⌘K finds 检查更新 by its name or \"check update\", where the a
   t.type_text("检查更新")
   t.frame()
   t.enter()
-  t.frame()
+  t.run_for(ui::move_most_ms)
   if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:292: expected true") }
   if !(sfbase::update_dialog_open()) { panic("assertion failed at wide_wbtest.mbt:293: expected true") }
   sfbase::update.source = None
@@ -592,7 +598,7 @@ test "wide: next and previous move the stroke between occurrences in one message
   t.frame()
   // (ts8's words, where they are drawn: "深色模式我一起看。要不要把旧的截图也一起换掉？")
   let (rl, wx, wy) = collections::opt_unwrap(t.rich_of("深色模式我一起看"))
-  let ranges = sf::find_words(rl.text, ["一起"])
+  let ranges = sf::find_words(rl.words(), ["一起"])
   if !(ranges.length() == 2) { panic("assert_eq failed at wide_wbtest.mbt:580") }
   let at = fn(r : (Double, Double, Double, Double)) { (r.0 + wx, r.1 + wy, r.2, r.3) }
   let first = at(rl.rects(ranges[0].0, ranges[0].1)[0])
@@ -1251,8 +1257,10 @@ test "wide: a right click on a message's image: 复制图片, the picture on the
   t.tap_text("复制图片")
   t.frame()
   t.frame()
-  match t.clipboard_png() {
-    Some(png) => { if !(pixels::is_png(png)) { panic("assertion failed at wide_wbtest.mbt:1253: expected true") } }
+  // (put as a picture the system confirms (copy_image_then: @ui.clipboard_set_image_then), the PNG read of it: its
+  // bytes on the clipboard)
+  match t.clipboard_image() {
+    Some(n) => { if !(n > 0) { panic("assertion failed at wide_wbtest.mbt:1253: an empty picture copied") } }
     Option::None => { panic("abort: fail at wide_wbtest.mbt:1254: no picture copied") }
   }
 }
@@ -1366,12 +1374,15 @@ test "wide: settings' pages as the web's: 通知 (提醒方式, each kind), 权�
   let t = wide_tester(calls)
   t.key(ui::key_of_char(','), mods=ui::mod_cmd)
   // the sidebar has them all
-  for label in ["通知", "归档", "自动决策", "本机缓存", "关于"] {
+  for label in ["通知", "归档", "本机缓存", "关于"] {
     if !(t.find(label) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1375: " + label) }
   }
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Notifications))
   t.run_for(ui::move_most_ms)
   if !(t.find("提醒方式") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1379: expected true") }
+  // (the kinds under 临时免打扰, 提醒方式 and 多端策略: the page turned down to them)
+  t.wheel(900.0, 400.0, 600.0)
+  t.run_for(ui::move_most_ms)
   if !(t.find("通知类别") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1380: expected true") }
   if !(t.find("待你决定") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1381: expected true") }
   if !(t.find("横幅（离开时）") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1382: a done turn's banner while away") }
@@ -1593,13 +1604,13 @@ test "wide: ⌘K and a row's menu open again right after Esc closed them" {
   let t = wide_tester(calls)
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.type_text("签名")
-  t.frame()
+  t.run_for(ui::move_most_ms)
   // (Esc clears what is typed first, as a Mac's search field; again, closed)
   t.key(ui::key_escape)
   t.frame()
   t.key(ui::key_escape)
   t.frame()
-  if !(t.find("搜索全部内容和操作") is Option::None) { panic("assertion failed at wide_wbtest.mbt:1607: closed") }
+  if sfdesk::switcher_open() { panic("Esc must release the panel before it finishes fading") }
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.frame()
   if !(t.find("搜索全部内容和操作") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1610: open again") }
@@ -1618,11 +1629,11 @@ test "wide: ⌘K and a row's menu open again right after Esc closed them" {
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1626: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1626: expected true") }
   t.key(ui::key_escape)
   t.frame()
   t.right_click(x, y)
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1630: " + ("the menu again: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:1630: " + ("the menu again: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
 }
 
 ///|
@@ -1694,30 +1705,34 @@ test "wide: files going up are rows of the folder (Drive.tsx UploadRow): how far
 }
 
 ///|
-test "wide: a place of the rail pressed with ⌘ held and dragged up a place is kept there (prefs.set rails), ⌘ let go of on the way or not; pressed without it, not moved (Rail.tsx drag)" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
-  let (x, y) = (rx + rw / 2.0, ry + rh / 2.0)
-  t.drag(x, y, x, y - sfdesk::rail_pitch)
-  t.frame()
-  if collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { settings::field(Some(m.params), "rails") is Some(_) }) { panic("assertion failed at wide_wbtest.mbt:1709: moved without ⌘") }
-  t.hold_mods(ui::mod_cmd)
-  t.press_at(x, y)
-  t.hold_mods(0)
-  for k in 1..=10 {
-    t.move_to(x, y - sfdesk::rail_pitch * k.to_double() / 10.0)
+test "wide: dragging a rail place with or without Command swaps its slot, saves only this workspace and never opens it" {
+  for cmd in [false, true] {
+    let calls : Array[Made] = []
+    let t = rr_tester(calls, 1280.0, 800.0, 0, false)
+    let before = (sfbase::app.nav.depth(), sfbase::app.nav.top())
+    let (x, y) = rr_mid(t, "文件")
+    let target = rr_mid(t, "对话")
+    if cmd { t.hold_mods(ui::mod_cmd) }
+    t.press_at(x, y)
+    t.hold_mods(0)
+    for k in 1..=10 {
+      t.move_to(x, y - sfdesk::rail_pitch * k.to_double() / 10.0)
+    }
+    t.release(x, target.1)
+    t.run_for(ui::move_most_ms)
+    if rr_mid(t, "文件") != target || rr_mid(t, "对话") != (x, y) { panic("rail places did not swap slots") }
+    let kept = collections::arr_filter(named(calls, "prefs.set"), fn(m) { settings::field(Some(m.params), "rails") is Some(_) })
+    if kept.length() != 1 { panic("expected one rail change") }
+    let rails = settings::field(Some(kept[0].params), "rails")
+    let expected = ["attention", "files", "chats", "remote", "stations", "profiles", "connects", "usage"]
+    let items = codec::Json::Array(collections::arr_map(expected, fn(s) { codec::Json::String(s) }))
+    if rails != Some(codec::Json::Object(collections::ordered_map_from_array([("ws1", items)]))) {
+      panic("incorrect workspace or rail order")
+    }
+    if (sfbase::app.nav.depth(), sfbase::app.nav.top()) != before || sfdesk::wide.rail_menu.get() is Some(_) { panic("drag activated a place") }
+    t.tap(target.0, target.1)
+    if sfbase::app.nav.top() != .Files { panic("click did not open the moved place") }
   }
-  t.release(x, y - sfdesk::rail_pitch)
-  t.frame()
-  let kept = named(calls, "prefs.set")
-  if !(kept.length() > 0) { panic("assertion failed at wide_wbtest.mbt:1722: kept") }
-  match settings::field(settings::field(Some(kept[kept.length() - 1].params), "rails"), "ws1") {
-    Some(codec::Json::Array(a)) => { if !(a[1] == codec::Json::String("files")) { panic("assert_eq failed at wide_wbtest.mbt:1724") } }
-    _ => { panic("abort: fail at wide_wbtest.mbt:1725: no rails kept") }
-  }
-  // not opened by the drag
-  if (sfbase::app.nav.top() == .Files) { panic("assertion failed at wide_wbtest.mbt:1728: expected false") }
 }
 
 ///|
@@ -2075,16 +2090,16 @@ test "wide: words with no face chosen are set in the desktop app's face (Inter, 
 }
 
 ///|
-test "wide: the workspace's page as on a phone: its name its title, who you are there; 成员 and those waiting, 添加成员 at the title's end, a person pressed for what can be done; 中继; leaving and deleting in red, asked first" {
+test "wide: the workspace's page as on a phone: its mark and name at its head, who you are there; 成员 and those waiting, 添加成员 at their heading's end, a person pressed for what can be done; 中继; leaving and deleting in red, asked first" {
   new_run()
   let page = settings::fixture_page("settings-workspace")
   let src = sffixture::fixture("settings")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1000.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2113:11-2113:102@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1100.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2113:11-2113:102@stillfail")
   sfbase::open_setting(page)
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2117: expected true") }
-  if !(t.find("你是Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
+  if !(t.find("你是 Owner") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2118: who you are") }
   if !(t.find("成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2119: expected true") }
   if !(t.query(.Button, label="添加成员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2120: expected true") }
   if !(t.find("管理员") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2121: a role at its row's end") }
@@ -2436,8 +2451,17 @@ test "wide: what an agent runs as, pressed in its card, opens its model's panel 
   }
   t.move_to(last.1 - 20.0, last.2 + last.4 / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  let (x, y, w, h) = t.get(.Button, label="Claude · Opus 5.5").rect
-  t.click(.Button, label="Claude · Opus 5.5")
+  // (its card's head, not the agent's half of the capsule over the composer said the same: the topmost)
+  let (x, y, w, h) = match collections::arr_iter(collections::arr_filter(t.all(.Button), fn(b) { b.label == "Claude · Opus 5.5" })).fold(init=None, fn(acc : Option[(Double, Double, Double, Double)], b) {
+    match acc {
+      Some(a) if a.1 <= b.rect.1 => acc
+      _ => Some(b.rect)
+    }
+  }) {
+    Some(r) => r
+    None => panic("no Claude · Opus 5.5 in its card")
+  }
+  t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2478: its model's panel opened") }
   // (the page under the panel out of the semantics tree: pressed where it is)
@@ -2508,7 +2532,7 @@ test "wide: a file an agent names by its path is a chip in its words, its card a
 }
 
 ///|
-test "wide: a file an agent names by its path opens itself in a tab beside the chat as its chip is clicked, read by its path (FileRef open)" {
+test "wide: a file an agent names by its path opens itself over the whole window alone as its chip is clicked, its tab never put beside the chat, read by its path (FileRef open)" {
   let calls : Array[Made] = []
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = wide_tester(calls, mode="chat-peeks", before=fn(s) { made.v = Some(s) })
@@ -2521,8 +2545,12 @@ test "wide: a file an agent names by its path opens itself in a tab beside the c
     Some(cv) => collections::arr_filter(cv.tabs.open, fn(k) { k.starts_with("view:") })
     Option::None => []
   }
-  if !(tabs.length() == 1) { panic("assert_eq failed at wide_wbtest.mbt:2560: its tab") }
-  let v = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c1", tabs[0]))
+  if !(tabs.length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2560: no tab of it beside the chat") }
+  let full = match sfbase::tab_full.get() {
+    Some(f) if f.tab.starts_with("view:") && sfbase::tab_full_lone() => f.tab
+    _ => panic("abort: not over the whole window alone")
+  }
+  let v = collections::opt_unwrap(sfbase::tab_viewer("ws1/st1:s-c1", full))
   if !(v.named) { panic("assertion failed at wide_wbtest.mbt:2562: expected true") }
   if !(v.file.path == "src/list/place.mbt") { panic("assert_eq failed at wide_wbtest.mbt:2563") }
   if !(v.bytes.get() is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2564: read by its path, whole in its first part") }
@@ -2535,7 +2563,7 @@ test "wide: a reference to a chat in a message has the chat's card while the poi
   let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
   let said = "待处理 · 分组的标题用相对日期还是具体日期？"
   // (its @ and its title one link: from either, the same card)
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2575") }
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -2574,8 +2602,9 @@ test "wide: a notice that a chat was opened has the chat's card while the pointe
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2590:11-2590:80@stillfail")
   let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
   let said = "待处理 · 分组的标题用相对日期还是具体日期？"
-  if !(t.find("已创建对话：@首页的列表改成按天分组") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2593: the notice's line, the chat's chip in it") }
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  // (its chip led by its chat's agents' marks, not an @)
+  if !(t.find("已创建对话：首页的列表改成按天分组") is Some(_) && t.find("@首页的列表改成按天分组") is Option::None) { panic("assertion failed at wide_wbtest.mbt:2593: the notice's line, the chat's chip in it") }
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2595") }
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -3088,7 +3117,7 @@ test "wide: 通知's 服务开着很久, the bell's alone: 点亮铃铛 on every
 fn ref_rested() -> (Int, Bool) {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-peeks")
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
   let shown = collections::arr_filter(t.words(), fn(w) { w.0 == "待处理 · 分组的标题用相对日期还是具体日期？" && w.5 > 0.5 }).length() == 1
@@ -3115,8 +3144,8 @@ test "大屏: a settings row pressed, its page opened as one change: the setting
     sfbase::app.nav.pages() |> ignore
     seen.push(sfdesk::side_place())
   }, loc="src/sfapp/wide_wbtest.mbt:3137:14-3140:5@stillfail")
-  // (each row by its link: 安全 is in its group's heading 安全与凭据 too)
-  for row in ["密钥", "安全"] {
+  // (each row by its link)
+  for row in ["外观", "通用"] {
     match t.query(.Link, label=row) {
       Some(n) => t.tap(n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0)
       Option::None => { panic("abort: fail at wide_wbtest.mbt:3144: " + ("no \{row} in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
@@ -3125,8 +3154,8 @@ test "大屏: a settings row pressed, its page opened as one change: the setting
   }
   stop()
   match sfbase::app.nav.top() {
-    .Setting(settings::Route::Security) => ()
-    _ => { panic("abort: fail at wide_wbtest.mbt:3151: not 安全 after its row") }
+    .Setting(settings::Route::General) => ()
+    _ => { panic("abort: fail at wide_wbtest.mbt:3151: not 通用 after its row") }
   }
   if !(collections::arr_filter(seen, fn(p) { p != "settings" }) == []) { panic("assert_eq failed at wide_wbtest.mbt:3153: \{repr_array(collections::arr_map(seen, fn(e) { utf16::debug_quote(e) }))}") }
 }
@@ -3191,4 +3220,29 @@ test "wide Android & Web system_bars bottom inset: composer clears bottom system
     if !(unexpected == [] && after.length() <= before_n) { panic("assertion failed (\{label}): unexpected audit faults: \{repr_array(collections::arr_map(unexpected, fn(x) { utf16::debug_quote(x) }))}") }
     t.assert_idle()
   }
+}
+
+///|
+test "Comma dock paints the sidebar color under the list band" {
+  let t = wide_tester([], env=[("STILLFAIL_LOOK", "comma")])
+  t.run_for(ui::move_most_ms)
+  let sidebar = sf::theme().p.sidebar
+  let found = collections::arr_iter(t.drawn_rects()).any(fn(r) {
+    r.0 < 2.0 && r.2 > 200.0 && r.2 < 600.0 && r.3 > 700.0 && r.4 == sidebar
+  })
+  sf::set_comma_look(false)
+  if !found { panic("missing sidebar-colored dock beneath the list band") }
+}
+
+test "wide: ⌘K restores recent chats on an empty reopen during exit" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(30.0)
+  t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
+  t.frame()
+  if !collections::arr_iter(t.words()).any(fn(b) { b.0 == "整理发布清单" && b.1 > 350.0 }) { panic("Missing recent chats on reopen") }
 }

@@ -5,7 +5,15 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
+
+// A new connect Monoid Hub runs, in steps as a station's wizard goes (new_connect.pion): how it runs first (where its
+// new conversations start, its runtime and model as the routed stations run them, how its conversations become
+// sessions), then the platform's own: Slack's workspace (its configuration token added where there is none), its app
+// made and installed then its App-Level Token, or both tokens of an app made by hand; Feishu's way, a bot made by
+// scanning or an app of one's own checked first. Each step a panel of the dialog (`sf::panel_go_nodes`), its title,
+// which of them it is and what it asks; added, its page.
 
 fn hub_can_add(core : settings::Core, here : settings::Here) -> Bool {
   settings::flag(connects_topic_value(core, here), "hubCanManage")
@@ -33,329 +41,1107 @@ fn hub_make_credentials(kind : String, app : String, secret : String) -> codec::
   }
 }
 
-fn hub_credential_fields(v : view::View, kind : String, app : ui::Field, secret : ui::Field, oauth : Bool) -> Unit {
-  if kind == "slack" {
-    hub_input(v, app, sf::t("web-pages.connect.hub.appToken"), secret=true)
-    if !oauth { hub_input(v, secret, sf::t("web-pages.connect.hub.botToken"), secret=true) }
-  } else {
-    hub_input(v, app, "App ID")
-    hub_input(v, secret, "App Secret", secret=true)
-  }
-}
-
-fn hub_edit_dialog(core : settings::Core, here : settings::Here, item : Option[codec::Json]) -> Unit {
-  let connect = settings::field(item, "connect")
-  let kind = settings::text(connect, "kind")
-  let id = settings::text(connect, "id")
-  let revision = settings::field(item, "revision").unwrap_or(codec::Json::Null)
-  let app = ui::Field::new()
-  let secret = ui::Field::new()
-  let name = ui::Field::new()
-  name.set(settings::text(connect, "name"))
-  let single = signals::signal(settings::text(connect, "mode") == "single-session")
-  hub_action_dialog(core, sf::t("common.save"), sf::t("web-pages.connect.hub.edit"), "connect.hubUpsert", fn() {
-    let fields = [
-      ("settings", settings::obj([("botName", settings::str(name.text()))])),
-      ("mode", settings::str(if single.get() { "single-session" } else { "multi-session" })),
-    ]
-    if app.text() != "" { fields.push(("credentials", hub_make_credentials(kind, app.text(), secret.text()))) }
-    hub_params(here.workspace, id, [("revision", revision), ("config", settings::obj(fields))])
-  }, fn() {
-    // (Slack's app token may be changed alone: an app signed in by OAuth keeps its bot token; the others' two together)
-    if kind == "slack" { secret.text() == "" || app.text() != "" } else { (app.text() == "") == (secret.text() == "") }
-  }, fn(v) {
-    hub_input(v, name, sf::t("web-pages.connect.hub.name"))
-    sf::switch_row_node(v, fn() { sf::t("web-pages.connect.hub.single") }, fn() { single.get() }, fn(on) { single.set(on) })
-    hub_credential_fields(v, kind, app, secret, false)
-  }, fn(_) {})
-}
-
 /// A Feishu scan the Hub still waits on (`station/src/feishu/register.ts` `RegistrationState`): asked again; done,
 /// denied, expired, failed or cancelled are not.
 fn hub_scan_waits(state : String) -> Bool { state == "" || state == "waiting" }
 
-fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
-  let (body, foot) = hub_new_parts(core, here, "")
-  open_dialog_nodes(sf::t("web-pages.connect.hub.hosted"), wide=true, body, foot)
+/// What a new connect the Hub runs is made of as it goes: the platform (`slack`, `feishu`: Lark is Feishu's app on its
+/// other domain), how it runs, and each platform's own.
+struct HubDraft {
+  src : sfbase::Source
+  core : settings::Core
+  here : settings::Here
+  platform : String
+  // its own model control's draft (`connect-new:<route>#<draft_id>`): two wizards of one route never share one
+  draft_id : String
+  // where its new conversations start: the workspace's allowlist, or these stations (bare ids)
+  auto : signals::Signal[Bool]
+  route : signals::Signal[Array[String]]
+  runtime : signals::Signal[String]
+  // what it runs as its first step's 下一步 took it (runtime, model, effort): what it is added with, whatever its route
+  // runs after
+  picked_bind : signals::Signal[Option[(String, String, String)]]
+  // the route its model control was last asked of (its draft let go of as the route moves)
+  asked_route : signals::Ref[Option[String]]
+  // how its conversations become sessions: the mode, whether one waits for an @, Feishu's by its thread
+  mode : signals::Signal[(String, Bool, Bool)]
+  busy : signals::Signal[Bool]
+  error : signals::Signal[String]
+  name : ui::Field
+  // Slack's: its configuration tokens' workspaces and apps (`overview`), the one chosen, a token being added, the app
+  // made or picked, its tokens (a bot token where it was made by hand), what checking them found
+  slack : signals::Signal[Option[codec::Json]]
+  team : signals::Signal[String]
+  adding : signals::Signal[Bool]
+  config_token : ui::Field
+  app : signals::Signal[String]
+  app_token : ui::Field
+  // (the app `app_token` was typed for: another app's step never takes it; an app made by hand has its own)
+  token_app : signals::Ref[String]
+  manual_app_token : ui::Field
+  bot_token : ui::Field
+  checked : signals::Signal[Option[codec::Json]]
+  // Feishu's: its way, the scan, its own app's ID and secret, on Lark's domain or not
+  way : signals::Signal[String]
+  registration : signals::Signal[Option[codec::Json]]
+  poll_gen : signals::Signal[Int]
+  polling : signals::Signal[Bool]
+  app_id : ui::Field
+  app_secret : ui::Field
+  lark : signals::Signal[Bool]
+  // whether its dialog still stands; which step it is on (moved on or back, a late answer of the one before is let go
+  // of), which scan, which check of what was typed (one typed again, the check before is let go of)
+  alive : signals::Signal[Bool]
+  step_gen : signals::Signal[Int]
+  scan_gen : signals::Signal[Int]
+  verify_gen : signals::Signal[Int]
 }
 
-/// What a new connect the Hub runs is made of, as a dialog's or a wizard's step's body and foot (each given what closes
-/// it): its platform, runtime, the stations it goes to, how it is signed in to. `platform`: the one chosen before
-/// (`slack` alone, `feishu` with Lark beside it), "" any.
-fn hub_new_parts(core : settings::Core, here : settings::Here, platform : String) -> ((view::View, () -> Unit) -> Unit, (view::View, () -> Unit) -> Unit) {
-  let kind = signals::signal(if platform == "" { "slack" } else { platform })
-  let auto = signals::signal(true)
-  let route : signals::Signal[Array[String]] = signals::signal([])
-  let runtime = signals::signal("claude")
-  let credentials = signals::signal("manual")
-  let busy = signals::signal(false)
-  let error = signals::signal("")
-  let app = ui::Field::new()
-  let secret = ui::Field::new()
-  let name = ui::Field::new()
-  let config_token = ui::Field::new()
-  let slack : signals::Signal[Option[codec::Json]] = signals::signal(None)
-  let slack_team = signals::signal("")
-  let installed_app = signals::signal("")
-  let registration : signals::Signal[Option[codec::Json]] = signals::signal(None)
-  let poll_gen = signals::signal(0)
-  let polling = signals::signal(false)
-  let reg_id = fn() { settings::text(registration.get(), "id") }
-  let reg_state = fn() { settings::text(registration.get(), "state") }
-  let config = fn() {
-    let fields = hub_routing_fields(auto.get(), route.get())
-    fields.push(("bind", settings::obj([("runtime", settings::str(runtime.get()))])))
-    fields.push(("kind", settings::str(kind.get())))
-    fields.push(("mode", settings::str("multi-session")))
-    fields.push(("enabled", hub_bool(true)))
-    fields
+/// How many wizards were begun (each its draft's own id, `h<n>`).
+// monoid-process-global: a counter alone, each wizard's draft id unique across windows
+let hub_draft_seq : signals::Ref[Int] = signals::ref_new(0)
+
+fn hub_draft_new(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String) -> HubDraft {
+  hub_draft_seq.v = hub_draft_seq.v + 1
+  HubDraft::{
+    src, core, here, platform: if platform == "feishu" { "feishu" } else { "slack" }, draft_id: "h" + hub_draft_seq.v.to_string(),
+    auto: signals::signal(true), route: signals::signal([]), runtime: signals::signal(""), picked_bind: signals::signal(None),
+    asked_route: signals::ref_new(None),
+    mode: signals::signal(("multi-session", true, false)), busy: signals::signal(false),
+    error: signals::signal(""), name: ui::Field::new(), slack: signals::signal(None), team: signals::signal(""),
+    adding: signals::signal(false), config_token: ui::Field::new(), app: signals::signal(""), app_token: ui::Field::new(),
+    token_app: signals::ref_new(""), manual_app_token: ui::Field::new(), bot_token: ui::Field::new(), checked: signals::signal(None), way: signals::signal("scan"),
+    registration: signals::signal(None), poll_gen: signals::signal(0), polling: signals::signal(false),
+    app_id: ui::Field::new(), app_secret: ui::Field::new(), lark: signals::signal(false), alive: signals::signal(true), step_gen: signals::signal(0), scan_gen: signals::signal(0),
+    verify_gen: signals::signal(0),
   }
-  let send = fn(op : String, args : codec::Json, then : (codec::Json) -> Unit) {
-    busy.set(true)
-    error.set("")
-    (core.call)(op, args, fn(r) {
-      busy.set(false)
-      match r { Ok(value) => then(value); Err(e) => error.set(settings::error_text(e)) }
-    })
-  }
-  let admin = fn(action : String, args : codec::Json, then : (codec::Json) -> Unit) {
-    send("connect.hubAdmin", hub_params(here.workspace, "", [
-      ("kind", settings::str(kind.get())), ("action", settings::str(action)), ("params", args),
-    ]), then)
-  }
-  let refresh_slack = fn() { admin("overview", settings::obj([]), fn(value) { slack.set(Some(value)) }) }
-  let can_save = fn() {
-    if busy.get() || !hub_can_add(core, here) || (!auto.get() && route.get().length() == 0) { return false }
-    if credentials.get() == "scan" { return reg_state() == "done" }
-    if credentials.get() == "oauth" {
-      if app.text() == "" { return false }
-      for row in settings::items(slack.get(), "slackApps") {
-        if settings::text(Some(row), "appId") == installed_app.get() && settings::flag(Some(row), "installed") { return true }
-      }
-      return false
-    }
-    app.text() != "" && secret.text() != ""
-  }
-  let body = fn(v : view::View, _ : () -> Unit) {
-    // (Slack chosen before: none to choose; Feishu: it or Lark, the same app's two domains)
-    if platform != "slack" {
-      sf::field_node(v, fn() { sf::t("web-pages.connect.feishu.platform") }, fn(f) {
-        sf::select_node(f, fn() { kind.get() }, fn() {
-          if platform == "feishu" { [("feishu", hub_kind_name("feishu")), ("lark", "Lark")] } else { [("slack", "Slack"), ("feishu", hub_kind_name("feishu")), ("lark", "Lark")] }
-        }, fn(k) {
-          kind.set(k)
-          credentials.set("manual")
-          app.set("")
-          secret.set("")
-          registration.set(None)
-        }, disabled=fn() { busy.get() }, label=fn() { sf::t("web-pages.connect.feishu.platform") })
-      })
-    }
-    sf::field_node(v, fn() { sf::t("web-pages.connect.hub.runtime") }, fn(f) {
-      sf::select_node(f, fn() { runtime.get() }, fn() { [("claude", "Claude Code"), ("codex", "Codex"), ("agy", "Antigravity")] }, fn(r) { runtime.set(r) }, label=fn() { sf::t("web-pages.connect.hub.runtime") })
-    })
-    hub_routing_body(v, core, here, auto, route)
-    sf::field_node(v, fn() { sf::t("web-pages.connect.hub.authorization") }, fn(f) {
-      sf::select_node(f, fn() { credentials.get() }, fn() {
-        [("manual", sf::t("web-pages.connect.hub.manual")),
-          if kind.get() == "slack" { ("oauth", sf::t("web-pages.connect.hub.slackApp")) } else { ("scan", sf::t("web-pages.connect.hub.scan")) }]
-      }, fn(mode) {
-        credentials.set(mode)
-        if mode == "oauth" && slack.get().is_none() { refresh_slack() }
-      }, disabled=fn() { busy.get() }, label=fn() { sf::t("web-pages.connect.hub.authorization") })
-    })
-    v.pick(fn() { (kind.get(), credentials.get()) }, fn(p, pair) {
-      match pair.1 {
-        "oauth" => hub_slack_setup_node(p, core, slack, slack_team, installed_app, config_token, name, app, busy, admin, refresh_slack)
-        "scan" => {
-          p.show(fn() { reg_id() == "" }, fn(b) {
-            sf::button_node(b, fn() { sf::t("web-pages.connect.hub.showQr") }, fn() {
-              admin("register.start", settings::obj([("autoSave", hub_bool(false))]), fn(result) { registration.set(Some(result)) })
-            }, disabled=fn() { busy.get() }) |> ignore
-          })
-          p.show(fn() { reg_id() != "" }, fn(b) {
-            // (asked again of the Hub a few seconds after each answer while the scan still waits, so the person need
-            // not press 检查扫码结果; Feishu tells the Hub nothing by itself. The button stays for at once. Only the
-            // latest answer's ask goes out (`poll_gen`), quietly: the dialog's buttons are not held for it; `poll_tick`
-            // re-arms the timer even when the Hub returns the same waiting payload or hits a transient error)
-            let poll_tick : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-            let err_streak : signals::Ref[Int] = signals::ref_new(0)
-            let last_reg : signals::Ref[String] = signals::ref_new("")
-            b.reacts(fn() { (registration.get(), poll_tick.get()) }, fn(pair) {
-              let r = pair.0
-              poll_gen.set(poll_gen.untracked() + 1)
-              if r is Some(_) && hub_scan_waits(settings::text(r, "state")) && settings::text(r, "error") == "" {
-                let at = settings::text(r, "id")
-                if at != last_reg.v {
-                  last_reg.v = at
-                  err_streak.v = 0
-                }
-                let gen = poll_gen.untracked()
-                let mut delay = hub_scan_poll_ms
-                let mut step = 0
-                while step < err_streak.v && delay < 30000.0 {
-                  delay = delay * 2.0
-                  step = step + 1
-                }
-                if delay > 30000.0 {
-                  delay = 30000.0
-                }
-                b.at_moment(b.logic_at() + delay, fn() {
-                  if reg_id() != at || poll_gen.untracked() != gen {
-                    return
-                  }
-                  if busy.untracked() || polling.untracked() {
-                    poll_tick.set(poll_tick.untracked() + 1)
-                    return
-                  }
-                  polling.set(true)
-                  (core.call)("connect.hubAdmin", hub_params(here.workspace, "", [
-                    ("kind", settings::str(kind.untracked())), ("action", settings::str("register.status")),
-                    ("params", settings::obj([("id", settings::str(at))])),
-                  ]), fn(res) {
-                    polling.set(false)
-                    if reg_id() != at || poll_gen.untracked() != gen {
-                      return
-                    }
-                    match res {
-                      Ok(result) => {
-                        err_streak.v = 0
-                        registration.set(Some(result))
-                        if hub_scan_waits(settings::text(Some(result), "state")) && settings::text(Some(result), "error") == "" {
-                          poll_tick.set(poll_tick.untracked() + 1)
-                        }
-                      }
-                      Err(_) => {
-                        if err_streak.v < 4 {
-                          err_streak.v = err_streak.v + 1
-                        }
-                        poll_tick.set(poll_tick.untracked() + 1)
-                      }
-                    }
-                  })
-                }, loc="src/sfpages/hub_connect_create.pion@stillfail")
-                |> ignore
-              }
-            })
-            b.show(fn() { settings::field(registration.get(), "qr").is_some() }, fn(q) {
-              sf::qr_code_node(q, fn() { settings::field(registration.get(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.feishu.qr") })
-            })
-            sf::button_node(b, fn() { sf::t("web-pages.connect.feishu.openInFeishu") }, fn() {
-              (core.open_link)(settings::text(registration.get(), "url"))
-            }, disabled=fn() { settings::text(registration.get(), "url") == "" || busy.get() }) |> ignore
-            sf::button_node(b, fn() { sf::t("web-pages.connect.hub.checkScan") }, fn() {
-              admin("register.status", settings::obj([("id", settings::str(reg_id()))]), fn(result) { registration.set(Some(result)) })
-            }, disabled=fn() { busy.get() || reg_state() == "done" }) |> ignore
-            sf::button_node(b, fn() { sf::t("common.cancel") }, fn() {
-              admin("register.cancel", settings::obj([("id", settings::str(reg_id()))]), fn(_) { registration.set(None) })
-            }, tone=.Ghost, disabled=fn() { busy.get() }) |> ignore
-            nc_bad_node(b, fn() { settings::text(registration.get(), "error") })
-          })
-        }
-        _ => {
-          hub_input(p, name, sf::t("web-pages.connect.hub.name"))
-          hub_credential_fields(p, pair.0, app, secret, false)
-        }
-      }
-    })
-    nc_bad_node(v, fn() { error.get() })
-    v.show(fn() { busy.get() }, fn(p) { sf::wait_line_node(p, fn() { sf::t("web-pages.connect.hub.working") }) |> ignore })
-  }
-  let foot = fn(v : view::View, shut : () -> Unit) {
-    let added = fn(id : String) {
-      shut()
-      if id != "" { (core.push)(.Connect("hub", id)) }
-    }
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { busy.get() }) |> ignore
-    sf::button_node(v, fn() { sf::t("web-pages.connects.add") }, fn() {
-      let fields = config()
-      if credentials.get() == "scan" {
-        fields.push(("id", settings::str(reg_id())))
-        admin("register.complete", settings::obj(fields), fn(value) { added(settings::text(Some(value), "connectId")) })
-      } else {
-        let oauth = credentials.get() == "oauth"
-        fields.push(("credentials", hub_make_credentials(kind.get(), app.text(), if oauth { "" } else { secret.text() })))
-        fields.push(("settings", settings::obj([("botName", settings::str(name.text()))])))
-        if oauth { fields.push(("installedAppId", settings::str(installed_app.get()))) }
-        send("connect.hubUpsert", hub_params(here.workspace, "", [("config", settings::obj(fields))]), fn(value) {
-          added(settings::text(Some(value), "id"))
-        })
-      }
-    }, tone=.Primary, disabled=fn() { !can_save() }) |> ignore
-  }
-  (body, foot)
 }
 
-fn hub_slack_setup_node(
-  v : view::View, core : settings::Core, slack : signals::Signal[Option[codec::Json]], team : signals::Signal[String],
-  app_id : signals::Signal[String], token : ui::Field, name : ui::Field, app_token : ui::Field, busy : signals::Signal[Bool],
-  admin : (String, codec::Json, (codec::Json) -> Unit) -> Unit, refresh : () -> Unit,
-) -> Unit {
-  let teams = fn() {
-    collections::arr_filter_map(settings::items(slack.get(), "slackTeams"), fn(row) {
-      let id = settings::text(Some(row), "teamId")
-      if id == "" { None } else { Some((id, settings::text(Some(row), "name"))) }
-    })
+/// The Hub's kind of it: Feishu's on Lark's domain is Lark.
+fn hub_draft_kind(d : HubDraft) -> String {
+  if d.platform == "slack" { "slack" } else if d.lark.get() { "lark" } else { "feishu" }
+}
+
+/// Its route as asked of its model control (`connect-new:<route>`): "auto", the workspace's allowlist, or the
+/// stations checked, comma-separated.
+fn hub_draft_route(d : HubDraft) -> String {
+  if d.auto.get() { "auto" } else { d.route.get().join(",") }
+}
+
+/// Its model control's address (choose `pick` of a Hub connect: `<workspace>/hub`, the workspace's own).
+fn hub_pick_station(here : settings::Here) -> String {
+  here.workspace + "/hub"
+}
+
+/// Its model control of `route` (`connect-new:<route>#<draft>`): its own draft, none another wizard's.
+fn hub_draft_of(d : HubDraft, route : String) -> String {
+  "connect-new:" + route + "#" + d.draft_id
+}
+
+/// Its model control's draft of the route it was last asked of let go of (`pick.set` `clear`), as the route moves or the
+/// wizard ends.
+fn hub_draft_forget(d : HubDraft) -> Unit {
+  guard d.asked_route.v is Some(route) else { return }
+  d.asked_route.v = None
+  (d.core.call)("pick.set", settings::obj([
+    ("station", settings::str(hub_pick_station(d.here))), ("of", settings::str(hub_draft_of(d, route))), ("clear", hub_bool(true)),
+  ]), fn(_) { })
+}
+
+/// What its model control says for its route now (`pick` of `connect-new:<route>`): Ok its view, Err why it could not,
+/// none while not said.
+fn hub_draft_said(d : HubDraft) -> Option[Result[codec::Json, String]] {
+  let read = (d.core.topic)("pick", pick_params(hub_pick_station(d.here), hub_draft_of(d, hub_draft_route(d)))).get()
+  match (read.error, read.value) {
+    (Some(e), _) => Some(Err(settings::error_text(e)))
+    (_, Some(codec::Json::Object(o))) => Some(Ok(codec::Json::Object(o)))
+    _ => None
   }
-  let apps = fn() { settings::items(slack.get(), "slackApps") }
-  let selected = fn() -> Option[codec::Json] {
-    for a in apps() {
-      if settings::text(Some(a), "appId") == app_id.get() { return Some(a) }
-    }
+}
+
+/// What its route runs, once its model control said it without fault.
+fn hub_draft_candidates(d : HubDraft) -> Option[codec::Json] {
+  match hub_draft_said(d) {
+    Some(Ok(v)) => Some(v)
+    _ => None
+  }
+}
+
+/// Why its model control could not say what its route runs ("" none).
+fn hub_draft_fault(d : HubDraft) -> String {
+  match hub_draft_said(d) {
+    Some(Err(e)) => e
+    _ => ""
+  }
+}
+
+/// Whether its route runs any model now (none online there: a runtime chosen alone, `runtime`).
+fn hub_draft_runs(d : HubDraft) -> Bool {
+  settings::items(hub_draft_candidates(d), "options").length() > 0
+}
+
+/// What it runs as its first step's 下一步 takes it: its model control's pick where its route runs any, else the runtime
+/// chosen alone; none where neither says a runtime.
+fn hub_draft_pick_now(d : HubDraft) -> Option[(String, String, String)] {
+  if hub_draft_runs(d) {
+    let picked = settings::field(hub_draft_candidates(d), "value")
+    let runtime = settings::text(picked, "runtime")
+    if runtime == "" { None } else { Some((runtime, settings::text(picked, "model"), settings::text(picked, "effort"))) }
+  } else if hub_draft_candidates(d).is_some() && d.runtime.get() != "" {
+    Some((d.runtime.get(), "", ""))
+  } else {
     None
   }
-  let install = fn() { settings::text(selected(), "install") }
-  let app_token_link = fn() { settings::text(settings::field(selected(), "links"), "appToken") }
-  // (three steps, each under its heading: the configuration token, the app made and installed, its app token)
-  hub_step_head(v, sf::t("web-pages.connect.hub.slackStep1"), sf::t("web-pages.connect.hub.slackStep1Note"))
-  sf::button_node(v, fn() { sf::t("web-pages.slackApp.openApps") }, fn() { (core.open_link)("https://api.slack.com/apps") }, tone=.Ghost) |> ignore
-  hub_input(v, token, sf::t("web-pages.slackApp.step3"), secret=true)
-  sf::button_node(v, fn() { sf::t("web-pages.connect.hub.addToken") }, fn() {
-    admin("addConfigToken", settings::obj([("refreshToken", settings::str(token.text()))]), fn(_) { token.set(""); refresh() })
-  }, disabled=fn() { token.text() == "" || busy.get() }) |> ignore
-  hub_step_head(v, sf::t("web-pages.connect.hub.slackStep2"), "")
-  sf::field_node(v, fn() { sf::t("web-pages.connect.hub.slackTeam") }, fn(f) {
-    sf::select_node(f, fn() { team.get() }, teams, fn(s) { team.set(s) }, label=fn() { sf::t("web-pages.connect.hub.slackTeam") })
+}
+
+/// The binding, mode, route and its being on, as every way of adding it writes them: bound as its first step took it
+/// alone (`picked_bind`), never what its route runs as it is added; none where it took none.
+fn hub_draft_config(d : HubDraft) -> Option[Array[(String, codec::Json)]] {
+  guard d.picked_bind.untracked() is Some((runtime, model, effort)) else { return None }
+  if runtime == "" { return None }
+  let fields = hub_routing_fields(d.auto.untracked(), d.route.untracked())
+  let bind = [("runtime", settings::str(runtime))]
+  if model != "" { bind.push(("model", settings::str(model))) }
+  if effort != "" { bind.push(("effort", settings::str(effort))) }
+  let (mode, mention, threads) = d.mode.untracked()
+  fields.push(("bind", settings::obj(bind)))
+  fields.push(("kind", settings::str(hub_draft_kind(d))))
+  fields.push(("mode", settings::str(mode)))
+  fields.push(("requireMention", hub_bool(mode == "multi-session" || mention)))
+  fields.push(("enabled", hub_bool(true)))
+  ignore(threads)
+  Some(fields)
+}
+
+/// Its configuration as `hub_draft_config` says it, else its step told it has none to run (unreached: its first step
+/// goes on only with one).
+fn hub_draft_config_or_said(d : HubDraft) -> Option[Array[(String, codec::Json)]] {
+  let fields = hub_draft_config(d)
+  if fields.is_none() { d.error.set(sf::t("web-pages.connect.hub.runtimesNone")) }
+  fields
+}
+
+/// Its settings as written: Feishu's domain and threads beside the bot's name, where one was typed.
+fn hub_draft_settings(d : HubDraft, bot : String) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = []
+  if bot != "" { fields.push(("botName", settings::str(bot))) }
+  if d.platform != "slack" {
+    fields.push(("domain", settings::str(if d.lark.get() { "lark" } else { "feishu" })))
+    fields.push(("threads", hub_bool(d.mode.get().2)))
+  }
+  settings::obj(fields)
+}
+
+/// A call of the Hub's, the dialog waiting on it; what went wrong said under its step. Answered after its dialog
+/// closed or its step was left: let go of (`stale` told what it answered, so what it began may be undone).
+fn hub_draft_send(d : HubDraft, op : String, args : codec::Json, then : (codec::Json) -> Unit, stale? : (codec::Json) -> Unit) -> Unit {
+  let gen = d.step_gen.untracked()
+  d.busy.set(true)
+  d.error.set("")
+  (d.core.call)(op, args, fn(r) {
+    if !d.alive.untracked() || d.step_gen.untracked() != gen {
+      match (r, stale) {
+        (Ok(value), Some(f)) => f(value)
+        _ => ()
+      }
+      return
+    }
+    d.busy.set(false)
+    match r { Ok(value) => then(value); Err(e) => d.error.set(settings::error_text(e)) }
   })
-  hub_input(v, name, sf::t("web-pages.connect.hub.name"))
-  sf::button_node(v, fn() { sf::t("web-pages.connect.hub.createSlack") }, fn() {
-    admin("createApp", settings::obj([
-      ("teamId", settings::str(team.get())), ("name", settings::str(name.text())), ("socketMode", hub_bool(true)),
+}
+
+/// `kind`: the Hub's kind asked of (a scan's always Feishu's), else its draft's.
+fn hub_draft_admin(d : HubDraft, action : String, args : codec::Json, then : (codec::Json) -> Unit, stale? : (codec::Json) -> Unit, kind? : String) -> Unit {
+  hub_draft_send(d, "connect.hubAdmin", hub_params(d.here.workspace, "", [
+    ("kind", settings::str(kind.unwrap_or(hub_draft_kind(d)))), ("action", settings::str(action)), ("params", args),
+  ]), then, stale?=stale)
+}
+
+/// A step gone on to or left: what the one before still waits on let go of, nothing of it said.
+fn hub_step_moved(d : HubDraft) -> Unit {
+  d.step_gen.set(d.step_gen.untracked() + 1)
+  d.busy.set(false)
+  d.error.set("")
+}
+
+/// The dialog closed: what any step still waits on let go of, a scan the Hub waits on cancelled.
+fn hub_draft_close(d : HubDraft) -> Unit {
+  if !d.alive.untracked() { return }
+  hub_scan_drop(d)
+  hub_draft_forget(d)
+  d.alive.set(false)
+  d.step_gen.set(d.step_gen.untracked() + 1)
+}
+
+/// Added: said, the dialog closed onto its page (not where it closed meanwhile: another may stand now).
+fn hub_draft_added(d : HubDraft, id : String) -> Unit {
+  if !d.alive.untracked() { return }
+  // (its model control's draft let go of: added, none of it is picked again)
+  hub_draft_forget(d)
+  d.alive.set(false)
+  (d.core.say)(sf::t(if d.platform == "slack" { "web-pages.connect.added" } else { "web-pages.connect.feishu.added" }))
+  sf::close_presented()
+  if id != "" { (d.core.push)(.Connect("hub", id)) }
+}
+
+/// Added with its credentials (`connect.hubUpsert`).
+fn hub_draft_upsert(d : HubDraft, more : Array[(String, codec::Json)]) -> Unit {
+  guard hub_draft_config_or_said(d) is Some(fields) else { return }
+  fields.extend(more)
+  hub_draft_send(d, "connect.hubUpsert", hub_params(d.here.workspace, "", [("config", settings::obj(fields))]), fn(value) {
+    hub_draft_added(d, settings::text(Some(value), "id"))
+  })
+}
+
+/// The words of a step: its title, which of the platform's it is (of `total`: Slack's four, three made by hand;
+/// Feishu's three), what it asks.
+fn hub_step_words(d : HubDraft, title : String, n : Int, lead : String, total? : Int) -> (String, String, String) {
+  let total = total.unwrap_or(if d.platform == "slack" { 4 } else { 3 })
+  (title, n.to_string() + " / " + total.to_string(), lead)
+}
+
+/// A step's body: its parts `nc_body_box` apart, what went wrong and a ring while the Hub works under them.
+fn hub_step_body(d : HubDraft, parts : (view::View) -> Unit) -> (view::View, () -> Unit) -> Unit {
+  fn(v, _) {
+    v.box(fn(b) {
+      sf::style_node(b, fn() { nc_body_box() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      parts(b)
+      nc_bad_node(b, fn() { d.error.get() })
+      b.show(fn() { d.busy.get() }, fn(p) { sf::wait_line_node(p, fn() { sf::t("web-pages.connect.hub.working") }) |> ignore })
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    |> ignore
+  }
+}
+
+/// What a numbered step says and the button under it, apart as a scan's words and its button are.
+fn hub_step_part(s : view::View, parts : (view::View) -> Unit) -> Unit {
+  s.box(fn(b) {
+    sf::style_node(b, fn() { nc_scan_waits() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    parts(b)
+  }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  |> ignore
+}
+
+/// A step's foot: 取消, and its own button (`label`, while `ready`) or none ("").
+fn hub_step_foot(d : HubDraft, label : () -> String, ready : () -> Bool, go : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+  fn(v, shut) {
+    sf::foot_part_node(v, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    v.box(fn(row) {
+      sf::style_node(row, fn() { nc_foot_row() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      sf::foot_part_node(row, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      // (closed by its own 取消, said: what it began let go of here, as its dialog's own close does unsaid)
+      sf::button_node(row, fn() { sf::t("common.cancel") }, fn() {
+        hub_draft_close(d)
+        shut()
+      }, tone=.Ghost, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      sf::foot_place_node(row, fn() { label() != "" }, fn(b) {
+        sf::button_node(b, label, go, tone=.Primary, busy=fn() { d.busy.get() }, disabled=fn() { !ready() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    |> ignore
+  }
+}
+
+/// A new connect the Hub runs, in a dialog of its own, on `platform` (`slack` or `feishu`), opened at its first step.
+fn hub_new_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String) -> HubDraft {
+  let d = hub_draft_new(src, core, here, platform)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.run"), 1, sf::t("web-pages.connect.hub.runLead"))
+  open_dialog_nodes(title, wide=true, steps=true, live=fn() { (title, count, lead) }, hub_run_body(d), hub_run_foot(d), on_gone=fn() { hub_draft_close(d) })
+  d
+}
+
+/// The first step pushed in the connect wizard's dialog (connect_wizard.pion), the platform chosen there.
+fn hub_new_open(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String) -> HubDraft {
+  let d = hub_draft_new(src, core, here, platform)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.run"), 1, sf::t("web-pages.connect.hub.runLead"))
+  // (gone back from to where it runs: this new connect let go of; chosen again, another begins)
+  sf::panel_go_nodes(title, hub_run_body(d), foot=hub_run_foot(d), left=fn() { hub_draft_close(d) }, live=fn() { (title, count, lead) })
+  d
+}
+
+// ── how it runs ──
+
+/// The stations of the workspace a connect's new conversations may start on, in their order: bare id, name, online.
+fn hub_route_stations(core : settings::Core, here : settings::Here) -> Array[(String, String, Bool)] {
+  let all = match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(rows)) => rows
+    _ => []
+  }
+  let out : Array[(String, String, Bool)] = []
+  for row in all {
+    let item = Some(row)
+    let id = cd_station_id(settings::text(item, "station"))
+    if id != "" && settings::text(item, "mode") != "tasks" {
+      out.push((id, settings::text(item, "name"), settings::flag(item, "online")))
+    }
+  }
+  out
+}
+
+/// How many stations take new conversations of the workspace's allowlist, and how many of them are online now.
+fn hub_auto_count(core : settings::Core, here : settings::Here) -> (Int, Int) {
+  let mut n = 0
+  let mut online = 0
+  match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(rows)) => {
+      for row in rows {
+        if settings::flag(Some(row), "acceptAutoChats") && settings::text(Some(row), "mode") != "tasks" {
+          n += 1
+          if settings::flag(Some(row), "online") { online += 1 }
+        }
+      }
+    }
+    _ => ()
+  }
+  (n, online)
+}
+
+/// What the workspace's allowlist holds, in words: how many, how many of them online (none online: its new
+/// conversations wait for one).
+fn hub_auto_note(core : settings::Core, here : settings::Here) -> String {
+  let (n, online) = hub_auto_count(core, here)
+  if n == 0 {
+    sf::t("web-pages.connect.startsOnAutoEmpty")
+  } else if online == n {
+    sf::t("web-pages.connect.startsOnAutoCount", args=[("n", n.to_string())])
+  } else if online == 0 {
+    sf::t("web-pages.connect.hub.autoOffline", args=[("n", n.to_string())])
+  } else {
+    sf::t("web-pages.connect.hub.autoSome", args=[("n", n.to_string()), ("online", online.to_string())])
+  }
+}
+
+/// Where its new conversations start, as a form's part: the allowlist switched on (its count said under it), else the
+/// stations to check (one offline said so), `auto` and `picked` as they are now.
+fn hub_route_node(v : view::View, core : settings::Core, here : () -> settings::Here, auto : signals::Signal[Bool], picked : signals::Signal[Array[String]]) -> Unit {
+  sf::field_node(v, fn() { sf::t("web-pages.connect.startsOn") }, fn(f) {
+    sf::switch_row_node(f, fn() { sf::t("web-pages.connect.startsOnAuto") }, fn() { auto.get() }, fn(on) { auto.set(on) }, note=fn() {
+      hub_auto_note(core, here())
+    }, in_words=true, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    f.show(fn() { !auto.get() }, fn(list) {
+      list.each(fn() { hub_route_stations(core, here()) }, fn(s) { s.0 }, at_once=true, fn(r, s) {
+        let (id, name, _) = s.untracked()
+        sf::choice_row_node(r, fn() { name }, fn() { false }, compact=true, note=fn() {
+          if s.get().2 { "" } else { sf::t("core-views.station.offline_short") }
+        }, lead=fn(l) { sf::check_mark_node(l, fn() { picked.get().contains(id) }, loc="src/sfpages/hub_connect_create.pion@stillfail") }, press=fn() {
+          let now = picked.untracked()
+          let next = collections::arr_filter(now, fn(x) { x != id })
+          if !now.contains(id) { next.push(id) }
+          picked.set(next)
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+}
+
+/// The model it runs (a field), as a station's new connect has it (new_connect.pion `nc_models_node`): its model
+/// control of its route (`connect-new:<route>`), made again as its route changes; where its route runs none (no station
+/// of it online), the runtime alone, every one offered, said why; read, or failed, said so.
+fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
+  v.pick(fn() { hub_draft_route(d) }, fn(p, route) {
+    // (its route moved: the draft of the one before let go of)
+    if d.asked_route.v != Some(route) {
+      hub_draft_forget(d)
+      d.asked_route.v = Some(route)
+    }
+    sf::field_node(p, fn() { sf::t("web-pages.profiles.models") }, hint=fn() {
+      match hub_draft_said(d) {
+        Some(Err(e)) => e
+        None => sf::t("common.reading")
+        Some(Ok(view)) =>
+        if settings::items(Some(view), "options").length() == 0 {
+          sf::t("web-pages.connect.hub.runtimesNone")
+        } else if settings::flag(Some(view), "partial") {
+          sf::t("web-pages.connect.hub.modelPartial")
+        } else if settings::strings(settings::field(Some(view), "valueOption"), "runtimes").length() > 1 {
+          sf::t("web-pages.connect.bothRuntimes")
+        } else {
+          ""
+        }
+      }
+    }, fn(m) {
+      m.pick(fn() {
+        match hub_draft_said(d) {
+          Some(Ok(view)) => if settings::items(Some(view), "options").length() > 0 { 1 } else { 2 }
+          _ => 0
+        }
+      }, fn(q, state) {
+        match state {
+          1 => {
+            // (its panel opened as it is made where a fixture's mode asks it, once)
+            let ask = hub_model_asked.v
+            hub_model_asked.v = false
+            model_triple_node(q, d.src, hub_pick_station(d.here), hub_draft_of(d, route), ask_open=ask)
+          }
+          2 => {
+            // (none of its route online: the runtime alone, its model the station's own as it comes)
+            if d.runtime.untracked() == "" { d.runtime.set(settings::runtime_kinds()[0]) }
+            sf::select_node(q, fn() { d.runtime.get() }, fn() {
+              collections::arr_map(settings::runtime_kinds(), fn(r) { (r, settings::runtime_label(r)) })
+            }, fn(r) { d.runtime.set(r) }, label=fn() { sf::t("web-pages.connect.hub.runtime") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          }
+          _ => ()
+        }
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+}
+
+/// How its conversations become sessions, in its platform's words (the core's ModeWords, `present.ts` `modeWords`).
+fn hub_mode_words(platform : String) -> Option[codec::Json] {
+  let feishu = platform == "feishu"
+  let way = fn(m : String) {
+    let (label, description) = match (feishu, m) {
+      (true, "multi") => ("web-main.mode.feishu.multi.label", "web-main.mode.feishu.multi.description")
+      (true, "threads") => ("web-main.mode.feishu.threads.label", "web-main.mode.feishu.threads.description")
+      (true, _) => ("web-main.mode.feishu.single.label", "web-main.mode.feishu.single.description")
+      (false, "multi") => ("web-main.mode.multi.label", "web-main.mode.multi.description")
+      _ => ("web-main.mode.single.label", "web-main.mode.single.description")
+    }
+    settings::obj([("label", settings::str(sf::t(label))), ("description", settings::str(sf::t(description)))])
+  }
+  let fields = [("multi", way("multi")), ("single", way("single"))]
+  if feishu { fields.push(("threads", way("threads"))) }
+  fields.push(("mentionOn", settings::str(sf::t(if feishu { "web-pages.connect.mentionOn.feishu" } else { "web-pages.connect.mentionOn" }))))
+  fields.push(("mentionOff", settings::str(sf::t(if feishu { "web-pages.connect.mentionOff.feishu" } else { "web-pages.connect.mentionOff" }))))
+  Some(settings::obj(fields))
+}
+
+fn hub_run_body(d : HubDraft) -> (view::View, () -> Unit) -> Unit {
+  hub_step_body(d, fn(b) {
+    hub_route_node(b, d.core, fn() { d.here }, d.auto, d.route)
+    hub_run_model_node(b, d)
+    sf::field_node(b, fn() { sf::t("web-pages.connect.mode") }, fn(m) {
+      mode_choices_node(m, fn() { hub_mode_words(d.platform) }, fn() { d.mode.get() }, fn(n) { d.mode.set(n) })
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  })
+}
+
+fn hub_run_foot(d : HubDraft) -> (view::View, () -> Unit) -> Unit {
+  hub_step_foot(d, fn() { sf::t("web-pages.connect.next") }, fn() {
+    // (what its route and runtime run said, without fault: none goes on with a runtime or model of a route before)
+    hub_can_add(d.core, d.here) && (d.auto.get() || d.route.get().length() > 0) && hub_draft_pick_now(d).is_some()
+  }, fn() {
+    d.error.set("")
+    // (what it runs taken as it is now: the steps after add it so, whatever its route's stations do meanwhile)
+    let now = signals::untracked(fn() { hub_draft_pick_now(d) })
+    if now.is_none() { return }
+    d.picked_bind.set(now)
+    if d.platform == "slack" { hub_go_team(d) } else { hub_go_way(d) }
+  })
+}
+
+// ── Slack ──
+
+fn hub_slack_refresh(d : HubDraft) -> Unit {
+  hub_draft_admin(d, "overview", settings::obj([]), fn(value) { d.slack.set(Some(value)) })
+}
+
+/// The workspaces its configuration tokens are of (`teamId`, its name).
+fn hub_slack_teams(d : HubDraft) -> Array[(String, String, String)] {
+  collections::arr_filter_map(settings::items(d.slack.get(), "slackTeams"), fn(row) {
+    let id = settings::text(Some(row), "teamId")
+    if id == "" { None } else { Some((id, settings::text(Some(row), "name"), "")) }
+  })
+}
+
+/// The apps made in the workspace chosen that no connect has taken yet, installed or not: one may be taken up again
+/// (installed and left before its token was given, its token alone asked).
+fn hub_slack_apps(d : HubDraft) -> Array[codec::Json] {
+  collections::arr_filter(settings::items(d.slack.get(), "slackApps"), fn(a) {
+    let team = settings::text(Some(a), "teamId")
+    team == "" || team == d.team.get()
+  })
+}
+
+/// Its app installed, in words (whose workspace).
+fn hub_slack_installed(app : Option[codec::Json]) -> String {
+  sf::t("web-pages.cloud.slackInstalled.done", args=[("team", settings::first_text(app, ["installedTeam", "team"], sf::t("web-pages.cloud.slackInstalled.workspace")))])
+}
+
+fn hub_slack_app(d : HubDraft) -> Option[codec::Json] {
+  for a in settings::items(d.slack.get(), "slackApps") {
+    if settings::text(Some(a), "appId") == d.app.get() { return Some(a) }
+  }
+  None
+}
+
+/// Step 2: the Slack workspace its app is made in, read of the Hub as it opens: a configuration token added where
+/// there is none (or another is), else the workspaces to choose; making the app by hand beside them.
+fn hub_go_team(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  if d.slack.untracked().is_none() { hub_slack_refresh(d) }
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.slackWorkspace"), 2, sf::t("web-pages.connect.teamLead"))
+  let getting = fn() { d.adding.get() || hub_slack_teams(d).length() == 0 }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    b.pick(fn() { (d.slack.get().is_some(), getting()) }, fn(p, at) {
+      match at {
+        (false, _) => ()
+        (true, true) => hub_slack_token_node(p, d)
+        (true, false) => {
+          sf::choices_node(p, fn() { d.team.get() }, fn() { hub_slack_teams(d) }, fn(t) { d.team.set(t) }, label=fn() { sf::t("web-pages.connect.slackWorkspace") }, icon=fn(m, _) {
+            m.box(fn(at) {
+              sf::style_node(at, fn() { nc_team_icon_box() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+              sf::drawable_node(at, "slack", nc_slack_size, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          p.box(fn(r) {
+            sf::style_node(r, fn() { nc_team_more() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            r.box(fn(s) {
+              sf::style_node(s, fn() { sf::button_start_reach() }, in_row=true, loc="src/sfpages/hub_connect_create.pion@stillfail")
+              sf::button_node(s, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { d.adding.set(true) }, tone=.Ghost, icon="plus", loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            |> ignore
+            sf::quiet_action_node(r, fn() { sf::t("web-pages.connect.manualShort") }, fn() { hub_go_manual(d) }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          |> ignore
+        }
+      }
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.next") }, fn() {
+    !d.adding.get() && hub_slack_teams(d).length() > 0 && d.team.get() != ""
+  }, fn() { hub_go_app(d) }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+}
+
+/// A configuration token added (ConfigTokenForm's three steps): Slack's apps page, the token made there, pasted and
+/// added; then the workspaces read again. Where there is none yet, the way by hand under them; where there are, back.
+fn hub_slack_token_node(p : view::View, d : HubDraft) -> Unit {
+  let token = fn() { utf16::trim(d.config_token.text(), chars=" \t\n") }
+  p.box(fn(s) {
+    sf::style_node(s, fn() { nc_token_start() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::words_node(s, fn() { sf::t("web-pages.connect.hub.tokenWhy") }, fn() { sf::card_muted }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+    s.box(fn(g) {
+      sf::style_node(g, fn() { sa_guide() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      sa_guide_step_node(g, 1, "web-pages.slackApp.step1", fn() { sf::t("web-pages.slackApp.step1Note") }, fn(b) {
+        sf::button_node(b, fn() { sf::t("web-pages.slackApp.openApps") }, fn() { (d.core.open_link)("https://api.slack.com/apps") }, tone=.Primary, icon="external", loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      })
+      sa_guide_step_node(g, 2, "web-pages.slackApp.step2", fn() { sf::t("web-pages.slackApp.step2Note") }, fn(_) { })
+      sa_guide_step_node(g, 3, "web-pages.slackApp.step3", fn() { sf::t("web-pages.slackApp.step3Note", args=[("name", hub_title())]) }, fn(b) {
+        b.box(fn(r) {
+          sf::style_node(r, fn() { sa_input_row() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          r.box(fn(i) {
+            sf::style_node(i, fn() { sa_input_grow() }, in_row=true, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            sf::input_node(i, d.config_token, placeholder="xoxe-1-…", secret=true, label=sf::t("web-pages.slackApp.step3")) |> ignore
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          |> ignore
+          sf::button_node(r, fn() { sf::t("web-pages.slackApp.add") }, fn() {
+            hub_draft_admin(d, "addConfigToken", settings::obj([("refreshToken", settings::str(token()))]), fn(_) {
+              d.config_token.set("")
+              d.adding.set(false)
+              hub_slack_refresh(d)
+            })
+          }, tone=.Primary, busy=fn() { d.busy.get() }, disabled=fn() { token() == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        |> ignore
+      })
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    |> ignore
+    s.box(fn(l) {
+      sf::style_node(l, fn() { nc_manual_line() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      l.pick(fn() { hub_slack_teams(d).length() > 0 }, fn(m, some) {
+        if some {
+          sf::quiet_action_node(m, fn() { sf::t("common.back") }, fn() { d.adding.set(false) }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        } else {
+          sf::words_node(m, fn() { sf::t("web-pages.connect.noToken") }, fn() { nc_meta }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+          sf::quiet_action_node(m, fn() { sf::t("web-pages.connect.manualApp") }, fn() { hub_go_manual(d) }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        }
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  |> ignore
+}
+
+/// Step 3: its app made in the workspace chosen, named as typed (still.fail's where none), or one made before and not
+/// installed taken up again.
+fn hub_go_app(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  d.app.set("")
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.createSlack"), 3, sf::t("web-pages.connect.hub.createLead"))
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    b.show(fn() { hub_slack_apps(d).length() > 0 }, fn(c) {
+      sf::choices_node(c, fn() { d.app.get() }, fn() {
+        let out = [("", sf::t("web-pages.connect.hub.newApp"), "")]
+        for a in hub_slack_apps(d) {
+          let installed = settings::flag(Some(a), "installed")
+          out.push((settings::text(Some(a), "appId"), settings::text(Some(a), "name"), if installed { hub_slack_installed(Some(a)) } else { settings::text(Some(a), "appId") }))
+        }
+        out
+      }, fn(id) {
+        // (another app: the token typed for the one before not carried over)
+        if id != d.app.untracked() {
+          d.app.set(id)
+          d.app_token.set("")
+          d.error.set("")
+        }
+      }, label=fn() { sf::t("web-pages.connect.hub.slackApp") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    b.show(fn() { d.app.get() == "" }, fn(n) {
+      sf::field_node(n, fn() { sf::t("web-pages.connect.hub.name") }, fn(f) {
+        sf::input_node(f, d.name, placeholder=sf::product(), label=sf::t("web-pages.connect.hub.name")) |> ignore
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t(if d.app.get() == "" { "web-pages.connect.createApp" } else { "web-pages.connect.next" }) }, fn() { d.team.get() != "" }, fn() {
+    if d.app.untracked() != "" {
+      hub_go_install(d)
+      return
+    }
+    let typed = utf16::trim(d.name.text(), chars=" \t\n")
+    hub_draft_admin(d, "createApp", settings::obj([
+      ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })), ("socketMode", hub_bool(true)),
       ("redirectUri", settings::str(sfbase::cloud_origin() + "/slack/installed")),
     ]), fn(result) {
       let nested = settings::text(settings::field(Some(result), "app"), "appId")
-      app_id.set(if nested != "" { nested } else { settings::text(Some(result), "appId") })
-      refresh()
+      d.app.set(if nested != "" { nested } else { settings::text(Some(result), "appId") })
+      hub_go_install(d)
+      hub_slack_refresh(d)
     })
-  }, disabled=fn() { team.get() == "" || busy.get() }) |> ignore
-  sf::field_node(v, fn() { sf::t("web-pages.connect.hub.slackApp") }, fn(f) {
-    sf::select_node(f, fn() { app_id.get() }, fn() { collections::arr_map(apps(), fn(a) {
-      (settings::text(Some(a), "appId"), settings::text(Some(a), "name"))
-    }) }, fn(id) { app_id.set(id) }, label=fn() { sf::t("web-pages.connect.hub.slackApp") })
-  })
-  v.show(fn() { install() != "" }, fn(b) {
-    hub_action_button(b, sf::t("web-pages.connect.hub.installSlack"), fn() { (core.open_link)(install()) })
-  })
-  v.show(fn() { app_token_link() != "" }, fn(b) {
-    hub_action_button(b, sf::t("web-pages.connect.hub.openSlackApp"), fn() { (core.open_link)(app_token_link()) })
-  })
-  v.show(fn() { app_id.get() != "" }, fn(b) {
-    sf::button_node(b, fn() { sf::t("web-pages.connect.hub.saveManifest") }, fn() {
-      admin("editManifest", settings::obj([
-        ("appId", settings::str(app_id.get())), ("settings", settings::obj([("name", settings::str(name.text()))])),
-      ]), fn(_) { refresh() })
-    }, disabled=fn() { name.text() == "" || busy.get() }) |> ignore
-  })
-  sf::button_node(v, fn() { sf::t("web-pages.connect.hub.checkInstall") }, refresh, disabled=fn() { busy.get() }) |> ignore
-  hub_step_head(v, sf::t("web-pages.connect.hub.slackStep3"), sf::t("web-pages.connect.hub.slackStep3Note"))
-  hub_input(v, app_token, sf::t("web-pages.connect.hub.appToken"), secret=true)
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
 }
 
-///|
-/// A step's heading of the Slack app's setting up, and what it asks for under it (none: "").
-fn hub_step_head(v : view::View, title : String, note : String) -> Unit {
-  sf::words_node(v, fn() { title }, fn() { hub_step_title }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
-  if note != "" {
-    sf::words_node(v, fn() { note }, fn() { pf_muted }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+/// Step 4: its app installed (through Slack's OAuth, which hands the Hub its bot token), Socket Mode's App-Level Token
+/// made, filled in; added.
+fn hub_go_install(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  if d.app.untracked() != d.token_app.v {
+    d.app_token.set("")
+    d.token_app.v = d.app.untracked()
+  }
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.installTitle"), 4, sf::t("web-pages.connect.hub.installLead"))
+  let installed = fn() { settings::flag(hub_slack_app(d), "installed") }
+  let links = fn() { settings::field(hub_slack_app(d), "links") }
+  let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    sf::steps_node(b, [fn(s) {
+      s.pick(installed, fn(p, done) {
+        if done {
+          sf::verify_ok_node(p, fn() { hub_slack_installed(hub_slack_app(d)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        } else {
+          hub_step_part(p, fn(p) {
+            words(p, fn() { sf::t("web-pages.connect.hub.madeOauth") })
+            p.box(fn(r) {
+              sf::style_node(r, fn() { nc_foot_row().then(ui::style(justify=.JStart)) }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+              r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+              sf::button_node(r, fn() { sf::t("web-pages.connect.made.install") }, fn() {
+                (d.core.open_link)(settings::text(hub_slack_app(d), "install"))
+              }, tone=.Primary, icon="external", disabled=fn() { settings::text(hub_slack_app(d), "install") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+              sf::button_node(r, fn() { sf::t("web-pages.connect.hub.checkInstall") }, fn() { hub_slack_refresh(d) }, tone=.Ghost, icon="refresh", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+            |> ignore
+          })
+        }
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, fn(s) {
+      hub_step_part(s, fn(s) {
+        words(s, fn() { sf::t("web-pages.connect.made.appToken") })
+        sf::button_node(s, fn() { sf::t("web-pages.connect.made.openSocket") }, fn() { (d.core.open_link)(settings::text(links(), "appToken")) }, icon="external", disabled=fn() { settings::text(links(), "appToken") == "" }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      })
+    }, fn(s) { words(s, fn() { sf::t("web-pages.connect.made.fillOne") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(b, fn() { "App-Level Token" }, fn(f) {
+      sf::input_node(f, d.app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.addConnect") }, fn() { installed() && utf16::trim(d.app_token.text(), chars=" \t\n") != "" }, fn() {
+    let more = [
+      ("installedAppId", settings::str(d.app.untracked())),
+      ("credentials", hub_make_credentials("slack", utf16::trim(d.app_token.text(), chars=" \t\n"), "")),
+      ("settings", hub_draft_settings(d, settings::text(hub_slack_app(d), "name"))),
+    ]
+    hub_draft_upsert(d, more)
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+}
+
+/// What checking a Slack app's two tokens found (`verifySlackTokens`): who its bot is, or what is wrong.
+fn hub_slack_checked(v : Option[codec::Json]) -> (String, Array[String], Bool) {
+  let (identity, errors) = match v {
+    Some(codec::Json::Array(pair)) if pair.length() == 2 => (Some(pair[0]), Some(pair[1]))
+    Some(codec::Json::Object(_)) => (match settings::field(v, "identity") { Some(i) => Some(i); None => v }, settings::field(v, "errors"))
+    _ => (None, None)
+  }
+  let wrong = match errors {
+    Some(codec::Json::Array(xs)) => collections::arr_filter_map(xs, fn(x) { match x { codec::Json::String(s) => Some(s); _ => None } })
+    _ => []
+  }
+  // (an identity said: its bot, its id or its workspace; an empty answer is no check passed)
+  let who = settings::first_text(identity, ["botName", "botId", "botUserId", "teamId"], "") != ""
+  (settings::text(identity, "botName"), wrong, who)
+}
+
+/// A Slack app made by hand: made from still.fail's manifest (the Hub's link), installed, its two tokens filled in,
+/// checked by the Hub before it is added.
+fn hub_go_manual(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  d.checked.set(None)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.hub.manualTitle"), 3, sf::t("web-pages.connect.hub.manualLead"), total=3)
+  let named = fn() {
+    match utf16::trim(d.name.text(), chars=" \t\n") {
+      "" => sf::product()
+      n => n
+    }
+  }
+  let typed = fn(f : ui::Field) { utf16::trim(f.text(), chars=" \t\n") }
+  let ok = fn() {
+    let (_, wrong, who) = hub_slack_checked(d.checked.get())
+    d.checked.get().is_some() && wrong.length() == 0 && who
+  }
+  let words = fn(s : view::View, w : () -> String) { sf::words_node(s, w, fn() { sf::step_words }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    // (what was checked holds while the tokens are as they were)
+    b.reacts(at_start=false, fn() { (d.manual_app_token.text(), d.bot_token.text()) }, fn(_) {
+      d.verify_gen.set(d.verify_gen.untracked() + 1)
+      d.checked.set(None)
+    })
+    sf::steps_node(b, [fn(s) {
+      hub_step_part(s, fn(s) {
+        words(s, fn() { sf::t("web-main.slack.step.create", args=[("app", sf::product()), ("name", named())]) })
+        sf::button_node(s, fn() { sf::t("web-main.slack.create") }, fn() {
+          hub_draft_admin(d, "createAppUrl", settings::obj([("name", settings::str(signals::untracked(named)))]), fn(v) {
+            match settings::opt_text(Some(v), "url") {
+              Some(url) => (d.core.open_link)(url)
+              None => ()
+            }
+          })
+        }, icon="external", busy=fn() { d.busy.get() }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      })
+    }, fn(s) { words(s, fn() { sf::t("web-main.slack.step.appToken") }) }, fn(s) { words(s, fn() { sf::t("web-main.slack.step.install") }) }], loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(b, fn() { "App-Level Token" }, fn(f) { sf::input_node(f, d.manual_app_token, placeholder="xapp-…", secret=true, label="App-Level Token") |> ignore }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(b, fn() { "Bot Token" }, fn(f) { sf::input_node(f, d.bot_token, placeholder="xoxb-…", secret=true, label="Bot Token") |> ignore }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(b, fn() { sf::t("web-pages.connect.hub.name") }, hint=fn() { sf::t("web-pages.connect.hub.nameHint") }, fn(f) {
+      sf::input_node(f, d.name, placeholder=sf::product(), label=sf::t("web-pages.connect.hub.name")) |> ignore
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    b.show(fn() { ok() }, fn(o) {
+      sf::verify_ok_node(o, fn() {
+        let (bot, _, _) = hub_slack_checked(d.checked.get())
+        if bot == "" { sf::t("web-pages.connect.hub.verified") } else { sf::t("web-pages.connect.feishu.verifiedBot", args=[("bot", bot)]) }
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    nc_bad_node(b, fn() {
+      let (_, wrong, who) = hub_slack_checked(d.checked.get())
+      if wrong.length() == 0 && !who && d.checked.get().is_some() { sf::t("web-pages.connect.hub.checkEmpty") } else { wrong.join(sf::t("core-views.list_separator")) }
+    })
+  }), foot=hub_step_foot(d, fn() { sf::t(if ok() { "web-pages.connect.addConnect" } else { "web-pages.connect.feishu.verify" }) }, fn() {
+    typed(d.manual_app_token) != "" && typed(d.bot_token) != ""
+  }, fn() {
+    if !ok() {
+      // (what was typed as it was sent: a check of what is typed no more let go of)
+      let gen = d.verify_gen.untracked()
+      let sent = (typed(d.manual_app_token), typed(d.bot_token))
+      hub_draft_admin(d, "verifySlackTokens", settings::obj([("appToken", settings::str(sent.0)), ("botToken", settings::str(sent.1))]), fn(v) {
+        if d.verify_gen.untracked() != gen || (typed(d.manual_app_token), typed(d.bot_token)) != sent { return }
+        d.checked.set(Some(v))
+        let (bot, wrong, _) = hub_slack_checked(Some(v))
+        if wrong.length() == 0 && typed(d.name) == "" && bot != "" { d.name.set(bot) }
+      })
+      return
+    }
+    let more = [
+      ("credentials", hub_make_credentials("slack", typed(d.manual_app_token), typed(d.bot_token))),
+      ("settings", hub_draft_settings(d, typed(d.name))),
+    ]
+    hub_draft_upsert(d, more)
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+}
+
+// ── Feishu ──
+
+/// Step 2: how its bot is made: by scanning (Feishu makes and sets it up) or an app of one's own.
+fn hub_go_way(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.feishu.way"), 2, sf::t("web-pages.connect.hub.wayLead"))
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    sf::choices_node(b, fn() { d.way.get() }, fn() {
+      [("scan", sf::t("web-pages.connect.feishu.scan"), sf::t("web-pages.connect.feishu.scanNote")), ("app", sf::t("web-pages.connect.feishu.app"), sf::t("web-pages.connect.feishu.appNote"))]
+    }, fn(w) { d.way.set(w) }, label=fn() { sf::t("web-pages.connect.feishu.way") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t("web-pages.connect.next") }, fn() { true }, fn() {
+    if d.way.untracked() == "app" { hub_go_feishu_app(d) } else { hub_go_scan(d) }
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+}
+
+/// The scan begun again: a new QR code, the one before let go of.
+fn hub_scan_start(d : HubDraft) -> Unit {
+  hub_scan_drop(d)
+  let gen = d.scan_gen.untracked()
+  // (begun after its dialog closed or another scan began: cancelled at once, never shown)
+  let cancel = fn(result : codec::Json) {
+    let id = settings::text(Some(result), "id")
+    if id != "" {
+      (d.core.call)("connect.hubAdmin", hub_params(d.here.workspace, "", [
+        ("kind", settings::str("feishu")), ("action", settings::str("register.cancel")), ("params", settings::obj([("id", settings::str(id))])),
+      ]), sfbase::answer_unread)
+    }
+  }
+  hub_draft_admin(d, "register.start", settings::obj([("autoSave", hub_bool(false))]), fn(result) {
+    if !d.alive.untracked() || d.scan_gen.untracked() != gen { cancel(result); return }
+    d.registration.set(Some(result))
+  }, stale=cancel, kind="feishu")
+}
+
+/// The scan waiting let go of (cancelled at the Hub), as the dialog closes or a new one begins.
+fn hub_scan_drop(d : HubDraft) -> Unit {
+  d.scan_gen.set(d.scan_gen.untracked() + 1)
+  let r = d.registration.untracked()
+  d.poll_gen.set(d.poll_gen.untracked() + 1)
+  if r is Some(_) && hub_scan_waits(settings::text(r, "state")) && settings::text(r, "id") != "" {
+    (d.core.call)("connect.hubAdmin", hub_params(d.here.workspace, "", [
+      ("kind", settings::str("feishu")), ("action", settings::str("register.cancel")),
+      ("params", settings::obj([("id", settings::str(settings::text(r, "id")))])),
+    ]), sfbase::answer_unread)
+  }
+  d.registration.set(None)
+}
+
+/// Where the scan stands, in words.
+fn hub_scan_state(d : HubDraft) -> String {
+  let r = d.registration.get()
+  match settings::text(r, "state") {
+    "done" => sf::t("core-misc.connect.feishu.made")
+    "denied" => sf::t("core-misc.connect.feishu.denied")
+    "expired" => sf::t("core-misc.connect.feishu.expired")
+    "failed" | "cancelled" => sf::t("core-misc.connect.feishu.failed")
+    _ => if r.is_none() { sf::t("common.reading") } else { sf::t("core-misc.connect.feishu.waiting") }
+  }
+}
+
+/// Whether the scan ended without a bot (a new code may be made).
+fn hub_scan_ended(d : HubDraft) -> Bool {
+  let r = d.registration.get()
+  let state = settings::text(r, "state")
+  r.is_some() && (settings::text(r, "error") != "" || (!hub_scan_waits(state) && state != "done"))
+}
+
+/// Step 3: a bot made by scanning: the Hub's QR code (its words beside it, or under it where narrow), asked again of
+/// the Hub a few seconds after each answer while it waits; done, the connect added at once.
+fn hub_go_scan(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  // (a bot made by scanning is Feishu's: Lark's switch of an app of one's own, left on before, not carried here)
+  d.lark.set(false)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.feishu.scan"), 3, sf::t("web-pages.connect.feishu.scanNote"))
+  hub_scan_start(d)
+  sf::panel_go_nodes(title, hub_step_body(d, fn(b) {
+    hub_scan_poll(b, d)
+    // (done: added with what it is bound to, once)
+    let completing : signals::Ref[String] = signals::ref_new("")
+    b.reacts(fn() { d.registration.get() }, fn(r) {
+      let id = settings::text(r, "id")
+      if settings::text(r, "state") == "done" && id != "" && completing.v != id {
+        completing.v = id
+        guard hub_draft_config_or_said(d) is Some(fields) else { return }
+        fields.push(("id", settings::str(id)))
+        fields.push(("settings", hub_draft_settings(d, "")))
+        hub_draft_admin(d, "register.complete", settings::obj(fields), fn(value) { hub_draft_added(d, settings::text(Some(value), "connectId")) }, kind="feishu")
+      }
+    })
+    sf::figure_words_node(b, fn(g) {
+      g.pick(fn() { settings::field(d.registration.get(), "qr").is_some() && !hub_scan_ended(d) }, fn(p, code) {
+        if code {
+          sf::qr_code_node(p, fn() { settings::field(d.registration.get(), "qr") }, nc_qr_size, fn() { sf::t("web-pages.connect.feishu.qr") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          return
+        }
+        p.box(fn(place) {
+          sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+          place.pick(fn() { !hub_scan_ended(d) }, fn(m, turning) {
+            if turning {
+              sf::spinner_node(m, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            } else {
+              sf::drawable_node(m, "feishu", nc_feishu_size, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, fn(w) {
+      w.box(fn(l) {
+        sf::style_node(l, fn() { desk_said_line }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        l.show(fn() { settings::text(d.registration.get(), "state") == "done" }, fn(s) {
+          sf::spinner_node(s, size=cd_icon, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        sf::words_node(l, fn() { hub_scan_state(d) }, fn() { if hub_scan_ended(d) { nc_scan_bad } else { sf::card_body } }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      |> ignore
+      nc_bad_node(w, fn() { settings::text(d.registration.get(), "error") })
+      w.show(fn() { d.registration.get().is_some() && !hub_scan_ended(d) && settings::text(d.registration.get(), "state") != "done" }, fn(s) {
+        sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+        sf::words_node(s, fn() { sf::t("web-pages.connect.feishu.scanHint") }, fn() { sf::card_muted }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+        sf::button_node(s, fn() { sf::t("web-pages.connect.feishu.openInFeishu") }, fn() { (d.core.open_link)(settings::text(d.registration.get(), "url")) }, icon="external", disabled=fn() {
+          settings::text(d.registration.get(), "url") == ""
+        }, loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { if hub_scan_ended(d) || d.error.get() != "" { sf::t("web-pages.connect.feishu.newQr") } else { "" } }, fn() { true }, fn() {
+    hub_scan_start(d)
+  }), left=fn() {
+    hub_scan_drop(d)
+    hub_step_moved(d)
+  }, live=fn() { (title, count, lead) })
+}
+
+/// The scan asked again of the Hub a few seconds after each answer while it still waits (Feishu tells the Hub nothing
+/// by itself): only the latest answer's ask goes out (`poll_gen`), quietly; `poll_tick` re-arms the timer even when the
+/// Hub returns the same waiting payload or hits a transient error, backing off on errors.
+fn hub_scan_poll(b : view::View, d : HubDraft) -> Unit {
+  let poll_tick : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+  let err_streak : signals::Ref[Int] = signals::ref_new(0)
+  let last_reg : signals::Ref[String] = signals::ref_new("")
+  let reg_id = fn() { settings::text(d.registration.untracked(), "id") }
+  b.reacts(fn() { (d.registration.get(), poll_tick.get()) }, fn(pair) {
+    let r = pair.0
+    d.poll_gen.set(d.poll_gen.untracked() + 1)
+    if r is Some(_) && hub_scan_waits(settings::text(r, "state")) && settings::text(r, "error") == "" {
+      let at = settings::text(r, "id")
+      if at != last_reg.v {
+        last_reg.v = at
+        err_streak.v = 0
+      }
+      let gen = d.poll_gen.untracked()
+      let mut delay = hub_scan_poll_ms
+      let mut step = 0
+      while step < err_streak.v && delay < 30000.0 {
+        delay = delay * 2.0
+        step = step + 1
+      }
+      if delay > 30000.0 {
+        delay = 30000.0
+      }
+      b.at_moment(b.logic_at() + delay, fn() {
+        if reg_id() != at || d.poll_gen.untracked() != gen {
+          return
+        }
+        if d.busy.untracked() || d.polling.untracked() {
+          poll_tick.set(poll_tick.untracked() + 1)
+          return
+        }
+        d.polling.set(true)
+        (d.core.call)("connect.hubAdmin", hub_params(d.here.workspace, "", [
+          ("kind", settings::str("feishu")), ("action", settings::str("register.status")),
+          ("params", settings::obj([("id", settings::str(at))])),
+        ]), fn(res) {
+          d.polling.set(false)
+          if !d.alive.untracked() || reg_id() != at || d.poll_gen.untracked() != gen {
+            return
+          }
+          match res {
+            Ok(result) => {
+              err_streak.v = 0
+              d.registration.set(Some(result))
+              if hub_scan_waits(settings::text(Some(result), "state")) && settings::text(Some(result), "error") == "" {
+                poll_tick.set(poll_tick.untracked() + 1)
+              }
+            }
+            Err(_) => {
+              if err_streak.v < 4 {
+                err_streak.v = err_streak.v + 1
+              }
+              poll_tick.set(poll_tick.untracked() + 1)
+            }
+          }
+        })
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      |> ignore
+    }
+  })
+}
+
+/// What checking a Feishu app found (`verify`): who its bot is and of which tenant, "" before it was checked.
+fn hub_feishu_verified(v : Option[codec::Json]) -> String {
+  guard v is Some(codec::Json::Object(_)) else { return "" }
+  let identity = match settings::field(v, "identity") { Some(i) => Some(i); None => v }
+  let bot = settings::first_text(identity, ["botName", "name"], "")
+  // (no bot said: no check passed, whatever else came)
+  if bot == "" { return "" }
+  let tenant = settings::text(settings::field(identity, "tenant"), "name")
+  if tenant != "" {
+    sf::t("web-pages.connect.feishu.verified", args=[("bot", bot), ("tenant", tenant)])
+  } else {
+    sf::t("web-pages.connect.feishu.verifiedBot", args=[("bot", bot)])
+  }
+}
+
+/// Step 3: a Feishu (or Lark) app of one's own: where to find it, its App ID and App Secret, Lark's or not, its bot's
+/// name; checked by the Hub before it is added.
+fn hub_go_feishu_app(d : HubDraft) -> Unit {
+  hub_step_moved(d)
+  d.checked.set(None)
+  let (title, count, lead) = hub_step_words(d, sf::t("web-pages.connect.feishu.app"), 3, sf::t("web-pages.connect.feishu.appNote"))
+  let typed = fn(f : ui::Field) { utf16::trim(f.text(), chars=" \t\n") }
+  let ok = fn() { hub_feishu_verified(d.checked.get()) != "" }
+  sf::panel_go_nodes(title, hub_step_body(d, fn(k) {
+    k.reacts(at_start=false, fn() { (d.app_id.text(), d.app_secret.text(), d.lark.get()) }, fn(_) {
+      d.verify_gen.set(d.verify_gen.untracked() + 1)
+      d.checked.set(None)
+    })
+    k.box(fn(l) {
+      sf::style_node(l, fn() { nc_hint_line() }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      sf::words_node(l, fn() { sf::t("web-pages.connect.feishu.appHint") }, fn() { sf::card_muted }, loc="src/sfpages/hub_connect_create.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/hub_connect_create.pion@stillfail") |> ignore
+      sf::link_node(l, fn() { sf::t("web-pages.connect.feishu.openConsole") }, fn() {
+        (d.core.open_link)(if d.lark.untracked() { "https://open.larksuite.com/app" } else { "https://open.feishu.cn/app" })
+      }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    |> ignore
+    sf::field_node(k, fn() { "App ID" }, fn(m) { sf::input_node(m, d.app_id, placeholder="cli_…", label="App ID") |> ignore }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(k, fn() { "App Secret" }, fn(m) { sf::input_node(m, d.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, fn() { d.lark.get() }, fn(now) { d.lark.set(now) }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    sf::field_node(k, fn() { sf::t("web-pages.connect.hub.name") }, hint=fn() { sf::t("web-pages.connect.hub.nameHint") }, fn(m) {
+      sf::input_node(m, d.name, label=sf::t("web-pages.connect.hub.name")) |> ignore
+    }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+    k.show(ok, fn(o) { sf::verify_ok_node(o, fn() { hub_feishu_verified(d.checked.get()) }, loc="src/sfpages/hub_connect_create.pion@stillfail") }, loc="src/sfpages/hub_connect_create.pion@stillfail")
+  }), foot=hub_step_foot(d, fn() { sf::t(if ok() { "web-pages.connect.addConnect" } else { "web-pages.connect.feishu.verify" }) }, fn() {
+    typed(d.app_id) != "" && typed(d.app_secret) != ""
+  }, fn() {
+    if !ok() {
+      let gen = d.verify_gen.untracked()
+      let sent = (hub_draft_kind(d), typed(d.app_id), typed(d.app_secret))
+      hub_draft_admin(d, "verify", settings::obj([("appId", settings::str(sent.1)), ("appSecret", settings::str(sent.2))]), fn(v) {
+        if d.verify_gen.untracked() != gen || (hub_draft_kind(d), typed(d.app_id), typed(d.app_secret)) != sent { return }
+        d.checked.set(Some(v))
+      })
+      return
+    }
+    let more = [
+      ("credentials", hub_make_credentials("feishu", typed(d.app_id), typed(d.app_secret))),
+      ("settings", hub_draft_settings(d, typed(d.name))),
+    ]
+    hub_draft_upsert(d, more)
+  }), left=fn() { hub_step_moved(d) }, live=fn() { (title, count, lead) })
+}
+
+/// Whether its model control's panel is opened as it is made (a fixture's mode's `-model-pop`), once.
+let hub_model_asked : signals::Ref[Bool] = signals::ref_new(false)
+
+/// A new connect of the Hub's as a fixture's mode shows it (settings-new-hub-connect…: `desk` its rest after `hub-new:`):
+/// Slack's or Feishu's first step (`-feishu`), with stations picked by hand (`-manual`), or a later step gone on to.
+pub fn hub_new_fixture(src : sfbase::Source, core : settings::Core, here : settings::Here, desk : String) -> Unit {
+  let feishu = desk.contains("feishu")
+  hub_model_asked.v = desk.contains("model-pop")
+  let d = hub_new_dialog(src, core, here, if feishu { "feishu" } else { "slack" })
+  if desk.contains("manual-route") {
+    d.auto.set(false)
+    d.route.set(["st1"])
+  }
+  if desk.contains("slack-team") || desk.contains("slack-token") || desk.contains("slack-app") || desk.contains("slack-install") {
+    hub_go_team(d)
+    if desk.contains("slack-token") { d.adding.set(true) }
+    if desk.contains("slack-app") || desk.contains("slack-install") {
+      d.team.set("T01")
+      hub_go_app(d)
+    }
+    if desk.contains("slack-install") {
+      d.app.set("A01")
+      hub_go_install(d)
+    }
+  } else if desk.contains("slack-manual") {
+    hub_go_team(d)
+    hub_go_manual(d)
+  } else if desk.contains("way") {
+    hub_go_way(d)
+  } else if desk.contains("scan") {
+    hub_go_way(d)
+    hub_go_scan(d)
+  } else if desk.contains("feishu-app") {
+    hub_go_way(d)
+    d.way.set("app")
+    hub_go_feishu_app(d)
   }
 }

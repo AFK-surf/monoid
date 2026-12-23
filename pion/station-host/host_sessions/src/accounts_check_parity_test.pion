@@ -84,6 +84,11 @@ test "parity(accounts-check): jev zero-HTTP, google-vertex zero-HTTP, opencode-g
   let oc_bad = check_opencode_go_core(now, "http://mock/zen/go", "bad", false, words, mock_provider)
   debug_assert(field(oc_bad, "state") == "failed", "opencode-go bad 401 failed")
   let ant_bad = check_anthropic_api_core(now, "http://mock/ant", "bad", words, mock_provider)
+  debug_assert(field(ant_bad, "reason") == "auth", "401 is an auth rejection")
+  for status in [408, 429, 503] {
+    let outage = check_anthropic_api_core(now, "http://mock/ant", "bad", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((status, "")) })
+    debug_assert(field(outage, "reason") == "transient", "retry temporary HTTP errors")
+  }
   debug_assert(field(ant_bad, "state") == "failed" && saw_x_api_key == "bad", "anthropic-api sends x-api-key")
   let own_good = check_api_provider_core(now, ac_source("custom"), Some("http://mock/own/v1"), Some("chat_completions"), "good", false, words, None, None, mock_provider)
   debug_assert(field(own_good, "state") == "unknown", "custom 404 -> unknown")
@@ -237,7 +242,8 @@ test "parity(accounts-check): claude_subscription_check_core 401 refresh retry, 
   debug_assert(ps2 == "" && pt2 == "" && !profile_uas[1].starts_with("claude-cli/"), "claude_profile_plan_with 403 fallback + no UA")
 }
 
-test "parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering" {
+test "parity(accounts-check): discover_decision_capability_core, resolved_decision_model_fs, and priority ordering" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-ac-dec-" + station_sys::random_hex(6).unwrap_or("0")
 
   // 1. Small non-thinking models sorted first (TS lines 346-349).
@@ -301,4 +307,21 @@ test "parity(accounts-config): profile_view strips legacy machine tags via strip
   debug_assert(field(v2, "name") == "Claude Code", "machine=true strips Local prefix in profile_view")
   let v3 = view_of("{\"id\":\"m3\",\"name\":\"a@x.com（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m3\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(field(v3, "name") == "a@x.com（本机）", "machine=false preserves （本机） in profile_view")
+}
+
+test "parity(accounts-check): Kimi OAuth needs login only for rejected credentials" {
+  for status in [401, 403, 408, 429, 503] {
+    let check = check_api_provider_core(1000L, ac_source("kimi-code"), None, None, "k", true, ac_zh(), None, None, fn(_, _, _, _, _) { Ok((status, "")) })
+    let want = if status == 401 || status == 403 { "login" } else { "unknown" }
+    debug_assert(field(check, "state") == want && prop(check, "reason") is Null, status.to_string())
+  }
+}
+
+test "parity(accounts-cursor): the model list cannot invalidate a verified login" {
+  for status in [401, 403, 429, 503, 0, 200] {
+    let check = check_cursor_subscription_core(1000L, "http://mock", Some(("key", "lin@example.com")), ac_zh(), fn(_, u, _, _, _) {
+      if u == "http://mock/v1/me" { Ok((200, "{}")) } else if status == 0 { Err("timeout") } else { Ok((status, "invalid JSON")) }
+    })
+    debug_assert(field(check, "state") == "ok" && prop(check, "models") is Null, status.to_string())
+  }
 }

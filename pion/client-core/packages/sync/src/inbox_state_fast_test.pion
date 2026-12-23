@@ -1,0 +1,174 @@
+// The existing keep I/O test checks the former upper bound. The exact length is a tight bound.
+fn inbox_json_upper_bound(s : InboxState) -> Int64 {
+  inbox_canonical_byte_len(s)
+}
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "views"
+
+fn fast_bytes(s : InboxState) -> Int {
+  let n = inbox_canonical(s).to_bytes().length()
+  bp_must(inbox_canonical_byte_len(s) == n.to_int64(), "canonical bytes " + n.to_string())
+  n
+}
+
+test "inbox exact bytes include all escapes, signed extremes, optional fields and dot tuples" {
+  let b = StringBuilder::new()
+  for i in 0..<32 { b.write_byte(i as Byte) }
+  b.write_string("\"\\中文🌊")
+  let key = b.to_string()
+  let s = inbox_empty()
+  bp_must(fast_bytes(s) == 35, "empty")
+  let min = -9223372036854775807L - 1L
+  for n in [min, -100L, -1L, 0L, 9L, 10L, 9007199254740991L, 9223372036854775807L] {
+    for q in [None, Some(n)] {
+      s.dismissed.set(key, InboxDismissed::{ at: n, deleted: q.is_some() })
+      s.snoozed.set("", InboxSnoozed::{ at: n, until: n, wake_seq: q })
+      let _ = fast_bytes(s)
+      s.kept.set(key, InboxKept::{ at: n, seq: q, dots: [] })
+      let _ = fast_bytes(s)
+      s.kept_ctx.set(key, n)
+      s.kept_ctx.set("b", 0L)
+      s.kept.set("k", InboxKept::{ at: n, seq: q, dots: [
+        KeptDot::{ actor: key, counter: n, at: n, seq: q },
+        KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: None },
+      ] })
+      let _ = fast_bytes(s)
+      s.kept.clear()
+      let _ = fast_bytes(s)
+      s.kept_ctx.clear()
+    }
+  }
+}
+
+fn fast_long() -> InboxState {
+  let a = ib_long_kept("a1a1a1a1a1a1a1a1", 1)
+  let b = ib_long_kept("b2b2b2b2b2b2b2b2", 2)
+  let c = ib_long_kept("c3c3c3c3c3c3c3c3", 3)
+  inbox_merge(inbox_merge(a, b, 1000L), c, 1000L)
+}
+
+fn fast_full(extra : Int) -> InboxState {
+  let s = fast_long()
+  bp_must(fast_bytes(s) == 59876 && crypto::sha256_hex(inbox_canonical(s).to_bytes()) == "11b987081f66b9c5cde86050ccd9ef534fd0d072c836a7068a599a098648f909", "TypeScript")
+  let mut key = ""
+  for _ in 0..<(113 + extra) { key += "x" }
+  s.dismissed.set(key, InboxDismissed::{ at: 1L, deleted: false })
+  bp_must(fast_bytes(s) == 60000 + extra, "boundary")
+  s
+}
+
+test "inbox byte trim after count, expiry and actor bounds agrees with serializing successive prefixes" {
+  let full = fast_full(0)
+  bp_must(inbox_state_equal(inbox_trim(full, 1L), full), "exact fit")
+  let over = fast_full(1)
+  bp_must(inbox_state_equal(inbox_trim(over, 1L), fast_long()), "one byte over")
+  let s = inbox_empty()
+  for i in 0..<258 {
+    s.dismissed.set((999 - i).to_string(), InboxDismissed::{ at: 1L, deleted: i == 0 })
+  }
+  s.snoozed.set("old", InboxSnoozed::{ at: 1L, until: 2L, wake_seq: None })
+  s.snoozed.set("off", InboxSnoozed::{ at: 3L, until: 0L, wake_seq: None })
+  let cut = inbox_trim(s, 2L)
+  bp_must(cut.snoozed.length() == 0 && cut.dismissed.length() == 256 && !cut.dismissed.contains("999") && !cut.dismissed.contains("742"), "tiers and tied keys")
+  for i in 0..<65 {
+    let actor = "device" + i.to_string()
+    full.kept_ctx.set(actor, 1L)
+    full.kept.set(actor, inbox_kept_of_dots([KeptDot::{ actor, at: (i + 2).to_int64(), seq: None, counter: 1L }]))
+  }
+  let bounded = inbox_trim_to(full, 1L, 256)
+  bp_must(bounded.kept_ctx.length() == 64 && !bounded.kept.contains("device0") && fast_bytes(bounded) > 60000, "bound before byte trim")
+  let mut count = bounded.kept.length() + bounded.dismissed.length()
+  let mut expected = bounded
+  while inbox_canonical(expected).to_bytes().length() > 60000 {
+    count -= 1
+    expected = inbox_trim_to(bounded, 1L, count)
+  }
+  bp_must(inbox_canonical(inbox_trim(full, 1L)) == inbox_canonical(expected), "minimal drop")
+}
+
+test "inbox tied records keep canonical ordering, non-normal dots are rebuilt and observed dots removed" {
+  let d = InboxDismissed::{ at: 1L, deleted: false }
+  let z = InboxSnoozed::{ at: 1L, until: 9L, wake_seq: None }
+  let k = InboxKept::{ at: 1L, seq: Some(9L), dots: [] }
+  for other in [d, InboxDismissed::{ at: 1L, deleted: true }] {
+    let got = inbox_newer_dismissed(d, other)
+    bp_must(!got.deleted, "closing brace sorts after comma")
+  }
+  for other in [z, InboxSnoozed::{ at: 1L, until: 10L, wake_seq: None }, InboxSnoozed::{ at: 1L, until: 9L, wake_seq: Some(1L) }] {
+    let canon = fn(e : InboxSnoozed) -> String { views::preset_records_canonical(inbox_snoozed_json(e)) }
+    bp_must(canon(inbox_newer_snoozed(other, z)) == (if canon(z) > canon(other) { canon(z) } else { canon(other) }), "snooze tie")
+  }
+  for q in [Some(9L), Some(10L), None] {
+    let other = InboxKept::{ at: 1L, seq: q, dots: [] }
+    let canon = fn(e : InboxKept) -> String { views::preset_records_canonical(inbox_kept_json(e)) }
+    bp_must(canon(inbox_newer_kept(other, k)) == (if canon(k) > canon(other) { canon(k) } else { canon(other) }), "legacy tie")
+  }
+  let x = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L) }
+  let y = KeptDot::{ actor: "b", counter: 2L, at: 4L, seq: None }
+  let a = inbox_empty()
+  let b = inbox_empty()
+  for e in [
+    InboxKept::{ at: 4L, seq: Some(3L), dots: [y, x] },
+    InboxKept::{ at: 4L, seq: Some(3L), dots: [x, x, y] },
+    InboxKept::{ at: 3L, seq: Some(3L), dots: [x, y] },
+    InboxKept::{ at: 4L, seq: None, dots: [x, y] },
+  ] {
+    a.kept.set("k", e)
+    bp_must(!inbox_kept_is_normalized(e), "invalid")
+    for merged in [inbox_merge(a, a, 0L), inbox_merge(a, b, 0L), inbox_merge(b, a, 0L)] {
+      let got = merged.kept.get("k").unwrap_or(k)
+      bp_must(inbox_kept_is_normalized(got) && inbox_dots_equal(got.dots, [x, y]), "rebuilt")
+    }
+  }
+  a.kept.set("k", inbox_kept_of_dots([x, y]))
+  bp_must(inbox_state_equal(a, inbox_merge(a, b, 0L)), "unseen")
+  b.kept_ctx.set("a", 1L)
+  bp_must(inbox_dots_equal(inbox_merge(b, a, 0L).kept.get("k").unwrap_or(k).dots, [y]), "partial")
+  b.kept_ctx.set("b", 2L)
+  bp_must(inbox_merge(a, b, 0L).kept.length() == 0, "observed")
+}
+
+test "inbox carry on SQLite sends only changes, including expiry and a full local branch" {
+  for mode in 0..<4 {
+    let rt = effect::Runtime::new()
+    let (core, _) = pcs_open(rt, 1)
+    let st = CarryStation::new()
+    core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+    core.note_station_link(DL_ST, ConnectionState::Connected)
+    rt.advance(100)
+    let now = core.choose_now()
+    let local = if mode == 3 { fast_full(0) } else { inbox_empty() }
+    if mode == 0 || mode == 1 {
+      local.snoozed.set("s", InboxSnoozed::{ at: 1L, until: if mode == 0 { now + 1000L } else { now }, wake_seq: None })
+      bp_must(inbox_has_expired_snoozed(local, now) == (mode == 1), "expiry")
+    }
+    if mode == 2 { local.dismissed.set("d", InboxDismissed::{ at: 1L, deleted: false }) }
+    let remote = if mode == 3 { fast_long() } else if mode == 2 { inbox_empty() } else { local }
+    let sub = core.progress_who(OPS_WS).unwrap_or("")
+    bp_must(core.inbox_write(OPS_WS, sub, inbox_held_none(), (Some(local), [], []), false) is Ok(_), "seed")
+    let expected = inbox_merge(local, remote, core.choose_now())
+    let get = "GET /inbox-state"
+    let put = "PUT /inbox-state"
+    core.inbox_carry(DL_ST)
+    let _ = rt.run_ready()
+    st.answer(get, 200, "{\"state\":" + inbox_canonical(remote) + "}")
+    let _ = rt.run_ready()
+    let n = if mode == 0 { 0 } else { 1 }
+    bp_must(ss_count(st, put) == n, "PUT count mode " + mode.to_string() + " at " + now.to_string() + " " + st.seen.join(","))
+    if n == 1 {
+      let body = st.body_of(put)
+      bp_must(body == "{\"state\":" + base_codec::json_stringify(inbox_state_json(expected)) + "}", "exact PUT")
+      st.answer(put, 200, body)
+      let _ = rt.run_ready()
+    }
+    core.inbox_carry(DL_ST)
+    let _ = rt.run_ready()
+    st.answer(get, 200, "{\"state\":" + inbox_canonical(expected) + "}")
+    let _ = rt.run_ready()
+    bp_must(ss_count(st, put) == n && inbox_state_equal(core.inbox_state_shown(OPS_WS), expected), "converged")
+    core.stop()
+  }
+}
