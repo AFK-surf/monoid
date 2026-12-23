@@ -4111,34 +4111,51 @@ test("darwin-arm64 desktop-mac builds capture nm symbol maps and UUIDs before st
     -1,
   );
   const betaBuildUploadIdx = betaBuildSteps.findIndex((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
+  const betaBuildBudgetIdx = betaBuildSteps.findIndex((s) => (s as { id?: string }).id === "symmap-budget");
   assert.ok(betaMacUnsignedIdx >= 0 && betaBuildLastSaveIdx > betaMacUnsignedIdx);
   assert.equal(betaBuildUploadIdx, betaBuildSteps.length - 1, "desktop-build uploads symmaps at the end of the job");
-  assert.ok(betaBuildUploadIdx > betaBuildLastSaveIdx, "desktop-build uploads symmaps after cache saves");
+  assert.equal(betaBuildBudgetIdx, betaBuildUploadIdx - 1, "desktop-build checks JOB_END immediately before uploading symmaps");
+  assert.ok(betaBuildBudgetIdx > betaBuildLastSaveIdx, "desktop-build checks symmap budget after cache saves");
+  const betaBuildBudget = betaBuildSteps[betaBuildBudgetIdx]!;
   const betaBuildUpload = betaBuildSteps[betaBuildUploadIdx];
+  const betaBuildCond = "github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'";
+  assert.equal(betaBuildBudget.if, betaBuildCond);
+  assert.equal(betaBuildBudget["continue-on-error"], true);
+  assert.ok(
+    betaBuildSteps.some((s) => String(s.run ?? "").includes('echo "JOB_END=$(( $(date +%s) +')),
+    "pipeline.yml desktop-build records JOB_END",
+  );
   checkDesktopSymmapUpload(
     "pipeline.yml desktop-build",
     betaBuildUpload,
     "desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}",
     "${{ runner.temp }}/symmaps",
   );
-  assert.equal(
-    betaBuildUpload?.if,
-    "github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'",
-  );
+  assert.equal(betaBuildUpload?.if, `${betaBuildCond} && steps.symmap-budget.outputs.run == 'true'`);
 
   const betaDesktopSteps = pipelineJobs["desktop"]!.steps!;
   const betaHandIdx = betaDesktopSteps.findIndex((s) => (s as { id?: string }).id === "hand");
+  const betaDesktopBudgetIdx = betaDesktopSteps.findIndex((s) => (s as { id?: string }).id === "symmap-budget");
   const betaDesktopUploadIdx = betaDesktopSteps.findIndex((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
   assert.ok(betaHandIdx >= 0);
-  assert.equal(betaDesktopUploadIdx, betaHandIdx + 1, "desktop uploads symmaps after signing, notarization, and handoff");
+  assert.equal(betaDesktopBudgetIdx, betaHandIdx + 1, "desktop checks JOB_END after signing, notarization, and handoff");
+  assert.equal(betaDesktopUploadIdx, betaDesktopBudgetIdx + 1, "desktop uploads symmaps immediately after budget check");
+  const betaDesktopBudget = betaDesktopSteps[betaDesktopBudgetIdx]!;
   const betaDesktopUpload = betaDesktopSteps[betaDesktopUploadIdx];
+  const betaDesktopCond = "github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''";
+  assert.equal(betaDesktopBudget.if, betaDesktopCond);
+  assert.equal(betaDesktopBudget["continue-on-error"], true);
+  assert.ok(
+    betaDesktopSteps.some((s) => String(s.run ?? "").includes('echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"')),
+    "pipeline.yml desktop records JOB_END",
+  );
   checkDesktopSymmapUpload(
     "pipeline.yml desktop",
     betaDesktopUpload,
     "desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}",
     ".ci/mac-unsigned/symmaps",
   );
-  assert.equal(betaDesktopUpload?.if, "github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''");
+  assert.equal(betaDesktopUpload?.if, `${betaDesktopCond} && steps.symmap-budget.outputs.run == 'true'`);
 
   const stableJobs = docs[".github/workflows/stable.yml"]!.jobs!;
   const stableBuildSteps = stableJobs["desktop-build"]!.steps!;
@@ -4148,17 +4165,73 @@ test("darwin-arm64 desktop-mac builds capture nm symbol maps and UUIDs before st
   assert.match(stableBuildRun, /DESKTOP_MAC_SYMMAP_DIR="\$RUNNER_TEMP\/unsigned\/symmaps"/);
 
   const stableDesktopSteps = stableJobs["desktop"]!.steps!;
+  assert.match(
+    String(stableDesktopSteps[0]?.run ?? ""),
+    /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 10 \* 60 - 5 \)\)" >> "\$GITHUB_ENV"/,
+    "stable.yml desktop records 10m JOB_END in its first step",
+  );
   const stableSignIdx = stableDesktopSteps.findIndex(
     (s) => s.name === "Sign, notarize and publish the stable Mac app with its original signing identity",
   );
+  const stableBudgetIdx = stableDesktopSteps.findIndex((s) => (s as { id?: string }).id === "symmap-budget");
   const stableUploadIdx = stableDesktopSteps.findIndex((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
-  assert.ok(stableSignIdx >= 0 && stableUploadIdx > stableSignIdx, "stable desktop uploads symmaps after sign and publish");
+  assert.ok(stableSignIdx >= 0 && stableBudgetIdx > stableSignIdx, "stable desktop checks JOB_END after sign and publish");
+  assert.equal(stableUploadIdx, stableBudgetIdx + 1, "stable desktop uploads symmaps immediately after budget check");
+  const stableBudget = stableDesktopSteps[stableBudgetIdx]!;
+  assert.equal(stableBudget.if, undefined);
+  assert.equal(stableBudget["continue-on-error"], true);
   checkDesktopSymmapUpload(
     "stable.yml desktop",
     stableDesktopSteps[stableUploadIdx],
     "desktop-mac-symmap-stable-darwin-arm64-${{ needs.plan.outputs.sha }}",
     "${{ runner.temp }}/unsigned/symmaps",
   );
+  assert.equal(stableDesktopSteps[stableUploadIdx]?.if, "steps.symmap-budget.outputs.run == 'true'");
+});
+
+test("desktop-mac symmap-budget steps require at least 90 s remaining JOB_END", (t) => {
+  const targets = [
+    { wf: ".github/workflows/pipeline.yml", job: "desktop-build" },
+    { wf: ".github/workflows/pipeline.yml", job: "desktop" },
+    { wf: ".github/workflows/stable.yml", job: "desktop" },
+  ] as const;
+  const dir = mkdtempSync(join(tmpdir(), "desktop-mac-symmap-budget-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  for (const [idx, { wf, job }] of targets.entries()) {
+    const step = docs[wf]!.jobs![job]!.steps!.find((s) => (s as { id?: string }).id === "symmap-budget");
+    assert.ok(step?.run, `${wf}::${job} defines symmap-budget run script`);
+
+    const runBudget = (label: string, jobEndOffsetSec: number | null) => {
+      const outputFile = join(dir, `${idx}-${job}-${label}.out`);
+      const env: Record<string, string> = {
+        PATH: "/usr/bin:/bin",
+        HOME: dir,
+        GITHUB_OUTPUT: outputFile,
+      };
+      if (jobEndOffsetSec !== null) {
+        env.JOB_END = String(Math.floor(Date.now() / 1000) + jobEndOffsetSec);
+      }
+      const res = spawnSync("/usr/bin/env", ["bash", "-euo", "pipefail", "-c", String(step.run)], {
+        env,
+        encoding: "utf8",
+      });
+      assert.ifError(res.error);
+      assert.equal(res.status, 0, `${wf}::${job} (${label}): ${res.stderr}`);
+      return { res, output: readFileSync(outputFile, "utf8").trim() };
+    };
+
+    const enough = runBudget("enough", 120);
+    assert.equal(enough.output, "run=true", `${wf}::${job}: 120 s left enables upload`);
+
+    const short = runBudget("short", 89);
+    assert.equal(short.output, "run=false", `${wf}::${job}: 89 s left skips upload`);
+    assert.match(short.res.stdout, /skipping desktop-mac symbol map upload/);
+
+    const unset = runBudget("unset", null);
+    assert.equal(unset.output, "run=false", `${wf}::${job}: unset JOB_END skips upload`);
+    assert.match(unset.res.stdout, /skipping desktop-mac symbol map upload/);
+  }
 });
 
 test("darwin-arm64 desktop-mac symmap and UUID capture are best-effort under set -euo pipefail", (t) => {

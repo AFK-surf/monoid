@@ -333,7 +333,9 @@ jobs:
       MBUI_FRESH: 1
       HANDED: ${{ needs.desktop-build.outputs.hand }}
     steps:
-      - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+      - run: |
+          echo "JOB_END=$(( $(date +%s) + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
+          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
@@ -381,7 +383,19 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # names, one word each
           STILLFAIL_RELEASE_TOOLS_ROOT="$GITHUB_WORKSPACE" sh "$RUNNER_TEMP/release-put.sh" --drop $HANDED
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Upload darwin-arm64 desktop-mac symbol map
+        if: steps.symmap-budget.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/upload-artifact@v7

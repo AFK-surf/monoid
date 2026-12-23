@@ -6810,8 +6810,20 @@ jobs:
         with:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
-      - name: Upload darwin-arm64 desktop-mac symbol map
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
         if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && steps.symmap-budget.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/upload-artifact@v7
@@ -7019,8 +7031,20 @@ jobs:
               echo "monoid_key=$monoid_key" >> "$GITHUB_OUTPUT"
             fi
           fi
-      - name: Upload darwin-arm64 desktop-mac symbol map
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
         if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != '' && steps.symmap-budget.outputs.run == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/upload-artifact@v7
