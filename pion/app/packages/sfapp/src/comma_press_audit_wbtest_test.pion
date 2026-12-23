@@ -121,7 +121,12 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
   let here = fn(s : ui::SemNode) { "\{s.label}@\{s.rect.0},\{s.rect.1},\{s.rect.2},\{s.rect.3}" }
   let queue = keys_in((0.0, 0.0, ww, wh))
   let queued : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for s in queue { queued.set(here(s), true) }
+  // Track initial (label, w, h) keys so layout-shifted siblings entering a hovered rect do not poison `hover_reveals`.
+  let pre_shapes : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for s in queue {
+    queued.set(here(s), true)
+    if !phone { pre_shapes.set("\{s.label}|\{s.rect.2}x\{s.rect.3}", true) }
+  }
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let bar_file = "stillfail/src/sfapp/bar_node.pion"
   // Known kinds only read hover-revealed semantics and leave the drawn tree unchanged, so reuse `drawn` until an
@@ -182,7 +187,7 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
         if queued.get(here(k)) is Option::None {
           queued.set(here(k), true)
           queue.push(k)
-          if hover_reveals is Some(hr) { hr.set(kind, true) }
+          if hover_reveals is Some(hr) && pre_shapes.get("\{k.label}|\{k.rect.2}x\{k.rect.3}") is Option::None { hr.set(kind, true) }
         }
       }
       pointer_dirty = true
@@ -201,7 +206,7 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
       if queued.get(here(k)) is Option::None {
         queued.set(here(k), true)
         queue.push(k)
-        if hover_reveals is Some(hr) { hr.set(kind, true) }
+        if hover_reveals is Some(hr) && pre_shapes.get("\{k.label}|\{k.rect.2}x\{k.rect.3}") is Option::None { hr.set(kind, true) }
       }
     }
     for d in cpa_on(tree, s.rect) { shapes.push(d) }
