@@ -302,12 +302,19 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
     match standing {
       "outside" => {
         let state = fn() { text(field(p(), "pair"), "state") }
+        let app_hint = fn() { text(p(), "restartAppHintText") }
+        let dialog_lead = fn() { text(p(), "restartAppDialogLeadText") }
         let approvers = fn() { items(p(), "approvers") }
         // (an approval asked for on this page, however it ended: a refusal that began no try, the core's
         // `personal_unheld`, leaves no state, and what it tells the person to choose must be there to choose)
         let asked : signals::Signal[Bool] = signals::signal(false)
         sf::waiting_page_node(w, "shield-check", fn() { tr("android-misc.adb.lock.join") }, outside_note, fn(col) {
-          col.show(fn() { state() != "" && state() != "done" }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+          col.show(fn() { state() != "" && state() != "done" && !(state() == "none" && app_hint() != "") }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+          col.show(fn() { (state() == "none" || state() == "failed") && app_hint() != "" }, fn(h) {
+            sf::words_node(h, app_hint, fn() { personal_note_centred.then(ui::text_style(color=.WarnInk, weight=.Medium)) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+            .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           col.show(fn() { state() == "" || state() == "none" || state() == "failed" || state() == "done" }, fn(s) {
             sf::button_node(s, fn() { tr("web-pages.security.request") }, fn() {
               asked.set(true)
@@ -322,12 +329,14 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
             sf::button_node(s, fn() { tr("android-misc.personal.restart") }, fn() {
               restart_own_dialog(fn() { act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said)) }, fn() {
                 act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))
-              })
+              }, app_hint=signals::untracked(app_hint), dialog_lead=signals::untracked(dialog_lead))
             }, tone=.Ghost, busy=fn() { is_doing(core, ["adb.personalRestart"], []) }, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
             |> ignore
-            sf::words_node(s, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")
-            .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
-            |> ignore
+            s.show(fn() { app_hint() == "" }, fn(n) {
+              sf::words_node(n, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           col.show(fn() { !((match state() { "code" | "wrong" | "checking" => true, _ => false })) && approvers().length() > 0 }, fn(room) {
             personal_approvers_node(room, approvers)

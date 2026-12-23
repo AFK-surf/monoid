@@ -21,8 +21,11 @@ test "restart hint uses the account's seen approvers before dialing and ignores 
     if core.restart_app_hint([]).is_some() { panic(label) }
   }
   core.lock_writes.personal.seen = [form_to_codec(restart_hint_entry("still.fail Desktop · Example"))]
-  if core.restart_app_hint([]) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "still.fail"), ("current", "monoid")])) {
+  if core.restart_app_hint([]) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "still.fail")])) {
     panic("open still.fail for approval")
+  }
+  if core.restart_app_dialog_lead([]) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppDialogLead", [("old", "still.fail")])) {
+    panic("dialog lead points to still.fail")
   }
 }
 
@@ -34,11 +37,77 @@ test "restart hint points back to monoid and still permits lock.restartOwn after
   cloud.wire(core)
   let old = restart_hint_entry("monoid Android · Example")
   pl_pin(core, [old])
-  if core.restart_app_hint(core.personal_dialled()) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "monoid"), ("current", "still.fail")])) {
+  if core.restart_app_hint(core.personal_dialled()) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "monoid")])) {
     panic("open monoid for approval")
+  }
+  if core.restart_app_dialog_lead(core.personal_dialled()) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppDialogLead", [("old", "monoid")])) {
+    panic("dialog lead points to monoid")
   }
   let _ = lw_call(core, 12, "lock.restartOwn", pt_ws_param(LW_WS))
   cloud.reply(200, base_codec::json_obj([]))
   st.reply_any(200, "{}")
   if core.person_lock_root() == lw_hash(old) || core.personal_standing() != "member" { panic("restart did not complete") }
+}
+
+test "restart hint is emitted on both lock and adbShare.personal only for cross-brand approvers in none or failed state" {
+  let expected_hint = i18n::tr("zh", "core-misc.lock.restartAppHint", [("old", "monoid")])
+  let expected_lead = i18n::tr("zh", "core-misc.lock.restartAppDialogLead", [("old", "monoid")])
+  for brand in ["monoid Android · Example", "still.fail Android · Example", "Example still.fail"] {
+    let want_brand = brand == "monoid Android · Example"
+    let keys = pt_keys()
+    let personal_seed = lw_seed(221)
+    let fresh_seed = lw_seed(222)
+    let device = form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(personal_seed))),
+      ("id", lw_s(lw_pub_hex(keys.a1_base))),
+      ("label", lw_s(brand)),
+      ("sign_key", lw_s(ed25519_key_id(keys.a1_sign))),
+    ])
+    let person = lw_entry(personal_seed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("u-alice")),
+      ("device", device),
+    ]))
+    let (w, _, _) = pp_world("restart-hint-topics-" + brand, [person], personal_seed, fresh_seed)
+    w.fresh.lang = "zh"
+    pl_pin(w.fresh, [person])
+    b6b2b_admit_fresh_to_workspace(w, keys)
+    // Before any pairing attempt (`pair == null`), neither topic emits either cross-brand text field.
+    let lock_idle = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+    let adb_idle = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))[0]
+    lw_must(base_codec::json_get(lock_idle, "restartAppHintText").is_none(), brand + " idle lock hint")
+    lw_must(base_codec::json_get(lock_idle, "restartAppDialogLeadText").is_none(), brand + " idle lock lead")
+    lw_must(base_codec::json_get(adb_idle, "restartAppHintText").is_none(), brand + " idle adbShare hint")
+    lw_must(base_codec::json_get(adb_idle, "restartAppDialogLeadText").is_none(), brand + " idle adbShare lead")
+    // Start a personal pairing attempt so `personal_pair_state` produces a real `pair` object.
+    pt_call(w.fresh, 1001, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pt_settle(w.rt)
+    pp_cloud_says(w, [person])
+    let y = match w.fresh.pair.trying { Some(t) => t; None => panic(brand + " no pairing attempt") }
+    for st in ["none", "failed", "finding", "code", "checking", "done"] {
+      y.state = st
+      y.approved_in = None
+      let lock_me = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+      let adb_p = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))[0]
+      let adb_pair = base_codec::json_get(adb_p, "pair").unwrap_or(base_codec::json_null())
+      if st != "done" {
+        lw_must(proto_str(adb_pair, "state") == Some(st), brand + " adbShare pair state " + st)
+      }
+      let want = want_brand && (st == "none" || st == "failed")
+      let lock_hint = pair_jstr(lock_me, "restartAppHintText")
+      let lock_lead = pair_jstr(lock_me, "restartAppDialogLeadText")
+      let adb_hint = pair_jstr(adb_p, "restartAppHintText")
+      let adb_lead = pair_jstr(adb_p, "restartAppDialogLeadText")
+      if want {
+        lw_must(lock_hint == Some(expected_hint), brand + " " + st + " lock hint")
+        lw_must(lock_lead == Some(expected_lead), brand + " " + st + " lock lead")
+        lw_must(adb_hint == Some(expected_hint), brand + " " + st + " adbShare hint")
+        lw_must(adb_lead == Some(expected_lead), brand + " " + st + " adbShare lead")
+      } else {
+        lw_must(lock_hint.is_none(), brand + " " + st + " unexpected lock hint")
+        lw_must(lock_lead.is_none(), brand + " " + st + " unexpected lock lead")
+        lw_must(adb_hint.is_none(), brand + " " + st + " unexpected adbShare hint")
+        lw_must(adb_lead.is_none(), brand + " " + st + " unexpected adbShare lead")
+      }
+    }
+  }
 }

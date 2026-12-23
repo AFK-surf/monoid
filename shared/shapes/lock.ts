@@ -68,6 +68,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["confirmText", opt("String"), { said: true, doc: "With `stateText`: the button that says this device's signer on its person's own lock (`lock.confirmSigner`),\nasking once." }],
     ["restartText", opt("String"), { said: true, doc: "Waiting on its person's own lock it is not on (`ownLock`), none of their devices on it answering: the\nbutton that makes this device their only trusted device (`lock.restartOwn`), offered once none answered." }],
     ["restartAppHintText", opt("String"), { said: true, doc: "Where another app can approve this device, suggest opening it before a reset." }],
+    ["restartAppDialogLeadText", opt("String"), { said: true, doc: "Where another app can approve this device, lead copy for the reset confirmation dialog." }],
     ["restartNoteText", opt("String"), { said: true, doc: "With `restartText`: what choosing it does (the workspaces' admins to take them out and add them again, their\nother devices approved again)." }],
     ["replacedTitleText", opt("String"), { said: true, doc: "Its person's own lock pinned here was begun anew on another device (personal-lock.ts `replaced`): the\nwaiting page's title in its place." }],
     ["replacedNoteText", opt("String"), { said: true, doc: "With `replacedTitleText`: that only the person does so, and not to go on if they did not." }],

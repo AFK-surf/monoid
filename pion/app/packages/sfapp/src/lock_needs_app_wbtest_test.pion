@@ -169,6 +169,82 @@ test "none of its person's devices answering: they are listed, a phone and a com
 }
 
 ///|
+test "lock-restart-hint shows merged cross-brand lead without stacking hint and confirmLead, on every screen" {
+  let faults : Array[String] = []
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
+  for mode in ["lock-restart-hint", "lock-restart-hint-security"] {
+    for win in corner_windows {
+      let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:158:15-158:41@stillfail")
+      let at = "\{mode} \{win.0}"
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(words.contains(hint)) { panic("\{at}: cross-brand hint shown on page (\{words})") }
+      if !(words.contains("我的其它设备都不在了")) { panic("\{at}: restart button offered (\{words})") }
+      if words.contains(restart_piece) { panic("\{at}: consequences omitted before confirmation (\{words})") }
+      lock_own_faults(t, at, faults)
+      if mode.ends_with("-security") {
+        continue
+      }
+      tap_seen(t, win, "我的其它设备都不在了")
+      t.run_for(ui::move_most_ms)
+      let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      if !(asked.contains(dialog_lead)) { panic("\{at}: dialog shows merged cross-brand lead (\{asked})") }
+      if asked.contains(sf::t("android-misc.personal.restart.confirmLead")) { panic("\{at}: dialog must not stack confirmLead (\{asked})") }
+      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmDevices")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: dialog shows all four consequences (\{asked})") }
+      if !(t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_) && t.find(sf::t("android-misc.personal.restart.confirmGo")) is Some(_)) { panic("\{at}: dialog offers retry and confirm") }
+      lock_own_faults(t, "\{at} asked", faults)
+    }
+  }
+  if faults.length() > 0 {
+    ui::log((faults.join("\n")).to_string())
+  }
+  if !(faults == []) { panic("lock-restart-hint: the audit's faults") }
+}
+
+///|
+test "settings-adb-lock-outside-hint click flow: dialog shows single merged lead, retry triggers adb.personalJoin, confirm triggers adb.personalRestart" {
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
+  // Retry branch -> lock-finding (`adb.personalJoin`).
+  for win in corner_windows {
+    let t = screen_in("settings-adb-lock-outside-hint", win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:195:15-195:41@stillfail")
+    let at = "adb-hint-retry \{win.0}"
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(words.contains(hint)) { panic("\{at}: cross-brand hint shown (\{words})") }
+    if words.contains(sf::t("android-misc.personal.none.found")) { panic("\{at}: contradictory none.found hidden (\{words})") }
+    if words.contains("重设后") { panic("\{at}: duplicate restart note hidden (\{words})") }
+    tap_seen(t, win, "我的其它设备都不在了")
+    t.run_for(ui::move_most_ms)
+    let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(asked.contains(dialog_lead)) {
+      panic("\{at}: dialog shows merged lead (\{asked})")
+    }
+    if asked.contains(sf::t("android-misc.personal.restart.confirmLead")) {
+      panic("\{at}: dialog must not stack confirmLead (\{asked})")
+    }
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmRetry"))
+    t.run_for(ui::move_most_ms)
+    let after_retry = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if !(after_retry.contains(sf::t("android-misc.personal.finding"))) {
+      panic("\{at}: retry triggered adb.personalJoin (\{after_retry})")
+    }
+  }
+  // Confirm branch -> lock-member (`adb.personalRestart`).
+  for win in corner_windows {
+    let t = screen_in("settings-adb-lock-outside-hint", win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:215:15-215:41@stillfail")
+    let at = "adb-hint-confirm \{win.0}"
+    tap_seen(t, win, "我的其它设备都不在了")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))
+    t.run_for(ui::move_most_ms)
+    let after_reset = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+    if after_reset.contains("我的其它设备都不在了") || after_reset.contains(sf::t("android-misc.adb.lock.join")) {
+      panic("\{at}: confirm triggered adb.personalRestart (\{after_reset})")
+    }
+  }
+}
+
+///|
 test "made its person's only trusted device: whom to ask, no button, on every screen" {
   let faults : Array[String] = []
   for mode in ["lock-rebound", "lock-rebound-security"] {
