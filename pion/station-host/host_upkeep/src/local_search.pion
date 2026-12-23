@@ -100,8 +100,11 @@ fn search_personal_enabled_from(cfg_text : Option[String]) -> Bool {
 }
 
 /// `mdfind` asked for at most `ms` (FILE_SEARCH_MS, less what is left of the search's deadline).
-fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> Array[String] {
-  if query == "" || dirs.length() == 0 || lim <= 0 || ms <= 0L || host_runtime::cancelled(tok) { return [] }
+/// Returns `(paths, timed_out)`: `timed_out` is `true` when `ms <= 0L` or `command` fails while not cancelled.
+fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> (Array[String], Bool) {
+  if query == "" || dirs.length() == 0 || lim <= 0 { return ([], false) }
+  if ms <= 0L { return ([], true) }
+  if host_runtime::cancelled(tok) { return ([], false) }
   let argv : Array[String] = ["mdfind", "-0"]
   for d in dirs {
     argv.push("-onlyin")
@@ -116,9 +119,9 @@ fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : 
         paths.push(p)
         if paths.length() >= lim { break }
       }
-      paths
+      (paths, false)
     }
-    Err(_) => []
+    Err(_) => ([], !host_runtime::cancelled(tok))
   }
 }
 
@@ -137,6 +140,8 @@ fn search_files_group_with(
   again : Bool = false,
   spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
   helper : Option[FileSearchHelper] = None,
+  world~ : Option[World] = None,
+  spot_runner~ : Option[SpotRunner] = None,
 ) -> Result[Option[base_codec::Json], String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
@@ -174,6 +179,8 @@ fn search_files_group_with(
     helper=helper,
     walk_ms=walk_ms,
     until_ms=Some(deadline),
+    world~,
+    spot_runner~,
   ))
 }
 
@@ -190,11 +197,8 @@ fn search_files_group(
   file_helper : Option[FileSearchHelper] = None,
 ) -> Result[Option[base_codec::Json], String] {
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  let spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = if station_sys::os_name() == "darwin" {
-    Some(fn(q : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
-      let rest = deadline - host_shim::now_ms()
-      run_mdfind(w, q, dirs, lim, tok, ms=if rest < FILE_SEARCH_MS { rest } else { FILE_SEARCH_MS })
-    })
+  let spot_runner : Option[SpotRunner] = if station_sys::os_name() == "darwin" {
+    Some(SpotRunner::Native(w, deadline))
   } else {
     None
   }
@@ -209,8 +213,9 @@ fn search_files_group(
     deadline,
     typist=typist,
     again=again,
-    spotlight=spotlight,
     helper=file_helper,
+    world=Some(w),
+    spot_runner~,
   )
 }
 
@@ -362,6 +367,9 @@ pub fn run_local_search(
     conn_verified~,
     expected_file_id~,
     read_conn~,
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, data, viewer, req_typist, req_again)),
+    helper_after_db=file_helper,
   )
 }
 
@@ -535,6 +543,9 @@ pub fn run_local_search_with(
   sidecar_db~ : Option[sql_db::Db] = None,
   sidecar_fallback_status~ : Option[String] = None,
   on_sidecar_invalidate~ : Option[() -> Unit] = None,
+  world~ : Option[World] = None,
+  files_task~ : Option[SearchFilesTask] = None,
+  helper_after_db~ : Option[FileSearchHelper] = None,
 ) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
   if ask.query.trim() == "" { return Err("search requires a query") }
@@ -570,6 +581,7 @@ pub fn run_local_search_with(
     deadline_truncated : Bool,
     more_hits : Bool,
     kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
+    extra_cpu_ns : Int64,
     idx_eligible_override : Option[Bool],
   ) -> Unit {
     let eff_eligible = match idx_eligible_override {
@@ -597,6 +609,7 @@ pub fn run_local_search_with(
         more_hits~,
         idx_eligible=eff_eligible,
         kind_ms~,
+        extra_cpu_ns~,
       ),
     )
   }
@@ -610,7 +623,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -697,7 +710,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -758,6 +771,9 @@ pub fn run_local_search_with(
     now_ms=clock_ms,
     sidecar_db=active_sidecar,
     expected_main_file_id=expected_file_id,
+    world~,
+    files_task~,
+    helper_after_db~,
   )
   match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
   let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem, q_obs) = match search_res {
@@ -765,7 +781,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -812,6 +828,7 @@ pub fn run_local_search_with(
       q_obs.deadline_truncated,
       q_obs.more_hits,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
+      q_obs.extra_cpu_ns,
       Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
     )
   }

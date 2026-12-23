@@ -52,6 +52,7 @@ pub struct SearchQueryObs {
   pub file_ms : Int64
   pub job_ms : Int64
   pub other_ms : Int64
+  pub extra_cpu_ns : Int64
 }
 
 pub fn SearchQueryObs::empty() -> SearchQueryObs {
@@ -64,6 +65,7 @@ pub fn SearchQueryObs::empty() -> SearchQueryObs {
     file_ms: 0L,
     job_ms: 0L,
     other_ms: 0L,
+    extra_cpu_ns: 0L,
   }
 }
 
@@ -82,6 +84,36 @@ pub fn search_query(
   Ok(res)
 }
 
+pub struct SearchFilesAsk {
+  pub viewer : UpkeepViewer
+  pub words : ImmArray[String]
+  pub limit : Int
+  pub stop : host_runtime::CancelToken
+  pub deadline : Int64
+  pub reply : Channel[Result[Option[String], String]]
+}
+
+/// Send-safe file-search task passed to `search_query_with_meta` / `run_local_search_with` so DB scanning
+/// and file/Spotlight search run concurrently (closures in `SearchCatalog.files` are not `Send`).
+pub enum SearchFilesTask {
+  Native(World, String, UpkeepViewer, Option[String], Bool)
+  Mock(Channel[SearchFilesAsk])
+}
+
+pub fn SearchFilesTask::native(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  typist : Option[String],
+  again : Bool,
+) -> SearchFilesTask {
+  SearchFilesTask::Native(w, data, viewer, typist, again)
+}
+
+pub fn SearchFilesTask::mock(ask_ch : Channel[SearchFilesAsk]) -> SearchFilesTask {
+  SearchFilesTask::Mock(ask_ch)
+}
+
 fn search_query_with_meta(
   db : sql_db::Db,
   data : String,
@@ -95,6 +127,13 @@ fn search_query_with_meta(
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
+  world~ : Option[World] = None,
+  files_task~ : Option[SearchFilesTask] = None,
+  helper_after_db~ : Option[FileSearchHelper] = None,
+  preflight_spot~ : Option[SpotRunner] = None,
+  preflight_clock~ : Option[FileSearchClock] = None,
+  preflight_home~ : Option[String] = None,
+  preflight_state~ : Option[FileSearchState] = None,
 ) -> Result[(upkeep_routes_wire::SearchResult, Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let groups : Array[base_codec::Json] = []
   let words = builders_search::terms(ask.query)
@@ -105,19 +144,29 @@ fn search_query_with_meta(
   }
   let asked = ask.kinds.unwrap_or([])
   let kinds = if asked.length() == 0 { ["chat","message","history","job","skill","memory","profile","file"] } else { asked }
-  let wants_files = offset == 0 && kinds.contains("file") && source.files.is_some()
+  let wants_files = offset == 0 && kinds.contains("file") && (source.files.is_some() || files_task.is_some())
   let now = now_ms()
   let deadline = until_ms.unwrap_or(now + HOST_SEARCH_MS)
-  let index_deadline = index_deadline_of(deadline, now, wants_files)
   let rest : Array[String] = []
   for k in kinds { if k != "file" { rest.push(k) } }
+  let parallel_files = world.is_some() && files_task.is_some() && rest.length() > 0 && wants_files && now < deadline
+  // Only drop the 1/4 file reserve when no main-thread Helper/finish work remains after DB scanning.
+  let index_deadline = if parallel_files && helper_after_db.is_none() {
+    deadline
+  } else {
+    index_deadline_of(deadline, now, wants_files)
+  }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   let mut trunc_threads = false
   let mut trunc_jobs = false
   let mut telem = empty_telem
   let mut obs = SearchQueryObs::empty()
+  let mut file_ms = 0L
+  let mut file_deadline_truncated = false
+  let mut extra_cpu_ns = 0L
+  let mut ran_files_parallel = false
+  let mut file_group_json : Option[base_codec::Json] = None
   if rest.length() > 0 {
-    if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
     let asker = upkeep_routes_wire::SearchAsker::{workspace:v.workspace,home:v.home,scopes:v.scopes.to_array()}
     let builder = upkeep_routes_wire::BuilderAsk::{asker:asker,kinds:rest,limit:limit}
     let ask_val = builder.to_json_value()
@@ -128,22 +177,224 @@ fn search_query_with_meta(
       }
       _ => ()
     }
-    let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
-    upkeep_search_close()
-    let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
-    trunc_threads = t_threads
-    trunc_jobs = t_jobs
-    telem = t_telem
-    obs = t_obs
-    for group in scanned_groups { groups.push(group) }
+    if parallel_files {
+      match (world, files_task) {
+        (Some(w), Some(ftask)) => {
+          ran_files_parallel = true
+          let local_file_cancel = host_runtime::CancelToken::new()
+          let file_stop = host_runtime::CancelToken::any(t, local_file_cancel)
+          let words_imm = ImmArray::from_array(words)
+          let mut db_res : Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] = Err("search cancelled")
+          match (ftask, helper_after_db) {
+            (SearchFilesTask::Native(fw, fdata, fv, ftypist, fagain), Some(h)) => {
+              let helper_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+              let pre_ch : Channel[(FileSearchPreflight, Int64)] = Channel::new(1)
+              let eff_pre_state = match preflight_state { Some(st) => st; None => GLOBAL_FILE_SEARCH }
+              let mut helper_paths : Array[String] = []
+              let mut helper_left = false
+              let mut helper_t0_us = 0L
+              let mut helper_end_us = 0L
+              scope(w, fn(s : Scope) -> Unit {
+                spawn(s, fn() -> Unit {
+                  let w_cpu0 = sql_db::thread_cpu_ns()
+                  let pre = file_search_preflight_with(
+                    fw, fdata, fv, words_imm, limit, file_stop, deadline, ftypist, fagain, helper_gate,
+                    state=eff_pre_state, spot_runner=preflight_spot, clock=preflight_clock, home_override=preflight_home,
+                  )
+                  let raw_cpu = sql_db::thread_cpu_ns() - w_cpu0
+                  let w_cpu_ns = if raw_cpu < 0L { 0L } else { raw_cpu }
+                  let _ = pre_ch.send((pre, w_cpu_ns))
+                })
+                if upkeep_search_open((data + "/shell").as_cstr()) != 1 {
+                  host_runtime::cancel(local_file_cancel)
+                  db_res = Err("cannot start the installed search shell")
+                } else {
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+                  upkeep_search_close()
+                  match result {
+                    Ok(scanned) => db_res = Ok(scanned)
+                    Err(e) => {
+                      host_runtime::cancel(local_file_cancel)
+                      db_res = Err(e)
+                    }
+                  }
+                }
+                if db_res.is_ok() && !host_runtime::cancelled(t) {
+                  match helper_gate.recv() {
+                    Some(Some(gate)) => {
+                      if now_ms() < deadline {
+                        helper_t0_us = clock_monotonic_us()
+                        let h_combined = fn() -> Bool { host_runtime::cancelled(t) || host_runtime::cancelled(gate.turn_tok) }
+                        let h_time_ok = fn() -> Bool { now_ms() < deadline }
+                        let h_ask_ms = fn() -> Int {
+                          let rest_ms = deadline - now_ms()
+                          if rest_ms <= 0L { 0 } else { rest_ms.to_int() }
+                        }
+                        let (hp, hl) = file_search_run_helper(h, gate.guarded.to_array(), gate.protect.to_array(), gate.hq, h_combined, h_time_ok, h_ask_ms)
+                        helper_paths = hp
+                        helper_left = hl
+                        helper_end_us = clock_monotonic_us()
+                      } else {
+                        helper_left = true
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              })
+              let pre_pair = pre_ch.recv()
+              match db_res {
+                Ok(scanned) => {
+                  let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = scanned
+                  trunc_threads = t_threads
+                  trunc_jobs = t_jobs
+                  telem = t_telem
+                  obs = t_obs
+                  for group in scanned_groups { groups.push(group) }
+                  match pre_pair {
+                    Some((pre, w_cpu_ns)) => {
+                      extra_cpu_ns = w_cpu_ns
+                      let extra_us = if helper_end_us > pre.spot_end_us {
+                        if helper_t0_us >= pre.spot_end_us {
+                          helper_end_us - helper_t0_us
+                        } else {
+                          helper_end_us - pre.spot_end_us
+                        }
+                      } else {
+                        0L
+                      }
+                      let fin_t0 = clock_monotonic_us()
+                      let (fg, rank_deadline_hit) = file_search_finish_preflight(pre, helper_paths, helper_left, t, deadline, now_ms, state=eff_pre_state)
+                      let fin_raw_ms = (clock_monotonic_us() - fin_t0) / 1000L
+                      let fin_ms = if fin_raw_ms < 0L { 0L } else { fin_raw_ms }
+                      file_ms = pre.spot_ms + (extra_us / 1000L) + fin_ms
+                      if file_ms < 0L { file_ms = 0L }
+                      file_deadline_truncated = pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
+                      file_group_json = fg
+                    }
+                    None => ()
+                  }
+                }
+                Err(e) => {
+                  match pre_pair {
+                    Some((pre, _)) => file_search_release_preflight(pre, state=eff_pre_state)
+                    None => ()
+                  }
+                  return Err(e)
+                }
+              }
+            }
+            _ => {
+              let file_ch : Channel[(Result[Option[String], String], Int64, Bool, Int64)] = Channel::new(1)
+              scope(w, fn(s : Scope) -> Unit {
+                spawn(s, fn() -> Unit {
+                  let w_cpu0 = sql_db::thread_cpu_ns()
+                  let ft0 = clock_monotonic_us()
+                  let is_native = match ftask {
+                    SearchFilesTask::Native(_, _, _, _, _) => true
+                    SearchFilesTask::Mock(_) => false
+                  }
+                  let fres : Result[Option[String], String] = match ftask {
+                    SearchFilesTask::Native(fw, fdata, fv, ftypist, fagain) => {
+                      match search_files_group(fw, fdata, fv, words_imm.to_array(), limit, file_stop, deadline, typist=ftypist, again=fagain) {
+                        Ok(Some(g)) => Ok(Some(base_codec::json_stringify(g)))
+                        Ok(None) => Ok(None)
+                        Err(e) => Err(e)
+                      }
+                    }
+                    SearchFilesTask::Mock(ask_ch) => {
+                      let reply : Channel[Result[Option[String], String]] = Channel::new(1)
+                      let _ = ask_ch.send(SearchFilesAsk::{ viewer: v, words: words_imm, limit, stop: file_stop, deadline, reply })
+                      reply.recv().unwrap_or(Ok(None))
+                    }
+                  }
+                  let raw_ms = (clock_monotonic_us() - ft0) / 1000L
+                  let fm = if raw_ms < 0L { 0L } else { raw_ms }
+                  let ftrunc = if is_native { host_shim::now_ms() >= deadline } else { now + fm >= deadline }
+                  let raw_cpu = sql_db::thread_cpu_ns() - w_cpu0
+                  let w_cpu_ns = if raw_cpu < 0L { 0L } else { raw_cpu }
+                  let _ = file_ch.send((fres, fm, ftrunc, w_cpu_ns))
+                })
+                if upkeep_search_open((data + "/shell").as_cstr()) != 1 {
+                  host_runtime::cancel(local_file_cancel)
+                  db_res = Err("cannot start the installed search shell")
+                } else {
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+                  upkeep_search_close()
+                  match result {
+                    Ok(scanned) => db_res = Ok(scanned)
+                    Err(e) => {
+                      host_runtime::cancel(local_file_cancel)
+                      db_res = Err(e)
+                    }
+                  }
+                }
+              })
+              let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = db_res?
+              trunc_threads = t_threads
+              trunc_jobs = t_jobs
+              telem = t_telem
+              obs = t_obs
+              for group in scanned_groups { groups.push(group) }
+              match file_ch.recv() {
+                Some((fres, fm, ftrunc, w_cpu_ns)) => {
+                  file_ms = fm
+                  file_deadline_truncated = ftrunc
+                  extra_cpu_ns = w_cpu_ns
+                  match fres {
+                    Ok(Some(raw_g)) => match base_codec::json_parse(raw_g) {
+                      Ok(g) => file_group_json = Some(g)
+                      Err(_) => ()
+                    }
+                    _ => ()
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if !ran_files_parallel {
+      if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
+      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+      upkeep_search_close()
+      let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
+      trunc_threads = t_threads
+      trunc_jobs = t_jobs
+      telem = t_telem
+      obs = t_obs
+      for group in scanned_groups { groups.push(group) }
+    }
   }
-  let mut file_ms = 0L
-  let mut file_deadline_truncated = false
-  if wants_files {
+  let file_group_has_more = fn(g : base_codec::Json) -> Bool {
+    match base_codec::json_get(g, "more") {
+      Some(Bool(true)) => true
+      _ => false
+    }
+  }
+  let mut file_more_hits = false
+  if ran_files_parallel {
+    match file_group_json {
+      Some(g) => {
+        file_more_hits = file_group_has_more(g)
+        groups.push(g)
+      }
+      None => ()
+    }
+  } else if wants_files {
     if now_ms() < deadline {
       let ft0 = clock_monotonic_us()
       match source.files {
-        Some(read) => match read(v,words,limit,t) { Ok(Some(g)) => groups.push(g); _ => () }
+        Some(read) => match read(v,words,limit,t) {
+          Ok(Some(g)) => {
+            file_more_hits = file_group_has_more(g)
+            groups.push(g)
+          }
+          _ => ()
+        }
         None => ()
       }
       file_ms = (clock_monotonic_us() - ft0) / 1000L
@@ -155,13 +406,14 @@ fn search_query_with_meta(
   }
   let final_obs = SearchQueryObs::{
     deadline_truncated: obs.deadline_truncated || file_deadline_truncated,
-    more_hits: obs.more_hits,
+    more_hits: obs.more_hits || file_more_hits,
     msg_ms: obs.msg_ms,
     chat_ms: obs.chat_ms,
     history_ms: obs.history_ms,
     file_ms: file_ms,
     job_ms: obs.job_ms,
     other_ms: obs.other_ms,
+    extra_cpu_ns: extra_cpu_ns,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   for group in groups {
@@ -233,6 +485,7 @@ fn scan_index_val(
     file_ms: 0L,
     job_ms: job_ms,
     other_ms: other_ms,
+    extra_cpu_ns: 0L,
   }
   query.cleanup(client)
   match result {

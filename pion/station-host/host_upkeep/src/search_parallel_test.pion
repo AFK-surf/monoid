@@ -1,0 +1,1351 @@
+// Wave P2b concurrency tests: DB/file search overlap, full DB deadline without 1/4 cut,
+// cancellation and error propagation with clean scope join, and 4-way Spotlight + Helper overlap.
+
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn sp_log_has_kind_file(logs : Array[(String, Array[(String, base_codec::Json)])]) -> Option[(Bool, Int64)] {
+  for entry in logs {
+    if entry.0 != "search summary" { continue }
+    let mut dtrunc = false
+    let mut file_ms = -1L
+    for kv in entry.1 {
+      if kv.0 == "deadlineTruncated" {
+        match kv.1 {
+          Bool(b) => dtrunc = b
+          _ => ()
+        }
+      } else if kv.0 == "kindMs" {
+        match base_codec::json_get(kv.1, "file") {
+          Some(Num(d, _)) => file_ms = d.to_int64()
+          _ => ()
+        }
+      }
+    }
+    if file_ms >= 0L {
+      return Some((dtrunc, file_ms))
+    }
+  }
+  None
+}
+
+fn sp_file_group_json(path : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("file")),
+    ("hits", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("file")),
+        ("key", base_codec::json_str("f:" + path)),
+        ("title", base_codec::json_str("plan.md")),
+        ("name", base_codec::json_str("plan.md")),
+        ("text", base_codec::json_str("~/work")),
+        ("at", base_codec::json_int64(1L)),
+        ("mtime", base_codec::json_int64(1L)),
+        ("path", base_codec::json_str(path)),
+        ("dir", base_codec::json_bool(false)),
+        ("size", base_codec::json_int64(1L)),
+      ]),
+    ])),
+    ("more", base_codec::json_bool(false)),
+  ]))
+}
+
+fn sp_group_kinds(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    Ok(doc) => match base_codec::json_get(doc, "groups") {
+      Some(Arr(gs)) => {
+        for g in gs {
+          match base_codec::json_get(g, "kind") {
+            Some(Str(k)) => out.push(k)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(e) => panic("invalid search json: " + e)
+  }
+  out
+}
+
+fn sp_slots_running(state : FileSearchState) -> Int {
+  state.slots.with_lock(fn(s) { s.running })
+}
+
+fn sp_log_more_hits(logs : Array[(String, Array[(String, base_codec::Json)])]) -> Option[Bool] {
+  for entry in logs {
+    if entry.0 != "search summary" { continue }
+    for kv in entry.1 {
+      if kv.0 == "moreHits" {
+        match kv.1 {
+          Bool(b) => return Some(b)
+          _ => ()
+        }
+      }
+    }
+  }
+  None
+}
+
+fn sp_file_group_more_json(path : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("file")),
+    ("hits", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("file")),
+        ("key", base_codec::json_str("f:" + path)),
+        ("title", base_codec::json_str("plan.md")),
+        ("name", base_codec::json_str("plan.md")),
+        ("text", base_codec::json_str("~/work")),
+        ("at", base_codec::json_int64(1L)),
+        ("mtime", base_codec::json_int64(1L)),
+        ("path", base_codec::json_str(path)),
+        ("dir", base_codec::json_bool(false)),
+        ("size", base_codec::json_int64(1L)),
+      ]),
+    ])),
+    ("more", base_codec::json_bool(true)),
+  ]))
+}
+
+test "p2b parallel: DB and file search overlap concurrently, keep full DB deadline, and match serial bytes" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("p2b-db-file")
+  let db_serial = spd_open_mem()
+  w48_threads(db_serial, 3, "W", "needle chat")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: false,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let raw = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"file\"],\"budgetMs\":1200}"
+  let file_json = sp_file_group_json("/tmp/work/plan.md")
+  let serial_res = match run_local_search_with(
+    db_serial,
+    dir,
+    host_runtime::CancelToken::new(),
+    viewer,
+    raw,
+    fn(_p : String) -> Result[String, String] { Err("enoent") },
+    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+      match base_codec::json_parse(file_json) {
+        Ok(g) => Ok(Some(g))
+        Err(e) => Err(e)
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("serial search: " + e)
+  }
+  db_serial.close()
+
+  // 1a. Rendezvous barrier proves DB scan and file worker execute simultaneously on separate OS threads.
+  let db = spd_open_mem()
+  w48_threads(db, 3, "W", "needle chat")
+  let ask_ch : Channel[SearchFilesAsk] = Channel::new(1)
+  let db_entered : Channel[Bool] = Channel::new(1)
+  let file_entered : Channel[Bool] = Channel::new(1)
+  let worker_saw_db = AtomicInt::new(0)
+  let db_saw_file = AtomicInt::new(0)
+  let mut parallel_res = ""
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match ask_ch.recv() {
+        Some(ask) => {
+          let _ = file_entered.send(true)
+          match db_entered.recv_timeout(2000L) {
+            Ok(Some(true)) => worker_saw_db.store(1)
+            _ => ()
+          }
+          let _ = ask.reply.send(Ok(Some(file_json)))
+        }
+        None => ()
+      }
+    })
+    db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if db_saw_file.load() == 0 {
+        let _ = db_entered.send(true)
+        match file_entered.recv_timeout(2000L) {
+          Ok(Some(true)) => db_saw_file.store(1)
+          _ => ()
+        }
+      }
+    }))
+    parallel_res = match run_local_search_with(
+      db,
+      dir,
+      host_runtime::CancelToken::new(),
+      viewer,
+      raw,
+      fn(_p : String) -> Result[String, String] { Err("enoent") },
+      fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+        Err("files_group must not run on parallel path")
+      },
+      fn(_m : String) -> Unit { () },
+      log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::mock(ask_ch)),
+    ) {
+      Ok(r) => r
+      Err(e) => panic("parallel search: " + e)
+    }
+    db.set_query_observer(None)
+  })
+  debug_assert(db_saw_file.load() == 1 && worker_saw_db.load() == 1, "DB and file must overlap concurrently")
+  debug_assert(sp_group_kinds(parallel_res) == ["chat", "file"], "groups keep deterministic order: chat then file")
+  debug_assert(parallel_res == serial_res, "parallel result must match serial byte-for-byte:\n" + parallel_res + "\n" + serial_res)
+  debug_assert(sp_log_has_kind_file(logs).is_some(), "search summary logs kindMs.file")
+
+  // 1b. Full DB deadline (no 1/4 cut) when parallel: at t=1000L of a 1200ms budget, serial index_deadline=900L truncates
+  //     whereas parallel index_deadline=1200L keeps scanning and finds all chats without deadlineTruncated.
+  let db2 = spd_open_mem()
+  w48_threads(db2, 4, "W", "needle chat")
+  let run_at_1000 = fn(is_parallel : Bool) -> (Bool, String) {
+    let clock = [0L]
+    let jumped = [false]
+    let run_logs : Array[(String, Array[(String, base_codec::Json)])] = []
+    let ch : Channel[SearchFilesAsk] = Channel::new(1)
+    let mut out = ""
+    let run_body = fn() -> Unit {
+      db2.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+        if !jumped[0] && sql.starts_with("SELECT id, surface, channel, title") {
+          jumped[0] = true
+          clock[0] = 1000L
+        }
+      }))
+      out = match run_local_search_with(
+        db2,
+        dir,
+        host_runtime::CancelToken::new(),
+        viewer,
+        "{\"query\":\"needle\",\"kinds\":[\"chat\",\"file\"],\"budgetMs\":1200,\"limit\":10}",
+        fn(_p : String) -> Result[String, String] { Err("enoent") },
+        fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+        fn(_m : String) -> Unit { () },
+        log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { run_logs.push((msg, fields)) },
+        clock_ms=fn() -> Int64 { clock[0] },
+        world=if is_parallel { Some(w) } else { None },
+        files_task=if is_parallel { Some(SearchFilesTask::mock(ch)) } else { None },
+      ) {
+        Ok(r) => r
+        Err(e) => panic("budget search: " + e)
+      }
+      db2.set_query_observer(None)
+    }
+    if is_parallel {
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          match ch.recv() {
+            Some(ask) => { let _ = ask.reply.send(Ok(None)) }
+            None => ()
+          }
+        })
+        run_body()
+      })
+    } else {
+      run_body()
+    }
+    let dtrunc = match sp_log_has_kind_file(run_logs) { Some((d, _)) => d; None => panic("missing summary") }
+    (dtrunc, out)
+  }
+  let (serial_trunc, _) = run_at_1000(false)
+  let (par_trunc, par_out) = run_at_1000(true)
+  debug_assert(serial_trunc, "serial 1200ms budget cuts index_deadline at 900ms so t=1000ms truncates")
+  debug_assert(!par_trunc, "parallel 1200ms budget gives DB full 1200ms deadline so t=1000ms does not truncate")
+  debug_assert(par_out.contains("\"thread\":4") && par_out.contains("\"thread\":1"), "parallel full-deadline search finds all chats")
+
+  db2.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "p2b parallel: DB error and external cancel stop file worker and release scope and helper slot" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("p2b-cancel")
+  let db = spd_open_mem()
+  w48_threads(db, 3, "W", "needle chat")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: false,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let raw = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"file\"],\"budgetMs\":1200}"
+
+  // 2a. Cancelling outer token stops both DB scan and spawned file worker cleanly before return.
+  let ask_ch : Channel[SearchFilesAsk] = Channel::new(1)
+  let file_started : Channel[Bool] = Channel::new(1)
+  let file_cancelled = AtomicInt::new(0)
+  let file_exited = AtomicInt::new(0)
+  let stop_tok = host_runtime::CancelToken::new()
+  let mut err_res = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match ask_ch.recv() {
+        Some(ask) => {
+          let _ = file_started.send(true)
+          let _ = host_runtime::wait_for_done(w, host_runtime::CancelToken::new(), ask.stop)
+          if host_runtime::cancelled(ask.stop) { file_cancelled.store(1) }
+          file_exited.store(1)
+          let _ = ask.reply.send(Err("cancelled"))
+        }
+        None => file_exited.store(1)
+      }
+    })
+    let cancelled_once = [false]
+    db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if !cancelled_once[0] {
+        cancelled_once[0] = true
+        match file_started.recv_timeout(2000L) {
+          Ok(Some(true)) => host_runtime::cancel(stop_tok)
+          _ => ()
+        }
+      }
+    }))
+    err_res = match run_local_search_with(
+      db,
+      dir,
+      stop_tok,
+      viewer,
+      raw,
+      fn(_p : String) -> Result[String, String] { Err("enoent") },
+      fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::mock(ask_ch)),
+    ) {
+      Ok(r) => panic("expected cancel err, got: " + r)
+      Err(e) => e
+    }
+    db.set_query_observer(None)
+  })
+  debug_assert(err_res == "search cancelled", "outer cancel returns search cancelled, got: " + err_res)
+  debug_assert(file_cancelled.load() == 1 && file_exited.load() == 1, "file worker observed cancel and exited cleanly")
+
+  // 2b. DB query failure (upkeep_search_open failure when `data` is a regular file so `create_dir_all` fails)
+  //     cancels local_file_cancel and joins the file worker before returning Err.
+  let blocked_data = fs_mkfile(dir + "/not-a-dir", "x")
+  let ask_ch2 : Channel[SearchFilesAsk] = Channel::new(1)
+  let file_cancelled2 = AtomicInt::new(0)
+  let file_exited2 = AtomicInt::new(0)
+  let outer2 = host_runtime::CancelToken::new()
+  let mut bad_err = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match ask_ch2.recv() {
+        Some(ask) => {
+          let _ = host_runtime::wait_for_done(w, host_runtime::CancelToken::new(), ask.stop)
+          if host_runtime::cancelled(ask.stop) { file_cancelled2.store(1) }
+          file_exited2.store(1)
+          let _ = ask.reply.send(Err("cancelled"))
+        }
+        None => file_exited2.store(1)
+      }
+    })
+    bad_err = match run_local_search_with(
+      db,
+      blocked_data,
+      outer2,
+      viewer,
+      raw,
+      fn(_p : String) -> Result[String, String] { Err("enoent") },
+      fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::mock(ask_ch2)),
+    ) {
+      Ok(r) => panic("expected shell open err, got: " + r)
+      Err(e) => e
+    }
+  })
+  debug_assert(bad_err != "", "blocked shell dir error returned")
+  debug_assert(!host_runtime::cancelled(outer2), "shell open failure cancels only local_file_cancel")
+  debug_assert(file_cancelled2.load() == 1 && file_exited2.load() == 1, "shell open failure cancels file_stop and joins worker")
+  let bad_dir = w48_tmp("p2b-bad-shell")
+  let helper_called = [0]
+  let helper = FileSearchHelper::{
+    granted: fn(_tops : Array[String], _ms : Int) -> Array[String] {
+      helper_called[0] = helper_called[0] + 1
+      []
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+      helper_called[0] = helper_called[0] + 1
+      []
+    },
+  }
+  // Closed DB forces scan_index_val to return Err while helper_after_db is set; helper must be skipped and slot released.
+  let closed_db = spd_open_mem()
+  closed_db.close()
+  let closed_res = run_local_search_with(
+    closed_db,
+    bad_dir,
+    host_runtime::CancelToken::new(),
+    viewer,
+    raw,
+    fn(_p : String) -> Result[String, String] { Err("enoent") },
+    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_m : String) -> Unit { () },
+    world=Some(w),
+    files_task=Some(SearchFilesTask::native(w, bad_dir, viewer, None, false)),
+    helper_after_db=Some(helper),
+  )
+  debug_assert(closed_res.is_err(), "closed db returns Err")
+  debug_assert(helper_called[0] == 0, "helper must not run after DB failure")
+  debug_assert(sp_slots_running(GLOBAL_FILE_SEARCH) == 0, "GLOBAL_FILE_SEARCH slot must not leak after DB failure")
+
+  // Re-check file_stop cancellation directly on mock DB failure via closed_db + SearchFilesTask::mock.
+  let ask_ch3 : Channel[SearchFilesAsk] = Channel::new(1)
+  let outer3 = host_runtime::CancelToken::new()
+  let f3_cancelled = AtomicInt::new(0)
+  let f3_exited = AtomicInt::new(0)
+  let mut err3 = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match ask_ch3.recv() {
+        Some(ask) => {
+          let _ = host_runtime::wait_for_done(w, host_runtime::CancelToken::new(), ask.stop)
+          if host_runtime::cancelled(ask.stop) { f3_cancelled.store(1) }
+          f3_exited.store(1)
+          let _ = ask.reply.send(Err("cancelled"))
+        }
+        None => f3_exited.store(1)
+      }
+    })
+    err3 = match run_local_search_with(
+      closed_db,
+      dir,
+      outer3,
+      viewer,
+      raw,
+      fn(_p : String) -> Result[String, String] { Err("enoent") },
+      fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::mock(ask_ch3)),
+    ) {
+      Ok(r) => panic("expected err3, got: " + r)
+      Err(e) => e
+    }
+  })
+  debug_assert(err3 != "", "closed_db error returned")
+  debug_assert(!host_runtime::cancelled(outer3), "DB failure cancels only local_file_cancel, not caller token")
+  debug_assert(f3_cancelled.load() == 1 && f3_exited.load() == 1, "DB failure cancels file_stop and joins worker")
+
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), bad_dir)
+}
+
+test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in deterministic order without slot leaks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-spot")
+  let f_name = fs_mkfile(home + "/work/plan-name.md", "x")
+  let f_said = fs_mkfile(home + "/notes/body.txt", "plan")
+  let f_app = fs_mkfile(home + "/apps/plan-app.txt", "x")
+  let f_doc = fs_mkfile(home + "/Documents/plan-doc.pages", "x")
+  let writer = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: None, again: false }
+  let stop = host_runtime::CancelToken::new()
+
+  // Baseline serial result (`world=None`, `spot_runner=None`).
+  let serial_helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+      let out : Array[String] = []
+      for t in tops { if t.ends_with("Documents") { out.push(t) } }
+      out
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
+  }
+  let mut call_idx = 0
+  let serial_spot = fn(_q : String, within : Array[String], _most : Int, _tok : host_runtime::CancelToken) -> Array[String] {
+    call_idx += 1
+    if within.length() > 0 && within[0] == "/Applications" {
+      [f_app]
+    } else if call_idx == 1 {
+      [f_name]
+    } else {
+      [f_said]
+    }
+  }
+  let serial_res = file_search_query(
+    FileSearchState::new(),
+    home,
+    [],
+    [home + "/Documents"],
+    false,
+    ["plan"],
+    writer,
+    10,
+    stop,
+    fn() -> Int64 { 1000L },
+    spotlight=Some(serial_spot),
+    helper=Some(serial_helper),
+  )
+  let serial_json = match serial_res { Some(j) => base_codec::json_stringify(j); None => panic("expected serial group") }
+
+  // Parallel 4-way barrier: 3 Spotlight workers + main-thread Helper must ALL enter before any is released.
+  let ask_ch : Channel[SpotAsk] = Channel::new(8)
+  let arrived = AtomicInt::new(0)
+  let gate_open = host_runtime::CancelToken::new()
+  let all_four_seen = AtomicInt::new(0)
+  let par_state = FileSearchState::new()
+  let mut par_res : Option[base_codec::Json] = None
+  let par_helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+      let out : Array[String] = []
+      for t in tops { if t.ends_with("Documents") { out.push(t) } }
+      out
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+      if arrived.fetch_add(1) + 1 == 4 {
+        all_four_seen.store(1)
+        host_runtime::cancel(gate_open)
+      } else {
+        let _ = host_runtime::wait_for_done(w, gate_open, stop)
+      }
+      [f_doc]
+    },
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      scope(w, fn(ws : Scope) -> Unit {
+        for _ in 0..<3 {
+          match ask_ch.recv() {
+            Some(ask) => {
+              spawn(ws, fn() -> Unit {
+                let res_path = if ask.dirs.length() > 0 && ask.dirs[0] == "/Applications" {
+                  f_app
+                } else if ask.limit == 1000 {
+                  f_name
+                } else {
+                  f_said
+                }
+                if arrived.fetch_add(1) + 1 == 4 {
+                  all_four_seen.store(1)
+                  host_runtime::cancel(gate_open)
+                } else {
+                  let _ = host_runtime::wait_for_done(w, gate_open, ask.stop)
+                }
+                let _ = ask.reply.send((ImmArray::from_array([res_path]), false))
+              })
+            }
+            None => ()
+          }
+        }
+      })
+    })
+    par_res = file_search_query(
+      par_state,
+      home,
+      [],
+      [home + "/Documents"],
+      false,
+      ["plan"],
+      writer,
+      10,
+      stop,
+      fn() -> Int64 { 1000L },
+      helper=Some(par_helper),
+      world=Some(w),
+      spot_runner=Some(SpotRunner::Mock(ask_ch)),
+    )
+  })
+  let par_json = match par_res { Some(j) => base_codec::json_stringify(j); None => panic("expected parallel group") }
+  debug_assert(all_four_seen.load() == 1, "all 3 mdfind branches and Helper must run concurrently")
+  debug_assert(par_json == serial_json, "4-way parallel result must match serial byte-for-byte:\n" + par_json + "\n" + serial_json)
+  debug_assert(sp_slots_running(par_state) == 0, "FileSearchState slot must not leak")
+
+  // Non-writer path: open_pinned mdfind + Helper run 2-way concurrently.
+  let f_open = fs_mkfile(home + "/work/plan-open.md", "x")
+  let reader = FileSearchAsker::{ workspace: "W1", home: true, scopes: [], typist: None, again: false }
+  let ask_ch_ro : Channel[SpotAsk] = Channel::new(2)
+  let ro_arrived = AtomicInt::new(0)
+  let ro_open = host_runtime::CancelToken::new()
+  let ro_both = AtomicInt::new(0)
+  let ro_state = FileSearchState::new()
+  let mut ro_res : Option[base_codec::Json] = None
+  let ro_helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+      let out : Array[String] = []
+      for t in tops { if t.ends_with("Documents") { out.push(t) } }
+      out
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+      if ro_arrived.fetch_add(1) + 1 == 2 {
+        ro_both.store(1)
+        host_runtime::cancel(ro_open)
+      } else {
+        let _ = host_runtime::wait_for_done(w, ro_open, stop)
+      }
+      [f_doc]
+    },
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match ask_ch_ro.recv() {
+        Some(ask) => {
+          if ro_arrived.fetch_add(1) + 1 == 2 {
+            ro_both.store(1)
+            host_runtime::cancel(ro_open)
+          } else {
+            let _ = host_runtime::wait_for_done(w, ro_open, ask.stop)
+          }
+          let _ = ask.reply.send((ImmArray::from_array([f_open]), false))
+        }
+        None => ()
+      }
+    })
+    ro_res = file_search_query(
+      ro_state,
+      home,
+      [],
+      [home + "/work", home + "/Documents"],
+      false,
+      ["plan"],
+      reader,
+      10,
+      stop,
+      fn() -> Int64 { 1000L },
+      helper=Some(ro_helper),
+      world=Some(w),
+      spot_runner=Some(SpotRunner::Mock(ask_ch_ro)),
+    )
+  })
+  let ro_paths = fs_hit_paths(ro_res)
+  debug_assert(ro_both.load() == 1, "read-only open_pinned mdfind and Helper must run concurrently")
+  debug_assert(ro_paths.length() == 2 && ro_paths.contains(f_open) && ro_paths.contains(f_doc), "read-only parallel hits")
+  debug_assert(sp_slots_running(ro_state) == 0, "read-only FileSearchState slot must not leak")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "p2b parallel: P1 regressions (walk_files stop cancel, rank deadline hit, file moreHits, empty words)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-p1")
+  for d in 0..<4 {
+    for i in 0..<5 {
+      let _ = fs_mkfile(home + "/sub" + d.to_string() + "/plan-" + i.to_string() + ".txt", "plan")
+    }
+  }
+  let writer = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: None, again: false }
+
+  // P1-A: cancelling `stop` after `acquire_slot` succeeds must interrupt `walk_files` immediately via `eff_tok`.
+  let walk_state = FileSearchState::new()
+  let walk_stop = host_runtime::CancelToken::new()
+  let now_calls = [0]
+  let walk_res = file_search_query(
+    walk_state,
+    home,
+    [],
+    [],
+    false,
+    ["plan"],
+    writer,
+    10,
+    walk_stop,
+    fn() -> Int64 {
+      now_calls[0] = now_calls[0] + 1
+      if now_calls[0] == 5 { host_runtime::cancel(walk_stop) }
+      1000L
+    },
+    walk_ms=5000L,
+  )
+  debug_assert(walk_res.is_none(), "cancelled walk_files returns None")
+  debug_assert(now_calls[0] <= 8, "stop cancel must abort walk_files early, got now_calls=" + now_calls[0].to_string())
+  debug_assert(sp_slots_running(walk_state) == 0, "walk_files cancel must not leak slot")
+
+  // P1-B: `file_search_rank_group` and `file_search_finish_preflight` report deadline hits and release slot.
+  let r1 = home + "/sub0/plan-0.txt"
+  let r2 = home + "/sub0/plan-1.txt"
+  let listable = file_search_make_listable(home, [], [], [], false, true)
+  let wl_calls = [0]
+  let (ranked_g, ranked_hit) = file_search_rank_group(
+    home,
+    [],
+    ["plan"],
+    10,
+    true,
+    [r1, r2],
+    false,
+    listable,
+    true,
+    fn() -> Int64 {
+      wl_calls[0] = wl_calls[0] + 1
+      if wl_calls[0] == 1 { 10L } else { 0L }
+    },
+  )
+  debug_assert(ranked_hit, "rank_group must report deadline_hit when walk_left hits 0 mid-loop")
+  debug_assert(match ranked_g { Some(g) => match base_codec::json_get(g, "more") { Some(Bool(true)) => true; _ => false }; None => false }, "rank_group deadline hit sets more=true")
+
+  let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, "plan")
+  let pre_hit = FileSearchPreflight::{
+    cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key: "p2b-p1b-key", t_now: 1000L,
+    home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
+    norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
+    raw_paths: ImmArray::from_array([r1, r2]), left: false, cut: false,
+    spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
+  }
+  let (fin_g, fin_hit) = file_search_finish_preflight(pre_hit, [], false, host_runtime::CancelToken::new(), 1000L, fn() -> Int64 { 1000L })
+  debug_assert(fin_hit && fin_g.is_none(), "finish_preflight must propagate rank_deadline_hit when already past deadline")
+  debug_assert(sp_slots_running(GLOBAL_FILE_SEARCH) == 0, "finish_preflight must leave GLOBAL_FILE_SEARCH slot count at 0")
+
+  // P1-C: empty words guard in `file_search_preflight_native`.
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: false,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let empty_gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let empty_pre = file_search_preflight_native(
+    w,
+    home,
+    viewer,
+    ImmArray::from_array([]),
+    10,
+    host_runtime::CancelToken::new(),
+    host_shim::now_ms() + 1200L,
+    None,
+    false,
+    empty_gate,
+  )
+  debug_assert(!empty_pre.typing_held && empty_pre.raw_paths.length() == 0, "empty words returns empty preflight")
+  debug_assert(match empty_gate.recv() { Some(None) => true; _ => false }, "empty words sends None on helper_gate")
+
+  // P1-C: `file` group `"more": true` sets `moreHits: true` in search summary on both parallel and serial paths.
+  let dir = w48_tmp("p2b-more")
+  let raw = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"file\"],\"budgetMs\":1200}"
+  let more_file_json = sp_file_group_more_json("/tmp/work/plan.md")
+  let check_more_hits = fn(is_parallel : Bool) -> Option[Bool] {
+    let db = spd_open_mem()
+    w48_threads(db, 2, "W", "needle chat")
+    let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+    let ch : Channel[SearchFilesAsk] = Channel::new(1)
+    let run_one = fn() -> Unit {
+      let _ = match run_local_search_with(
+        db,
+        dir,
+        host_runtime::CancelToken::new(),
+        viewer,
+        raw,
+        fn(_p : String) -> Result[String, String] { Err("enoent") },
+        fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+          match base_codec::json_parse(more_file_json) { Ok(g) => Ok(Some(g)); Err(e) => Err(e) }
+        },
+        fn(_m : String) -> Unit { () },
+        log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) },
+        world=if is_parallel { Some(w) } else { None },
+        files_task=if is_parallel { Some(SearchFilesTask::mock(ch)) } else { None },
+      ) {
+        Ok(r) => r
+        Err(e) => panic("moreHits search: " + e)
+      }
+    }
+    if is_parallel {
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          match ch.recv() {
+            Some(ask) => { let _ = ask.reply.send(Ok(Some(more_file_json))) }
+            None => ()
+          }
+        })
+        run_one()
+      })
+    } else {
+      run_one()
+    }
+    db.close()
+    sp_log_more_hits(logs)
+  }
+  debug_assert(check_more_hits(false) == Some(true), "serial file group more=true must set summary moreHits=true")
+  debug_assert(check_more_hits(true) == Some(true), "parallel file group more=true must set summary moreHits=true")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+fn sp_helper_mock_spot(
+  ask_ch : Channel[SpotAsk],
+  f_name : String,
+  f_said : String,
+  f_app : String,
+  reverse_reply : Bool,
+) -> Unit {
+  let asks : Array[SpotAsk] = []
+  for _ in 0..<3 {
+    match ask_ch.recv() {
+      Some(ask) => asks.push(ask)
+      None => ()
+    }
+  }
+  let reply_one = fn(ask : SpotAsk) -> Unit {
+    let res_path = if ask.dirs.length() > 0 && ask.dirs[0] == "/Applications" {
+      f_app
+    } else if ask.limit == 1000 {
+      f_name
+    } else {
+      f_said
+    }
+    let _ = ask.reply.send((ImmArray::from_array([res_path]), false))
+  }
+  if reverse_reply {
+    // Reply apps -> said -> name so deterministic merge order is proven independent of arrival order.
+    let mut i = asks.length() - 1
+    while i >= 0 {
+      reply_one(asks[i])
+      i -= 1
+    }
+  } else {
+    for ask in asks { reply_one(ask) }
+  }
+}
+
+test "p2b r3: P1 helper_after_db reserves 1/4 budget and merges Helper with Spotlight" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-r3-p1")
+  let dir = w48_tmp("p2b-r3-p1-data")
+  let f_name = fs_mkfile(home + "/work/plan-name.md", "x")
+  let f_said = fs_mkfile(home + "/notes/body.txt", "plan")
+  let f_app = fs_mkfile(home + "/apps/plan-app.txt", "x")
+  let f_doc = fs_mkfile(home + "/Documents/plan-doc.pages", "x")
+  let db = spd_open_mem()
+  w48_threads(db, 4, "W", "plan chat")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let clock = FileSearchClock::new(0L)
+  let expected_idx = index_deadline_of(1200L, 0L, true)
+  debug_assert(expected_idx == 900L && expected_idx < 1200L, "index_deadline must reserve 1/4 budget (900ms < 1200ms)")
+  let jumped = [false]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if !jumped[0] && sql.starts_with("SELECT id, surface, channel, title") {
+      jumped[0] = true
+      clock.set(expected_idx)
+    }
+  }))
+  let granted_ms : Array[Int] = []
+  let helper_called = [0]
+  let helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], ms : Int) -> Array[String] {
+      granted_ms.push(ms)
+      let out : Array[String] = []
+      for top in tops { if top.ends_with("Documents") { out.push(top) } }
+      out
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+      helper_called[0] = helper_called[0] + 1
+      [f_doc]
+    },
+  }
+  let ask_ch : Channel[SpotAsk] = Channel::new(8)
+  let pre_state = FileSearchState::new()
+  let empty_src = SearchCatalog::{
+    index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
+    files: None,
+    chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
+  }
+  let ask = upkeep_routes_wire::SearchQuery::{ query: "plan", kinds: Some(["chat", "file"]), limit: Some(10) }
+  let mut got_res : Option[(upkeep_routes_wire::SearchResult, SearchQueryObs)] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sp_helper_mock_spot(ask_ch, f_name, f_said, f_app, false) })
+    match search_query_with_meta(
+      db, dir, host_runtime::CancelToken::new(), viewer, ask, empty_src,
+      until_ms=Some(1200L), now_ms=fn() -> Int64 { clock.get() },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::native(w, dir, viewer, None, false)),
+      helper_after_db=Some(helper),
+      preflight_spot=Some(SpotRunner::Mock(ask_ch)),
+      preflight_clock=Some(clock),
+      preflight_home=Some(home),
+      preflight_state=Some(pre_state),
+    ) {
+      Ok((res, _, _, _, obs)) => got_res = Some((res, obs))
+      Err(e) => panic("p1 helper_after_db search: " + e)
+    }
+  })
+  db.set_query_observer(None)
+  db.close()
+  let (res, obs) = match got_res { Some(x) => x; None => panic("missing result") }
+  debug_assert(obs.deadline_truncated, "DB must stop at reserved index_deadline=900ms (< 1200ms)")
+  debug_assert(granted_ms == [300] && helper_called[0] == 1, "Helper must run with reserved 300ms budget")
+  let mut file_group : Option[base_codec::Json] = None
+  for g in res.groups {
+    if search_group_kind(g) == "file" { file_group = Some(g) }
+  }
+  let paths = fs_hit_paths(file_group)
+  debug_assert(paths.contains(f_doc) && paths.contains(f_name) && paths.contains(f_said) && paths.contains(f_app), "merged file group must keep both Spotlight and Helper hits")
+  debug_assert(sp_slots_running(pre_state) == 0, "preflight state slot must not leak")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "p2b r3: P2-1 preflight releases slot before DB finishes so 2 in-flight DB scans never block 3rd file search" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-r3-slot")
+  let dir = w48_tmp("p2b-r3-slot-data")
+  let f1 = fs_mkfile(home + "/work/plan-slot.md", "x")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let state = FileSearchState::new()
+  let run_preflight = fn(word : String) -> FileSearchPreflight {
+    let ask_ch : Channel[SpotAsk] = Channel::new(8)
+    let gate_ch : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let mut pre_opt : Option[FileSearchPreflight] = None
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit { sp_helper_mock_spot(ask_ch, f1, f1, f1, false) })
+      let pre = file_search_preflight_with(
+        w, dir, viewer, ImmArray::from_array([word]), 10,
+        host_runtime::CancelToken::new(), 5000L, Some("typist-1"), false, gate_ch,
+        state=state, spot_runner=Some(SpotRunner::Mock(ask_ch)),
+        clock=Some(FileSearchClock::new(1000L)), home_override=Some(home),
+      )
+      let _ = gate_ch.recv()
+      pre_opt = Some(pre)
+    })
+    match pre_opt { Some(p) => p; None => panic("missing preflight") }
+  }
+  // Simulate 2 slow DB searches whose preflights finished but finish_preflight has not been called yet.
+  let pre1 = run_preflight("plan")
+  let pre2 = run_preflight("plan")
+  debug_assert(pre1.typing_held && pre2.typing_held, "typing remains held until DB completes")
+  debug_assert(sp_slots_running(state) == 0, "slots must already be released right after preflight returns")
+  let (t1, tok1) = state.begin_typing(None, "hold-1")
+  let (t2, tok2) = state.begin_typing(None, "hold-2")
+  debug_assert(state.try_acquire_or_enqueue(t1, host_runtime::CancelToken::new(), tok1).is_none(), "3rd/1st peer takes slot 1 without blocking")
+  debug_assert(state.try_acquire_or_enqueue(t2, host_runtime::CancelToken::new(), tok2).is_none(), "2nd peer takes slot 2 without blocking")
+  state.release_slot()
+  state.release_slot()
+  state.end_typing(t1)
+  state.end_typing(t2)
+  // A 3rd file search completes cleanly while pre1 and pre2 are still pending.
+  let pre3 = run_preflight("plan")
+  debug_assert(pre3.raw_paths.length() == 3 && sp_slots_running(state) == 0, "3rd file search succeeds while 2 DB scans are still in flight")
+  let _ = file_search_finish_preflight(pre1, [], false, host_runtime::CancelToken::new(), 5000L, fn() -> Int64 { 1000L }, state=state)
+  let _ = file_search_finish_preflight(pre2, [], false, host_runtime::CancelToken::new(), 5000L, fn() -> Int64 { 1000L }, state=state)
+  let _ = file_search_finish_preflight(pre3, [], false, host_runtime::CancelToken::new(), 5000L, fn() -> Int64 { 1000L }, state=state)
+  debug_assert(sp_slots_running(state) == 0, "finish_preflight never double-releases slots")
+  debug_assert(state.going.with_lock(fn(g) { g.length() }) == 0, "all typing entries released")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH cache and run_mdfind marks timeout" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-r3-cache")
+  let dir = w48_tmp("p2b-r3-cache-data")
+  let r1 = fs_mkfile(home + "/work/plan-1.txt", "x")
+  let r2 = fs_mkfile(home + "/work/plan-2.txt", "x")
+  let stop = host_runtime::CancelToken::new()
+  let cancelled_tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_tok)
+
+  // run_mdfind distinguishes timeout (ms <= 0) from cancellation.
+  let (to_paths, to_flag) = run_mdfind(w, "plan", [home], 10, stop, ms=0L)
+  debug_assert(to_paths.length() == 0 && to_flag, "run_mdfind ms<=0 must report timeout=true")
+  let (cx_paths, cx_flag) = run_mdfind(w, "plan", [home], 10, cancelled_tok, ms=1000L)
+  debug_assert(cx_paths.length() == 0 && !cx_flag, "run_mdfind cancelled must report timeout=false")
+
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let make_pre = fn(key : String, left : Bool, cut : Bool, spot_deadline_hit : Bool) -> FileSearchPreflight {
+    let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, key)
+    FileSearchPreflight::{
+      cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key, t_now: 1000L,
+      home, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
+      norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array(["plan"]), limit: 10,
+      raw_paths: ImmArray::from_array([r1, r2]), left, cut,
+      spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit,
+    }
+  }
+  let has_key = fn(key : String) -> Bool {
+    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.contains(key) })
+  }
+  // 1) rank_deadline_hit mid-loop with non-empty group must NOT cache.
+  let k_rank = "p2b-r3-rank-hit"
+  let wl_tick = [0]
+  let (g_rank, hit_rank) = file_search_finish_preflight(
+    make_pre(k_rank, false, false, false), [], false, stop, 1000L,
+    fn() -> Int64 { wl_tick[0] = wl_tick[0] + 1; if wl_tick[0] == 1 { 999L } else { 1000L } },
+  )
+  debug_assert(g_rank.is_some() && hit_rank && !has_key(k_rank), "rank_deadline_hit must not cache partial group")
+
+  // 2) helper_left with non-empty group must NOT cache.
+  let k_helper = "p2b-r3-helper-left"
+  let (g_helper, hit_helper) = file_search_finish_preflight(
+    make_pre(k_helper, false, false, false), [], true, stop, 5000L, fn() -> Int64 { 1000L },
+  )
+  debug_assert(g_helper.is_some() && !hit_helper && !has_key(k_helper), "helper_left must not cache partial group")
+
+  // 3) spot_deadline_hit with non-empty group must NOT cache.
+  let k_spot = "p2b-r3-spot-hit"
+  let (g_spot, hit_spot) = file_search_finish_preflight(
+    make_pre(k_spot, false, false, true), [], false, stop, 5000L, fn() -> Int64 { 1000L },
+  )
+  debug_assert(g_spot.is_some() && !hit_spot && !has_key(k_spot), "spot_deadline_hit must not cache partial group")
+
+  // 4) mdfind timeout flag via SpotRunner::Mock propagates into pre.left and prevents caching on preflight path.
+  let ask_ch : Channel[SpotAsk] = Channel::new(8)
+  let gate_ch : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let mut pre_to_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ask_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 100)) }
+          None => ()
+        }
+      }
+    })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["p2btimeoutuniq"]), 10, stop, 5000L, None, false, gate_ch,
+      state=GLOBAL_FILE_SEARCH, spot_runner=Some(SpotRunner::Mock(ask_ch)),
+      clock=Some(FileSearchClock::new(1000L)), home_override=Some(home),
+    )
+    let _ = gate_ch.recv()
+    pre_to_opt = Some(pre)
+  })
+  let pre_to = match pre_to_opt { Some(p) => p; None => panic("missing preflight") }
+  debug_assert(pre_to.left && pre_to.cut, "mdfind timeout must set pre.left=true and pre.cut=true")
+  let to_key = pre_to.key
+  let (g_md, _) = file_search_finish_preflight(pre_to, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  debug_assert(g_md.is_some() && !has_key(to_key), "mdfind timeout must not cache partial group on preflight path")
+
+  // 5) Serial file_search_query with SpotRunner::Mock timeout must NOT cache, while clean result DOES cache.
+  let ser_state = FileSearchState::new()
+  let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
+  let ser_ch : Channel[SpotAsk] = Channel::new(8)
+  let mut ser_res : Option[base_codec::Json] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ser_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 50)) }
+          None => ()
+        }
+      }
+    })
+    ser_res = file_search_query(
+      ser_state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L },
+      until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ser_ch)),
+    )
+  })
+  debug_assert(ser_res.is_some() && ser_state.found.with_lock(fn(m) { m.length() }) == 0, "serial timeout must not populate found cache")
+  let ok_ch : Channel[SpotAsk] = Channel::new(8)
+  let mut ok_res : Option[base_codec::Json] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        match ok_ch.recv() {
+          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), false)) }
+          None => ()
+        }
+      }
+    })
+    ok_res = file_search_query(
+      ser_state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L },
+      until_ms=Some(5000L), spot_runner=Some(SpotRunner::Mock(ok_ch)),
+    )
+  })
+  debug_assert(ok_res.is_some() && ser_state.found.with_lock(fn(m) { m.length() }) == 1, "clean serial result populates found cache")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "p2b r3: P2-4 production preflight merges DB + 3x Spotlight + Helper in name->said->apps->Helper order and counts worker cpu" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let home = fs_tmp("p2b-r3-order")
+  let dir = w48_tmp("p2b-r3-order-data")
+  let f_name = fs_mkfile(home + "/a/plan-name.md", "x")
+  let f_said = fs_mkfile(home + "/b/plan-said.txt", "plan")
+  let f_app = fs_mkfile(home + "/c/plan-app.txt", "x")
+  let f_doc = fs_mkfile(home + "/Documents/plan-doc.pages", "x")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+
+  // 1) Verify raw merge order strictly follows name -> said -> apps -> Helper even when Spotlight replies in reverse.
+  let ask_ord : Channel[SpotAsk] = Channel::new(8)
+  let gate_ord : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let mut pre_ord_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sp_helper_mock_spot(ask_ord, f_name, f_said, f_app, true) })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["plan"]), 10,
+      host_runtime::CancelToken::new(), 5000L, None, false, gate_ord,
+      state=FileSearchState::new(), spot_runner=Some(SpotRunner::Mock(ask_ord)),
+      clock=Some(FileSearchClock::new(1000L)), home_override=Some(home),
+    )
+    let _ = gate_ord.recv()
+    pre_ord_opt = Some(pre)
+  })
+  let pre_ord = match pre_ord_opt { Some(p) => p; None => panic("missing pre_ord") }
+  debug_assert(pre_ord.raw_paths.to_array() == [f_name, f_said, f_app], "preflight raw_paths must keep name->said->apps order")
+  // Stop ranking right after 3 items to prove Helper is appended strictly after name, said, apps.
+  let cut_tick = [0]
+  let (cut_g, cut_hit) = file_search_finish_preflight(
+    pre_ord, [f_doc], false, host_runtime::CancelToken::new(), 5000L,
+    fn() -> Int64 { cut_tick[0] = cut_tick[0] + 1; if cut_tick[0] <= 3 { 1000L } else { 5000L } },
+    state=FileSearchState::new(),
+  )
+  let cut_paths = fs_hit_paths(cut_g)
+  debug_assert(cut_hit && cut_paths.length() == 3, "only first 3 spotlight hits ranked before cut")
+  debug_assert(
+    cut_paths.contains(f_name) &&
+    cut_paths.contains(f_said) &&
+    cut_paths.contains(f_app) &&
+    !cut_paths.contains(f_doc),
+    "Helper hit must follow name->said->apps",
+  )
+
+  // 2) Full production preflight path: DB + 3x Spotlight + Helper, checking extra_cpu_ns >= 0 and cpuMs field.
+  let db = spd_open_mem()
+  w48_threads(db, 2, "W", "plan chat")
+  let ask_ch : Channel[SpotAsk] = Channel::new(8)
+  let pre_state = FileSearchState::new()
+  let helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+      let out : Array[String] = []
+      for top in tops { if top.ends_with("Documents") { out.push(top) } }
+      out
+    },
+    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [f_doc] },
+  }
+  let empty_src = SearchCatalog::{
+    index_pending: fn(_a : Bool, _b : Bool) -> Unit { () },
+    files: None,
+    chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
+  }
+  let ask = upkeep_routes_wire::SearchQuery::{ query: "plan", kinds: Some(["chat", "file"]), limit: Some(10) }
+  let mut full_opt : Option[(upkeep_routes_wire::SearchResult, SearchQueryObs)] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { sp_helper_mock_spot(ask_ch, f_name, f_said, f_app, true) })
+    match search_query_with_meta(
+      db, dir, host_runtime::CancelToken::new(), viewer, ask, empty_src,
+      until_ms=Some(5000L), now_ms=fn() -> Int64 { 1000L },
+      world=Some(w),
+      files_task=Some(SearchFilesTask::native(w, dir, viewer, None, false)),
+      helper_after_db=Some(helper),
+      preflight_spot=Some(SpotRunner::Mock(ask_ch)),
+      preflight_clock=Some(FileSearchClock::new(1000L)),
+      preflight_home=Some(home),
+      preflight_state=Some(pre_state),
+    ) {
+      Ok((res, _, _, _, obs)) => full_opt = Some((res, obs))
+      Err(e) => panic("p2-4 search: " + e)
+    }
+  })
+  db.close()
+  let (full_res, full_obs) = match full_opt { Some(x) => x; None => panic("missing full_res") }
+  let kinds : Array[String] = []
+  let mut file_g : Option[base_codec::Json] = None
+  for g in full_res.groups {
+    let k = search_group_kind(g)
+    kinds.push(k)
+    if k == "file" { file_g = Some(g) }
+  }
+  debug_assert(kinds == ["chat", "file"], "groups keep DB chat then file")
+  let merged_paths = fs_hit_paths(file_g)
+  debug_assert(
+    merged_paths.length() == 4 &&
+    merged_paths.contains(f_name) &&
+    merged_paths.contains(f_said) &&
+    merged_paths.contains(f_app) &&
+    merged_paths.contains(f_doc),
+    "full preflight returns all 3 Spotlight hits plus Helper hit",
+  )
+  debug_assert(full_obs.extra_cpu_ns >= 0L, "extra_cpu_ns must be non-negative")
+  // Verify search_summary_fields folds extra_cpu_ns into cpuMs (>= 25.0 ms when extra_cpu_ns = 25ms).
+  let sfields = search_summary_fields(
+    "member", false, "chat,file", ["plan"], clock_monotonic_us(), sql_db::thread_cpu_ns(),
+    "none", false, false, 4, extra_cpu_ns=25000000L,
+  )
+  let mut got_cpu_ms = -1.0
+  for kv in sfields {
+    if kv.0 == "cpuMs" {
+      match kv.1 { Num(d, _) => got_cpu_ms = d; _ => () }
+    }
+  }
+  debug_assert(got_cpu_ms >= 25.0, "search_summary_fields must add extra_cpu_ns into cpuMs, got " + got_cpu_ms.to_string())
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "p2b r4: walk_files stopped_early caches and again=true hits without re-walk, while deadline cut skips cache" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let has_key = fn(key : String) -> Bool {
+    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.contains(key) })
+  }
+  let drop_key = fn(key : String) -> Unit {
+    GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { let _ = m.remove(key) })
+  }
+
+  // 1) stopped_early (hits > limit with deeper dir remaining, no timeout) sets left=true, cut=false,
+  //    returns more=true, writes 1 entry to GLOBAL_FILE_SEARCH.found, and again=true serves from cache.
+  let home = fs_tmp("p2b-r4-early")
+  let word = "p2br4early"
+  let _ = fs_mkfile(home + "/" + word + "-0.txt", "x")
+  let _ = fs_mkfile(home + "/" + word + "-1.txt", "x")
+  let _ = fs_mkfile(home + "/" + word + "-2.txt", "x")
+  let _ = fs_mkfile(home + "/" + word + "-3.txt", "x")
+  let deep = fs_mkfile(home + "/sub/nested/" + word + "-deep.txt", "x")
+  let direct = walk_files([home], [word], [], 1000, 5000L, fn() -> Int64 { 1000L }, stop, enough_named=Some(3))
+  debug_assert(direct.left && !direct.cut, "stopped_early must set left=true and cut=false")
+  debug_assert(!direct.paths.contains(deep), "stopped_early stops before descending into deeper dir")
+
+  let asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("r4-dev"), again: false }
+  let asker_again = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: Some("r4-dev"), again: true }
+  let norm_protect = file_search_normalize_protect([])
+  let early_key = file_search_cache_key([word], asker, true, 2, false, [], norm_protect)
+  drop_key(early_key)
+  let before_len = GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.length() })
+  let g1 = file_search_query(
+    GLOBAL_FILE_SEARCH, home, [], [], false, [word], asker, 2, stop,
+    fn() -> Int64 { 1000L }, until_ms=Some(5000L),
+  )
+  debug_assert(match g1 { Some(g) => base_codec::json_get(g, "more") is Some(Bool(true)); None => false }, "stopped_early result reports more=true")
+  debug_assert(has_key(early_key) && GLOBAL_FILE_SEARCH.found.with_lock(fn(m) { m.length() }) == before_len + 1, "stopped_early result must populate GLOBAL_FILE_SEARCH.found")
+
+  // Remove the directory and advance past KEPT_MS: again=true must still return the cached group without re-walking.
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+  let again_now_calls = [0]
+  let g2 = file_search_query(
+    GLOBAL_FILE_SEARCH, home, [], [], false, [word], asker_again, 2, stop,
+    fn() -> Int64 { again_now_calls[0] = again_now_calls[0] + 1; 1000L + FILE_SEARCH_KEPT_MS + 1L },
+    until_ms=Some(20000L),
+  )
+  debug_assert(again_now_calls[0] == 1, "again=true cache hit reads clock once and skips walk_files")
+  debug_assert(
+    match (g1, g2) { (Some(a), Some(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b); _ => false },
+    "again=true returns identical cached group after dir removal",
+  )
+  drop_key(early_key)
+
+  // Preflight walk_files path (forced off Spotlight so macOS runners cover it too) also preserves left=true, cut=false and caches on finish.
+  let home_pre = fs_tmp("p2b-r4-early-pre")
+  let data_pre = w48_tmp("p2b-r4-early-data")
+  let pre_word = "p2br4pre"
+  let _ = fs_mkfile(home_pre + "/" + pre_word + "-0.txt", "x")
+  let _ = fs_mkfile(home_pre + "/" + pre_word + "-1.txt", "x")
+  let _ = fs_mkfile(home_pre + "/" + pre_word + "-2.txt", "x")
+  let _ = fs_mkfile(home_pre + "/" + pre_word + "-3.txt", "x")
+  let _ = fs_mkfile(home_pre + "/sub/nested/" + pre_word + "-deep.txt", "x")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+  let gate_ch : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre = file_search_preflight_with(
+    w, data_pre, viewer, ImmArray::from_array([pre_word]), 2, stop, 5000L, None, false, gate_ch,
+    state=GLOBAL_FILE_SEARCH, clock=Some(FileSearchClock::new(1000L)), home_override=Some(home_pre),
+    use_spot_override=Some(false),
+  )
+  let _ = gate_ch.recv()
+  debug_assert(pre.left && !pre.cut, "preflight walk_files stopped_early sets left=true and cut=false")
+  let pre_key = pre.key
+  drop_key(pre_key)
+  let (pg, phit) = file_search_finish_preflight(pre, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  debug_assert(!phit && match pg { Some(g) => base_codec::json_get(g, "more") is Some(Bool(true)); None => false }, "preflight stopped_early reports more=true without rank deadline hit")
+  debug_assert(has_key(pre_key), "preflight stopped_early must populate GLOBAL_FILE_SEARCH.found")
+  drop_key(pre_key)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data_pre)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home_pre)
+
+  // 2) Deadline cut during walk_files sets cut=true and never writes GLOBAL_FILE_SEARCH.found.
+  let home_cut = fs_tmp("p2b-r4-cut")
+  let cut_word = "p2br4cut"
+  for d in 0..<4 {
+    for i in 0..<5 {
+      let _ = fs_mkfile(home_cut + "/d" + d.to_string() + "/" + cut_word + "-" + i.to_string() + ".txt", "x")
+    }
+  }
+  let walk_tick = [0L]
+  let cut_walk = walk_files(
+    [home_cut], [cut_word], [], 1000, 10L,
+    fn() -> Int64 { walk_tick[0] = walk_tick[0] + 1L; if walk_tick[0] <= 9L { 1L } else { 20L } },
+    stop,
+  )
+  debug_assert(
+    cut_walk.paths.length() >= 1 && cut_walk.left && cut_walk.cut,
+    "deadline-truncated walk_files must set left=true and cut=true, got paths=" +
+    cut_walk.paths.length().to_string() +
+    " left=" +
+    cut_walk.left.to_string() +
+    " cut=" +
+    cut_walk.cut.to_string(),
+  )
+
+  let cut_key = file_search_cache_key([cut_word], asker, true, 10, false, [], norm_protect)
+  drop_key(cut_key)
+  let q_tick = [0L]
+  let _ = file_search_query(
+    GLOBAL_FILE_SEARCH, home_cut, [], [], false, [cut_word], asker, 10, stop,
+    fn() -> Int64 { q_tick[0] = q_tick[0] + 1L; if q_tick[0] <= 12L { 1000L } else { 6000L } },
+    until_ms=Some(5000L),
+  )
+  debug_assert(!has_key(cut_key), "deadline-cut walk_files must never populate GLOBAL_FILE_SEARCH.found")
+
+  // Also prove pre.cut alone blocks caching in file_search_finish_preflight even when res.is_some().
+  let k_pre_cut = "p2b-r4-pre-cut"
+  drop_key(k_pre_cut)
+  let (tid, ttok) = GLOBAL_FILE_SEARCH.begin_typing(None, k_pre_cut)
+  let f_cut = home_cut + "/d0/" + cut_word + "-0.txt"
+  let pre_cut = FileSearchPreflight::{
+    cached: None, typing_held: true, turn_id: tid, turn_tok: ttok, key: k_pre_cut, t_now: 1000L,
+    home: home_cut, writer: true, pinned: ImmArray::from_array([]), protect: ImmArray::from_array([]),
+    norm_protect: ImmArray::from_array([]), personal_on: false, words: ImmArray::from_array([cut_word]), limit: 10,
+    raw_paths: ImmArray::from_array([f_cut]), left: true, cut: true,
+    spot_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false,
+  }
+  let (cg, chit) = file_search_finish_preflight(pre_cut, [], false, stop, 5000L, fn() -> Int64 { 1000L })
+  debug_assert(cg.is_some() && !chit && !has_key(k_pre_cut), "pre.cut=true must block caching even when group is non-empty")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home_cut)
+}
