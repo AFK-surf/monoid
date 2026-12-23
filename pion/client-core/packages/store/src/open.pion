@@ -370,19 +370,20 @@ pub fn preload_chat_markdown(
   } else {
     for text in drawn_chat_words(entries, raw) { words.push(text) }
   }
+  let older = every || store.on_stale.is_some()
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
   // (none of those read this run: they are taken by their words, no key made nor row read, `views.ts` `markdownHere`)
   let trees = store.trees()
   for text in words {
-    if !every && trees.has(text) { continue }
+    if !every && (trees.has(text) || store.key_preloaded(text, older)) { continue }
     if keyed.contains(text) { continue }
-    let k = md_key(text)
+    let k = store.take_key_for(text)
     keyed.set(text, k)
     store.remember_key(text, k)
     keys.push(k)
   }
-  store.preload(keys)
+  if keys.length() > 0 { store.preload(keys, older=older) }
   keys
 }
 
@@ -464,13 +465,21 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, 
   sql::SqlResult::Ok((raw, gap))
 }
 
-pub fn older_chat_entries(store : MdStore, thread : Int, before : Int, rows : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+pub fn older_chat_entries(
+  store : MdStore,
+  thread : Int,
+  before : Int,
+  rows : Option[Int],
+  preload_md~ : Bool = true,
+) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   let size = rows.unwrap_or(50)
   let limit = if rows.is_some() { 150 } else { 50 }
   match chat_window(store, thread, size, None, before=Some(before), limit=limit, weighted=rows.is_some()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((entries, raw)) => {
-      let _ = preload_chat_markdown(store, entries, raw)
+      if preload_md {
+        let _ = preload_chat_markdown(store, entries, raw)
+      }
       let mut shown = 0
       for e in entries { if e.shown() { shown += 1 } }
       sql::SqlResult::Ok((raw, raw.length() == before - 1 || raw.length() >= limit || (rows.is_some() && shown >= size)))

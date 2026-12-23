@@ -774,13 +774,9 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
   }
   let viewer_sub = self.membership.effective_sub()
   let slack_users : Array[String] = []
-  for u in present::cj_arr(part, "slackUsers") {
-    match u {
-      base_codec::Json::Str(s) => slack_users.push(s)
-      _ => ()
-    }
-  }
+  for u in present::cj_arr(part, "slackUsers") { if u is base_codec::Json::Str(s) { slack_users.push(s) } }
   let held_mention_bots : Array[Array[(String, String)]] = []
+  let person_by_cache : Map[String, base_codec::Json] = Map::new()
   views::ChatReads::{
     model_display: fn(raw) { present::agent_model_display(raw, profile, host.lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
@@ -811,33 +807,33 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       out
     },
     person_by: fn(raw : base_codec::Json) -> Option[base_codec::Json] {
-      let from = self.spent_begin()
-      let out = present::person_message_by(raw, members(), host.lang)
-      self.spent_end("chat.project.people", from)
-      Some(out)
+      let a = present::cj_text(raw, "author").unwrap_or("")
+      let an = present::cj_text(raw, "authorName").unwrap_or("")
+      let ap = present::cj_text(raw, "authorPicture").unwrap_or("")
+      let ck = a.length().to_string() + ":" + a + ":" + an.length().to_string() + ":" + an + ":" + ap.length().to_string() + ":" + ap
+      match person_by_cache.get(ck) {
+        Some(cached) => Some(cached)
+        None => {
+          let from = self.spent_begin()
+          let out = present::person_message_by(raw, members(), host.lang)
+          self.spent_end("chat.project.people", from)
+          person_by_cache.set(ck, out)
+          Some(out)
+        }
+      }
     },
     elsewhere: views::no_elsewhere,
     is_viewer: fn(author : String) -> Bool {
-      if viewer_sub.length() > 0 && author == viewer_sub {
-        return true
-      }
-      for u in slack_users {
-        if u == author {
-          return true
-        }
-      }
+      if viewer_sub.length() > 0 && author == viewer_sub { return true }
+      for u in slack_users { if u == author { return true } }
       false
     },
     expand_mentions: fn(text : String, agents : Array[views::ShownChatAgent]) -> String {
-      if text.index_of("<@") < 0 {
-        return text
-      }
+      if text.index_of("<@") < 0 { return text }
       let from = self.spent_begin()
       if held_mention_bots.length() == 0 {
         let all = chat_connect_bots(agents, part)
-        for b in bots() {
-          all.push(b)
-        }
+        for b in bots() { all.push(b) }
         held_mention_bots.push(all)
       }
       let out = present::mentions(text, held_mention_bots[0], members())
@@ -1449,17 +1445,13 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
 /// writes it raw (no words; its station none where it is the same one) before the shape keeps only a whole one. A row
 /// no agent opened is as it is, nothing read.
 fn ClientCore::chat_row_opener(self : ClientCore, row : base_codec::Json) -> base_codec::Json {
-  if !present::cj_is_obj(present::cj_at(row, "opener")) {
-    return row
-  }
+  if !present::cj_is_obj(present::cj_at(row, "opener")) { return row }
   self.chat_list_openers([row], self.lang)[0]
 }
 
 fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
   let out : Array[String] = []
-  for b in briefs {
-    out.push(b.address)
-  }
+  for b in briefs { out.push(b.address) }
   out
 }
 

@@ -754,7 +754,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     page_more(id, p.first.unwrap_or(1) > 1)
   }
-  match store::older_chat_entries(md, th, before, asked) {
+  match store::older_chat_entries(md, th, before, asked, preload_md=false) {
     sql::SqlResult::Ok((prior, enough)) if enough || (prior.length() > 0 && raw_has_shown(prior)) => {
       let ev = finish(prior)
       if ev is protocol::CoreEvent::Ok(_, _, _) && p.first != Some(before) {
@@ -794,7 +794,7 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     }
     let result = match r {
       Err(e) => protocol::CoreEvent::Err(id, e)
-      Ok(_) => match store::older_chat_entries(md, th, before, asked) {
+      Ok(_) => match store::older_chat_entries(md, th, before, asked, preload_md=false) {
         sql::SqlResult::Ok((prior, _)) => finish(prior)
         sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
       }

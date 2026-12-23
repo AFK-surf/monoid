@@ -978,8 +978,24 @@ pub fn project_chat(
       }
     }
     // (of the moment its words were made in this minute while it is the same: `output.ts` `#made`)
-    let made_at = message_made_at(message_memo, times_kept, n, raw, now_ms, utc_offset_min, lang)
-    let ago = if created_at > 0L { format_relative_time(created_at, made_at, utc_offset_min, lang) } else { "" }
+    let mut cached_ago : Option[String] = None
+    if message_memo is Some(memo) {
+      match (memo.times.get(n), memo.items.get(n)) {
+        (Some(t), Some(old)) if physical_equal(t.source, raw) && t.at / 60000L == now_ms / 60000L && t.offset == utc_offset_min && t.lang == lang &&
+        physical_equal(old.source, raw) && old.offset == utc_offset_min && old.lang == lang => {
+          times_kept.set(n, t)
+          cached_ago = Some(old.ago)
+        }
+        _ => ()
+      }
+    }
+    let ago = match cached_ago {
+      Some(a) => a
+      None => {
+        let made_at = message_made_at(message_memo, times_kept, n, raw, now_ms, utc_offset_min, lang)
+        if created_at > 0L { format_relative_time(created_at, made_at, utc_offset_min, lang) } else { "" }
+      }
+    }
     let by = match sent {
       Some((rest, byline, _)) => { text = rest; byline }
       None => {

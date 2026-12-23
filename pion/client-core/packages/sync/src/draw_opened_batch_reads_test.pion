@@ -103,6 +103,43 @@ fn dob_profile_scan(rows : Array[Array[base_codec::Json]], scan : Array[base_cod
   false
 }
 
+// A scan of `sql_chat_linked_meta_bounded`'s materialized `st` CTE reads only the per-station probe output;
+// verify its `MATERIALIZE st` node exists and its direct children are only `json_each` (`SCAN k VIRTUAL TABLE`)
+// and `CORRELATED SCALAR SUBQUERY` seeking the covering index (no real-table scan).
+fn dob_bounded_meta_scan(rows : Array[Array[base_codec::Json]], stmt : String, detail : String) -> Bool {
+  if stmt != store::sql_chat_linked_meta_bounded() || detail != "SCAN st" { return false }
+  let mut mat_id = -1
+  for row in rows {
+    if sql::col_text(row, 3) == "MATERIALIZE st" {
+      if mat_id != -1 { return false }
+      mat_id = sql::col_int(row, 0)
+    }
+  }
+  if mat_id == -1 { return false }
+  let mut saw_k = false
+  let mut saw_sub = false
+  for row in rows {
+    if sql::col_int(row, 1) != mat_id { continue }
+    let child = sql::col_text(row, 3)
+    if child.starts_with("SCAN k VIRTUAL TABLE") {
+      saw_k = true
+    } else if child.starts_with("CORRELATED SCALAR SUBQUERY") {
+      saw_sub = true
+      let sub_id = sql::col_int(row, 0)
+      let mut found = false
+      for sub in rows {
+        if sql::col_int(sub, 1) != sub_id { continue }
+        if found || sql::col_text(sub, 3) != "SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)" { return false }
+        found = true
+      }
+      if !found { return false }
+    } else {
+      return false
+    }
+  }
+  saw_k && saw_sub
+}
+
 fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
   let lines : Array[String] = []
   match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
@@ -111,7 +148,7 @@ fn dob_plan_ok(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -
         let detail = sql::col_text(row, 3)
         lines.push(detail)
         dob_must(!detail.contains("TEMP B-TREE") && !detail.contains("AUTOMATIC"), "no sort: " + detail)
-        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row), "no table read whole: " + detail)
+        dob_must(!detail.starts_with("SCAN ") || detail.starts_with("SCAN k VIRTUAL TABLE") || ((stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_named_many()) && detail.starts_with("SCAN s VIRTUAL TABLE")) || dob_profile_scan(rows, row) || dob_bounded_meta_scan(rows, stmt, detail), "no table read whole: " + detail)
       }
     }
     sql::SqlResult::Err(e) => panic("draw opened batch reads: plan: " + e.message)
