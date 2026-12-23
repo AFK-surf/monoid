@@ -390,6 +390,24 @@ fn check_api_provider_core(
       Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
       _ => ()
     }
+    let models_res = match http_fn("GET", list_at + "/models?view=client", headers, "", 15000) {
+      Ok((st, _)) if st != 401 && st != 403 && (st < 200 || st >= 300) => http_fn("GET", list_at + "/models", headers, "", 15000)
+      other => other
+    }
+    return match models_res {
+      Ok((st, _)) if st == 401 || st == 403 => {
+        if is_login { check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
+        else { check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st)) }
+      }
+      Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
+      Ok((_, body)) => {
+        let billing = fetch_command_code_billing_core(command_code_api_origin(Some(list_at)), key, http_fn)
+        let models = filter_command_code_models(body, billing)
+        let plan = match billing { Some(b) => b.plan_name; None => None }
+        check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
+      }
+      Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
+    }
   }
   if source.id == "openrouter" {
     match http_fn("GET", list_at + "/key", headers, "", 15000) {
@@ -406,6 +424,21 @@ fn check_api_provider_core(
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
+      if source.id == "opencode" || source.id == "opencode-go" {
+        let plan = if source.id == "opencode-go" && key != "" {
+          match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {
+            Ok((ust, ubody)) if ust >= 200 && ust < 300 => match base_codec::json_parse(ubody) {
+              Ok(uj) => opencode_usage_plan(uj)
+              Err(_) => None
+            }
+            _ => None
+          }
+        } else {
+          None
+        }
+        let models = filter_opencode_models(body, plan)
+        return check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
+      }
       let models = parse_model_ids(body, true)
       check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
@@ -426,16 +459,19 @@ fn check_opencode_go_core(
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
 ) -> base_codec::Json {
   let hdrs = [("authorization", "Bearer " + use_key)]
-  match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
+  let plan = match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
     Ok((st, _)) if is_login && (st == 401 || st == 403) => return check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
     Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-    _ => ()
+    Ok((_, ubody)) => match base_codec::json_parse(ubody) {
+      Ok(uj) => opencode_usage_plan(uj)
+      Err(_) => None
+    }
   }
   match http_fn("GET", base + "/v1/models", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => {
-      let models = parse_model_ids(body, false)
-      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+      let models = filter_opencode_models(body, plan)
+      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
     }
     Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
     Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))

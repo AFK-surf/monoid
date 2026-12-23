@@ -147,6 +147,9 @@ const troubled = (status: number | undefined) => status === 429 || (typeof statu
 /// What a question that got no answer leaves: nothing known of the allowance, said as `detail`.
 const unansweredQuota = (detail: string): ProfileQuota => ({ ...quota("unavailable", [], detail), unanswered: true });
 
+import { commandCodeApiBase, commandCodePlan, opencodeUsagePlan } from "./model-filter.ts";
+export { commandCodeApiBase };
+
 const get = (url: string, headers: Record<string, string>) => profileFetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
 
 async function opencode(urls: Urls, key: string, lang: Lang): Promise<ProfileQuota> {
@@ -168,7 +171,10 @@ async function opencode(urls: Urls, key: string, lang: Lang): Promise<ProfileQuo
           minutes: lengths[k] ?? null,
         }))
       : [];
-  return quota("ok", windows, null);
+  const q = quota("ok", windows, null);
+  const plan = opencodeUsagePlan(body);
+  if (plan !== null) q.plan = plan;
+  return q;
 }
 
 /// A Claude subscription's allowance with its token; asked again once with a renewed token when the provider says the
@@ -555,33 +561,6 @@ function glmCodingWindows(body: unknown): QuotaWindow[] {
     windows.push({ label: windowLabel(minutes, "限额"), kind: windowKind(minutes, "limit"), usedPercent: percent(entry.percentage), resetsAt: at(entry.nextResetTime), minutes });
   }
   return windows.sort((a, b) => (a.minutes ?? 0) - (b.minutes ?? 0));
-}
-
-const COMMAND_CODE_PLANS: readonly { prefix: string; name: string; monthlyCredits: number }[] = [
-  { prefix: "individual-provider", name: "Provider", monthlyCredits: 15 },
-  { prefix: "individual-pro-v1", name: "Pro", monthlyCredits: 80 },
-  { prefix: "individual-go-v1", name: "Go", monthlyCredits: 10 },
-  { prefix: "individual-ultra", name: "Ultra", monthlyCredits: 300 },
-  { prefix: "individual-goat", name: "GOAT", monthlyCredits: 70 },
-  { prefix: "individual-pro", name: "Pro", monthlyCredits: 30 },
-  { prefix: "individual-max", name: "Max", monthlyCredits: 150 },
-  { prefix: "individual-go", name: "Go", monthlyCredits: 10 },
-  { prefix: "teams-pro", name: "Teams Pro", monthlyCredits: 40 },
-];
-
-export function commandCodeApiBase(override: string | undefined): string {
-  const raw = (override ?? "https://api.commandcode.ai").trim().replace(/\/+$/, "");
-  if (raw.endsWith("/provider/v1")) return raw.slice(0, -"/provider/v1".length);
-  if (raw.endsWith("/provider")) return raw.slice(0, -"/provider".length);
-  return raw;
-}
-
-function commandCodePlan(planId: string): { name: string; monthlyCredits: number } | null {
-  const norm = planId.toLowerCase().replace(/_/g, "-");
-  for (const p of COMMAND_CODE_PLANS) {
-    if (norm.startsWith(p.prefix)) return { name: p.name, monthlyCredits: p.monthlyCredits };
-  }
-  return null;
 }
 
 const finiteNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);

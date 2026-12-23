@@ -294,7 +294,12 @@ pub fn opencode_quota_of(body : base_codec::Json, now : Int64) -> base_codec::Js
     }
     _ => ()
   }
-  base_codec::json_obj(make_quota("ok", windows, None, now))
+  let fs = make_quota("ok", windows, None, now)
+  match opencode_usage_plan(body) {
+    Some(p) => fs.push(("plan", base_codec::json_str(p)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
 }
 
 fn check_kimi_quota_core(

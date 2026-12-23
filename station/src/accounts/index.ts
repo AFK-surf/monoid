@@ -3211,10 +3211,10 @@ export class Accounts {
       check.detail = previous.detail;
       check.codexRevoked = true;
     }
-    // A subscription's models read this time are its plan's now (its allowance's plan, else its login's); ones kept
+    // A subscription's (or plan-gated gateway's) models read this time are its plan's now; ones kept
     // from before stay the plan they were read under (`tierStale`).
-    if (kind === "subscription") {
-      const plan = planAtStart || tierOf(check.plan);
+    if (hasPlanFilteredModels(profile)) {
+      const plan = kind === "subscription" ? (planAtStart || tierOf(check.plan)) : (tierOf(check.plan) || planAtStart);
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
@@ -3666,7 +3666,7 @@ export class Accounts {
       // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
       // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
       // again on each allowance read until such a check answers.
-      const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierStale(id, read.plan);
+      const planChanged = hasPlanFilteredModels(profile) && read.state === "ok" && this.tierStale(id, read.plan);
       // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
       if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
         if (refused) this.codexLogin(id, true);
@@ -5067,6 +5067,14 @@ export const mask = maskValue;
 
 /// A plan as tiers are told apart (case and spaces aside); "" for none.
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");
+
+const hasPlanFilteredModels = (profile: Profile): boolean => {
+  const kind = accessKind(profile);
+  if (kind === "subscription" || kind === "opencode-go") return true;
+  if (kind !== "api-provider") return false;
+  const provider = profileVia(profile).provider;
+  return provider === "command-code" || provider === "opencode-go";
+};
 
 /// Whether two lists of found models are the same, in order (`Accounts.found`).
 const PROFILE_MODELS_MOST = 4096;
