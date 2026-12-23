@@ -398,7 +398,7 @@ exit 0
               cwd: dir,
               encoding: "utf8",
               maxBuffer: 64 << 20,
-              env: { ...process.env, STILLFAIL_CHECK_PART: "ts", NODE_COMPILE_CACHE: compileCache },
+              env: { ...process.env, STILLFAIL_CHECK_PART: "ts", NODE_COMPILE_CACHE: compileCache, GITHUB_ACTIONS: "false", GITHUB_STEP_SUMMARY: "" },
             },
             (err, stdout, stderr) => done({ status: err ? (child.exitCode ?? 1) : 0, stdout, stderr }),
           );
@@ -461,33 +461,42 @@ pub fn local_only() -> Unit {
       ].map((code): [string, RegExp] => [code, /listeners on this machine only/]),
       ['pub fn tunnel() -> String { "cloudflared" }\n', /no tunnel into a station/],
     ];
-    const lanes = 4;
-    let next = 0;
-    const retired = (async () => {
-      const r = repo("retired");
-      r.stage("pion/bench/检验.pion", "// " + "__" + "mbt" + "_v_3\n");
-      const res = await r.check();
-      assert.notEqual(res.status, 0);
-      const retiredRe = new RegExp("no " + "mbt_" + "compat or " + "mbt2" + "pion names anywhere under pion/ \\S* ?FAILED");
-      assert.match(res.stdout + res.stderr, retiredRe);
-    })();
-    await Promise.all([
-      retired,
-      ...Array.from({ length: lanes }, async (_, lane) => {
-        const r = repo(`lane-${lane}`);
-        for (let i = next++; i < cases.length; i = next++) {
-          const [code, refused] = cases[i]!;
-          r.stage(cli, code);
-          const res = await r.check();
-          if (refused) {
-            assert.notEqual(res.status, 0, `case ${i} must be refused`);
-            assert.match(res.stdout + res.stderr, refused);
-          } else {
-            assert.equal(res.status, 0, `case ${i}: ${res.stdout}\n${res.stderr}`);
-          }
-        }
-      }),
-    ]);
+    // Stage all allowed files first (must exit 0), then all negative cases in distinct files plus the retired-name
+    // file (must exit non-zero and report every case on its own path). Running 2 `sh scripts/check.sh commit` passes
+    // instead of 18 avoids ~110 redundant Node cold starts and 4 extra temp repos under 4-vCPU CI contention.
+    const allowedCases = cases.filter(([, refused]) => refused === null);
+    const negativeCases = cases.filter((c): c is [string, RegExp] => c[1] !== null);
+    const r = repo("guards");
+    for (const [i, [code]] of allowedCases.entries()) {
+      r.stage(i === 0 ? cli : `pion/station-main/packages/station_cli/src/allowed_${i}.pion`, code);
+    }
+    const cleanRes = await r.check();
+    assert.equal(cleanRes.status, 0, `allowed cases failed: ${cleanRes.stdout}\n${cleanRes.stderr}`);
+
+    const negFiles = negativeCases.map(([code, refused], i) => {
+      const file = `pion/station-main/packages/station_cli/src/neg_${i}.pion`;
+      r.stage(file, code);
+      return { file, refused };
+    });
+    r.stage("pion/bench/检验.pion", "// " + "__" + "mbt" + "_v_3\n");
+    const negRes = await r.check();
+    assert.notEqual(negRes.status, 0, "negative batch must be refused");
+    const out = negRes.stdout + negRes.stderr;
+    const retiredRe = new RegExp("no " + "mbt_" + "compat or " + "mbt2" + "pion names anywhere under pion/ \\S* ?FAILED");
+    assert.match(out, retiredRe);
+    const lines = out.split(/\r?\n/);
+    const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const { file, refused } of negFiles) {
+      const hit = new RegExp(`(?:^|\\s)${escapeRe(file)}:\\d+:.*${refused.source}`);
+      assert.ok(lines.some((line) => hit.test(line)), `expected violation for ${file} matching ${refused}\n${out}`);
+    }
+    const negViolations = lines.filter((line) => /^\s*pion\/station-main\/packages\/station_cli\/src\/neg_\d+\.pion:\d+:/.test(line));
+    assert.equal(
+      negViolations.length,
+      negFiles.length,
+      `expected exactly ${negFiles.length} violations (one per negative file), got ${negViolations.length}:\n${negViolations.join("\n")}`,
+    );
+    assert.doesNotMatch(out, /pion\/station-main\/packages\/station_cli\/src\/(?:cli|allowed_\d+)\.pion:\d+:/);
   });
 
   test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when present", (t) => {

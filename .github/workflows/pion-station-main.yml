@@ -574,7 +574,7 @@ jobs:
             reader_bin="$RUNNER_TEMP/stillfail-pion"
             ln -sf "$binary" "$reader_bin"
             source /dev/stdin <<< "$TAP_SUITES"
-            rm -f "$RUNNER_TEMP/.dumped-live-peers" "$RUNNER_TEMP/.dumped-peers" "$RUNNER_TEMP/.dumped-rig-tunnel"
+            rm -f "$RUNNER_TEMP/.dumped-live-peers" "$RUNNER_TEMP/.dumped-peers" "$RUNNER_TEMP/.dumped-rig-tunnel" "$RUNNER_TEMP/.done-live" "$RUNNER_TEMP/.done-rig"
             suite_timeout() {
               local cap=$1 rem=$(( JOB_END - $(date +%s) - 10 ))
               [ "$rem" -lt "$cap" ] || rem=$cap
@@ -600,6 +600,7 @@ jobs:
             ) & p_cli=$!
             load_suite station-host:live-peers
             (
+              trap 'touch "$RUNNER_TEMP/.done-live"' EXIT
               s_rc=0
               lim=$(suite_timeout 95)
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
@@ -610,6 +611,7 @@ jobs:
               exit "$s_rc"
             ) & p_live=$!
             (
+              trap 'touch "$RUNNER_TEMP/.done-rig"' EXIT
               s_rc=0
               lim=$(suite_timeout 90)
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
@@ -620,10 +622,19 @@ jobs:
             ) & p_rig=$!
           fi
           if [ "$bin_ok" -eq 1 ]; then
-            # Start peers and the non-5s-startup smoke scripts as soon as live-peers ends (freeing 2 vCPUs)
-            # instead of waiting for pionc test. Keep cards.mjs and events.mjs (5s startup watches) clear of pionc test.
-            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
-            p_live=""
+            # Start peers as soon as either rig_tunnel or live-peers ends (avoiding `wait -n <pids>` on bash 5.2.21),
+            # reclaiming freed vCPUs without adding contention while both are running; keep smoke-bg after live-peers.
+            while [ ! -e "$RUNNER_TEMP/.done-live" ] && [ ! -e "$RUNNER_TEMP/.done-rig" ]; do
+              if ! kill -0 "$p_live" 2>/dev/null || ! kill -0 "$p_rig" 2>/dev/null; then break; fi
+              sleep 0.2
+            done
+            if [ -e "$RUNNER_TEMP/.done-live" ] || ! kill -0 "$p_live" 2>/dev/null; then
+              wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
+              p_live=""
+            else
+              wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
+              p_rig=""
+            fi
             at "peers started"
             (
               s_rc=0
@@ -634,6 +645,10 @@ jobs:
               at "peers ended (rc=$s_rc, timeout=${lim}s)"
               exit "$s_rc"
             ) & p_peers=$!
+            if [ -n "$p_live" ]; then
+              wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
+              p_live=""
+            fi
             at "smoke-bg started"
             (
               rc_s=0
@@ -685,21 +700,26 @@ jobs:
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             p_cli=""
             cat "$RUNNER_TEMP/host.tap"
-            wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
-            p_peers=""
-            wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
-            p_rig=""
-            # lifecycle.mjs starts and stops stations in two lanes under a deadline of its own. Beside the suites above it
-            # took 6 to 20 s, by how much of them ran with it, so it starts once they have all ended.
+            if [ -n "$p_rig" ]; then
+              wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
+              p_rig=""
+            fi
+            # lifecycle.mjs starts and stops stations in two lanes under a 20s deadline. Wait for all heavy suites
+            # above (live-peers, host.tap, smoke, cards, events, rig_tunnel), then overlap only the quiet tail of
+            # peers.mjs (at most 2 small stations running, leaving spare vCPUs on the 4-vCPU runner).
             at "other suites ended"
             if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
               at "lifecycle started"
               env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+            else
+              at "lifecycle skipped (rc=$rc, <25s left)"
+            fi
+            wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
+            p_peers=""
+            if [ -n "$p_life" ]; then
               wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
               p_life=""
               at "lifecycle ended"
-            else
-              at "lifecycle skipped (rc=$rc, <25s left)"
             fi
             [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
             [ ! -f "$RUNNER_TEMP/rig_tunnel.log" ] || { cat "$RUNNER_TEMP/rig_tunnel.log" && touch "$RUNNER_TEMP/.dumped-rig-tunnel"; }
