@@ -173,25 +173,52 @@ struct LocalSlackLiveJob {
   gen : Int64
 }
 
+let SLACK_LIVE_MIN_INTERVAL_MS : Int64 = 2000L
+
 struct SlackThreadQueue {
   mut running : Bool
   mut latest_gen : Int64
   mut latest_working_start_gen : Int64
   mut head : Int
   queue : Array[LocalSlackLiveJob]
+  mut deferred_working : Option[LocalSlackLiveJob]
+  mut deferred_due_ms : Int64
 }
 
 struct SlackSerialState {
   mut next_gen : Int64
   threads : Map[String, SlackThreadQueue]
+  last_working_ms : Map[String, Int64]
+  shown_working : Map[String, Bool]
 }
 
 let SLACK_THREAD_SERIAL : Mutex[SlackSerialState] = Mutex::new(
-  SlackSerialState::{ next_gen: 0L, threads: Map::new() },
+  SlackSerialState::{ next_gen: 0L, threads: Map::new(), last_working_ms: Map::new(), shown_working: Map::new() },
 )
 
 fn slack_thread_serial_key(local : String, ch : String, tts : String) -> String {
   local + "\n" + ch + "\n" + tts
+}
+
+fn slack_record_working_sent(st : SlackSerialState, key : String, now_ms : Int64) -> Unit {
+  if st.last_working_ms.length() > 64 {
+    let stale : Array[String] = []
+    for k in st.last_working_ms.keys() {
+      match st.last_working_ms.get(k) {
+        Some(ts) if now_ms >= ts && now_ms - ts >= SLACK_LIVE_MIN_INTERVAL_MS => stale.push(k)
+        _ => ()
+      }
+    }
+    for k in stale { let _ = st.last_working_ms.remove(k) }
+  }
+  st.last_working_ms.set(key, now_ms)
+}
+
+fn slack_working_due_ms(st : SlackSerialState, key : String, now_ms : Int64) -> Int64 {
+  match st.last_working_ms.get(key) {
+    Some(last) if last + SLACK_LIVE_MIN_INTERVAL_MS > now_ms => last + SLACK_LIVE_MIN_INTERVAL_MS
+    _ => now_ms
+  }
 }
 
 fn slack_thread_serial_gens(key : String) -> (Int64, Int64) {
@@ -211,18 +238,59 @@ fn slack_thread_serial_clear(key : String) -> Unit {
   })
 }
 
-fn slack_thread_serial_pop_next(key : String) -> Option[LocalSlackLiveJob] {
+fn slack_thread_serial_pop_next(
+  key : String,
+  now_ms~ : Int64 = clock_monotonic_us() / 1000L,
+) -> Option[LocalSlackLiveJob] {
   let next_opt = SLACK_THREAD_SERIAL.with_lock(fn(st) {
     let next_opt : Option[LocalSlackLiveJob] = match st.threads.get(key) {
-      Some(slot) if slot.head < slot.queue.length() => {
-        let item = slot.queue[slot.head]
-        slot.head = slot.head + 1
-        Some(item)
+      Some(slot) => {
+        if slot.head < slot.queue.length() {
+          let item = slot.queue[slot.head]
+          slot.head = slot.head + 1
+          match item.action {
+            Working(s, _) if s != "" => {
+              st.shown_working.set(key, true)
+              slack_record_working_sent(st, key, now_ms)
+            }
+            Working(_, _) if item.gen >= slot.latest_working_start_gen => {
+              let _ = st.shown_working.remove(key)
+              slack_record_working_sent(st, key, now_ms)
+            }
+            _ => ()
+          }
+          Some(item)
+        } else {
+          match slot.deferred_working {
+            Some(dw) if dw.gen < slot.latest_gen => {
+              slot.deferred_working = None
+              slot.deferred_due_ms = -1L
+              st.threads.remove(key)
+              None
+            }
+            Some(dw) => {
+              let due_ms = slack_working_due_ms(st, key, now_ms)
+              if due_ms <= now_ms {
+                slot.deferred_working = None
+                slot.deferred_due_ms = -1L
+                st.shown_working.set(key, true)
+                slack_record_working_sent(st, key, now_ms)
+                Some(dw)
+              } else {
+                // Free the pool worker while waiting for the 2s cooldown; actor loop pumps it when due.
+                slot.deferred_due_ms = due_ms
+                slot.running = false
+                None
+              }
+            }
+            None => {
+              st.threads.remove(key)
+              None
+            }
+          }
+        }
       }
-      _ => {
-        st.threads.remove(key)
-        None
-      }
+      None => None
     }
     next_opt
   })
@@ -237,9 +305,7 @@ fn slack_thread_serial_count() -> Int {
   n
 }
 
-fn submit_local_slack_live(
-  connect_pool : WaitPool,
-  waits : WaitPool,
+fn slack_thread_serial_enqueue(
   data : String,
   local : String,
   workspace : String,
@@ -247,17 +313,34 @@ fn submit_local_slack_live(
   ch : String,
   tts : String,
   action : SlackLiveAction,
-) -> Unit {
-  if ch == "" || tts == "" || local == "" { return }
+  now_ms : Int64,
+) -> Option[LocalSlackLiveJob] {
   let key = slack_thread_serial_key(local, ch, tts)
   let is_working_start = match action { Working(s, _) => s != ""; _ => false }
-  let (job, dispatch_now) = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+  let is_working_clear = match action { Working(s, _) => s == ""; _ => false }
+  let has_stands = if is_working_start {
+    match stands {
+      Some(_) => slack_lines(stands_get(stands, slack_stands_key(local, ch, tts)), 4).length() >= 2
+      None => false
+    }
+  } else {
+    false
+  }
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
     st.next_gen = st.next_gen + 1L
     let my_gen = st.next_gen
     let slot = match st.threads.get(key) {
       Some(s) => s
       None => {
-        let s = SlackThreadQueue::{ running: false, latest_gen: 0L, latest_working_start_gen: 0L, head: 0, queue: [] }
+        let s = SlackThreadQueue::{
+          running: false,
+          latest_gen: 0L,
+          latest_working_start_gen: 0L,
+          head: 0,
+          queue: [],
+          deferred_working: None,
+          deferred_due_ms: -1L,
+        }
         st.threads.set(key, s)
         s
       }
@@ -274,20 +357,147 @@ fn submit_local_slack_live(
       action,
       gen: my_gen,
     }
-    let dispatch_now = if !slot.running {
-      slot.running = true
-      true
+    if is_working_start {
+      let due_ms = slack_working_due_ms(st, key, now_ms)
+      if !slot.running && due_ms <= now_ms {
+        slot.running = true
+        slot.deferred_working = None
+        slot.deferred_due_ms = -1L
+        st.shown_working.set(key, true)
+        slack_record_working_sent(st, key, now_ms)
+        Some(job)
+      } else {
+        // Coalesce non-empty Working updates within the 2s interval without blocking any pool worker.
+        slot.deferred_working = Some(job)
+        slot.deferred_due_ms = due_ms
+        // Match Node surface.ts: `if (status !== "") this.standsAt(thread, null)` clears stale stands even while throttled.
+        if has_stands || (stands.is_some() && slot.running) {
+          let clear_stands = LocalSlackLiveJob::{
+            data,
+            local,
+            workspace,
+            stands,
+            ch,
+            tts,
+            action: SlackLiveAction::StandsAt("", ""),
+            gen: my_gen,
+          }
+          if !slot.running {
+            slot.running = true
+            Some(clear_stands)
+          } else {
+            slot.queue.push(clear_stands)
+            None
+          }
+        } else {
+          None
+        }
+      }
     } else {
-      slot.queue.push(job)
-      false
+      // Working("") and StandsAt supersede any deferred non-empty Working and bypass the cooldown.
+      slot.deferred_working = None
+      slot.deferred_due_ms = -1L
+      if is_working_clear {
+        // Match Node StatusLine.due: `if (this.wanted === this.shown) return;` skips duplicate clears without resetting cooldown.
+        if !st.shown_working.get(key).unwrap_or(false) {
+          if !slot.running && slot.head >= slot.queue.length() { let _ = st.threads.remove(key) }
+          return None
+        }
+        if slot.running && slot.head < slot.queue.length() && (slot.queue[slot.queue.length() - 1].action is Working("", _)) {
+          // Refresh the queued clear's gen so it cannot be skipped behind a newer deferred Working start.
+          slot.queue[slot.queue.length() - 1] = job
+          return None
+        }
+      }
+      if !slot.running {
+        slot.running = true
+        if is_working_clear {
+          let _ = st.shown_working.remove(key)
+          slack_record_working_sent(st, key, now_ms)
+        }
+        Some(job)
+      } else {
+        slot.queue.push(job)
+        None
+      }
     }
-    (job, dispatch_now)
   })
-  if dispatch_now {
-    match submit_routed_forward(connect_pool, waits, Job::LocalSlackLive(job)) {
-      Handled => ()
-      _ => slack_thread_serial_clear(key)
+}
+
+fn slack_live_take_due(now_ms : Int64) -> (Array[(String, LocalSlackLiveJob)], Int64) {
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let ready : Array[(String, LocalSlackLiveJob)] = []
+    let drop_keys : Array[String] = []
+    let mut min_wait = -1L
+    for key in st.threads.keys() {
+      match st.threads.get(key) {
+        Some(slot) => {
+          match slot.deferred_working {
+            Some(dw) => {
+              if dw.gen < slot.latest_gen {
+                slot.deferred_working = None
+                slot.deferred_due_ms = -1L
+                if !slot.running && slot.head >= slot.queue.length() { drop_keys.push(key) }
+              } else {
+                let due_ms = slack_working_due_ms(st, key, now_ms)
+                slot.deferred_due_ms = due_ms
+                if due_ms > now_ms {
+                  let left = due_ms - now_ms
+                  if min_wait < 0L || left < min_wait { min_wait = left }
+                } else if !slot.running {
+                  slot.deferred_working = None
+                  slot.deferred_due_ms = -1L
+                  slot.running = true
+                  st.shown_working.set(key, true)
+                  slack_record_working_sent(st, key, now_ms)
+                  ready.push((key, dw))
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
     }
+    for key in drop_keys { let _ = st.threads.remove(key) }
+    (ready, min_wait)
+  })
+}
+
+fn pump_local_slack_live(connect_pool : WaitPool, waits : WaitPool, now_ms : Int64) -> Int64 {
+  let (ready, min_wait) = slack_live_take_due(now_ms)
+  for pair in ready {
+    match submit_routed_forward(connect_pool, waits, Job::LocalSlackLive(pair.1)) {
+      Handled => ()
+      _ => slack_thread_serial_clear(pair.0)
+    }
+  }
+  min_wait
+}
+
+fn submit_local_slack_live(
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  data : String,
+  local : String,
+  workspace : String,
+  stands : Option[Mutex[Map[String, String]]],
+  ch : String,
+  tts : String,
+  action : SlackLiveAction,
+  now_ms~ : Int64 = clock_monotonic_us() / 1000L,
+) -> Unit {
+  if ch == "" || tts == "" || local == "" { return }
+  let key = slack_thread_serial_key(local, ch, tts)
+  match slack_thread_serial_enqueue(data, local, workspace, stands, ch, tts, action, now_ms) {
+    Some(job) => {
+      match submit_routed_forward(connect_pool, waits, Job::LocalSlackLive(job)) {
+        Handled => ()
+        _ => slack_thread_serial_clear(key)
+      }
+    }
+    None => ()
   }
 }
 
