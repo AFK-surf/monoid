@@ -37,6 +37,9 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   // desktop depends on desktop-build alone, on macos-26, and consumes mac-unsigned-<sha>.
   assert.match(desktop, /needs: \[plan, desktop-build\]/);
   assert.match(desktop, /runs-on: macos-26\n/);
+  assert.match(desktop, /timeout-minutes: 5\n/);
+  assert.ok(desktop.includes('echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"'));
+  assert.ok(desktop.includes('echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 45 ))" >> "$GITHUB_ENV"'));
   assert.match(desktop, /name: mac-unsigned-\$\{\{ github\.sha \}\}/);
   assert.match(desktop, /\/\.github\/release-desktop-both\.sh\n/, "desktop's sparse checkout has the pair's script");
   assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.monoid-hand\.outputs\.key \}\}/);
@@ -172,6 +175,8 @@ seen="$SEEN/$product"
 mkdir -p "$seen"
 printf '%s' "\${STILLFAIL_MAC_OUT:-unset}" > "$seen/mac_out"
 printf '%s' "\${STILLFAIL_CACHE:-unset}" > "$seen/cache"
+printf '%s' "\${SF_MAC_DMG_NOTIFY_FIFO:-unset}" > "$seen/notify_fifo"
+printf '%s' "\${SF_MAC_DMG_WAIT_FIFO:-unset}" > "$seen/wait_fifo"
 [ "$(cat "$SF_MAC_DMG_BG_CACHE_DIR/background")" = ready ]
 # (the bundle and entitlements mac-app.sh writes, where it would write them)
 mac=\${STILLFAIL_MAC_OUT:-$FAKE_DEFAULT_MAC}
@@ -180,6 +185,10 @@ mkdir -p "$mac"
 printf '%s' "$product" > "$mac/entitlements.plist"
 if [ "$product" = monoid ]; then
   [ -z "\${ORDER:-}" ] || cat "$ORDER" > /dev/null
+  if [ "\${WAIT_GATE_AFTER_ORDER:-}" = 1 ]; then
+    IFS= read -r gate_msg < "$SF_MAC_DMG_WAIT_FIFO"
+    printf '%s' "$gate_msg" > "$seen/gate_msg"
+  fi
   [ "\${FAIL_MONOID:-}" != 1 ] || { echo "monoid: notarytool said Invalid" >&2; exit 4; }
   # (Apple's notary never answering monoid's: a child of its own, as notarytool is, waited on)
   if [ "\${HANG_MONOID:-}" = 1 ]; then echo "monoid: waiting on notarytool"; sleep 600 & echo $! > "$SEEN/hung.pid"; wait; fi
@@ -206,7 +215,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       FAKE_DEFAULT_MAC: join(at, "pion-app-out-mac"), SEEN: join(at, "seen"), CALLS: join(at, "calls"),
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
-    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED", "SF_MAC_DMG_BG_CACHE_DIR", "STILLFAIL_SKIP_DMG"]) delete env[name];
+    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED", "SF_MAC_DMG_BG_CACHE_DIR", "STILLFAIL_SKIP_DMG", "SF_MAC_DMG_NOTIFY_FIFO", "SF_MAC_DMG_WAIT_FIFO"]) delete env[name];
     const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
       execFile("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
         { cwd: dir, encoding: "utf8", env, timeout: 30_000 },
@@ -225,7 +234,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   const [both, monoidFailed, stillfailFailed, hung, alone] = await Promise.all([
     run({}),
     run({ FAIL_MONOID: "1" }),
-    run({ FAIL_STILLFAIL: "1", ORDER: fifo }),
+    run({ FAIL_STILLFAIL: "1", ORDER: fifo, WAIT_GATE_AFTER_ORDER: "1" }),
     run({ HANG_MONOID: "1", MONOID_BUDGET_S: "1", MONOID_GRACE_S: "1" }),
     run({}, "off"),
   ]);
@@ -244,6 +253,12 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(both.seen("stillfail", "cache"), join(both.at, "ci-release"));
   assert.equal(both.seen("monoid", "mac_out"), both.out("mac-monoid"));
   assert.equal(both.seen("monoid", "cache"), both.out("app-cache-monoid"));
+  const bothGate = both.seen("stillfail", "notify_fifo");
+  assert.equal(bothGate, both.out("stillfail-dmg-done.fifo"));
+  assert.equal(both.seen("stillfail", "wait_fifo"), "unset");
+  assert.equal(both.seen("monoid", "wait_fifo"), bothGate);
+  assert.equal(both.seen("monoid", "notify_fifo"), "unset");
+  assert.equal(existsSync(bothGate), false, "gate FIFO is cleaned up after monoid finishes");
   assert.equal(readFileSync(join(both.at, "pion-app-out-mac/entitlements.plist"), "utf8"), "stillfail");
   assert.equal(readFileSync(both.out("mac-monoid/entitlements.plist"), "utf8"), "monoid");
   assert.match(both.result.stdout, /::group::monoid's beta Mac app/);
@@ -263,6 +278,8 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(existsSync(stillfailFailed.out("release")), false, "a failed still.fail hands nothing on");
   assert.equal(readFileSync(stillfailFailed.out("monoid/mac/beta/latest.json"), "utf8"), "monoid-feed",
     "monoid's run finished inside the keychain before the pair returned");
+  assert.equal(stillfailFailed.seen("monoid", "gate_msg"), "go",
+    "still.fail failing early releases the gate FIFO so monoid cannot deadlock");
 
   // monoid's never ending: stopped within its budget, every process of it gone, still.fail's exit 0 and files whole.
   assert.equal(hung.result.status, 0, hung.result.stdout + hung.result.stderr);
@@ -277,6 +294,8 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
 
   // MONOID_CI off: still.fail's alone, nothing of monoid's.
   assert.equal(alone.result.status, 0, alone.result.stderr);
+  assert.equal(alone.seen("stillfail", "notify_fifo"), "unset");
+  assert.equal(alone.seen("stillfail", "wait_fifo"), "unset");
   assert.equal(existsSync(join(alone.at, "seen", "monoid")), false);
   assert.equal(existsSync(alone.out("monoid")), false);
   assert.equal(existsSync(alone.out("monoid-desktop.log")), false);
@@ -291,7 +310,8 @@ test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-
   const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
   const dmg = readFileSync(join(root, "pion/app/scripts/mac-dmg.sh"), "utf8");
   const both = readFileSync(join(root, ".github/release-desktop-both.sh"), "utf8");
-  assert.match(both, /export SF_MAC_DMG_BG_CACHE_DIR=.*\$tmp\/dmg-bg-cache[\s\S]*--render-bg "\$SF_MAC_DMG_BG_CACHE_DIR"[\s\S]*--product monoid/);
+  assert.match(both, /export SF_MAC_DMG_BG_CACHE_DIR=.*\$tmp\/dmg-bg-cache[\s\S]*--render-bg "\$SF_MAC_DMG_BG_CACHE_DIR"[\s\S]*exec nice -n 10 sh \.github\/release-desktop\.sh --product monoid/);
+  assert.match(both, /MONOID_BUDGET_S:-235/);
   assert.equal(release.match(/SF_MAC_DMG_SKIP_PRE_VERIFY=/g)?.length, 1);
   assert.match(release, /\[ -n "\$\{STILLFAIL_SKIP_DMG:-\}" \] \|\| skip_pre_verify=1\n +SF_MAC_DMG_SKIP_PRE_VERIFY=\$skip_pre_verify .*\n +bash .*beta\.sh" mac/);
   assert.ok(release.includes('[ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] ||'));
