@@ -396,7 +396,7 @@ test "attention_linear: 清除已读 shows undo toast and restores cleared rows 
   t.tap(undo_btn.rect.0 + undo_btn.rect.2 / 2.0, undo_btn.rect.1 + undo_btn.rect.3 / 2.0)
   t.run_for(ui::move_most_ms)
   let restored = collections::arr_filter(calls, fn(c) {
-    c.name == "inbox.keep" && !settings::flag(Some(c.params), "remove") && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c6"
+    c.name == "inbox.keep" && !settings::flag(Some(c.params), "remove") && settings::flag(Some(c.params), "undo") && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c6"
   })
   if restored.length() != 1 {
     panic("expected undo to restore cleared item via inbox.keep, calls: " + linear_names(calls).join(","))

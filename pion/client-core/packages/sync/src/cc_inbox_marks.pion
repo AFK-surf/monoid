@@ -1043,7 +1043,6 @@ fn ClientCore::inbox_pending_created_items(
 fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxState) -> Array[base_codec::Json] {
   if state.kept.length() == 0 {
     self.inbox_memo.kept.remove(ws)
-    self.inbox_memo.stale_non_mine.remove(ws)
     return INBOX_NO_ITEMS
   }
   let db = self.db
@@ -1078,12 +1077,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     None
   }
   match base {
-    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => {
-      if h.stale_non_mine.length() > 0 {
-        self.inbox_memo.stale_non_mine.set(ws, h.stale_non_mine)
-      }
-      return h.items
-    }
+    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
     _ => ()
   }
   let keys = state.kept.keys()
@@ -1134,40 +1128,6 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     let asgn = match assigned_map { Some(m) => m.get(e.0).unwrap_or(false); None => false }
     per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, assigned: asgn, item: read.get(e.0) })
   }
-  // Track stale `!mine` kept keys from both newly resolved entries and still-valid cached keys.
-  let stale_next : Array[(String, Int64)] = []
-  let stale_seen : Map[String, Bool] = Map::new()
-  for sk in resolved.stale_non_mine_keys {
-    match state.kept.get(sk) {
-      Some(e) if !inbox_kept_is_assigned(e) && !stale_seen.contains(sk) => {
-        stale_seen.set(sk, true)
-        stale_next.push((sk, e.at))
-      }
-      _ => ()
-    }
-  }
-  match base {
-    Some(h) => {
-      for pair in h.stale_non_mine {
-        let sk = pair.0
-        if !stale_seen.contains(sk) && !per_key.contains(sk) && !h.dirty_keys.contains(sk) {
-          match state.kept.get(sk) {
-            Some(e) if !inbox_kept_is_assigned(e) && e.at == pair.1 => {
-              stale_seen.set(sk, true)
-              stale_next.push((sk, e.at))
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    None => ()
-  }
-  if stale_next.length() > 0 {
-    self.inbox_memo.stale_non_mine.set(ws, stale_next)
-  } else {
-    self.inbox_memo.stale_non_mine.remove(ws)
-  }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -1202,7 +1162,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       }
     }
     let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, viewer_sub: self.viewer_sub, viewer_email: self.viewer_marks.me,
-      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key, stale_non_mine: stale_next,
+      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
       dirty_keys: Map::new(), deps: None }
     if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
       self.inbox_memo.kept.set(ws, h)

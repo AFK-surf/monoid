@@ -506,8 +506,6 @@ pub struct MarksKeptBatchMeta {
   pub any_moved : Option[Bool]
   pub resolved_moves : Map[String, Option[(String, String, Option[Int])]]
   pub archive_deps : Map[String, (String, String, String, Option[Int])]
-  /// Keys whose SQLite row exists and is active, yet skipped solely because `!assigned && !mine && !decider_matches_me`.
-  pub stale_non_mine_keys : Array[String]
 }
 
 pub fn marks_kept_read_items_with_meta(
@@ -530,7 +528,7 @@ pub fn marks_kept_read_items_with_meta(
     let named = rest.slice(slash + 1, rest.length())
     asks.push(MarksKeptAsk::{ key, address: ws + "/" + rest.slice(0, slash), named, thread_of: marks_kept_thread_of(named), at: e.1, seq: e.2 })
   }
-  let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new(), stale_non_mine_keys: [] }
+  let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
   let mut moved : Option[Bool] = None
   if asks.length() == 0 { return sql::SqlResult::Ok(batch) }
   let found = match marks_kept_rows(db, memo, asks, lang) {
@@ -586,10 +584,6 @@ pub fn marks_kept_read_items_with_meta(
         let assigned = match assigned_keys {
           Some(m) => m.get(a.key).unwrap_or(false)
           None => false
-        }
-        if !f.state.skip && !f.state.mine && !assigned && !marks_kept_decider_matches_me(f.state.deciders, me) {
-          batch.stale_non_mine_keys.push(a.key)
-          continue
         }
         match marks_kept_item_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq, me~, assigned~) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

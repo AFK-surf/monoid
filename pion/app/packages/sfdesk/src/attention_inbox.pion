@@ -655,6 +655,7 @@ fn attention_clear_read(src : sfbase::Source, w : sfbase::Workspace, list : Arra
         let pairs : Array[(String, codec::Json)] = [
           ("workspace", codec::Json::String(entry.0)),
           ("key", codec::Json::String(entry.1)),
+          ("undo", codec::Json::True),
         ]
         match entry.2 {
           Some(seq) => pairs.push(("seq", seq))
@@ -726,6 +727,8 @@ pub fn attention_archive_kept(src : sfbase::Source, station : String, session : 
     let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws)), ("key", codec::Json::String(key))]
     if remove {
       pairs.push(("remove", codec::Json::True))
+    } else {
+      pairs.push(("undo", codec::Json::True))
     }
     (src.call)("inbox.keep", codec::Json::Object(collections::ordered_map_from_array(pairs)), sfbase::answer_unread)
   }

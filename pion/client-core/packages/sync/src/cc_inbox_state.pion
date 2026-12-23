@@ -961,30 +961,9 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       raw_merged.kept_ctx.set(actor, counter)
     }
   }
-  let mut reclaimed_stale = false
-  if besides is None {
-    match self.inbox_memo.stale_non_mine.get(ws) {
-      Some(stale) if stale.length() > 0 => {
-        let reclaim : Array[String] = []
-        for pair in stale {
-          let (k, recorded_at) = pair
-          match raw_merged.kept.get(k) {
-            Some(e) if !inbox_kept_is_assigned(e) && e.at == recorded_at => reclaim.push(k)
-            _ => ()
-          }
-        }
-        if reclaim.length() > 0 {
-          self.inbox_take_out(raw_merged, reclaim)
-          reclaimed_stale = true
-        }
-      }
-      _ => ()
-    }
-  }
   let merged = inbox_trim(raw_merged, now_ms)
   match prev.state {
     Some(w) => if inbox_state_equal(merged, w) {
-      if reclaimed_stale { self.inbox_memo.stale_non_mine.remove(ws) }
       match pending_ops {
         Some((ops, done)) if ops.length() > 0 => match self.local_outbox.set_pending_inbox_done_batch(ops, done) {
           sql::SqlResult::Err(e) => return Err(e.to_string())
@@ -1026,9 +1005,6 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
     }
   }
   self.inbox_write(ws, sub, held_cur, (Some(merged), next_owed, met), true, defer_marks_push~, staged~, pending_ops~)?
-  if reclaimed_stale {
-    self.inbox_memo.stale_non_mine.remove(ws)
-  }
   // Invalidate older requests only after the edit succeeds.
   for id in unavailable {
     self.inbox_carry_seq += 1L
