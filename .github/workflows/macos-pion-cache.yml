@@ -87,6 +87,8 @@ jobs:
         run: |
           set -euo pipefail
           tc="$TOOLCHAIN"
+          host_rev=""
+          station_rev=""
           if [ -f pion/station-host/pion.lock ] && [ -f pion/station/TOOLCHAIN ]; then
             host_rev=$(awk '
               { sub(/\r$/, "") }
@@ -103,12 +105,14 @@ jobs:
               tc="$host_rev"
             fi
           fi
+          tc_rev="${host_rev:-$station_rev}"
+          [ "${#tc_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$tc_rev'"; exit 1; }
           echo "git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
           echo "tc_key=pion-station-host-toolchain-macOS-$LOCK_HASH" >> "$GITHUB_OUTPUT"
           echo "cas_macos=pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_build=pion-cas-v2-pipeline-station-host-macos-build-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
-          echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v1-$tc" >> "$GITHUB_OUTPUT"
+          echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v1-$tc_rev" >> "$GITHUB_OUTPUT"
       - id: hit-git
         uses: actions/cache/restore@v6
         with:

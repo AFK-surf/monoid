@@ -1054,6 +1054,32 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     assert.match(blk, /^          lookup-only: true$/m);
   }
   assert.match(warmer, /id: hit-reach[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_prefix \}\}-/);
+  const keysStep = warmer.match(/id: keys[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
+  assert.ok(keysStep, "keys step script present in macos-pion-cache.yml");
+  const keysScript = keysStep.split("\n").map((l) => l.slice(10)).join("\n");
+  const reachTmp = mkdtempSync(join(tmpdir(), "w488-reach-keys-"));
+  try {
+    const rev = "a".repeat(40);
+    mkdirSync(join(reachTmp, "pion/station-host"), { recursive: true });
+    mkdirSync(join(reachTmp, "pion/station"), { recursive: true });
+    writeFileSync(join(reachTmp, "pion/station-host/pion.lock"), `[[package]]\nname = "net"\nrev = "${rev}"\n`);
+    writeFileSync(join(reachTmp, "pion/station/TOOLCHAIN"), `${rev}\n`);
+    const outPath = join(reachTmp, "gh.out");
+    const runKeys = spawnSync("bash", ["-c", keysScript], {
+      cwd: reachTmp,
+      env: { ...process.env, TOOLCHAIN: "hash_not_rev", HOST_SOURCES: "srcs", HOST_GIT_LOCKS: "locks", LOCK_HASH: "lockh", GITHUB_OUTPUT: outPath },
+      encoding: "utf8",
+    });
+    assert.equal(runKeys.status, 0, runKeys.stderr);
+    const kv = Object.fromEntries(readFileSync(outPath, "utf8").trim().split("\n").map((l) => {
+      const i = l.indexOf("=");
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+    assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
+    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v1-${rev}`, "reach_prefix must use 40-char git rev matching warm/pipeline, not hashFiles TOOLCHAIN");
+  } finally {
+    rmSync(reachTmp, { recursive: true, force: true });
+  }
 
   const planner = warmer.match(/slots=\$\(node -e '([\s\S]*?)'\)/)?.[1];
   assert.ok(planner);
