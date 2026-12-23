@@ -707,6 +707,12 @@ export class VibeSession extends AcpSession {
     super.detach();
   }
 
+  protected override onTakenOver(): void {
+    this.#disarmLiveRenew();
+    this.#endSteers();
+    super.onTakenOver();
+  }
+
   override snapshot() {
     const snapshot = super.snapshot();
     this.#endSteers();

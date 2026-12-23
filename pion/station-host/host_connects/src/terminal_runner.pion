@@ -366,6 +366,21 @@ fn spawn_term_runner(
   let _ = hc_mkdir_p(runners_dir.as_cstr())
   let user_shell = env_get(w, "SHELL").unwrap_or("")
   let argv = build_term_runner_argv(runner_bin, runners_dir, id, cwd, cols, rows, pty_cmd, user_shell)
+  let start_key = host_upkeep::runner_start_begin(runners_dir, id)
+  let res = spawn_term_runner_inner(w, data_dir, runners_dir, id, cwd, move argv, still)
+  host_upkeep::runner_start_end(start_key)
+  res
+}
+
+fn spawn_term_runner_inner(
+  w : World,
+  data_dir : String,
+  runners_dir : String,
+  id : String,
+  cwd : String,
+  argv : Array[String],
+  still : () -> Bool,
+) -> Result[(Int, Int, Int), String] {
   if hc_is_windows() == 1 { return spawn_term_runner_windows(argv, cwd) }
   // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
   // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.

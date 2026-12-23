@@ -2224,6 +2224,13 @@ export class AgySession extends AcpSession {
     super.detach();
   }
 
+  protected override onTakenOver() {
+    this.#closed = true;
+    this.#unwatchState();
+    this.#unwatchOpening();
+    super.onTakenOver();
+  }
+
   protected override exited(said: string, stderr: string) {
     // Keep `#holding` intact so the actor's `closed` handler sees what background work died with the process and
     // wakes a waiting session immediately (`BACKGROUND_STOPPED_WAITING`).

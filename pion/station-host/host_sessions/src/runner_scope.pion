@@ -39,6 +39,13 @@ fn scoped_runner(w : World, data : String, dir : String, id : String, argv : Arr
 /// it is still wanted (not stopped, the station not leaving, its caller's deadline not passed), asked last, right before
 /// one is spawned again as before.
 fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
+  let start_key = host_upkeep::runner_start_begin(dir, id)
+  let res = runner_spawn_attach_inner(w, data, dir, id, move argv, move options, stop, still)
+  host_upkeep::runner_start_end(start_key)
+  res
+}
+
+fn runner_spawn_attach_inner(w : World, data : String, dir : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, still : () -> Bool) -> Result[(proc::Child, AttachOutcome), String] {
   let (s_argv, s_options, marker) = match scoped_runner(w, data, dir, id, argv, options) {
     Some(s) => s
     None => {
