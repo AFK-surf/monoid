@@ -712,60 +712,116 @@ export class RemoteConnects {
 
   /// The connect runs on `station` now (moved there); none of this station's any more when that is this one.
   /// When `station === "hub"`, records `hubConnectId` so subsequent Hub events reuse `id` instead of spawning duplicates.
-  moved(id: string, station: string, hubConnectId?: string, workspace?: string) {
+  /// `opts.keepHub` keeps an existing Hub alias intact during directory replay while allowing explicit move reverts.
+  moved(
+    id: string,
+    station: string,
+    hubConnectId?: string,
+    workspace?: string,
+    opts?: { keepHub?: boolean; repoint?: (ghost: string, to: string | null, ws: string) => boolean },
+  ) {
     // (one the file may keep: once it is read)
-    if (!this.loaded) return void this.loading.then(() => this.moved(id, station, hubConnectId, workspace));
+    if (!this.loaded) return void this.loading.then(() => this.moved(id, station, hubConnectId, workspace, opts));
     const had = this.known.get(id);
     if (had === undefined) {
-      if (id.includes("@") && this.#pruneDoubleAt(id, workspace)) this.save();
+      if (!id.includes("@")) return;
+      const ghosts = this.#doubleAtGhosts(id, workspace);
+      if (ghosts.length === 0) return;
+      if (station === this.here()) {
+        if (this.#deleteGhosts(ghosts, id, workspace, opts?.repoint)) this.save();
+        return;
+      }
+      const ghostDesc = ghosts[0]![1].described;
+      let target: string | null = null;
+      if (station === HUB_PEER) {
+        if (typeof hubConnectId !== "string" || hubConnectId === "") return;
+        const existing = this.hubAlias(ghostDesc.workspace, hubConnectId);
+        if (existing === null) {
+          this.known.set(id, { station: HUB_PEER, described: ghostDesc, connectId: hubConnectId });
+          target = id;
+        } else {
+          target = existing;
+        }
+      } else {
+        this.known.set(id, { station, described: ghostDesc });
+        target = id;
+      }
+      this.#deleteGhosts(ghosts, target, workspace ?? ghostDesc.workspace, opts?.repoint);
+      this.surfaces.delete(id);
+      this.save();
       return;
     }
     if (workspace !== undefined && workspace !== "" && had.described.workspace !== "" && had.described.workspace !== workspace) return;
+    let hadChanged = false;
     if (station === this.here()) {
       this.known.delete(id);
+      hadChanged = true;
     } else if (station === HUB_PEER) {
       if (typeof hubConnectId !== "string" || hubConnectId === "") return;
       const existing = this.hubAlias(had.described.workspace, hubConnectId);
       if (existing !== null && existing !== id) return;
-      this.known.set(id, { station: HUB_PEER, described: had.described, connectId: hubConnectId });
-    } else {
+      if (had.station !== HUB_PEER || had.connectId !== hubConnectId) {
+        this.known.set(id, { station: HUB_PEER, described: had.described, connectId: hubConnectId });
+        hadChanged = true;
+      }
+    } else if (had.station !== station && (opts?.keepHub !== true || had.station !== HUB_PEER)) {
       this.known.set(id, { station, described: had.described });
+      hadChanged = true;
     }
-    if (id.includes("@")) this.#pruneDoubleAt(id, workspace ?? had.described.workspace);
-    this.surfaces.delete(id);
-    this.save();
+    const pruned = id.includes("@") ? this.#pruneDoubleAt(id, workspace ?? had.described.workspace, id, opts?.repoint) : false;
+    if (hadChanged) this.surfaces.delete(id);
+    if (hadChanged || pruned) this.save();
   }
 
-  /// Removes a stale non-Hub peer entry (and any double-`@` residue `id@peer`) once the directory confirms removal.
-  /// Hub aliases (`station === "hub"`) and entries belonging to other workspaces are never removed.
-  pruneRemoved(id: string, workspace?: string): void {
-    if (!this.loaded) return void this.loading.then(() => this.pruneRemoved(id, workspace));
-    let changed = false;
-    const had = this.known.get(id);
-    if (
-      had !== undefined &&
-      had.station !== HUB_PEER &&
-      (workspace === undefined || workspace === "" || had.described.workspace === "" || had.described.workspace === workspace)
-    ) {
-      this.known.delete(id);
-      this.surfaces.delete(id);
-      changed = true;
-    }
-    if (id.includes("@") && this.#pruneDoubleAt(id, workspace)) changed = true;
-    if (changed) this.save();
+  /// Prunes same-workspace double-`@` residue (`id@peer...`) once the directory confirms removal.
+  /// Single-`@` records are intentionally kept so late Hub events can still adopt them via `resolveHubAlias`.
+  pruneRemoved(
+    id: string,
+    workspace?: string,
+    opts?: { hasLocal?: boolean; repoint?: (ghost: string, to: string | null, ws: string) => boolean },
+  ): void {
+    if (!this.loaded) return void this.loading.then(() => this.pruneRemoved(id, workspace, opts));
+    if (!id.includes("@")) return;
+    const to = this.known.has(id) || opts?.hasLocal === true ? id : null;
+    if (this.#pruneDoubleAt(id, workspace, to, opts?.repoint)) this.save();
   }
 
-  #pruneDoubleAt(id: string, workspace?: string): boolean {
-    let changed = false;
-    for (const [key, r] of [...this.known]) {
+  #doubleAtGhosts(id: string, workspace?: string): Array<[string, { station: string; described: Described; connectId?: string }]> {
+    const prefix = `${id}@`;
+    const out: Array<[string, { station: string; described: Described; connectId?: string }]> = [];
+    for (const [key, r] of this.known) {
       if (r.station === "" || r.station === HUB_PEER) continue;
-      if (key !== `${id}@${r.station}`) continue;
+      if (!key.startsWith(prefix)) continue;
       if (workspace !== undefined && workspace !== "" && r.described.workspace !== "" && r.described.workspace !== workspace) continue;
-      this.known.delete(key);
+      out.push([key, r]);
+    }
+    return out;
+  }
+
+  #deleteGhosts(
+    ghosts: Array<[string, { station: string; described: Described; connectId?: string }]>,
+    to: string | null,
+    workspace?: string,
+    repoint?: (ghost: string, to: string | null, ws: string) => boolean,
+  ): boolean {
+    let changed = false;
+    for (const [key, r] of ghosts) {
+      const gws = r.described.workspace !== "" ? r.described.workspace : (workspace ?? "");
+      if (repoint !== undefined && !repoint(key, to, gws)) continue;
+      if (!this.known.delete(key)) continue;
       this.surfaces.delete(key);
       changed = true;
     }
     return changed;
+  }
+
+  #pruneDoubleAt(
+    id: string,
+    workspace: string | undefined,
+    to: string | null,
+    repoint?: (ghost: string, to: string | null, ws: string) => boolean,
+  ): boolean {
+    return this.#deleteGhosts(this.#doubleAtGhosts(id, workspace), to, workspace, repoint);
   }
 
   /// Its surface: a connect of another station a chat here ran on (none for any other id).

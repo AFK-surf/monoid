@@ -286,13 +286,18 @@ async function routeSlackWrite(client: HubClient, described: Described, connectI
   await client.connector({ type: "connect.route", workspace: described.workspace, connectId, ...thread, station: client.station, expectedRev: 0 }).catch(() => undefined);
 }
 
+function requireHubConnectId(connectId: string): string {
+  const trimmed = connectId.trim();
+  if (trimmed === "") throw new Error("Hub connector id is missing");
+  return trimmed;
+}
+
 export class HubConnectSurface extends RemoteSurface {
   readonly #link: () => HubClient;
 
   constructor(id: string, known: Known, described: Described, link: () => HubClient, names: NameBook | null) {
     super(id, known, HUB_PEER, described, async (_station, request) => {
-      const connectId = known.id;
-      if (connectId === "") throw new Error("Hub connector id is missing");
+      const connectId = requireHubConnectId(known.id);
       const client = link();
       const { workspace, op, args } = request;
       if (op === "download" || (op === "api" && described.kind === "feishu")) {
@@ -308,12 +313,17 @@ export class HubConnectSurface extends RemoteSurface {
     this.#link = link;
   }
 
+  #connectId(): string {
+    return requireHubConnectId(this.known.id);
+  }
+
   protected override async uploadFiles(files: Attachment[], channel: string, threadTs?: string): Promise<unknown[]> {
+    const connectId = this.#connectId();
     const refs: unknown[] = [];
     for (const file of files) {
       const { size } = await stat(file.path);
       if (size > CONNECTOR_FILE_MAX) throw new Error("The Hub connector file exceeds 50 MB");
-      const { meta } = await this.#link().connectorStreams.open(this.described.workspace, this.known.id, "upload",
+      const { meta } = await this.#link().connectorStreams.open(this.described.workspace, connectId, "upload",
         [{ name: file.name, mime: mime(file.name), size, channel, ...(this.described.kind === "feishu" && threadTs ? { threadTs } : {}) }], fileBytes(file.path, 0, size));
       if (typeof meta.error === "string") throw new Error(meta.error);
       refs.push(meta);
@@ -322,12 +332,13 @@ export class HubConnectSurface extends RemoteSurface {
   }
 
   override async begin(channel: string, text: string, title?: string, files?: Attachment[], card?: unknown): Promise<{ thread: ThreadRef; ts: string }> {
+    const connectId = this.#connectId();
     const result = await super.begin(channel, text, title, files, card);
     const client = this.#link();
     if (typeof result?.thread?.channel !== "string" || typeof result.thread.threadTs !== "string" || typeof result.ts !== "string") {
       throw new Error("The Hub connector returned no thread after posting");
     }
-    const route = { type: "connect.route" as const, workspace: this.described.workspace, connectId: this.known.id,
+    const route = { type: "connect.route" as const, workspace: this.described.workspace, connectId,
       channel: result.thread.channel, threadTs: result.thread.threadTs };
     try {
       await client.connector({ ...route, station: client.station, expectedRev: 0 });
@@ -339,8 +350,9 @@ export class HubConnectSurface extends RemoteSurface {
   }
 
   async moveRoute(channel: string, threadTs: string, station: string): Promise<void> {
+    const connectId = this.#connectId();
     const client = this.#link();
-    const route = { type: "connect.route" as const, workspace: this.described.workspace, connectId: this.known.id, channel, threadTs };
+    const route = { type: "connect.route" as const, workspace: this.described.workspace, connectId, channel, threadTs };
     const current = await client.connector({ ...route, read: true });
     if (current.found === true && current.station === station) return;
     if (current.found !== true || current.station !== client.station) throw new Error("This station no longer owns the Hub connector thread");

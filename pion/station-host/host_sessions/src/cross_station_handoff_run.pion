@@ -152,7 +152,7 @@ fn resolve_handoff_connect_host(
     None => match local_opt {
       Some(e) => {
         let desc = build_connect_described(e, ws, "", surface_team_of(fallback_surface))
-        Ok((here, "", cid, here, desc))
+        Ok((here, "", kid, korg, desc))
       }
       None => Err("connect " + cid + " is not described on this station")
     }

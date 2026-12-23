@@ -167,14 +167,132 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
     ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "gone-bot", "retired-st", "old-peer", 4L, "fp-gone", true))),
   ])
   let pruned = reconcile_remote_connects_from_claims(dir, "station-b", [removed_claim, gone_claim], [])
-  debug_assert(pruned == 3, "expected 3 pruned entries (gone, gone@@, stale@@), got " + pruned.to_string())
-  debug_assert(remote_connect_of(dir, gone_cid).is_none(), "removed non-Hub peer must be pruned")
+  debug_assert(pruned == 2, "expected 2 pruned double-@ entries (gone@@, stale@@) while keeping single-@ gone_cid, got " + pruned.to_string())
+  debug_assert(remote_connect_of(dir, gone_cid).is_some(), "single-@ removed entry must stay for late Hub alias adoption")
   debug_assert(remote_connect_of(dir, gone_ghost).is_none(), "removed double-@ residue must be pruned")
   debug_assert(remote_connect_of(dir, stale_double).is_none(), "Hub-migrated double-@ residue must be pruned")
   match remote_connect_of(dir, stale_cid) {
     Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "Hub alias must remain intact, got " + st)
     None => panic("Hub alias must not be pruned")
   }
+  // 2d. Stale holder==here claim must NOT wipe a confirmed Hub alias (even with hub_rows=[]).
+  let local_hub_dir = fb217_dir("keep-hub-over-here")
+  let local_cfg = "{"connects":[{"id":"slack-a","kind":"slack","enabled":true,"workspace":"ws-demo","slack":{"botToken":"bt","appToken":"at"}}]}"
+  debug_assert(station_sys::write_file_atomic(local_hub_dir + "/config.json", local_cfg.to_bytes(), mode=384), "write config.json")
+  let local_fp = connect_print("slack", base_codec::json_obj([("botToken", base_codec::json_str("bt")), ("appToken", base_codec::json_str("at"))]))
+  let local_hub_row = base_codec::json_obj([
+    ("connectId", base_codec::json_str("slack-a")),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str(local_fp)),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+  let _ = reconcile_local_connects_against_live_hub(local_hub_dir, "ws-demo", [local_hub_row])
+  let stale_here_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("slack-a")), ("origin", base_codec::json_str("station-b"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("station-b")),
+    ("epoch", base_codec::json_int64(1L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str(local_fp)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "slack-a", "station-b", "station-b", 1L, local_fp, false))),
+  ])
+  debug_assert(reconcile_remote_connects_from_claims(local_hub_dir, "station-b", [stale_here_claim], [], home_ws="ws-demo") == 0, "stale holder==here must keep Hub alias")
+  debug_assert(match remote_connect_of(local_hub_dir, "slack-a") { Some((st, _)) => st == station_mesh::HUB_PEER; None => false }, "Hub alias kept after stale holder==here")
+  // 2e. Removed Slack ops@st-a must NOT bind to Feishu ops@hub.ws-demo when hub_rows is empty.
+  let cross_dir = fb217_dir("no-cross-kind-hub-fallback")
+  let slack_desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-demo"))])
+  let feishu_desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-demo"))])
+  debug_assert(remote_connect_learn(cross_dir, "ops@st-a", "st-a", slack_desc).is_ok(), "seed slack ops@st-a")
+  debug_assert(remote_connect_learn(cross_dir, "ops@hub.ws-demo", station_mesh::HUB_PEER, feishu_desc, wire_id="ops").is_ok(), "seed feishu ops@hub")
+  let ops_removed = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("ops")), ("origin", base_codec::json_str("st-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-a")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-ops-sl")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "ops", "st-a", "st-a", 2L, "fp-ops-sl", true))),
+  ])
+  let _ = reconcile_remote_connects_from_claims(cross_dir, "station-b", [ops_removed], [], home_ws="ws-demo")
+  debug_assert(match remote_connect_of(cross_dir, "ops@st-a") { Some((st, _)) => st == "st-a"; None => false }, "removed Slack ops@st-a must neither bind Feishu ops nor be deleted while Hub unavailable")
+  // 2f. Double-@ residue hosted on st-x (peer != connectHost) is promoted on active move before pruning.
+  let mv_dir = fb217_dir("promote-double-at")
+  debug_assert(remote_connect_learn(mv_dir, "ember@orig-a@st-b", "st-x", slack_desc).is_ok(), "seed relayed double-@")
+  let mv_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("ember")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-q")),
+    ("epoch", base_codec::json_int64(3L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-ember")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "ember", "orig-a", "st-q", 3L, "fp-ember", false))),
+  ])
+  let _ = reconcile_remote_connects_from_claims(mv_dir, "station-b", [mv_claim], [], home_ws="ws-demo")
+  debug_assert(remote_connect_of(mv_dir, "ember@orig-a@st-b").is_none(), "relayed double-@ pruned")
+  debug_assert(match remote_connect_of(mv_dir, "ember@orig-a") { Some((st, _)) => st == "st-q"; None => false }, "promoted ember@orig-a to st-q")
+  // 2g. Non-removed move to HUB_PEER with no match keeps double-@ ghost instead of stranding the route.
+  let keep_ghost_dir = fb217_dir("keep-ghost-on-hub-miss")
+  debug_assert(remote_connect_learn(keep_ghost_dir, "ember@orig-a@st-b", "st-x", slack_desc).is_ok(), "seed ghost for hub miss")
+  let hub_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("ember")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str(station_mesh::HUB_PEER)),
+    ("epoch", base_codec::json_int64(4L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-ember")),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "ember", "orig-a", station_mesh::HUB_PEER, 4L, "fp-ember", false))),
+  ])
+  debug_assert(reconcile_remote_connects_from_claims(keep_ghost_dir, "station-b", [hub_claim], [], home_ws="ws-demo") == 0, "must not drop sole ghost when Hub unreachable")
+  debug_assert(remote_connect_of(keep_ghost_dir, "ember@orig-a@st-b").is_some(), "sole ghost kept until Hub route exists")
+  // 2h. Double-@ ghost pruning rewrites sessions/thread_sessions to canonical key when resolvable, and keeps ghost when unresolvable.
+  let db_dir = fb217_dir("repoint-ghost-sessions")
+  match station_store::Store::open(db_dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let db = match sql_db::Db::attach(db_dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let seed_sql =
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES" +
+    "('s-hub', 'claude-bot@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-hub', 1, 1, 'ws-demo')," +
+    "('s-gone', 'dead@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-gone', 1, 1, 'ws-demo');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.1', 1),(2, 'slack:T1', 'C1', '2.2', 1);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's-hub', 'claude-bot@orig-a@st-b', 1),(2, 's-gone', 'dead@orig-a@st-b', 1);"
+  debug_assert(db.exec(seed_sql).is_ok(), "seed sessions and thread_sessions")
+  db.close()
+  debug_assert(remote_connect_learn(db_dir, "claude-bot@orig-a", station_mesh::HUB_PEER, slack_desc, wire_id="claude-wire").is_ok(), "seed canonical hub")
+  debug_assert(remote_connect_learn(db_dir, "claude-bot@orig-a@st-b", "st-x", slack_desc).is_ok(), "seed hub ghost")
+  debug_assert(remote_connect_learn(db_dir, "dead@orig-a@st-b", "st-x", slack_desc).is_ok(), "seed unresolvable ghost")
+  let c_hub_rem = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("claude-bot")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-b")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-cb")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "claude-bot", "orig-a", "st-b", 2L, "fp-cb", true))),
+  ])
+  let c_dead_rem = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("dead")), ("origin", base_codec::json_str("orig-a"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("st-b")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-dead")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "dead", "orig-a", "st-b", 2L, "fp-dead", true))),
+  ])
+  let db_pruned = reconcile_remote_connects_from_claims(db_dir, "station-b", [c_hub_rem, c_dead_rem], [], home_ws="ws-demo")
+  debug_assert(db_pruned == 1, "only resolvable ghost pruned, got " + db_pruned.to_string())
+  debug_assert(remote_connect_of(db_dir, "claude-bot@orig-a@st-b").is_none(), "resolvable ghost pruned after repoint")
+  debug_assert(remote_connect_of(db_dir, "dead@orig-a@st-b").is_some(), "unresolvable ghost referenced by live session must stay")
+  let db_chk = match sql_db::Db::attach(db_dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(match db_chk.first("SELECT connect FROM sessions WHERE key='s-hub'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "claude-bot@orig-a"; _ => false }; _ => false }, "sessions.connect repointed")
+  debug_assert(match db_chk.first("SELECT connect FROM thread_sessions WHERE thread=1 AND session='s-hub'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "claude-bot@orig-a"; _ => false }; _ => false }, "thread_sessions.connect repointed")
+  debug_assert(match db_chk.first("SELECT connect FROM sessions WHERE key='s-gone'", []) { Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(c) => c == "dead@orig-a@st-b"; _ => false }; _ => false }, "unresolvable session unchanged")
+  db_chk.close()
 }
 
 // ── 3. Root cause B: No literal "cc" placeholder + legacy "cc" recovery ──────

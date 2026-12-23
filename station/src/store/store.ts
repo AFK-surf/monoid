@@ -5548,6 +5548,30 @@ export class Store {
     this.#run("DELETE FROM connect_threads WHERE connect = ?", connect);
   }
 
+  /// Rewrites `sessions.connect` and `thread_sessions.connect` from a double-`@` ghost key to its
+  /// canonical key (within `ws`) when `to !== null`, and returns true iff no references to `from` remain.
+  repointConnect(from: string, to: string | null, ws: string, home: boolean): boolean {
+    try {
+      return this.#tx(() => {
+        if (to !== null && ws !== "") {
+          const isHome = home ? 1 : 0;
+          this.#run(
+            "UPDATE sessions SET connect = ?1 WHERE connect = ?2 AND (ws = ?3 OR (?4 = 1 AND (ws IS NULL OR ws = '')))",
+            to, from, ws, isHome,
+          );
+          this.#run(
+            "UPDATE thread_sessions SET connect = ?1 WHERE connect = ?2 AND EXISTS (SELECT 1 FROM sessions s WHERE s.key = thread_sessions.session AND (s.ws = ?3 OR (?4 = 1 AND (s.ws IS NULL OR s.ws = ''))))",
+            to, from, ws, isHome,
+          );
+        }
+        return this.db.prepare("SELECT 1 FROM sessions WHERE connect = ?1 LIMIT 1").get(from) === undefined
+          && this.db.prepare("SELECT 1 FROM thread_sessions WHERE connect = ?1 LIMIT 1").get(from) === undefined;
+      });
+    } catch {
+      return false;
+    }
+  }
+
   /// The threads a connect's sessions here take part in, as a move of the connect hands them on (theirs run here still).
   connectLocalThreads(connect: string, limit = -1): { channel: string; threadTs: string }[] {
     return this.#all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread WHERE s.connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));

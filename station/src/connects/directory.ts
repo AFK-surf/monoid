@@ -134,6 +134,11 @@ export class ConnectDirectory {
     return [...this.#claims.values()].filter((c) => c.workspace === workspace);
   }
 
+  /// Every workspace represented in the directory.
+  workspaces(): string[] {
+    return [...new Set([...this.#claims.values()].map((c) => c.workspace))];
+  }
+
   /// `c` merged: the claims that won and are kept now (none: it changed nothing).
   merge(cs: ConnectClaim[]): ConnectClaim[] {
     const won: ConnectClaim[] = [];

@@ -563,6 +563,52 @@ test "handoff target never appends peer origin onto an already-qualified connect
     }
     _ => panic("missing prepared session 2")
   }
+  // Multi-hop legacy double-@ from another peer (`station-q` forwarding `claude-bot@station-a@station-p`) is also peeled.
+  let prep_req3 = with_key(prep_req, "handoffId", base_codec::json_str("hid-no-double-at-3"))
+  let sess3 = with_key(prop(prep_req, "session"), "connect", base_codec::json_str("claude-bot@station-a@station-p"))
+  let prep_req3 = with_key(prep_req3, "session", sess3)
+  let orig3 = with_key(prop(prep_req, "origin"), "station", base_codec::json_str("station-q"))
+  let prep_req3 = with_key(prep_req3, "origin", orig3)
+  let ans3 = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-q", "ws-1", prep_req3, 4000L) {
+    Ok(v) => v
+    Err(e) => panic("prepare3 failed: " + e)
+  }
+  let target_key3 = field(ans3, "session")
+  match db_b.first("SELECT connect FROM sessions WHERE key=?1", [base_codec::json_str(target_key3)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "connect") {
+      Str(c) => debug_assert(c == "claude-bot@station-a", "must peel multi-hop double-@, got " + c)
+      _ => panic("connect column 3 is not text")
+    }
+    _ => panic("missing prepared session 3")
+  }
+  // Existing same-workspace Hub route must NOT be downgraded by a stale non-Hub peer handoff.
+  let hub_desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])
+  debug_assert(remote_connect_learn(dir_b, "hub-bot@station-a", station_mesh::HUB_PEER, hub_desc, wire_id="hub-wire-1").is_ok(), "seed hub route")
+  let prep_req4 = with_key(prep_req, "handoffId", base_codec::json_str("hid-no-downgrade"))
+  let sess4 = with_key(prop(prep_req, "session"), "connect", base_codec::json_str("hub-bot@station-a"))
+  let prep_req4 = with_key(prep_req4, "session", sess4)
+  let ans4 = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-p", "ws-1", prep_req4, 5000L) {
+    Ok(v) => v
+    Err(e) => panic("prepare4 failed: " + e)
+  }
+  debug_assert(field(ans4, "session") != "", "prepare4 succeeded")
+  match remote_connect_of(dir_b, "hub-bot@station-a") {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "must not downgrade Hub route to peer, got " + st)
+    None => panic("Hub route disappeared after prepare4")
+  }
+  debug_assert(remote_hub_wire_id(dir_b, "hub-bot@station-a") == "hub-wire-1", "Hub wire id preserved")
+  // Sender fallback for a taken-over local connect (`id@origin`) must emit split `(kid, korg)`, never `(id@origin, here)`.
+  let sender_dir = scratch("handoff-sender-split")
+  let sender_cfg = "{"language":"en","connects":[{"id":"slack-bot@station-a","kind":"slack","enabled":true,"workspace":"ws-1","slack":{"botToken":"bt","appToken":"at"}}]}"
+  debug_assert(station_sys::write_file_atomic(sender_dir + "/config.json", sender_cfg.to_bytes(), 384), "write sender config")
+  match resolve_handoff_connect_host(sender_dir, "ws-1", "station-b", "slack-bot@station-a", "slack") {
+    Ok((host, _, kid, korg, _)) => {
+      debug_assert(host == "station-b", "sender host is here, got " + host)
+      debug_assert(kid == "slack-bot" && korg == "station-a", "sender must emit split (kid, korg), got (" + kid + ", " + korg + ")")
+    }
+    Err(e) => panic("resolve_handoff_connect_host sender fallback failed: " + e)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(sender_dir)
   db_b.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }

@@ -1951,10 +1951,31 @@ export class WorkspaceConnects {
     }
     const won = this.directory.merge(claims);
     for (const y of yields) await this.#yieldTo(y.id, y.winner);
+    this.#reconcileRemote();
     this.#tell(won);
   }
 
-  /// The workspaces this station knows connects of: its home one, its connects', its directory's.
+  /// Reconciles `remote-connects.json` against the authoritative directory winners (not only newly merged claims),
+  /// so pre-existing `removed: true` claims and stale double-`@` residue converge on startup and after local changes.
+  #reconcileRemote(ws?: string): void {
+    const here = this.d.here();
+    if (here === "") return;
+    const home = this.d.home();
+    const repoint = typeof this.d.store?.repointConnect === "function"
+      ? (ghost: string, to: string | null, gws: string) => this.d.store.repointConnect(ghost, to, gws, home !== null && gws === home)
+      : undefined;
+    const wss = ws !== undefined ? [ws] : this.#workspaces();
+    for (const w of wss) {
+      for (const c of this.directory.of(w)) {
+        const id = localOf(c.known, here);
+        if (this.entryOf(id) !== undefined) continue;
+        if (c.removed) this.remote.pruneRemoved(id, c.workspace, { repoint });
+        else if (c.holder !== here) this.remote.moved(id, c.holder, undefined, c.workspace, { keepHub: true, repoint });
+      }
+    }
+  }
+
+  /// The workspaces this station knows connects of: its home one, its connects', its remote records', its directory's.
   #workspaces(): Set<string> {
     const out = new Set<string>();
     const home = this.d.home();
@@ -1964,6 +1985,7 @@ export class WorkspaceConnects {
       if (ws !== null) out.add(ws);
     }
     for (const id of this.remote.connects()) if (typeof id.workspace === "string" && id.workspace !== "") out.add(id.workspace);
+    for (const ws of this.directory.workspaces()) if (ws !== "") out.add(ws);
     return out;
   }
 
@@ -1990,15 +2012,11 @@ export class WorkspaceConnects {
       c !== null && c.workspace === ws && (pusher !== undefined ? c.holder === pusher : c.holder === here || this.#full(ws, c.holder)));
     await this.#inDir(async () => {
       const here = this.d.here();
-      for (const c of await this.directory.mergeDurable(claims)) {
-        const id = localOf(c.known, here);
-        if (this.entryOf(id) !== undefined) continue;
-        if (c.removed) this.remote.pruneRemoved(id, c.workspace);
-        else if (c.holder !== here) this.remote.moved(id, c.holder, undefined, c.workspace);
-      }
+      await this.directory.mergeDurable(claims);
       // (every connect here the directory says another holds, or removed, let go: not only those this merge won, so a
       // yield cut short before is done now; one that fails throws, and what asked is not taken as settled)
       for (const [id, winner] of this.#lost(ws)) await this.#yieldTo(id, winner);
+      this.#reconcileRemote(ws);
     });
   }
 

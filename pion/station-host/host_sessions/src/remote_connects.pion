@@ -528,6 +528,69 @@ fn is_active_local_connect_in_ws(data : String, local : String, want_ws : String
 /// station or migrated to Hub and its old host marked `removed: true`). Replaces stale `@<retired-station>` pointers
 /// with the authoritative holder or `station: "hub"` + `connectId`, and also converges removed/Hub-hosted local
 /// connects that were not yet present in `remote-connects.json`.
+/// Rewrites `sessions.connect` and `thread_sessions.connect` from a double-`@` ghost key to its
+/// canonical `local` key (within `ws`) before deleting the ghost from `remote-connects.json`.
+/// Returns the subset of `ghost_keys` with zero remaining session or thread_sessions references.
+/// Fails closed (returns empty array) if `stillfail.db` exists but cannot be attached or updated.
+fn filter_prunable_ghost_keys(
+  data : String,
+  ws : String,
+  home_ws : String,
+  ghost_keys : Array[String],
+  local : String,
+  allow_repoint : Bool,
+) -> Array[String] {
+  if ghost_keys.length() == 0 { return [] }
+  let db_path = data + "/stillfail.db"
+  if !station_sys::stat_raw_err(db_path).is_ok() { return ghost_keys }
+  let db = match sql_db::Db::attach(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(_) => return []
+  }
+  let is_home = if home_ws != "" && ws == home_ws { 1L } else { 0L }
+  let prunable : Array[String] = []
+  for gk in ghost_keys {
+    let mut ok = true
+    if allow_repoint && ws != "" {
+      let repoint = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+        match t.run(
+          "UPDATE sessions SET connect=?1 WHERE connect=?2 AND (ws=?3 OR (?4=1 AND (ws IS NULL OR ws='')))",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match t.run(
+          "UPDATE thread_sessions SET connect=?1 WHERE connect=?2 AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=thread_sessions.session AND (s.ws=?3 OR (?4=1 AND (s.ws IS NULL OR s.ws=''))))",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        Ok(())
+      }, fn(e : sql_db::SqlError) -> String { e.message })
+      if repoint.is_err() { ok = false }
+    }
+    if ok {
+      let has_sess = match db.first("SELECT 1 FROM sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(gk)]) {
+        Ok(None) => false
+        _ => true
+      }
+      let has_ts = if has_sess {
+        true
+      } else {
+        match db.first("SELECT 1 FROM thread_sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(gk)]) {
+          Ok(None) => false
+          _ => true
+        }
+      }
+      if !has_sess && !has_ts { prunable.push(gk) }
+    }
+  }
+  db.close()
+  prunable
+}
+
 fn reconcile_remote_connects_from_claims(
   data : String,
   here : String,
@@ -543,18 +606,35 @@ fn reconcile_remote_connects_from_claims(
   let deleted_keys : Array[String] = []
   match kept {
     Obj(fs) => {
-      // Index existing Hub entries in `remote-connects.json` by workspace for quick fallback matching.
-      let find_existing_hub_cid = fn(ws : String, local : String, cid : String) -> String {
+      // Index existing Hub entries in `remote-connects.json` by workspace and provider kind.
+      // Bare short `cid` matches are never used to rewrite routes when `hub_rows` is empty.
+      let find_existing_hub_cid = fn(ws : String, claim_kind : String, local : String, cid : String, fp : String, allow_short_cid : Bool) -> String {
         let hid_local = hub_connect_id_for(local)
         let hid_cid = hub_connect_id_for(cid)
         for kv in fs {
           if field(kv.1, "station") != station_mesh::HUB_PEER { continue }
-          let rws = field(prop(kv.1, "described"), "workspace")
+          let rdesc = prop(kv.1, "described")
+          let rws = field(rdesc, "workspace")
           if ws != "" && rws != "" && rws != ws { continue }
+          if !hub_kind_matches(field(rdesc, "kind"), claim_kind) { continue }
           let rcid = field(kv.1, "connectId")
-          if rcid != "" && (rcid == local || rcid == cid || rcid == hid_local || rcid == hid_cid || kv.0 == local || kv.0 == cid) {
-            return rcid
+          if rcid == "" { continue }
+          let exact = rcid == local || rcid == hid_local || kv.0 == local
+          let short_hit = allow_short_cid && (rcid == cid || rcid == hid_cid || kv.0 == cid)
+          if !exact && !short_hit { continue }
+          if short_hit && !exact {
+            let mut other_fp = false
+            for row in hub_rows {
+              if field(row, "connectId") != rcid { continue }
+              let row_ws = field(row, "workspace")
+              if ws != "" && row_ws != "" && row_ws != ws { continue }
+              if !hub_kind_matches(field(row, "kind"), claim_kind) { continue }
+              let row_fp = field(row, "fingerprint")
+              if fp != "" && row_fp != "" && row_fp != fp { other_fp = true }
+            }
+            if other_fp { continue }
           }
+          return rcid
         }
         ""
       }
@@ -576,12 +656,15 @@ fn reconcile_remote_connects_from_claims(
             let cur_station = field(had, "station")
             if !removed && holder != "" && holder != station_mesh::HUB_PEER {
               if holder == here {
-                let next_fs : Array[(String, base_codec::Json)] = []
-                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
-                fs.clear()
-                for kv in next_fs { fs.push(kv) }
-                dirty_keys.push(local)
-                changed = changed + 1
+                // Keep a confirmed Hub alias intact when a stale local claim was skipped during refresh.
+                if cur_station != station_mesh::HUB_PEER && is_active_local_connect_in_ws(data, local, ws, home_ws) {
+                  let next_fs : Array[(String, base_codec::Json)] = []
+                  for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+                  fs.clear()
+                  for kv in next_fs { fs.push(kv) }
+                  deleted_keys.push(local)
+                  changed = changed + 1
+                }
               } else if cur_station != holder && cur_station != station_mesh::HUB_PEER {
                 let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
                 base_codec::json_obj_set(fs, local, updated)
@@ -592,12 +675,14 @@ fn reconcile_remote_connects_from_claims(
               let matched_hub = {
                 let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
                 if live != "" { live } else {
-                  let kept_id = find_existing_hub_cid(ws, local, cid)
-                  let mut other = false
-                  for row in hub_rows {
-                    if field(row, "connectId") == kept_id && hub_row_serves(row, ws, claim_kind) && hub_row_is_other(row, local, cid, fp) { other = true }
+                  let kept_id = find_existing_hub_cid(ws, claim_kind, local, cid, fp, hub_rows.length() > 0)
+                  if kept_id == "" { "" } else {
+                    let mut other = false
+                    for row in hub_rows {
+                      if field(row, "connectId") == kept_id && hub_row_serves(row, ws, claim_kind) && hub_row_is_other(row, local, cid, fp) { other = true }
+                    }
+                    if other { "" } else { kept_id }
                   }
-                  if other { "" } else { kept_id }
                 }
               }
               if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
@@ -608,13 +693,6 @@ fn reconcile_remote_connects_from_claims(
                 ])
                 base_codec::json_obj_set(fs, local, updated)
                 dirty_keys.push(local)
-                changed = changed + 1
-              } else if removed && matched_hub == "" && cur_station != station_mesh::HUB_PEER && !is_active_local_connect_in_ws(data, local, ws, home_ws) {
-                let next_fs : Array[(String, base_codec::Json)] = []
-                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
-                fs.clear()
-                for kv in next_fs { fs.push(kv) }
-                deleted_keys.push(local)
                 changed = changed + 1
               }
             }
@@ -642,25 +720,57 @@ fn reconcile_remote_connects_from_claims(
             }
           }
         }
-        // Prune stale double-`@` residue (`id@origin@peer`) written by older handoff targets once the claim updates.
+        // Prune stale double-`@` residue (`id@origin@peer...`) written by older handoff targets once the claim updates.
+        // On a non-removed move, preserve a routable `local` entry (promoting from the ghost's description if missing)
+        // before removing the residue, and keep the ghost if neither a local config entry nor a live route exists yet.
         if local.contains("@") && (removed || holder != "") {
+          let prefix = local + "@"
           let ghost_keys : Array[String] = []
+          let mut ghost_desc : Option[base_codec::Json] = None
           for kv in fs {
             let st = field(kv.1, "station")
             if st == "" || st == station_mesh::HUB_PEER { continue }
-            if kv.0 != local + "@" + st { continue }
+            if !kv.0.starts_with(prefix) { continue }
             let rws = field(prop(kv.1, "described"), "workspace")
             if ws != "" && rws != "" && rws != ws { continue }
             ghost_keys.push(kv.0)
+            if ghost_desc.is_none() && is_obj(prop(kv.1, "described")) { ghost_desc = Some(prop(kv.1, "described")) }
           }
           if ghost_keys.length() > 0 {
-            let next_fs : Array[(String, base_codec::Json)] = []
-            for kv in fs { if !ghost_keys.contains(kv.0) { next_fs.push(kv) } }
-            fs.clear()
-            for kv in next_fs { fs.push(kv) }
-            for gk in ghost_keys {
-              deleted_keys.push(gk)
-              changed = changed + 1
+            let has_local_route = base_codec::json_get(kept, local).is_some()
+            let is_local_active = is_active_local_connect_in_ws(data, local, ws, home_ws)
+            let mut allow_repoint = has_local_route || is_local_active
+            let can_prune = if removed {
+              true
+            } else if has_local_route || (holder == here && is_local_active) {
+              true
+            } else if holder == here || holder == station_mesh::HUB_PEER {
+              false
+            } else {
+              match ghost_desc {
+                Some(gd) => {
+                  let promoted = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", gd)])
+                  base_codec::json_obj_set(fs, local, promoted)
+                  dirty_keys.push(local)
+                  changed = changed + 1
+                  allow_repoint = true
+                  true
+                }
+                None => false
+              }
+            }
+            if can_prune {
+              let prunable = filter_prunable_ghost_keys(data, ws, home_ws, ghost_keys, local, allow_repoint)
+              if prunable.length() > 0 {
+                let next_fs : Array[(String, base_codec::Json)] = []
+                for kv in fs { if !prunable.contains(kv.0) { next_fs.push(kv) } }
+                fs.clear()
+                for kv in next_fs { fs.push(kv) }
+                for gk in prunable {
+                  deleted_keys.push(gk)
+                  changed = changed + 1
+                }
+              }
             }
           }
         }

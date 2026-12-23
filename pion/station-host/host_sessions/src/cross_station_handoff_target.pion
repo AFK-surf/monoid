@@ -363,8 +363,14 @@ fn handoff_handle_prepare(
   let raw_known_id = field(known, "id")
   let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
   let raw_connect = if raw_known_id != "" { raw_known_id } else { field(sess, "connect") }
-  let (k1, o1) = connect_known_of(raw_connect, raw_known_origin)
-  let (known_id, known_origin) = if o1 == peer && k1.contains("@") { connect_known_of(k1, o1) } else { (k1, o1) }
+  // Peel any legacy multi-hop `@peer` suffixes so `known_id` never embeds `@`.
+  let (mut known_id, mut known_origin) = connect_known_of(raw_connect, raw_known_origin)
+  while known_id.contains("@") {
+    let (next_id, next_origin) = connect_known_of(known_id, known_origin)
+    if next_id == known_id { return Err("invalid handoff: malformed connect id") }
+    known_id = next_id
+    known_origin = next_origin
+  }
   if known_id == "" { return Err("invalid handoff: connect required") }
   let connect_host = { let v = field(sess, "connectHost"); if v != "" { v } else { peer } }
   let local_connect = if connect_host == station_mesh::HUB_PEER {
@@ -379,11 +385,24 @@ fn handoff_handle_prepare(
   } else {
     let target = connect_local_of(known_id, known_origin, here)
     if local_connect_entry(data, target).is_none() {
-      let refreshed = match remote_connect_of(data, target) {
-        Some((st, d)) if st == connect_host && field(d, "workspace") == ws => handoff_merge_remote_described(d, described)
-        _ => described
+      let dir_holder = match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+        Some(c) if !(prop(c, "removed") is Bool(true)) => field(c, "holder")
+        _ => ""
       }
-      remote_connect_learn(data, target, connect_host, refreshed)?
+      // Never let a stale non-Hub peer handoff downgrade an existing same-workspace Hub route or Hub-held claim.
+      match remote_connect_of(data, target) {
+        Some((st, d)) if st == station_mesh::HUB_PEER && (field(d, "workspace") == "" || field(d, "workspace") == ws) => ()
+        _ if dir_holder == station_mesh::HUB_PEER => ()
+        Some((st, d)) if st == connect_host && field(d, "workspace") == ws => {
+          let refreshed = handoff_merge_remote_described(d, described)
+          remote_connect_learn(data, target, connect_host, refreshed)?
+        }
+        Some((st, d)) if dir_holder != "" && st == dir_holder && field(d, "workspace") == ws => ()
+        _ => {
+          let next_host = if dir_holder != "" && dir_holder != here { dir_holder } else { connect_host }
+          remote_connect_learn(data, target, next_host, described)?
+        }
+      }
     }
     target
   }
