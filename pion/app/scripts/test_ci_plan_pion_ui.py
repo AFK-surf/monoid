@@ -2,10 +2,13 @@
 """Unit tests for `pion/app/scripts/ci_plan_pion_ui.py`."""
 from __future__ import annotations
 
+import contextlib
 import functools
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -4051,39 +4054,103 @@ class PlanLaneGatesTest(unittest.TestCase):
         lines = m.group(1).splitlines()
         return "\n".join(line[10:] if line.startswith("          ") else "" for line in lines) + "\n"
 
-    def _run_gate(
+    def _run_bash_cases(
+        self,
+        scripts: dict[str, str],
+        cases: list[tuple[str, str, str, list[str] | None, bool, bool, str]],
+    ) -> None:
+        """Run all shell-level gate checks in one bash process (each case isolated in a subshell)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            driver_lines: list[str] = []
+            for step_id, script in scripts.items():
+                fn = f"__gate_{re.sub(r'[^A-Za-z0-9_]', '_', step_id)}"
+                driver_lines.append(f"{fn}() {{\n{script}\n}}")
+            meta: list[tuple[str, str, str, str, str, str, str, str]] = []
+            for idx, (step_id, out_name, event, paths, with_ok, write_changed, expected) in enumerate(cases):
+                case_dir = os.path.join(tmp, f"c{idx}")
+                os.mkdir(case_dir)
+                if write_changed and paths is not None:
+                    with open(os.path.join(case_dir, "changed.z"), "wb") as fh:
+                        fh.write(b"".join(p.encode("utf-8") + b"\0" for p in paths))
+                if with_ok:
+                    with open(os.path.join(case_dir, "changed.z.ok"), "wb"):
+                        pass
+                gh_out = os.path.join(case_dir, "github_output")
+                so = os.path.join(case_dir, "stdout")
+                se = os.path.join(case_dir, "stderr")
+                rcf = os.path.join(case_dir, "rc")
+                fn = f"__gate_{re.sub(r'[^A-Za-z0-9_]', '_', step_id)}"
+                driver_lines.append(
+                    f"set +e\n"
+                    f"( set -euo pipefail; export RUNNER_TEMP={shlex.quote(case_dir)}"
+                    f" GITHUB_OUTPUT={shlex.quote(gh_out)}"
+                    f" GITHUB_EVENT_NAME={shlex.quote(event)};"
+                    f" {fn} ) >{shlex.quote(so)} 2>{shlex.quote(se)}\n"
+                    f"printf '%s\\n' \"$?\" >{shlex.quote(rcf)}\n"
+                    f"set -e"
+                )
+                meta.append((step_id, out_name, event, expected, gh_out, so, se, rcf))
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            res = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", "\n".join(driver_lines)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"gate driver failed: {res.stdout}\n{res.stderr}")
+            for step_id, out_name, event, expected, gh_out, so, se, rcf in meta:
+                with self.subTest(gate=step_id, event=event):
+                    with open(rcf, encoding="utf-8") as fh:
+                        rc = int(fh.read().strip())
+                    with open(so, encoding="utf-8") as fh:
+                        out_txt = fh.read()
+                    with open(se, encoding="utf-8") as fh:
+                        err_txt = fh.read()
+                    self.assertEqual(rc, 0, f"{step_id} ({event}) failed: {out_txt}\n{err_txt}")
+                    with open(gh_out, encoding="utf-8") as fh:
+                        lines = [ln.strip() for ln in fh if ln.strip()]
+                    self.assertEqual(len(lines), 1, f"{step_id} ({event}) wrote unexpected outputs: {lines}")
+                    prefix = f"{out_name}="
+                    self.assertTrue(lines[0].startswith(prefix), lines[0])
+                    self.assertEqual(lines[0][len(prefix):], expected, f"{step_id} ({event})")
+
+    def _compile_py_matcher(self, step_id: str, script: str):
+        matches = re.findall(
+            r'if python3 - "\$RUNNER_TEMP/changed\.z" <<\'PY\'\n(.*?)\nPY\n',
+            script,
+            flags=re.DOTALL,
+        )
+        self.assertEqual(len(matches), 1, f"{step_id} must contain exactly one changed.z python3 heredoc")
+        return compile(matches[0], f"<plan-gate:{step_id}>", "exec")
+
+    def _run_py_matcher(
         self,
         step_id: str,
-        output_name: str,
-        event: str,
-        paths: list[str] | None = None,
-        *,
-        with_ok: bool = True,
-        write_changed: bool = True,
-    ) -> str:
-        script = self._step_script(step_id)
-        with tempfile.TemporaryDirectory() as tmp:
-            gh_out = os.path.join(tmp, "github_output")
-            if write_changed and paths is not None:
-                with open(os.path.join(tmp, "changed.z"), "wb") as fh:
-                    fh.write(b"".join(p.encode("utf-8") + b"\0" for p in paths))
-            if with_ok:
-                with open(os.path.join(tmp, "changed.z.ok"), "wb"):
-                    pass
-            env = {
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "RUNNER_TEMP": tmp,
-                "GITHUB_OUTPUT": gh_out,
-                "GITHUB_EVENT_NAME": event,
-            }
-            res = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, f"{step_id} failed: {res.stdout}\n{res.stderr}")
-            with open(gh_out, encoding="utf-8") as fh:
-                lines = [ln.strip() for ln in fh if ln.strip()]
-            self.assertEqual(len(lines), 1, f"{step_id} wrote unexpected outputs: {lines}")
-            prefix = f"{output_name}="
-            self.assertTrue(lines[0].startswith(prefix), lines[0])
-            return lines[0][len(prefix):]
+        code,
+        out_name: str,
+        changed_z: str,
+        paths: list[str],
+        expected: str,
+        label: str,
+    ) -> None:
+        with open(changed_z, "wb") as fh:
+            fh.write(b"".join(p.encode("utf-8") + b"\0" for p in paths))
+        buf = io.StringIO()
+        old_argv = sys.argv
+        rc: int | str | None = 0
+        try:
+            sys.argv = ["<stdin>", changed_z]
+            with contextlib.redirect_stdout(buf):
+                try:
+                    exec(code, {"__name__": "__main__"})
+                except SystemExit as exc:
+                    rc = exc.code
+        finally:
+            sys.argv = old_argv
+        self.assertIn(rc, (0, 1), f"{step_id} ({label}) unexpected exit: {rc!r} out={buf.getvalue()!r}")
+        got = "false" if rc in (None, 0) else "true"
+        self.assertTrue(buf.getvalue().startswith(f"{out_name}: {got} ("), f"{step_id} ({label}): {buf.getvalue()!r}")
+        self.assertEqual(got, expected, f"{step_id} ({label})")
 
     def test_all_lane_gates_fail_closed_and_match_exact_closures(self) -> None:
         specs = [
@@ -4207,25 +4274,30 @@ class PlanLaneGatesTest(unittest.TestCase):
                 ],
             ),
         ]
+        scripts = {step_id: self._step_script(step_id) for step_id, _, _, _ in specs}
+        bash_cases: list[tuple[str, str, str, list[str] | None, bool, bool, str]] = []
         for step_id, out_name, positives, negatives in specs:
-            with self.subTest(gate=step_id):
-                # Non-PR/MG events always fail closed.
-                for ev in ("push", "schedule", "workflow_dispatch", ""):
-                    self.assertEqual(self._run_gate(step_id, out_name, ev, ["README.md"]), "true", ev)
-                # Missing marker or missing diff file always fails closed.
-                for ev in ("pull_request", "merge_group"):
-                    self.assertEqual(
-                        self._run_gate(step_id, out_name, ev, ["README.md"], with_ok=False), "true"
-                    )
-                    self.assertEqual(
-                        self._run_gate(step_id, out_name, ev, None, with_ok=True, write_changed=False), "true"
-                    )
+            # Non-PR/MG events always fail closed (real bash).
+            for ev in ("push", "schedule", "workflow_dispatch", ""):
+                bash_cases.append((step_id, out_name, ev, ["README.md"], True, True, "true"))
+            # Missing marker, missing diff file, and end-to-end python3 polarity on both PR and MG (real bash).
+            for ev in ("pull_request", "merge_group"):
+                bash_cases.append((step_id, out_name, ev, ["README.md"], False, True, "true"))
+                bash_cases.append((step_id, out_name, ev, None, True, False, "true"))
+                bash_cases.append((step_id, out_name, ev, [positives[0]], True, True, "true"))
+                bash_cases.append((step_id, out_name, ev, negatives, True, True, "false"))
+        self._run_bash_cases(scripts, bash_cases)
+
+        # Verify the exact closure for every path using each step's extracted python3 heredoc in-process.
+        with tempfile.TemporaryDirectory() as tmp:
+            changed_z = os.path.join(tmp, "changed.z")
+            for step_id, out_name, positives, negatives in specs:
+                with self.subTest(gate=step_id):
+                    code = self._compile_py_matcher(step_id, scripts[step_id])
                     for p in positives:
-                        self.assertEqual(self._run_gate(step_id, out_name, ev, [p]), "true", f"{ev} {p}")
-                        self.assertEqual(
-                            self._run_gate(step_id, out_name, ev, ["README.md", p]), "true", f"{ev} mix {p}"
-                        )
-                    self.assertEqual(self._run_gate(step_id, out_name, ev, negatives), "false", ev)
+                        self._run_py_matcher(step_id, code, out_name, changed_z, [p], "true", p)
+                        self._run_py_matcher(step_id, code, out_name, changed_z, ["README.md", p], "true", f"mix {p}")
+                    self._run_py_matcher(step_id, code, out_name, changed_z, negatives, "false", "negatives")
 
 
 _SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
