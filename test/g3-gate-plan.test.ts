@@ -70,6 +70,7 @@ const cases: [string, boolean, boolean][] = [
   // (the binaries' keys do not read the test: they come from the release, published by main)
   ["station/side/pion-station-sessions-host-e2e.test.ts", true, false],
   ["station/test/sessions-host-ops.json", true, false],
+  ["scripts/g3-timeout.mjs", true, false],
   // (their own unit tests run in pion-station-main.yml's and pion-station.yml's jobs; their notes run nothing)
   ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false, false],
   ["pion/station/packages/js_json/src/js_json_test.pion", false, false],
@@ -198,7 +199,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const host = check.slice(gateStart, check.indexOf(step) + step.length);
   assert.match(host, /^  if part station && .*touches_but "\$g3_paths" "\$g3_paths_but"; then\n(?: *#.*\n)* *remembered /);
   assert.doesNotMatch(host, /prep station|after station/);
-  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
+  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/g3-timeout\.mjs 120000 -- node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
   assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-reporter=tap --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts > "\$tap"/);
   assert.match(step, /grep -qx "# skipped 0" "\$tap" \|\| \{/);
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);

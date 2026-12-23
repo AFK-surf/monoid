@@ -1264,6 +1264,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/fonts.py",
     "scripts/front-generation.json",
     "scripts/front-generation.ts",
+    "scripts/g3-timeout.mjs",
     "scripts/gate-rerun-check.hung.json",
     "scripts/gate-rerun-check.mjs",
     "scripts/gate-rerun-check.natives.json",
