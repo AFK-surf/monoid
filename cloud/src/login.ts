@@ -733,6 +733,18 @@ export class LoginAttempt extends DurableObject<Env> {
         this.ctx.storage.kv.put("attempt", attempt);
         return this.apple(id, attempt, browser);
       }
+      if (via === "back" || (attempt.pendingApple && (via === "email" || via === "password" || via === "password-page"))) {
+        attempt.phase = "choosing";
+        delete attempt.provider;
+        delete attempt.posted;
+        delete attempt.pendingApple;
+        delete attempt.email;
+        delete attempt.mailCode;
+        delete attempt.mailExpires;
+        delete attempt.tries;
+        await save();
+        if (via === "back") return this.choosePage(lang, id, attempt, browser, "");
+      }
       if (via === "email" && mailConfigured(this.env)) {
         const email = (form.get("email") ?? "").trim().toLowerCase();
         if (!EMAIL.test(email) || !email.split("@")[1]!.includes(".")) return this.choosePage(lang, id, attempt, browser, email, tr(lang, "cloud.login.email.invalid"));
@@ -757,18 +769,6 @@ export class LoginAttempt extends DurableObject<Env> {
         if (left > 0) return this.codePage(lang, id, attempt, browser, undefined, tr(lang, "cloud.login.code.wait", { n: left }));
         return send(attempt.email, true);
       }
-      if (via === "back") {
-        attempt.phase = "choosing";
-        delete attempt.provider;
-        delete attempt.posted;
-        delete attempt.pendingApple;
-        delete attempt.email;
-        delete attempt.mailCode;
-        delete attempt.mailExpires;
-        delete attempt.tries;
-        await save();
-        return this.choosePage(lang, id, attempt, browser, "");
-      }
       if (via === "code" && mailConfigured(this.env) && attempt.phase === "code" && attempt.email && attempt.mailCode) {
         const code = (form.get("code") ?? "").replace(/\s/g, "");
         if ((attempt.mailExpires ?? 0) <= nowSeconds()) return this.codePage(lang, id, attempt, browser, tr(lang, "cloud.login.code.expired"));
@@ -785,6 +785,12 @@ export class LoginAttempt extends DurableObject<Env> {
         let identity: Identity;
         if (attempt.pendingApple) {
           const pending = attempt.pendingApple;
+          if (attempt.email.toLowerCase() !== pending.targetEmail.toLowerCase()) {
+            delete attempt.pendingApple;
+            attempt.phase = "cancelled";
+            await save();
+            return ended();
+          }
           await this.env.DIRECTORY.getByName("primary").linkApple(pending.appleSub, pending.targetSub, pending.email, pending.refreshToken);
           delete attempt.pendingApple;
           identity = {
