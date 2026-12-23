@@ -1,0 +1,44 @@
+import "base_codec"
+import "effect"
+import "form"
+import "i18n"
+
+fn restart_hint_entry(label : String) -> form::Json {
+  let seed = lw_seed(213)
+  let device = form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(lw_seed(214)))), ("label", lw_s(label)),
+  ])
+  lw_entry(seed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", device)]))
+}
+
+test "restart hint uses the account's seen approvers before dialing and ignores custom names and the same product" {
+  let rt = effect::Runtime::new()
+  let core = pl_core(rt, "restart-hint-seen", PlHost::new(lw_seed(212)), LwStation::new(rt), [])
+  if core.restart_app_hint([]).is_some() { panic("no devices") }
+  core.cloud_origin = "https://app.monoid.build"
+  for label in ["monoid.zone Android · Example", "still.fail.example Desktop · Example", "Example still.fail"] {
+    core.lock_writes.personal.seen = [form_to_codec(restart_hint_entry(label))]
+    if core.restart_app_hint([]).is_some() { panic(label) }
+  }
+  core.lock_writes.personal.seen = [form_to_codec(restart_hint_entry("still.fail Desktop · Example"))]
+  if core.restart_app_hint([]) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "still.fail"), ("current", "monoid")])) {
+    panic("open still.fail for approval")
+  }
+}
+
+test "restart hint points back to monoid and still permits lock.restartOwn after all devices are lost" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "restart-hint-reset", PlHost::new(lw_seed(212)), st, [])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let old = restart_hint_entry("monoid Android · Example")
+  pl_pin(core, [old])
+  if core.restart_app_hint(core.personal_dialled()) != Some(i18n::tr(core.lang, "core-misc.lock.restartAppHint", [("old", "monoid"), ("current", "still.fail")])) {
+    panic("open monoid for approval")
+  }
+  let _ = lw_call(core, 12, "lock.restartOwn", pt_ws_param(LW_WS))
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  if core.person_lock_root() == lw_hash(old) || core.personal_standing() != "member" { panic("restart did not complete") }
+}

@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "lock"
 import "sql"
 import "store"
 import "form"
@@ -28,6 +29,20 @@ pub fn device_brand(label : String) -> Option[String] {
     Some("still.fail") | Some("youdid.wtf") | Some("still.fail mbui") => Some("still.fail")
     _ => None
   }
+}
+
+/// Only name a product recognized in an approver label. A name is a hint, never proof of trust.
+fn ClientCore::restart_app_hint(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  let current = i18n::product_of(self.cloud_origin).name
+  // An empty try can still have approvers on the account's latest read.
+  let candidates = if dialled.is_empty() { self.personal_approvers() } else { dialled }
+  for d in candidates {
+    match device_brand(d.label) {
+      Some(old) if old != current => return Some(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old), ("current", current)]))
+      _ => ()
+    }
+  }
+  None
 }
 
 /// `monoidLockOrigin`: the first public origin a workspace's safe mode pins is monoid's.

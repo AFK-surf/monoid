@@ -344,10 +344,11 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         lock_devices_node(v, reset_devices, in_card)
       }
       PairShows::Asked => {
+        let app_hint = fn() { settings::text(me(), "restartAppHintText") }
         v.show(fn() { state() == "failed" }, fn(n) {
           sf::words_node(n, fn() { settings::text(pair(), "error") }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.pion@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/lock_wait_node.pion@stillfail")
-        v.show(fn() { state() != "failed" }, fn(n) {
+        v.show(fn() { state() != "failed" || app_hint() != "" }, fn(n) {
           lock_note_node(n, fn() {
             match state() {
               // (a newcomer: what came of the ask said where the core says it, an owner or admin there now or nobody
@@ -359,6 +360,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
                 "" => sf::t("web-pages.security.newcomerNoneAnon")
                 names => sf::t("web-pages.security.newcomerNone", args=[("names", names)])
               }
+              "none" | "failed" if app_hint() != "" => app_hint()
               "none" => sf::t("web-pages.security.pairNone")
               _ if settings::flag(me(), "newcomer") => sf::t("web-pages.security.newcomerNotAsked")
               _ =>
@@ -388,7 +390,9 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
             // (never at one press: what it costs asked first, the ask again beside it, settings' restart_own_dialog)
             sf::button_node(b, fn() { settings::text(me(), "restartText") }, fn() {
               let (w, label) = signals::untracked(fn() { (ws(), settings::text(me(), "restartText")) })
-              settings::restart_own_dialog(fn() { settings::lock_call(core, w, "restartOwn", label, []) }, fn() { settings::lock_call(core, w, "pair", sf::t("web-pages.security.request"), []) })
+              settings::restart_own_dialog(fn() { settings::lock_call(core, w, "restartOwn", label, []) }, fn() {
+                settings::lock_call(core, w, "pair", sf::t("web-pages.security.request"), [])
+              }, app_hint=signals::untracked(app_hint))
             }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["lock.restartOwn"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/lock_wait_node.pion@stillfail")
