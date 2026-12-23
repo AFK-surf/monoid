@@ -1,4 +1,5 @@
 extern "C" fn now() -> Int64 = "sf_now"
+extern "C" fn uptime_ms() -> Int64 = "sf_uptime_ms"
 
 extern "C" fn init() -> Int = "sf_init"
 extern "C" fn lock_file(path : Ptr) -> Int = "sf_lock"

@@ -42,6 +42,16 @@ int64_t sf_now(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
 }
+
+int64_t sf_uptime_ms(void) {
+    struct timespec t;
+#ifdef __APPLE__
+    clock_gettime(CLOCK_UPTIME_RAW, &t);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);
+#endif
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
 static int cloak(int fd) { return fcntl(fd, F_SETFD, FD_CLOEXEC); }
 static int nb(int fd) { return fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 static int wakefd[2] = {-1, -1};

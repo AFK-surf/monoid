@@ -82,6 +82,7 @@ fn check_heartbeat_timeout(
   reap_fn : (Int) -> Int,
   now_mono : () -> Int64,
   now_wall : (World) -> Int64,
+  now_uptime : () -> Int64,
   on_exit : (World, State, Child, Int64, Int) -> Unit,
   on_hung : (World, State, Child, Int64, String) -> Unit
 ) -> Bool {
@@ -89,6 +90,7 @@ fn check_heartbeat_timeout(
   let diag_start = now_mono()
   if !heartbeat_active(s, a) || a.heartbeat > diag_start { return false }
   let diag_wall = now_wall(w)
+  let diag_up = now_uptime()
   let diag = diagnose_fn(w, a.id)
   let status_after = reap_fn(a.id)
   if status_after >= 0 {
@@ -100,7 +102,7 @@ fn check_heartbeat_timeout(
   }
   drain_fn(w, s, a, buf)
   let t_after = now_mono()
-  if sleep_wake(now_wall(w) - diag_wall, t_after - diag_start) {
+  if sleep_wake(now_wall(w) - diag_wall, now_uptime() - diag_up) {
     extend_sleep(a, t_after, s.times.heartbeat)
     return false
   }
@@ -132,6 +134,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
       reap,
       now,
       fn(w2 : World) -> Int64 { clock_now_ms(w2) },
+      uptime_ms,
       ended,
       fn(w2 : World, s2 : State, a2 : Child, t2 : Int64, diag : String) -> Unit {
         info(engine_label(a2.engine.kind) + " " + a2.id.to_string() + " said nothing for " + (s2.times.heartbeat.to_double() / 1000.0).to_string() + " s")
@@ -166,9 +169,20 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
   }
 }
 
+fn apply_poll_wake(s : State, t : Int64, wall_delta : Int64, up_delta : Int64, mono_delta : Int64, planned : Int64) -> Unit {
+  if sleep_wake(wall_delta, up_delta) {
+    s.mesh_since = never
+    extend_sleep(s.current, t, s.times.heartbeat)
+  } else if wake(wall_delta, mono_delta, planned) {
+    s.mesh_since = never
+    extend(s.current, t, s.times.heartbeat)
+  }
+}
+
 fn poll_until(w : World, s : State) -> Unit {
   let start = now()
   let wall = clock_now_ms(w)
+  let up = uptime_ms()
   let mut by = earlier(s.parent_at, s.drained)
   if s.checking.id > 1 {
     by = earlier(by, s.checking.deadline)
@@ -208,13 +222,8 @@ fn poll_until(w : World, s : State) -> Unit {
   let t = now()
   let wall_delta = clock_now_ms(w) - wall
   let mono_delta = t - start
-  if sleep_wake(wall_delta, mono_delta) {
-    s.mesh_since = never
-    extend_sleep(s.current, t, s.times.heartbeat)
-  } else if wake(wall_delta, mono_delta, ms) {
-    s.mesh_since = never
-    extend(s.current, t, s.times.heartbeat)
-  }
+  let up_delta = uptime_ms() - up
+  apply_poll_wake(s, t, wall_delta, up_delta, mono_delta, ms)
 }
 
 fn serve(w : World, s : State, buf : Ptr) -> Int {

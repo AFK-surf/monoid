@@ -12,6 +12,7 @@ int sf_open_proxy(int id, SOCKET s);
 void sf_stop_proxy(void);
 int pipe_init(void);
 int64_t sf_now(void);
+int64_t sf_uptime_ms(void);
 extern SOCKET listeners[2];
 extern HANDLE successor;
 #define CONTROL 10

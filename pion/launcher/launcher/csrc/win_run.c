@@ -49,6 +49,8 @@ int64_t sf_now(void) {
     ULONGLONG ticks;
     return QueryUnbiasedInterruptTime(&ticks) ? (int64_t)(ticks / 10000) : (int64_t)GetTickCount64();
 }
+// sf_now() already uses QueryUnbiasedInterruptTime, which pauses during sleep.
+int64_t sf_uptime_ms(void) { return sf_now(); }
 int sf_parent(void) {
     static HANDLE parent;
     static int id;

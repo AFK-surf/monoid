@@ -503,6 +503,7 @@ test "heartbeat timeout check skips diagnosis when initial drain already receive
     fn(_id : Int) -> Int { -1 },
     fn() -> Int64 { 100L },
     fn(_w2 : World) -> Int64 { 1000L },
+    fn() -> Int64 { 100L },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
   )
@@ -519,6 +520,7 @@ test "heartbeat timeout check cancels kill when heartbeat arrives during diagnos
   s.current = a
   let mut mono = 100L
   let mut wall = 1000L
+  let mut up = 100L
   let mut pending_hb = false
   let mut drains = 0
   let mut diag_calls = 0
@@ -541,12 +543,14 @@ test "heartbeat timeout check cancels kill when heartbeat arrives during diagnos
       diag_calls = diag_calls + 1
       mono = mono + 1100L
       wall = wall + 1100L
+      up = up + 1100L
       pending_hb = true
       "\"pid\":42,\"mainStack\":\"kevent\""
     },
     fn(_id : Int) -> Int { -1 },
     fn() -> Int64 { mono },
     fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
   )
@@ -565,6 +569,7 @@ test "heartbeat timeout check extends instead of killing when sleep occurs durin
   s.current = a
   let mut mono = 100L
   let mut wall = 1000L
+  let mut up = 100L
   let mut exit_calls = 0
   let mut hung_calls = 0
   let exited = check_heartbeat_timeout(
@@ -576,11 +581,13 @@ test "heartbeat timeout check extends instead of killing when sleep occurs durin
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 500L
       wall = wall + 20000L
+      up = up + 500L
       "\"pid\":42"
     },
     fn(_id : Int) -> Int { -1 },
     fn() -> Int64 { mono },
     fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
   )
@@ -597,6 +604,7 @@ test "heartbeat timeout check reports hung with diagnosis when no heartbeat slee
   s.current = a
   let mut mono = 100L
   let mut wall = 1000L
+  let mut up = 100L
   let mut exit_calls = 0
   let mut hung_calls = 0
   let mut hung_at = -1L
@@ -610,11 +618,13 @@ test "heartbeat timeout check reports hung with diagnosis when no heartbeat slee
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 1100L
       wall = wall + 1100L
+      up = up + 1100L
       "\"pid\":42,\"mainStack\":\"stuck\""
     },
     fn(_id : Int) -> Int { -1 },
     fn() -> Int64 { mono },
     fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
     fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
     fn(_w2 : World, _s2 : State, _a2 : Child, t2 : Int64, d : String) -> Unit {
       hung_calls = hung_calls + 1
@@ -638,6 +648,7 @@ test "heartbeat timeout check takes exit path when child exits during diagnosis"
   s.current = a
   let mut mono = 100L
   let mut wall = 1000L
+  let mut up = 100L
   let mut drains = 0
   let mut exit_calls = 0
   let mut exit_status = -1
@@ -652,11 +663,13 @@ test "heartbeat timeout check takes exit path when child exits during diagnosis"
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 500L
       wall = wall + 500L
+      up = up + 500L
       "\"pid\":42"
     },
     fn(_id : Int) -> Int { 265 },
     fn() -> Int64 { mono },
     fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
     fn(_w2 : World, s2 : State, _a2 : Child, t2 : Int64, st : Int) -> Unit {
       exit_calls = exit_calls + 1
       exit_at = t2
@@ -669,4 +682,96 @@ test "heartbeat timeout check takes exit path when child exits during diagnosis"
   debug_assert(s.current.id == 0 && !a.saved && !a.ending, "ended clears current without setting ending")
   debug_assert(drains == 2 && exit_calls == 1 && hung_calls == 0, "exited child takes exit path")
   debug_assert(exit_status == 265 && exit_at == 600L, "exit status and timestamp preserved")
+}
+
+test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs still kill" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, 500L)
+  a.taken = true
+  a.heartbeat = 1000L
+  s.current = a
+  s.mesh_since = 42L
+  // Poll wake path: wall and CLOCK_MONOTONIC both advance during sleep while uptime pauses.
+  apply_poll_wake(s, 61000L, 60000L, 200L, 60000L, 60000L)
+  debug_assert(a.heartbeat == 151000L && a.extended && a.by == 500L && s.mesh_since == never, "first DarkWake poll extends")
+  apply_poll_wake(s, 121000L, 60000L, 200L, 60000L, 60000L)
+  debug_assert(a.heartbeat == 211000L && a.by == 500L && s.mesh_since == never, "second DarkWake poll extends without heartbeat")
+  apply_poll_wake(s, 181000L, 60000L, 60000L, 60000L, 60000L)
+  debug_assert(a.heartbeat == 211000L, "non-sleep poll does not extend")
+
+  // Diagnosis path: two consecutive DarkWakes where wall and CLOCK_MONOTONIC jump together.
+  let mut mono = 211000L
+  let mut wall = 211000L
+  let mut up = 1000L
+  let mut exit_calls = 0
+  let mut hung_calls = 0
+  let exited1 = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 60000L
+      wall = wall + 60000L
+      up = up + 200L
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited1 && exit_calls == 0 && hung_calls == 0, "first DarkWake diagnosis does not kill")
+  debug_assert(a.heartbeat == 361000L && a.by == 500L, "first DarkWake diagnosis extends heartbeat")
+
+  mono = a.heartbeat
+  wall = mono
+  let exited2 = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 60000L
+      wall = wall + 60000L
+      up = up + 200L
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited2 && exit_calls == 0 && hung_calls == 0, "second DarkWake diagnosis does not kill")
+  debug_assert(a.heartbeat == 511000L && a.by == 500L, "second DarkWake diagnosis extends heartbeat without heartbeat in between")
+
+  // Non-sleep hang: wall, CLOCK_MONOTONIC, and uptime advance together with no heartbeat.
+  mono = a.heartbeat
+  wall = mono
+  let exited3 = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 1100L
+      wall = wall + 1100L
+      up = up + 1100L
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn() -> Int64 { up },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited3 && exit_calls == 0 && hung_calls == 1, "non-sleep hang still calls on_hung")
 }
