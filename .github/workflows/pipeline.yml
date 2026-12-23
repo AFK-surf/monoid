@@ -3488,10 +3488,23 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: &check-station-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-git-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-git-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &check-station-sparse |
             /.gitattributes
             /.github/actions/natives/
             /.github/actions/node/
@@ -3520,14 +3533,81 @@ jobs:
             /scripts/
             /shared/
             /station/
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: &checkout-seeded-run |
+          set -euo pipefail
+          t0="$(date +%s)"
+          cleanup_fail() {
+            rc=$?
+            if [ -e "$SEED_DIR" ]; then
+              chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+              rm -rf "$SEED_DIR"
+            fi
+            if [ "$rc" -ne 0 ] && [ -e .git ]; then
+              chmod -R u+w .git 2>/dev/null || true
+              rm -rf .git
+            fi
+            exit "$rc"
+          }
+          trap cleanup_fail EXIT
+
+          case "$INPUT_REF" in
+            ""|-*) echo "checkout-seeded: invalid ref; falling back"; exit 1 ;;
+          esac
+          [ -d "$SEED_DIR" ] || { echo "checkout-seeded: no seed dir; falling back"; exit 1; }
+
+          shopt -s nullglob
+          seed_packs=("$SEED_DIR"/*.pack)
+          shopt -u nullglob
+          [ "${#seed_packs[@]}" -gt 0 ] || { echo "checkout-seeded: empty seed; falling back"; exit 1; }
+
+          rm -rf .git
+          git init -q
+          git config gc.auto 0
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+
+          copied=0
+          for p in "${seed_packs[@]}"; do
+            idx="${p%.pack}.idx"
+            [ -f "$p" ] && [ -f "$idx" ] || continue
+            base="$(basename "$p")"
+            cp "$p" ".git/objects/pack/$base"
+            cp "$idx" ".git/objects/pack/${base%.pack}.idx"
+            : > ".git/objects/pack/${base%.pack}.promisor"
+            copied=$((copied + 1))
+          done
+          chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+          rm -rf "$SEED_DIR"
+          [ "$copied" -gt 0 ] || { echo "checkout-seeded: no complete pack+idx pairs; falling back"; exit 1; }
+
+          auth_b64="$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n\r')"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin "$INPUT_REF"
+          git config core.sparseCheckout true
+          printf '%s\n' "$INPUT_SPARSE_CHECKOUT" > .git/info/sparse-checkout
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git checkout --force --detach FETCH_HEAD
+
+          if printf '%s' "$INPUT_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            got_head="$(git rev-parse HEAD)"
+            [ "$got_head" = "$INPUT_REF" ] || { echo "checkout-seeded: HEAD $got_head != $INPUT_REF"; exit 1; }
+          fi
+          [ -z "$(git status --porcelain)" ] || { echo "checkout-seeded: dirty worktree after checkout"; exit 1; }
+          [ -n "$(git ls-files | head -n 1)" ] || { echo "checkout-seeded: empty index after checkout"; exit 1; }
+          echo "checkout-seeded: ok ($copied seed pack(s), $(( $(date +%s) - t0 ))s)"
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *check-station-checkout
+        with: &check-station-checkout
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *check-station-sparse
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -4295,6 +4375,45 @@ jobs:
         with:
           path: ~/.cache/pion-reach/host-sessions-linux-x64
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Compute Git object-pack seed bucket key (main)
+        id: pack-seed-key
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          day="$(date -u +%Y%m%d)"
+          hour="$(date -u +%H)"
+          even_hour="$(printf '%02d' $(( (10#$hour / 2) * 2 )))"
+          echo "key=pion-git-pack-seed-v1-${day}-${even_hour}" >> "$GITHUB_OUTPUT"
+      - name: Check Git object-pack seed bucket (main)
+        id: pack-seed-check
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.pack-seed-key.outputs.key }}
+          lookup-only: true
+      - name: Build union Git object-pack seed (main)
+        id: pack-seed-build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_TOKEN: ${{ github.token }}
+          PACK_SEED_KEY: ${{ steps.pack-seed-key.outputs.key }}
+        run: bash scripts/build-git-pack-seed.sh
+      - name: Save union Git object-pack seed (main)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.pack-seed-key.outputs.key }}
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
   # A manual run on main uses Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
@@ -4319,17 +4438,32 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout-cone-mode: false
-          sparse-checkout: *station-host-paths
+      - name: Restore Git object-pack seed
         if: runner.environment != 'self-hosted'
-        id: checkout
+        id: pack-seed
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-git-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-git-pack-seed-v1-
+      - name: Seeded sparse checkout
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: *station-host-paths
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
@@ -4781,17 +4915,32 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout-cone-mode: false
-          sparse-checkout: *station-host-paths
+      - name: Restore Git object-pack seed
         if: runner.environment != 'self-hosted'
-        id: checkout
+        id: pack-seed
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-git-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-git-pack-seed-v1-
+      - name: Seeded sparse checkout
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: *station-host-paths
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
@@ -5268,10 +5417,25 @@ jobs:
       - if: runner.environment == 'self-hosted'
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - uses: actions/checkout@v7
+      - name: Restore Git object-pack seed
+        if: runner.environment != 'self-hosted'
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
         with:
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &station-host-macos-build-paths |
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-git-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-git-pack-seed-v1-
+      - name: Seeded sparse checkout
+        if: runner.environment != 'self-hosted'
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &station-host-macos-build-paths |
             /*
             !/*/*
             .github/actions
@@ -5314,13 +5478,13 @@ jobs:
             pion/plugin_sdk/pion.toml
             pion/plugin_sdk/packages/plugin_proto
             pion/tools/codecgen
-        if: runner.environment != 'self-hosted'
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
