@@ -42,7 +42,7 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.ok(desktop.includes('echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 45 ))" >> "$GITHUB_ENV"'));
   assert.match(desktop, /name: mac-unsigned-\$\{\{ github\.sha \}\}/);
   assert.match(desktop, /\/\.github\/release-desktop-both\.sh\n/, "desktop's sparse checkout has the pair's script");
-  assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.monoid-hand\.outputs\.key \}\}/);
+  assert.match(desktop, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}\n\s+monoid_hand: \$\{\{ steps\.hand\.outputs\.monoid_key \}\}/);
   assert.equal(desktop.includes("name: mac-beta-${{ github.sha }}"), false, "desktop no longer uploads redundant signed mac-beta artifact");
 
   assert.ok(desktop.includes('echo "SF_MAC_DMG_BG_CACHE_DIR=$RUNNER_TEMP/dmg-bg-cache" >> "$GITHUB_ENV"'));
@@ -70,30 +70,160 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   }
   assert.equal(/CLOUDFLARE/.test(sign), false, "no Cloudflare token reaches signing");
 
-  // still.fail's put and hand: still.fail's bucket token alone; monoid's: monoid's alone, never failing the job.
+  // Parallel tail put+hand: signing above stays token-free; here each brand's subshell clears the other bucket's token
+  // before invoking release-put.sh, runs --files before --hand, and monoid's errors never fail desktop.
   const secretsOf = (step: string) => [...step.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]);
-  const put = stepOf(desktop, /- name: Put its files/);
   const hand = stepOf(desktop, /- id: hand\n/);
-  const monoidPut = stepOf(desktop, /- name: Put monoid's files/);
-  const monoidHand = stepOf(desktop, /- id: monoid-hand\n/);
-  assert.ok(put && hand && monoidPut && monoidHand, "still.fail's and monoid's put and hand steps present");
-  assert.deepEqual(secretsOf(put), ["CLOUDFLARE_API_TOKEN"]);
-  assert.deepEqual(secretsOf(hand), ["CLOUDFLARE_API_TOKEN"]);
-  assert.match(put, /if \[ "\$\{\{ runner\.environment \}\}" = "self-hosted" \]; then\n +export STILLFAIL_RELEASE_CACHE_KEY="desktop\/stillfail-beta-0\.1\.\$build-arm64-mac\.zip"\n +export STILLFAIL_RELEASE_CACHE_SOURCE=.*\n +fi\n +sh scripts\/release-put\.sh --files/);
-  assert.equal(put.match(/STILLFAIL_RELEASE_CACHE_/g)?.length, 2);
-  assert.match(put, /STILLFAIL_RELEASE_CACHE_SOURCE="\$GITHUB_WORKSPACE\/pion\/app\/out\/mac\/stillfail-beta-\$build-arm64-mac\.zip"/,
+  assert.ok(hand, "combined parallel put and hand step present");
+  assert.equal(stepOf(desktop, /- id: monoid-hand\n/), "", "separate serial monoid-hand step removed");
+  assert.deepEqual(secretsOf(hand), ["CLOUDFLARE_API_TOKEN", "MONOID_CLOUDFLARE_API_TOKEN"]);
+  assert.match(hand, /MONOID_CLOUDFLARE_API_TOKEN: \$\{\{ vars\.MONOID_CI == 'on' && secrets\.MONOID_CLOUDFLARE_API_TOKEN \|\| '' \}\}/);
+  assert.match(hand, /unset MONOID_CLOUDFLARE_API_TOKEN\n\s+build=\$STILLFAIL_BUILD/);
+  assert.match(hand, /CLOUDFLARE_API_TOKEN="\$\{MONOID_CLOUDFLARE_API_TOKEN:-\}"\n\s+export CLOUDFLARE_API_TOKEN\n\s+unset MONOID_CLOUDFLARE_API_TOKEN/);
+  assert.match(hand, /if \[ "\$RUNNER_ENVIRONMENT" = "self-hosted" \]; then\n +export STILLFAIL_RELEASE_CACHE_KEY="desktop\/stillfail-beta-0\.1\.\$build-arm64-mac\.zip"\n +export STILLFAIL_RELEASE_CACHE_SOURCE=.*\n +fi\n +sh scripts\/release-put\.sh --files/);
+  assert.equal(hand.match(/STILLFAIL_RELEASE_CACHE_/g)?.length, 2);
+  assert.match(hand, /STILLFAIL_RELEASE_CACHE_SOURCE="\$GITHUB_WORKSPACE\/pion\/app\/out\/mac\/stillfail-beta-\$build-arm64-mac\.zip"/,
     "still.fail's archive stays at the default out/mac");
-  for (const [name, step] of [["monoid's put", monoidPut], ["monoid's hand", monoidHand]] as const) {
-    assert.deepEqual(secretsOf(step), ["MONOID_CLOUDFLARE_API_TOKEN"], `${name}: monoid's token alone`);
-    assert.match(step, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.MONOID_CLOUDFLARE_API_TOKEN \}\}/);
-    assert.match(step, /if: github\.ref == 'refs\/heads\/main' && vars\.MONOID_CI == 'on'\n/, `${name} on main with MONOID_CI`);
-    assert.match(step, /continue-on-error: true/, `${name} never fails desktop`);
-    assert.match(step, /\[ -f "\$RUNNER_TEMP\/monoid\/mac\/beta\/latest\.json" \] \|\| \{[^}]*exit 0; \}/, `${name} only when monoid's app was made`);
-  }
-  assert.match(monoidPut, /sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/monoid" && exit 0\n[\s\S]*::warning::[\s\S]*rm -rf "\$RUNNER_TEMP\/monoid"/);
-  assert.match(monoidHand, /if sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/monoid"[\s\S]*echo "key=[\s\S]*else[\s\S]*::warning::/);
-  const order = [put, hand, monoidPut, monoidHand].map((step) => desktop.indexOf(step));
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "still.fail's put and hand first, then monoid's --files before --hand");
+  assert.match(hand, /\[ -f "\$RUNNER_TEMP\/monoid\/mac\/beta\/latest\.json" \] \|\| \{[^}]*exit 0; \}/);
+  assert.match(hand, /if ! sh scripts\/release-put\.sh --files "\$RUNNER_TEMP\/monoid"; then[\s\S]*::warning::[\s\S]*rm -rf "\$RUNNER_TEMP\/monoid"/);
+  assert.match(hand, /if ! sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/monoid"[\s\S]*::warning::[\s\S]*exit 0\n\s+fi\n\s+cat "\$RUNNER_TEMP\/monoid-hand\.out"\n\s+tail -1 "\$RUNNER_TEMP\/monoid-hand\.out" > "\$RUNNER_TEMP\/monoid-hand\.key"/);
+  assert.ok(hand.indexOf("mac_signing.py") < 0, "signing stays in its own step");
+
+  // Run the actual desktop hand step script over a stub release-put.sh: proves parallel overlap, strict per-subshell
+  // token isolation, monoid failure isolation (incl. failed --hand after stdout), still.fail failure propagation, and
+  // MONOID_CI != on skip behavior.
+  const handScript = hand.match(/run: \|\n([\s\S]*)$/)?.[1]?.replace(/^          /gm, "");
+  assert.ok(handScript, "extracted desktop hand run script");
+  const runHand = (opts: {
+    monoidCi: string;
+    runnerEnv?: string;
+    withMonoidFeed?: boolean;
+    failSfFiles?: boolean;
+    failMonoidFiles?: boolean;
+    failMonoidHand?: boolean;
+    emptyMonoidHand?: boolean;
+    syncBarrier?: boolean;
+  }) => {
+    const d = mkdtempSync(join(tmpdir(), "desktop-hand-test-"));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    const runnerTemp = join(d, "temp");
+    const scripts = join(d, "scripts");
+    const ghOut = join(d, "github_output");
+    const calls = join(d, "calls.log");
+    const sfReady = join(d, "sf.fifo");
+    const monoidReady = join(d, "monoid.fifo");
+    mkdirSync(join(runnerTemp, "release", "mac", "beta"), { recursive: true });
+    mkdirSync(join(runnerTemp, "monoid", "mac", "beta"), { recursive: true });
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(runnerTemp, "release", "mac", "beta", "latest.json"), '{"v":1}\n');
+    if (opts.withMonoidFeed !== false) {
+      writeFileSync(join(runnerTemp, "monoid", "mac", "beta", "latest.json"), '{"v":1}\n');
+    }
+    writeFileSync(ghOut, "");
+    if (opts.syncBarrier) {
+      spawnSync("mkfifo", [sfReady, monoidReady]);
+    }
+    writeFileSync(join(scripts, "release-put.sh"), `#!/bin/sh
+set -eu
+mode="$1"
+dir="$2"
+brand=sf
+case "$dir" in */monoid) brand=monoid ;; esac
+echo "$brand $mode cf=\${CLOUDFLARE_API_TOKEN:-EMPTY} monoid_var=\${MONOID_CLOUDFLARE_API_TOKEN:-UNSET} cache=\${STILLFAIL_RELEASE_CACHE_KEY:-NONE}" >> "$CALLS_LOG"
+if [ "$mode" = "--files" ] && [ "\${SYNC_BARRIER:-0}" = "1" ]; then
+  exec 3<>"$SF_FIFO"
+  exec 4<>"$MONOID_FIFO"
+  if [ "$brand" = "sf" ]; then
+    printf 'go\\n' >&3
+    IFS= read -r _ <&4
+  else
+    printf 'go\\n' >&4
+    IFS= read -r _ <&3
+  fi
+fi
+if [ "$brand" = "sf" ] && [ "$mode" = "--files" ] && [ "\${FAIL_SF_FILES:-0}" = "1" ]; then exit 7; fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--files" ] && [ "\${FAIL_MONOID_FILES:-0}" = "1" ]; then exit 8; fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--hand" ] && [ "\${FAIL_MONOID_HAND:-0}" = "1" ]; then
+  echo "handoff/bogus-monoid-key"
+  exit 9
+fi
+if [ "$brand" = "monoid" ] && [ "$mode" = "--hand" ] && [ "\${EMPTY_MONOID_HAND:-0}" = "1" ]; then
+  printf '\\n'
+  exit 0
+fi
+if [ "$mode" = "--hand" ]; then
+  echo "handoff/$brand-key"
+fi
+`);
+    chmodSync(join(scripts, "release-put.sh"), 0o755);
+    const res = spawnSync("sh", ["-c", handScript], {
+      cwd: d,
+      encoding: "utf8",
+      timeout: 5000,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_OUTPUT: ghOut,
+        GITHUB_WORKSPACE: join(d, "ws"),
+        STILLFAIL_BUILD: "42",
+        RUNNER_ENVIRONMENT: opts.runnerEnv ?? "github-hosted",
+        MONOID_CI: opts.monoidCi,
+        CLOUDFLARE_API_TOKEN: "sf-tok",
+        MONOID_CLOUDFLARE_API_TOKEN: opts.monoidCi === "on" ? "monoid-tok" : "",
+        CALLS_LOG: calls,
+        SF_FIFO: sfReady,
+        MONOID_FIFO: monoidReady,
+        SYNC_BARRIER: opts.syncBarrier ? "1" : "0",
+        FAIL_SF_FILES: opts.failSfFiles ? "1" : "0",
+        FAIL_MONOID_FILES: opts.failMonoidFiles ? "1" : "0",
+        FAIL_MONOID_HAND: opts.failMonoidHand ? "1" : "0",
+        EMPTY_MONOID_HAND: opts.emptyMonoidHand ? "1" : "0",
+      },
+    });
+    return {
+      status: res.status,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      output: readFileSync(ghOut, "utf8"),
+      calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
+      monoidDirExists: existsSync(join(runnerTemp, "monoid")),
+    };
+  };
+
+  const parallel = runHand({ monoidCi: "on", runnerEnv: "self-hosted", syncBarrier: true });
+  assert.equal(parallel.status, 0, parallel.stdout + parallel.stderr);
+  assert.equal(parallel.output, "key=handoff/sf-key\nmonoid_key=handoff/monoid-key\n");
+  assert.ok(parallel.calls.includes("sf --files cf=sf-tok monoid_var=UNSET cache=desktop/stillfail-beta-0.1.42-arm64-mac.zip"));
+  assert.ok(parallel.calls.includes("sf --hand cf=sf-tok monoid_var=UNSET cache=desktop/stillfail-beta-0.1.42-arm64-mac.zip"));
+  assert.ok(parallel.calls.includes("monoid --files cf=monoid-tok monoid_var=UNSET cache=NONE"));
+  assert.ok(parallel.calls.includes("monoid --hand cf=monoid-tok monoid_var=UNSET cache=NONE"));
+  assert.ok(parallel.calls.findIndex((l) => l.startsWith("sf --files")) < parallel.calls.findIndex((l) => l.startsWith("sf --hand")));
+  assert.ok(parallel.calls.findIndex((l) => l.startsWith("monoid --files")) < parallel.calls.findIndex((l) => l.startsWith("monoid --hand")));
+
+  const monoidPutFail = runHand({ monoidCi: "on", failMonoidFiles: true });
+  assert.equal(monoidPutFail.status, 0, monoidPutFail.stdout + monoidPutFail.stderr);
+  assert.equal(monoidPutFail.output, "key=handoff/sf-key\n");
+  assert.equal(monoidPutFail.monoidDirExists, false);
+  assert.match(monoidPutFail.stdout, /::warning::monoid's beta Mac app's files were not put/);
+
+  const monoidHandFail = runHand({ monoidCi: "on", failMonoidHand: true });
+  assert.equal(monoidHandFail.status, 0, monoidHandFail.stdout + monoidHandFail.stderr);
+  assert.equal(monoidHandFail.output, "key=handoff/sf-key\n");
+  assert.match(monoidHandFail.stdout, /::warning::monoid's beta Mac app's feed was not handed over/);
+
+  const monoidHandBlank = runHand({ monoidCi: "on", emptyMonoidHand: true });
+  assert.equal(monoidHandBlank.status, 0, monoidHandBlank.stdout + monoidHandBlank.stderr);
+  assert.equal(monoidHandBlank.output, "key=handoff/sf-key\n");
+
+  const sfFail = runHand({ monoidCi: "on", failSfFiles: true });
+  assert.equal(sfFail.status, 7);
+  assert.equal(sfFail.output, "");
+  assert.ok(sfFail.calls.some((l) => l.startsWith("monoid --hand")), "waits for monoid subshell before exiting");
+
+  const monoidOff = runHand({ monoidCi: "off" });
+  assert.equal(monoidOff.status, 0, monoidOff.stdout + monoidOff.stderr);
+  assert.equal(monoidOff.output, "key=handoff/sf-key\n");
+  assert.equal(monoidOff.calls.some((l) => l.startsWith("monoid ")), false);
 
   // monoid-desktop-put takes desktop's monoid_hand and runs deltas on ubuntu-24.04.
   assert.match(monoidDesktopPut, /runs-on: ubuntu-24\.04/);

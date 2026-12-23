@@ -6410,7 +6410,7 @@ jobs:
     runs-on: macos-26
     outputs:
       hand: ${{ steps.hand.outputs.key }}
-      monoid_hand: ${{ steps.monoid-hand.outputs.key }}
+      monoid_hand: ${{ steps.hand.outputs.monoid_key }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
     env:
@@ -6523,52 +6523,79 @@ jobs:
         with:
           path: ${{ runner.temp }}/dmg-bg-cache
           key: app-mac-dmg-bg-v1-${{ hashFiles('pion/app/scripts/mac-dmg-bg.swift') }}
-      - name: Put its files (named by its version, nothing points at them until put writes the feed)
-        if: github.ref == 'refs/heads/main'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          build=$STILLFAIL_BUILD
-          if [ "${{ runner.environment }}" = "self-hosted" ]; then
-            export STILLFAIL_RELEASE_CACHE_KEY="desktop/stillfail-beta-0.1.$build-arm64-mac.zip"
-            export STILLFAIL_RELEASE_CACHE_SOURCE="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-beta-$build-arm64-mac.zip"
-          fi
-          sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
-      # (handed to put through the bucket, not a run artifact: scripts/release-put.sh --hand)
+      # Put and hand off still.fail's and (MONOID_CI=on) monoid's beta Mac releases in parallel so monoid's R2 uploads
+      # do not add wall time after still.fail's. Signing above stays in its own step with no Cloudflare token; here each
+      # subshell clears the other bucket's token before calling release-put.sh. Within each brand, --files finishes
+      # before --hand so --hand packs the feeds alone. monoid's errors warn and never fail desktop.
       - id: hand
+        name: Put and hand off beta Mac releases (parallel per brand)
         if: github.ref == 'refs/heads/main'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          MONOID_CLOUDFLARE_API_TOKEN: ${{ vars.MONOID_CI == 'on' && secrets.MONOID_CLOUDFLARE_API_TOKEN || '' }}
+          MONOID_CI: ${{ vars.MONOID_CI }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
-          set -o pipefail
-          sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
-          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
-      # monoid's, when it was made: its files in monoid's bucket (nothing points at them until monoid-desktop-put writes
-      # the feed), then its feed handed to monoid-desktop-put, each with monoid's token alone. Either failing warns and
-      # hands nothing: monoid's app comes with the next release, still.fail's was put above all the same.
-      - name: Put monoid's files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
-        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
-        continue-on-error: true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made: nothing to put"; exit 0; }
-          sh scripts/release-put.sh --files "$RUNNER_TEMP/monoid" && exit 0
-          echo "::warning::monoid's beta Mac app's files were not put: left for the next release"
-          rm -rf "$RUNNER_TEMP/monoid"
-      - id: monoid-hand
-        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
-        continue-on-error: true
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made or put: nothing to hand"; exit 0; }
-          if sh scripts/release-put.sh --hand "$RUNNER_TEMP/monoid" > "$RUNNER_TEMP/monoid-hand.out"; then
-            cat "$RUNNER_TEMP/monoid-hand.out"
-            echo "key=$(tail -1 "$RUNNER_TEMP/monoid-hand.out")" >> "$GITHUB_OUTPUT"
-          else
-            cat "$RUNNER_TEMP/monoid-hand.out"
-            echo "::warning::monoid's beta Mac app's feed was not handed over: left for the next release"
+          set -eu
+          rm -f "$RUNNER_TEMP/hand.out" "$RUNNER_TEMP/sf-put.log" "$RUNNER_TEMP/monoid-hand.out" "$RUNNER_TEMP/monoid-hand.key" "$RUNNER_TEMP/monoid-put.log"
+          (
+            unset MONOID_CLOUDFLARE_API_TOKEN
+            build=$STILLFAIL_BUILD
+            if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+              export STILLFAIL_RELEASE_CACHE_KEY="desktop/stillfail-beta-0.1.$build-arm64-mac.zip"
+              export STILLFAIL_RELEASE_CACHE_SOURCE="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-beta-$build-arm64-mac.zip"
+            fi
+            sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
+            sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" > "$RUNNER_TEMP/hand.out"
+          ) > "$RUNNER_TEMP/sf-put.log" 2>&1 &
+          sf_pid=$!
+          monoid_pid=""
+          if [ "$MONOID_CI" = "on" ]; then
+            (
+              CLOUDFLARE_API_TOKEN="${MONOID_CLOUDFLARE_API_TOKEN:-}"
+              export CLOUDFLARE_API_TOKEN
+              unset MONOID_CLOUDFLARE_API_TOKEN
+              [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made: nothing to put"; exit 0; }
+              if ! sh scripts/release-put.sh --files "$RUNNER_TEMP/monoid"; then
+                echo "::warning::monoid's beta Mac app's files were not put: left for the next release"
+                rm -rf "$RUNNER_TEMP/monoid"
+                exit 0
+              fi
+              if ! sh scripts/release-put.sh --hand "$RUNNER_TEMP/monoid" > "$RUNNER_TEMP/monoid-hand.out"; then
+                [ -f "$RUNNER_TEMP/monoid-hand.out" ] && cat "$RUNNER_TEMP/monoid-hand.out"
+                echo "::warning::monoid's beta Mac app's feed was not handed over: left for the next release"
+                exit 0
+              fi
+              cat "$RUNNER_TEMP/monoid-hand.out"
+              tail -1 "$RUNNER_TEMP/monoid-hand.out" > "$RUNNER_TEMP/monoid-hand.key"
+            ) > "$RUNNER_TEMP/monoid-put.log" 2>&1 &
+            monoid_pid=$!
+          fi
+          sf_rc=0
+          wait "$sf_pid" || sf_rc=$?
+          if [ -n "$monoid_pid" ]; then
+            wait "$monoid_pid" || true
+          fi
+          echo "::group::still.fail put and hand"
+          [ -f "$RUNNER_TEMP/sf-put.log" ] && cat "$RUNNER_TEMP/sf-put.log"
+          [ -f "$RUNNER_TEMP/hand.out" ] && cat "$RUNNER_TEMP/hand.out"
+          echo "::endgroup::"
+          if [ "$MONOID_CI" = "on" ] && [ -f "$RUNNER_TEMP/monoid-put.log" ]; then
+            echo "::group::monoid put and hand"
+            cat "$RUNNER_TEMP/monoid-put.log"
+            echo "::endgroup::"
+          fi
+          if [ "$sf_rc" -ne 0 ]; then
+            exit "$sf_rc"
+          fi
+          sf_key=$(tail -1 "$RUNNER_TEMP/hand.out")
+          [ -n "$sf_key" ] || { echo "::error::desktop: empty handoff key for still.fail"; exit 1; }
+          echo "key=$sf_key" >> "$GITHUB_OUTPUT"
+          if [ "$MONOID_CI" = "on" ] && [ -f "$RUNNER_TEMP/monoid-hand.key" ]; then
+            monoid_key=$(cat "$RUNNER_TEMP/monoid-hand.key")
+            if [ -n "$monoid_key" ]; then
+              echo "monoid_key=$monoid_key" >> "$GITHUB_OUTPUT"
+            fi
           fi
   # The beta Windows app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place, as the Mac
   # one), on win/beta/latest.json and desktop/stillfail-beta.yml (which moves an installed Electron beta over): built on
