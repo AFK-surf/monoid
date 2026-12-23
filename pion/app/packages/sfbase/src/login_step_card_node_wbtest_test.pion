@@ -213,7 +213,8 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
       }
       t.move_to(fx + fw / 2.0, fy + fh / 2.0)
       t.run_for(ui::move_most_ms)
-      if !(t.cursor() == view::Cursor::Hand) { panic("expected Hand cursor on 完成 button (comma=\{comma} dark=\{dark}), got \{t.cursor().to_string()}") }
+      // invar 15c627e5: hands defaults false, so native buttons show Arrow.
+      if !(t.cursor() == view::Cursor::Arrow) { panic("expected Arrow cursor on 完成 button (comma=\{comma} dark=\{dark}), got \{t.cursor().to_string()}") }
       t.tap(fx + fw / 2.0, fy + fh / 2.0)
       t.run_for(ui::move_most_ms)
       if !(sent.get() == "xyz-789") { panic("expected 完成 to submit trimmed code (comma=\{comma} dark=\{dark}), got \{sent.get()}") }

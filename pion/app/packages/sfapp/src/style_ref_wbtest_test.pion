@@ -82,39 +82,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // Wide lists now use format 6 for the arc center and radius.
   // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
   // All other instance lines and the entire wide draw lists match byte for byte.
+  // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 16 narrow draw lists are unchanged.
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20237:bd91fbc
-    #|waiting wide 14772:f1c6a7ed
+    #|waiting wide 14924:9fb5ca6a
     #|waiting-dark narrow 20155:6b8481
-    #|waiting-dark wide 14712:748710e4
+    #|waiting-dark wide 14864:79edbd21
     #|finding narrow 19560:ca854596
-    #|finding wide 16619:730b2dad
+    #|finding wide 16713:4b392c12
     #|finding-dark narrow 19434:fa8117a9
-    #|finding-dark wide 16515:95a4eda4
+    #|finding-dark wide 16609:93df54d
     #|code narrow 20146:676b677c
-    #|code wide 14749:25519e4a
+    #|code wide 14869:e589cd9d
     #|code-dark narrow 20019:ad2aa8a7
-    #|code-dark wide 14644:7fbae399
+    #|code-dark wide 14764:c3ea58b0
     #|wrong narrow 20789:50a5a541
-    #|wrong wide 15210:5c316979
+    #|wrong wide 15354:4fcf8096
     #|wrong-dark narrow 20617:76e3781e
-    #|wrong-dark wide 15060:e79818c4
+    #|wrong-dark wide 15204:a75c2f79
     #|checking narrow 16962:b6c5e96c
-    #|checking wide 14517:f6ed23b0
+    #|checking wide 14629:aff19e47
     #|checking-dark narrow 16871:4366fb7b
-    #|checking-dark wide 14448:7c45fc7
+    #|checking-dark wide 14560:4432cc2
     #|none narrow 23638:ecbc52b0
-    #|none wide 17281:570471d6
+    #|none wide 17425:20f47b83
     #|none-dark narrow 23520:bc292035
-    #|none-dark wide 17185:f7b48f75
+    #|none-dark wide 17329:42705006
     #|failed narrow 13222:52d30e16
-    #|failed wide 9631:8f0f5c24
+    #|failed wide 9711:3be7afef
     #|failed-dark narrow 13164:5330df4b
-    #|failed-dark wide 9595:a7263175
+    #|failed-dark wide 9675:d2bcf320
     #|nocode narrow 20237:bd91fbc
-    #|nocode wide 14772:f1c6a7ed
+    #|nocode wide 14924:9fb5ca6a
     #|nocode-dark narrow 20155:6b8481
-    #|nocode-dark wide 14712:748710e4
+    #|nocode-dark wide 14864:79edbd21
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -193,19 +194,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The settings' list says what needs a look by a red dot, its words muted; its sidebar has the account's face and the
   // workspace's mark; its groups go by how often each is gone to; a page's head is its account's, large; a section's note stands nearer its title; a row's end button ends where the rows' values do.
   // The settings' list has one more row, Skydive (macOS/Windows desktop; QCC rail button defaults off, all 6 narrow draw lists match origin/main byte for byte).
+  // invar 13c62d7c: wide (web_lines=true) rounds half-leading to device pixels; light/dark deltas match symmetrically and all 6 narrow draw lists are unchanged.
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 34447:e73207bd
     #|station narrow 76759:400375d1
     #|me-reading narrow 34162:a647adc3
-    #|settings wide 91703:226fb979
-    #|station wide 114083:e7262b35
-    #|me-reading wide 82466:989372ac
+    #|settings wide 92029:fab00462
+    #|station wide 114171:a994deb6
+    #|me-reading wide 82740:3c59a600
     #|settings-dark narrow 34471:c8d1c7ac
     #|station-dark narrow 76461:f28949dd
     #|me-reading-dark narrow 34201:e715f4be
-    #|settings-dark wide 91328:f4d46d15
-    #|station-dark wide 113535:4c897b5a
-    #|me-reading-dark wide 82223:4b4cd4eb
+    #|settings-dark wide 91654:d91421de
+    #|station-dark wide 113623:3fed175b
+    #|me-reading-dark wide 82497:49ade32f
     #|
 
   ), "style_ref_wbtest.mbt:186")

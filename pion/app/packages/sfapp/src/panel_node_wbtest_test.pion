@@ -283,8 +283,9 @@ test "panel, 大屏 keyboard and mouse: at a point, its way out drawn as it was 
   if !(out[2] == out[0]) { panic("assert_eq failed at panel_node_wbtest.mbt:303") }
   // (360 wide, its farthest edge kept within @sf's pop_max_shift, 8, as it shrinks: View::scale's max_shift)
   // (the last fading glyph is its button's "好的": words_optical_ink (#12618) centres it by its ink, 2 lower than by its line, shrunk with the rest)
+  // invar 13c62d7c: web_lines device-pixel half-leading rounding shifts the fading rect's y0 by ~+1.0pt (x0/x1/y1 unchanged).
   inspect_eq(repr_array(collections::arr_map(out[0], fn(x) { utf16::debug_quote(x) })), (
-    #|["alphas {255: 21} ground [255] button [] fading None..None", "alphas {222: 21} ground [222] button [] fading Some((621.923, 320.948))..Some((747.483, 374.759))", "alphas {128: 21} ground [128] button [] fading Some((621.703, 320.797))..Some((746, 374.068))", "alphas {33: 21} ground [33] button [] fading Some((621.482, 320.647))..Some((744.517, 373.376))", "alphas {} ground [] button [] fading None..None"]
+    #|["alphas {255: 21} ground [255] button [] fading None..None", "alphas {222: 21} ground [222] button [] fading Some((621.923, 321.944))..Some((747.483, 374.759))", "alphas {128: 21} ground [128] button [] fading Some((621.703, 321.784))..Some((746, 374.068))", "alphas {33: 21} ground [33] button [] fading Some((621.482, 321.623))..Some((744.517, 373.376))", "alphas {} ground [] button [] fading None..None"]
   ), "panel_node_wbtest.mbt:305")
 }
 

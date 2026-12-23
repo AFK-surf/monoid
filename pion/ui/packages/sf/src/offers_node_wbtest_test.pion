@@ -286,7 +286,7 @@ test "offers: the one chosen on the hover's ground, and only it, as ↓ and ↑ 
 }
 
 ///|
-test "offers: a mouse's pointer over its ground (its head's words, its padding) is the arrow, over a row the hand (ground_node)" {
+test "offers: a mouse's pointer over its ground (its head's words, its padding) is the arrow, over a row the arrow (ground_node)" {
   let x = offers_tester()
   let (dx, dy, dw, dh) = x.t.get(.Dialog, label="可以选的").rect
   let shape_on = fn(px : Double, py : Double) {
@@ -298,7 +298,8 @@ test "offers: a mouse's pointer over its ground (its head's words, its padding) 
   let grounds = collections::arr_map(points, fn(p) { shape_on(p.0, p.1) })
   if !(grounds == collections::arr_map(points, fn(_) { view::Cursor::Arrow })) { panic("assert_eq failed at offers_node_wbtest.mbt:300: its ground at \{repr_array(collections::arr_map(points, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) }))}, it \{{ let tup = (dx, dy, dw, dh); repr_tuple([dmath::format_double_shortest(tup.0), dmath::format_double_shortest(tup.1), dmath::format_double_shortest(tup.2), dmath::format_double_shortest(tup.3)]) }}") }
   let (rx, ry, rw, rh) = x.t.get(.Option, label="乙", selected=false).rect
-  if !(shape_on(rx + rw / 2.0, ry + rh / 2.0) == view::Cursor::Hand) { panic("assert_eq failed at offers_node_wbtest.mbt:302: a row") }
+  // invar 15c627e5: hands defaults false, so option rows show Arrow.
+  if !(shape_on(rx + rw / 2.0, ry + rh / 2.0) == view::Cursor::Arrow) { panic("assert_eq failed at offers_node_wbtest.mbt:302: a row") }
 }
 
 ///|

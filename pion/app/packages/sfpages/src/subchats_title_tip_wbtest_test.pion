@@ -61,7 +61,7 @@ fn subchat_title_rest(t : ui::Tester, at : (Double, Double)) -> Unit {
 }
 
 ///|
-test "a sub-chat's title cut short shows all of it in a tip as a mouse rests on it, a hand over it; a press on its row shuts it; a whole one none" {
+test "a sub-chat's title cut short shows all of it in a tip as a mouse rests on it, the arrow over it; a press on its row shuts it; a whole one none" {
   let long = "把首页的列表改成按天分组之后再把深色模式和浅色模式下的所有截图全部重新换一遍"
   let short = "短标题"
   let opened = signals::signal([subchat_titled("a", long), subchat_titled("b", short)])
@@ -74,8 +74,9 @@ test "a sub-chat's title cut short shows all of it in a tip as a mouse rests on 
   if subchat_title_tips(t, long) != 1 {
     panic("the cut title's tip did not show")
   }
-  if !(t.cursor() == .Hand) {
-    panic("the title showed no hand")
+  // invar 15c627e5: hands defaults false, so list rows show Arrow.
+  if !(t.cursor() == .Arrow) {
+    panic("the title showed no arrow")
   }
   t.press_at(at.0, at.1)
   t.frame()
