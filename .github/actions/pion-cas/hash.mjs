@@ -1,13 +1,17 @@
 // Match the runner's hashFiles for these fixed roots. Each root contributes in declaration
 // order, with a depth-first walk in readdir order. Only files present in this checkout count
-// for toolchain and sources. For locks inside a git worktree, read tracked entries from the
+// for toolchain and sources, and source hashing skips inputs.excludeExtensions (case-insensitive,
+// never applied to toolchain or locks). For locks inside a git worktree, read tracked entries from the
 // git index per pattern so sparse checkouts produce the same cache key as full checkouts.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, extname, join } from "node:path";
 
 const inputs = JSON.parse(readFileSync(new URL("./inputs.json", import.meta.url), "utf8"));
+const excludeExtensions = new Set(
+  (Array.isArray(inputs.excludeExtensions) ? inputs.excludeExtensions : []).map((ext) => String(ext).toLowerCase()),
+);
 
 function isGitWorktree() {
   const res = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
@@ -96,7 +100,7 @@ function digestGitLocks(patterns) {
   return result.digest("hex");
 }
 
-function digest(patterns, fromGitIndex = false) {
+function digest(patterns, fromGitIndex = false, skipExtensions = null) {
   if (fromGitIndex && isGitWorktree()) return digestGitLocks(patterns);
   const result = createHash("sha256");
   let matched = false;
@@ -106,6 +110,7 @@ function digest(patterns, fromGitIndex = false) {
     if (stat.isDirectory()) {
       for (const child of readdirSync(path)) visit(join(path, child), locks);
     } else if (!locks || basename(path) === "pion.lock") {
+      if (skipExtensions && skipExtensions.has(extname(basename(path)).toLowerCase())) return;
       // The runner reads file links but does not descend into linked directories.
       if (stat.isSymbolicLink() && statSync(path).isDirectory()) return;
       result.update(createHash("sha256").update(readFileSync(path)).digest());
@@ -120,6 +125,9 @@ function digest(patterns, fromGitIndex = false) {
 }
 
 const scope = process.argv[2];
-if (!Object.hasOwn(inputs, scope)) throw new Error("Unknown Pion CAS scope");
-const { toolchain, sources, locks } = inputs[scope];
-console.log([digest([toolchain]), digest(sources), digest(locks, true)].join(":"));
+const cfg = Object.hasOwn(inputs, scope) ? inputs[scope] : null;
+if (!cfg || typeof cfg !== "object" || Array.isArray(cfg) || !Array.isArray(cfg.sources)) {
+  throw new Error("Unknown Pion CAS scope");
+}
+const { toolchain, sources, locks } = cfg;
+console.log([digest([toolchain]), digest(sources, false, excludeExtensions), digest(locks, true)].join(":"));

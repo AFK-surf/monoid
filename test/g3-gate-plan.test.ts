@@ -467,6 +467,50 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   const sparse = runKey("station-host");
   assert.equal(sparse.key, `pion-cas-v2-station-host-${tc}-06413e1086bbe4af38182296d14ca702718289b1a2025d1f1711a21e79e30393`);
   assert.equal(runKey("main-unit-linux-x64").key, `pion-cas-v2-main-unit-linux-x64-${tc}-${stationSources}`);
+
+  // Non-compile extensions in inputs.excludeExtensions (case-insensitive) do not bust source keys.
+  const excludedSamples = [
+    "station-host/tests/e2e/launcher-install-guards-parity.test.ts",
+    "station-host/tests/e2e/UPPER.TS",
+    "station-host/tests/peers.mjs",
+    "station-host/tests/steady/codex.cjs",
+    "station-host/AGENTS.md",
+    "station-host/host_sessions/codecs.py",
+    "station-host/host_upkeep/codecs.sh",
+    "station-host/proofs/Check.lean",
+    "station-host/protocol/lock.spthy",
+  ];
+  for (const rel of excludedSamples) put("pion/" + rel, "v1");
+  assert.equal(runKey("station-host").key, sparse.key, "excluded non-compile files must not change host key");
+  for (const rel of excludedSamples) put("pion/" + rel, "v2-edited");
+  assert.equal(runKey("station-host").key, sparse.key, "editing excluded non-compile files must not change host key");
+  put("pion/station-main/scripts/ci_plan_pion_station_main.py", "edited");
+  assert.equal(runKey("main-unit-linux-x64").key, `pion-cas-v2-main-unit-linux-x64-${tc}-${stationSources}`);
+  put("pion/client-core/packages/core_runtime/README.md", "edited");
+  assert.equal(runKey("station-host-token").key, coreOut.key);
+  const badScope = spawnSync(process.execPath, [join(casAction, "hash.mjs"), "excludeExtensions"], {
+    cwd: fixture,
+    encoding: "utf8",
+  });
+  assert.notEqual(badScope.status, 0, "excludeExtensions must not be accepted as a CAS scope");
+  // Compile inputs (including .c, .h, .m, .wasm, .json, pion.toml, pion.lock, and unknown extensions) MUST change the key.
+  for (const [i, rel] of [
+    "station-host/host_sessions/src/new.pion",
+    "station-host/host_vault/native/new.c",
+    "station-host/host_vault/native/new.h",
+    "station-host/host_vault/native/new.m",
+    "station-host/host_plugins/testdata/new.wasm",
+    "station-host/tests/e2e/new.json",
+    "station-host/host_sessions/pion.toml",
+    "station-host/host_sessions/new.unknownext",
+  ].entries()) {
+    const before = runKey("station-host").key;
+    put("pion/" + rel, `compile-v${i}`);
+    const after = runKey("station-host").key;
+    assert.notEqual(after, before, `${rel} must change host key`);
+    rmSync(join(fixture, "pion/" + rel));
+  }
+  assert.equal(runKey("station-host").key, sparse.key, "removing added compile inputs restores host key");
   put("pion/station-host/extra/Pion.LOCK", "edited");
   assert.notEqual(runKey("station-host").key, sparse.key);
   assert.equal(runKey("station-host").git_key, sparse.git_key);
@@ -1188,13 +1232,12 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.match(warmer, /if: steps\.install\.outputs\.ready == 'true' && steps\.warm\.outcome == 'success'/);
   assert.match(warmer, /github\.ref == 'refs\/heads\/main'/);
 
-  // The warmer must hash the same files. The cache version also depends on the literal path.
-  const host = casInputs.host;
-  const patterns = (paths: string[]) => paths.map(path => `'${path}'`).join(", ");
-  assert.ok(warmer.includes(`HOST_SOURCES: \${{ hashFiles(${patterns(host.sources)}) }}`));
-  assert.ok(warmer.includes(`HOST_GIT_LOCKS: \${{ hashFiles('pion/station-host/pion.lock', ${patterns(host.locks)}) }}`));
-  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$locks") && warmer.includes("git_key=pion-station-git-host-v2-$HOST_GIT_LOCKS"));
-  assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
+  // The warmer must compute host hashes through pion-cas/hash.mjs so excludeExtensions and sparse locks never drift.
+  assert.ok(!warmer.includes("HOST_SOURCES:"), "macos-pion-cache.yml must not duplicate hashFiles for HOST_SOURCES");
+  assert.ok(!warmer.includes("HOST_GIT_LOCKS:"), "macos-pion-cache.yml must not duplicate hashFiles for HOST_GIT_LOCKS");
+  assert.ok(warmer.includes("node .github/actions/pion-cas/hash.mjs host"));
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v2-$locks") && warmer.includes("git_key=pion-station-git-host-v2-$host_git_locks"));
+  assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$host_sources"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
   assert.equal(lookupBlocks.length, 7, "expected 7 lookup-only cache probes in check job");
@@ -1232,13 +1275,20 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     writeFileSync(join(reachTmp, "pion/station/TOOLCHAIN"), `${rev}\n`);
     writeFileSync(
       join(reachTmp, "bin/node"),
-      `#!/bin/sh\n[ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ] && [ "$3" = "shell-apple-station" ] && [ "$4" = "darwin-arm64" ] || exit 1\necho ${shellKey}\n`,
+      `#!/bin/sh
+if [ "$1" = ".github/actions/pion-cas/hash.mjs" ] && [ "$2" = "host" ]; then
+  echo "hash_not_rev:srcs:locks"
+  exit 0
+fi
+[ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ] && [ "$3" = "shell-apple-station" ] && [ "$4" = "darwin-arm64" ] || exit 1
+echo ${shellKey}
+`,
       { mode: 0o755 },
     );
     const outPath = join(reachTmp, "gh.out");
     const runKeys = spawnSync("bash", ["-c", keysScript], {
       cwd: reachTmp,
-      env: { ...process.env, PATH: `${join(reachTmp, "bin")}:${process.env.PATH ?? ""}`, TOOLCHAIN: "hash_not_rev", HOST_SOURCES: "srcs", HOST_GIT_LOCKS: "locks", LOCK_HASH: "lockh", GITHUB_OUTPUT: outPath },
+      env: { ...process.env, PATH: `${join(reachTmp, "bin")}:${process.env.PATH ?? ""}`, LOCK_HASH: "lockh", GITHUB_OUTPUT: outPath },
       encoding: "utf8",
     });
     assert.equal(runKeys.status, 0, runKeys.stderr);
@@ -1246,7 +1296,10 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
       const i = l.indexOf("=");
       return [l.slice(0, i), l.slice(i + 1)];
     }));
+    assert.equal(kv.git_key, "pion-station-git-host-v2-locks");
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
+    assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
+    assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");
     assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v2-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
     assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
