@@ -371,7 +371,7 @@ fn fp_blocks_known(over : Array[String], g : FpGate, known : Array[String]) -> U
 }
 
 ///|
-/// Whether `b` is `column <its number> <one of known>`, exactly.
+/// Whether `b` is `column <its number> <one of known>`, optionally followed by `; blocker: #<id>` (as invar b7c19b8 emits).
 fn fp_block_is(b : String, known : Array[String]) -> Bool {
   if !b.starts_with("column ") {
     return false
@@ -389,7 +389,22 @@ fn fp_block_is(b : String, known : Array[String]) -> Bool {
   if n < 0 || n.to_string() != num {
     return false
   }
-  let why = utf16::slice(rest, sp + 1, utf16::len(rest))
+  let tail = utf16::slice(rest, sp + 1, utf16::len(rest))
+  let marker = "; blocker: #"
+  let why = match utf16::find(tail, marker) {
+    Some(i) => {
+      let id_s = utf16::slice(tail, i + utf16::len(marker), utf16::len(tail))
+      let bid = match utf16::parse_int(id_s) {
+        Ok(v) => v
+        _ => return false
+      }
+      if bid < 0 || bid.to_string() != id_s {
+        return false
+      }
+      utf16::slice(tail, 0, i)
+    }
+    None => tail
+  }
   collections::arr_iter(known).any(fn(k) { k == why })
 }
 
@@ -397,7 +412,7 @@ fn fp_block_is(b : String, known : Array[String]) -> Bool {
 let fp_cycle_mark : String = "flattened at list_ride_end: it holds a cycle mark and is laid out anew"
 
 ///|
-let fp_lens : String = "flattened at list_ride_end: it holds a backdrop or content lens"
+let fp_lens : String = "flattened at list_ride_end: it holds a backdrop or content lens (glass backdrop)"
 
 ///|
 let fp_clip_off : String = "painted anew as it scrolls: its clip empty or off the window"
@@ -630,7 +645,7 @@ test "scroll fastpath gate: what the gate counts" {
     panic("a rect cut to the window's top half counted \{oh}")
   }
   // (a fallback's reason read whole: its column's number, then exactly a known reason)
-  let k = [fp_cycle_mark]
+  let k = [fp_cycle_mark, fp_lens]
   let said : Array[(String, Bool)] = [
     ("column 47 " + fp_cycle_mark, true),
     ("column 0 " + fp_cycle_mark, true),
@@ -639,7 +654,13 @@ test "scroll fastpath gate: what the gate counts" {
     ("column -1 " + fp_cycle_mark, false),
     ("column 07 " + fp_cycle_mark, false),
     ("column 47 " + fp_cycle_mark + " and more", false),
-    ("column 47 " + fp_lens, false),
+    ("column 47 " + fp_lens, true),
+    ("column 47 " + fp_lens + "; blocker: #123", true),
+    ("column 47 " + fp_lens + "; blocker: #0", true),
+    ("column 47 " + fp_lens + "; blocker: #07", false),
+    ("column 47 " + fp_lens + "; blocker: #-1", false),
+    ("column 47 " + fp_lens + "; blocker: abc", false),
+    ("column 47 " + fp_lens + "; blocker: #123 extra", false),
     ("row 47 " + fp_cycle_mark, false),
     ("column 47", false),
   ]
@@ -648,5 +669,8 @@ test "scroll fastpath gate: what the gate counts" {
     if fp_block_is(b, k) != ok {
       panic("\{b} read as known: \{!ok}")
     }
+  }
+  if fp_block_is("column 47 " + fp_lens, [fp_cycle_mark]) {
+    panic("lens accepted when only cycle mark is known")
   }
 }
