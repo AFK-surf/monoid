@@ -176,6 +176,39 @@ void pion_rt_test_set_csw(int64_t packed) {
     g_csw = packed;
 }
 
+// The core thread's minor and major page faults (`minflt << 31 | majflt`), as the test says, else unknown.
+static int64_t g_faults = -1;
+
+int64_t pion_core_thread_faults(void) {
+    return g_faults;
+}
+
+void pion_rt_test_set_faults(int64_t packed) {
+    g_faults = packed;
+}
+
+// The core thread's cumulative run-queue wait time in microseconds, as the test says, else unknown.
+static int64_t g_sched_wait_us = -1;
+
+int64_t pion_core_thread_sched_wait_us(void) {
+    return g_sched_wait_us;
+}
+
+void pion_rt_test_set_sched_wait_us(int64_t us) {
+    g_sched_wait_us = us;
+}
+
+// The core thread's POSIX nice value (-20..19), as the test says, else 1000 (unknown).
+static int32_t g_nice = 1000;
+
+int32_t pion_core_thread_nice(void) {
+    return g_nice;
+}
+
+void pion_rt_test_set_nice(int32_t nice) {
+    g_nice = nice;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
