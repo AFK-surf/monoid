@@ -14,6 +14,7 @@ const GITHUB_ED25519 =
 const FAKE_SHA = "1234567890abcdef1234567890abcdef12345678";
 const REAL_BASH = execFileSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).trim();
 assert.ok(REAL_BASH, "bash must be available on PATH");
+const bashQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
 const GH_JOB_VARS = [
   "GITHUB_STEP_SUMMARY",
@@ -51,41 +52,73 @@ type FixtureOpts = {
   useRealGit?: boolean;
 };
 
+const JLIB_SH = `shopt -u patsub_replacement 2>/dev/null || true
+_jstr() {
+  local s=$1
+  s=\${s//\\\\/\\\\\\\\}
+  s=\${s//\\"/\\\\\\"}
+  s=\${s//$'\\n'/\\\\n}
+  s=\${s//$'\\r'/\\\\r}
+  s=\${s//$'\\t'/\\\\t}
+  _JS="\\"$s\\""
+}
+_jarr() {
+  local sep="" item
+  _JA="["
+  for item in "$@"; do
+    _jstr "$item"
+    _JA="\${_JA}\${sep}\${_JS}"
+    sep=","
+  done
+  _JA="\${_JA}]"
+}
+_jenv() {
+  local sep="" k
+  _JO="{"
+  for k in "$@"; do
+    if [ -n "\${!k+x}" ]; then
+      _jstr "$k"
+      local jk=$_JS
+      _jstr "\${!k}"
+      _JO="\${_JO}\${sep}\${jk}:\${_JS}"
+      sep=","
+    fi
+  done
+  _JO="\${_JO}}"
+}
+_jbool() {
+  if "$@"; then _JB=true; else _JB=false; fi
+}
+_is_link() { [ -e "$1" ] && [ -L "$1" ]; }
+_is_dir() { [ -e "$1" ] && [ -d "$1" ] && [ ! -L "$1" ]; }
+_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+`;
+
+const PRECHECK_BODY = `set -eu
+${JLIB_SH}
+ent=$PWD
+monoid_dir="$ent/monoid"
+_jarr "$@"; j_args=$_JA
+_jstr "$ent"; j_cwd=$_JS
+_jenv ${[...STRIPPED_PNPM_SECRETS, "STILLFAIL_DEPLOY_DIR"].map(bashQuote).join(" ")}; j_secrets=$_JO
+_jbool test -n "\${STILLFAIL_DEPLOY_DIR+x}"; j_deploy_dir_set=$_JB
+_jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
+if [ -n "\${STILLFAIL_CLOUD+x}" ]; then _jstr "$STILLFAIL_CLOUD"; j_cloud=$_JS; else j_cloud=null; fi
+_jbool _is_dir "$monoid_dir"; j_mdir=$_JB
+_jbool test -e "$monoid_dir/package.json"; j_pkg=$_JB
+_jbool test -e "$monoid_dir/cloud/src/index.ts"; j_csrc=$_JB
+_jbool test -e "$monoid_dir/web/src/admin/entry.ts"; j_asrc=$_JB
+_jbool _is_link "$monoid_dir/node_modules"; j_rmod=$_JB
+_jbool _is_link "$monoid_dir/cloud/node_modules"; j_cmod=$_JB
+printf '{"tool":"pre-deploy-check","args":%s,"cwd":%s,"seenSecrets":%s,"stillfailDeployDirSet":%s,"ghVars":%s,"stillfailCloud":%s,"monoidIsDir":%s,"hasPkg":%s,"hasCloudSrc":%s,"hasAdminSrc":%s,"rootModulesIsLink":%s,"cloudModulesIsLink":%s}\\n' \\
+  "$j_args" "$j_cwd" "$j_secrets" "$j_deploy_dir_set" "$j_gh" "$j_cloud" "$j_mdir" "$j_pkg" "$j_csrc" "$j_asrc" "$j_rmod" "$j_cmod" >> "$FAKE_TRACE"
+if [ -n "\${FAKE_PRECHECK_STDOUT-}" ]; then printf '%s' "$FAKE_PRECHECK_STDOUT"; fi
+if [ -n "\${FAKE_PRECHECK_STDERR-}" ]; then printf '%s' "$FAKE_PRECHECK_STDERR" >&2; fi
+if [ -n "\${FAKE_PRECHECK_FAIL-}" ]; then exit "$FAKE_PRECHECK_FAIL"; fi
+`;
+
 const PRECHECK_SCRIPT = `#!/bin/sh
-set -eu
-node -e '
-const fs = require("node:fs");
-const path = require("node:path");
-const ent = process.cwd();
-const monoidDir = path.join(ent, "monoid");
-const seenSecrets = {};
-for (const k of ${JSON.stringify([...STRIPPED_PNPM_SECRETS, "STILLFAIL_DEPLOY_DIR"])}) {
-  if (k in process.env) seenSecrets[k] = process.env[k];
-}
-const ghVars = {};
-for (const k of ${JSON.stringify(GH_JOB_VARS)}) {
-  if (k in process.env) ghVars[k] = process.env[k];
-}
-const record = {
-  tool: "pre-deploy-check",
-  args: process.argv.slice(1),
-  cwd: ent,
-  seenSecrets,
-  stillfailDeployDirSet: "STILLFAIL_DEPLOY_DIR" in process.env,
-  ghVars,
-  stillfailCloud: "STILLFAIL_CLOUD" in process.env ? process.env.STILLFAIL_CLOUD : null,
-  monoidIsDir: fs.existsSync(monoidDir) && fs.lstatSync(monoidDir).isDirectory(),
-  hasPkg: fs.existsSync(path.join(monoidDir, "package.json")),
-  hasCloudSrc: fs.existsSync(path.join(monoidDir, "cloud", "src", "index.ts")),
-  hasAdminSrc: fs.existsSync(path.join(monoidDir, "web", "src", "admin", "entry.ts")),
-  rootModulesIsLink: fs.existsSync(path.join(monoidDir, "node_modules")) ? fs.lstatSync(path.join(monoidDir, "node_modules")).isSymbolicLink() : false,
-  cloudModulesIsLink: fs.existsSync(path.join(monoidDir, "cloud", "node_modules")) ? fs.lstatSync(path.join(monoidDir, "cloud", "node_modules")).isSymbolicLink() : false,
-};
-fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify(record) + "\\n");
-if (process.env.FAKE_PRECHECK_STDOUT) process.stdout.write(process.env.FAKE_PRECHECK_STDOUT);
-if (process.env.FAKE_PRECHECK_STDERR) process.stderr.write(process.env.FAKE_PRECHECK_STDERR);
-if (process.env.FAKE_PRECHECK_FAIL) process.exit(Number(process.env.FAKE_PRECHECK_FAIL));
-' -- "$@"
+exec ${bashQuote(REAL_BASH)} -c ${bashQuote(PRECHECK_BODY)} _ "$@"
 `;
 
 function setupFixture(opts: FixtureOpts = {}) {
@@ -122,167 +155,202 @@ function setupFixture(opts: FixtureOpts = {}) {
     writeFileSync(join(repo, "dist", "stale"), "stale\n");
   }
 
+  const jlibPath = join(bin, ".jlib.sh");
+  const precheckSrcPath = join(bin, ".precheck.sh");
+  writeFileSync(jlibPath, JLIB_SH);
+  writeFileSync(precheckSrcPath, PRECHECK_SCRIPT, { mode: 0o644 });
+
   if (!opts.useRealGit) {
-    writeFileSync(join(bin, "git"), `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const args = process.argv.slice(2);
-const record = {
-  tool: "git",
-  args,
-  ssh: process.env.GIT_SSH_COMMAND || "",
-  cfgCount: process.env.GIT_CONFIG_COUNT || "",
-  cfgKey0: process.env.GIT_CONFIG_KEY_0 || "",
-  cfgVal0: process.env.GIT_CONFIG_VALUE_0 || "",
-  lowSpeedLimit: process.env.GIT_HTTP_LOW_SPEED_LIMIT || "",
-  lowSpeedTime: process.env.GIT_HTTP_LOW_SPEED_TIME || "",
-  sshKeyInfo: null,
-  knownHosts: "",
-  gitDirEnv: process.env.GIT_DIR || "",
-};
-const m = record.ssh.match(/-i\\s+'([^']+)'/);
-if (m && fs.existsSync(m[1])) {
-  const st = fs.statSync(m[1]);
-  record.sshKeyInfo = { path: m[1], mode: (st.mode & 0o777).toString(8), content: fs.readFileSync(m[1], "utf8") };
-}
-const kh = record.ssh.match(/UserKnownHostsFile='([^']+)'/);
-if (kh && fs.existsSync(kh[1])) record.knownHosts = fs.readFileSync(kh[1], "utf8");
-fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify(record) + "\\n");
-if (process.env.FAKE_GIT_FAIL === "1" && args.includes("fetch")) {
-  process.stderr.write("fatal: /tmp/secret-ent/monoid-enterprise/src/private-token-abc\\n");
-  process.exit(128);
-}
-if (args[0] === "init" && args[1] === "-q" && args[2]) {
-  fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
-  if (${opts.withPreDeployCheck !== false}) {
-    const scriptsDir = path.join(args[2], "scripts");
-    fs.mkdirSync(scriptsDir, { recursive: true });
-    fs.writeFileSync(path.join(scriptsDir, "pre-deploy-check.sh"), ${JSON.stringify(PRECHECK_SCRIPT)}, { mode: 0o644 });
-  }
-}
-if (args.includes("rev-parse")) {
-  process.stdout.write(${JSON.stringify(FAKE_SHA)} + "\\n");
-}
-if (args.includes("merge-base") && process.env.FAKE_NOT_ANCESTOR === "1") {
-  process.exit(1);
-}
+    writeFileSync(join(bin, "git"), `#!${REAL_BASH}
+set -eu
+. ${bashQuote(jlibPath)}
+ssh=\${GIT_SSH_COMMAND-}
+j_key_info=null
+re_key="-i[[:space:]]+'([^']+)'"
+if [[ $ssh =~ $re_key ]] && [ -e "\${BASH_REMATCH[1]}" ]; then
+  kp=\${BASH_REMATCH[1]}
+  km=$(_mode "$kp")
+  IFS= read -r -d '' kc < "$kp" || true
+  _jstr "$kp"; jkp=$_JS
+  _jstr "$km"; jkm=$_JS
+  _jstr "$kc"; jkc=$_JS
+  j_key_info="{\\"path\\":\${jkp},\\"mode\\":\${jkm},\\"content\\":\${jkc}}"
+fi
+known_hosts=""
+re_kh="UserKnownHostsFile='([^']+)'"
+if [[ $ssh =~ $re_kh ]] && [ -e "\${BASH_REMATCH[1]}" ]; then
+  IFS= read -r -d '' known_hosts < "\${BASH_REMATCH[1]}" || true
+fi
+_jarr "$@"; j_args=$_JA
+_jstr "$ssh"; j_ssh=$_JS
+_jstr "\${GIT_CONFIG_COUNT-}"; j_cc=$_JS
+_jstr "\${GIT_CONFIG_KEY_0-}"; j_ck=$_JS
+_jstr "\${GIT_CONFIG_VALUE_0-}"; j_cv=$_JS
+_jstr "\${GIT_HTTP_LOW_SPEED_LIMIT-}"; j_ll=$_JS
+_jstr "\${GIT_HTTP_LOW_SPEED_TIME-}"; j_lt=$_JS
+_jstr "$known_hosts"; j_kh=$_JS
+_jstr "\${GIT_DIR-}"; j_gd=$_JS
+printf '{"tool":"git","args":%s,"ssh":%s,"cfgCount":%s,"cfgKey0":%s,"cfgVal0":%s,"lowSpeedLimit":%s,"lowSpeedTime":%s,"sshKeyInfo":%s,"knownHosts":%s,"gitDirEnv":%s}\\n' \\
+  "$j_args" "$j_ssh" "$j_cc" "$j_ck" "$j_cv" "$j_ll" "$j_lt" "$j_key_info" "$j_kh" "$j_gd" >> "$FAKE_TRACE"
+has_fetch=0; has_rev=0; has_mb=0
+for a in "$@"; do
+  case "$a" in
+    fetch) has_fetch=1 ;;
+    rev-parse) has_rev=1 ;;
+    merge-base) has_mb=1 ;;
+  esac
+done
+if [ "\${FAKE_GIT_FAIL-}" = "1" ] && [ "$has_fetch" = "1" ]; then
+  printf 'fatal: /tmp/secret-ent/monoid-enterprise/src/private-token-abc\\n' >&2
+  exit 128
+fi
+if [ $# -ge 3 ] && [ "$1" = "init" ] && [ "$2" = "-q" ] && [ -n "$3" ]; then
+  mkdir -p "$3/.git"
+  if [ ${opts.withPreDeployCheck !== false ? "1" : "0"} = "1" ]; then
+    mkdir -p "$3/scripts"
+    IFS= read -r -d '' _pc < ${bashQuote(precheckSrcPath)} || true
+    printf '%s' "$_pc" > "$3/scripts/pre-deploy-check.sh"
+    chmod 0644 "$3/scripts/pre-deploy-check.sh"
+  fi
+fi
+if [ "$has_rev" = "1" ]; then
+  printf '%s\\n' ${bashQuote(FAKE_SHA)}
+fi
+if [ "$has_mb" = "1" ] && [ "\${FAKE_NOT_ANCESTOR-}" = "1" ]; then
+  exit 1
+fi
 `, { mode: 0o755 });
   }
 
-  writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const args = process.argv.slice(2);
-const seenSecrets = {};
-for (const k of ${JSON.stringify(STRIPPED_PNPM_SECRETS)}) {
-  if (k in process.env) seenSecrets[k] = process.env[k];
-}
-const ghVars = {};
-for (const k of ${JSON.stringify(GH_JOB_VARS)}) {
-  if (k in process.env) ghVars[k] = process.env[k];
-}
-fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify({ tool: "pnpm", cwd: process.cwd(), args, seenSecrets, ghVars }) + "\\n");
-if (process.env.FAKE_PNPM_FAIL === "1") {
-  process.stderr.write("ERR /tmp/secret-ent/monoid-enterprise/src/private\\n");
-  process.exit(17);
-}
-if (args[0] === "--dir" && args[1] && process.env.FAKE_PNPM_SKIP_WRANGLER !== "1") {
-  const binDir = path.join(args[1], "node_modules", ".bin");
-  fs.mkdirSync(binDir, { recursive: true });
-  fs.writeFileSync(path.join(binDir, "wrangler"), "#!/bin/sh\\nexit 0\\n", { mode: 0o755 });
-}
+  writeFileSync(join(bin, "pnpm"), `#!${REAL_BASH}
+set -eu
+. ${bashQuote(jlibPath)}
+_jstr "$PWD"; j_cwd=$_JS
+_jarr "$@"; j_args=$_JA
+_jenv ${STRIPPED_PNPM_SECRETS.map(bashQuote).join(" ")}; j_secrets=$_JO
+_jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
+printf '{"tool":"pnpm","cwd":%s,"args":%s,"seenSecrets":%s,"ghVars":%s}\\n' \\
+  "$j_cwd" "$j_args" "$j_secrets" "$j_gh" >> "$FAKE_TRACE"
+if [ "\${FAKE_PNPM_FAIL-}" = "1" ]; then
+  printf 'ERR /tmp/secret-ent/monoid-enterprise/src/private\\n' >&2
+  exit 17
+fi
+if [ $# -ge 2 ] && [ "$1" = "--dir" ] && [ -n "$2" ] && [ "\${FAKE_PNPM_SKIP_WRANGLER-}" != "1" ]; then
+  mkdir -p "$2/node_modules/.bin"
+  printf '#!/bin/sh\\nexit 0\\n' > "$2/node_modules/.bin/wrangler"
+  chmod 0755 "$2/node_modules/.bin/wrangler"
+fi
 `, { mode: 0o755 });
 
-  writeFileSync(join(bin, "npm"), `#!/usr/bin/env node
-const fs = require("node:fs");
-fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify({ tool: "npm", args: process.argv.slice(2) }) + "\\n");
-process.exit(99);
+  writeFileSync(join(bin, "npm"), `#!${REAL_BASH}
+set -eu
+. ${bashQuote(jlibPath)}
+_jarr "$@"; j_args=$_JA
+printf '{"tool":"npm","args":%s}\\n' "$j_args" >> "$FAKE_TRACE"
+exit 99
 `, { mode: 0o755 });
 
-  writeFileSync(join(bin, "bash"), `#!/usr/bin/env node
-const fs = require("node:fs");
-const cp = require("node:child_process");
-const path = require("node:path");
-const args = process.argv.slice(2);
-const ghVars = {};
-for (const k of ${JSON.stringify(GH_JOB_VARS)}) {
-  if (k in process.env) ghVars[k] = process.env[k];
-}
-if (args.includes("scripts/web-tools.sh")) {
-  const dir = path.join(process.env.RUNNER_TEMP, "org-tools");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "env"), "export FAKE_PION_TOOL=ok\\n");
-  fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify({ tool: "web-tools", pionToken: process.env.PION_TOKEN || "", sshKey: process.env.MONOID_ENTERPRISE_DEPLOY_KEY || "", ghVars }) + "\\n");
-  process.exit(0);
-}
-if (args.includes("org-console/scripts/build-web.sh")) {
-  const out = path.join(process.cwd(), "dist", "cloud-org");
-  fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, "index.html"), "<html>org_console_web</html>\\n");
-  fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify({
-    tool: "build-web",
-    fakePionTool: process.env.FAKE_PION_TOOL || "",
-    orgOutEnv: process.env.STILLFAIL_ORG_OUT || "",
-    pionToken: process.env.PION_TOKEN || "",
-    ghVars,
-  }) + "\\n");
-  process.exit(0);
-}
-const r = cp.spawnSync(${JSON.stringify(REAL_BASH)}, args, { stdio: "inherit", env: process.env });
-process.exit(r.status ?? 1);
+  writeFileSync(join(bin, "bash"), `#!${REAL_BASH}
+set -eu
+for a in "$@"; do
+  case "$a" in
+    scripts/web-tools.sh)
+      . ${bashQuote(jlibPath)}
+      mkdir -p "$RUNNER_TEMP/org-tools"
+      printf 'export FAKE_PION_TOOL=ok\\n' > "$RUNNER_TEMP/org-tools/env"
+      _jstr "\${PION_TOKEN-}"; j_pt=$_JS
+      _jstr "\${MONOID_ENTERPRISE_DEPLOY_KEY-}"; j_sk=$_JS
+      _jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
+      printf '{"tool":"web-tools","pionToken":%s,"sshKey":%s,"ghVars":%s}\\n' "$j_pt" "$j_sk" "$j_gh" >> "$FAKE_TRACE"
+      exit 0
+      ;;
+    org-console/scripts/build-web.sh)
+      . ${bashQuote(jlibPath)}
+      mkdir -p "$PWD/dist/cloud-org"
+      printf '<html>org_console_web</html>\\n' > "$PWD/dist/cloud-org/index.html"
+      _jstr "\${FAKE_PION_TOOL-}"; j_ft=$_JS
+      _jstr "\${STILLFAIL_ORG_OUT-}"; j_oo=$_JS
+      _jstr "\${PION_TOKEN-}"; j_pt=$_JS
+      _jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
+      printf '{"tool":"build-web","fakePionTool":%s,"orgOutEnv":%s,"pionToken":%s,"ghVars":%s}\\n' "$j_ft" "$j_oo" "$j_pt" "$j_gh" >> "$FAKE_TRACE"
+      exit 0
+      ;;
+  esac
+done
+exec ${bashQuote(REAL_BASH)} "$@"
 `, { mode: 0o755 });
 
-  writeFileSync(join(bin, "python3"), `#!/usr/bin/env node
-const fs = require("node:fs");
-const path = require("node:path");
-const args = process.argv.slice(2);
-const script = args[0];
-const ent = path.resolve(path.dirname(script), script.endsWith("deploy-org.py") ? "../.." : "..");
-const work = path.dirname(ent);
-const monoidDir = path.join(ent, "monoid");
-const st = fs.lstatSync(monoidDir);
-const deployDir = process.env.STILLFAIL_DEPLOY_DIR || "";
-const workerMods = path.join(ent, "org-console", "worker", "node_modules");
-const ghVars = {};
-for (const k of ${JSON.stringify(GH_JOB_VARS)}) {
-  if (k in process.env) ghVars[k] = process.env[k];
-}
-const record = {
-  tool: "python3",
-  args,
-  work,
-  sshKeyExistsDuringPy: fs.existsSync(path.join(work, "ssh_key")),
-  knownHostsExistsDuringPy: fs.existsSync(path.join(work, "known_hosts")),
-  monoidIsSymlink: st.isSymbolicLink(),
-  monoidIsDir: st.isDirectory(),
-  hasPkg: fs.existsSync(path.join(monoidDir, "package.json")),
-  hasDotfile: fs.existsSync(path.join(monoidDir, ".dotfile")),
-  hasCloudSrc: fs.existsSync(path.join(monoidDir, "cloud", "src", "index.ts")),
-  hasAdminSrc: fs.existsSync(path.join(monoidDir, "web", "src", "admin", "entry.ts")),
-  hasGit: fs.existsSync(path.join(monoidDir, ".git")),
-  hasDist: fs.existsSync(path.join(monoidDir, "dist")),
-  rootModulesIsLink: fs.existsSync(path.join(monoidDir, "node_modules")) ? fs.lstatSync(path.join(monoidDir, "node_modules")).isSymbolicLink() : false,
-  rootModulesTarget: fs.existsSync(path.join(monoidDir, "node_modules")) && fs.lstatSync(path.join(monoidDir, "node_modules")).isSymbolicLink() ? fs.readlinkSync(path.join(monoidDir, "node_modules")) : "",
-  cloudModulesIsLink: fs.existsSync(path.join(monoidDir, "cloud", "node_modules")) ? fs.lstatSync(path.join(monoidDir, "cloud", "node_modules")).isSymbolicLink() : false,
-  cloudModulesTarget: fs.existsSync(path.join(monoidDir, "cloud", "node_modules")) && fs.lstatSync(path.join(monoidDir, "cloud", "node_modules")).isSymbolicLink() ? fs.readlinkSync(path.join(monoidDir, "cloud", "node_modules")) : "",
-  workerModulesIsLink: fs.existsSync(workerMods) ? fs.lstatSync(workerMods).isSymbolicLink() : false,
-  workerModulesTarget: fs.existsSync(workerMods) && fs.lstatSync(workerMods).isSymbolicLink() ? fs.readlinkSync(workerMods) : "",
-  deployFiles: deployDir && fs.existsSync(deployDir) ? fs.readdirSync(deployDir).sort() : [],
-  keysMode: deployDir && fs.existsSync(path.join(deployDir, "keys.json")) ? (fs.statSync(path.join(deployDir, "keys.json")).mode & 0o777).toString(8) : "",
-  hasDeployKeyEnv: Boolean(process.env.MONOID_ENTERPRISE_DEPLOY_KEY),
-  hasPionTokenEnv: Boolean(process.env.PION_TOKEN),
-  cfTokenSet: "CLOUDFLARE_API_TOKEN" in process.env,
-  ghVars,
-};
-fs.appendFileSync(process.env.FAKE_TRACE, JSON.stringify(record) + "\\n");
-if (process.env.FAKE_PY_FAIL) {
-  process.stderr.write(process.env.FAKE_PY_STDERR || "boom /tmp/private/monoid-enterprise/src/secret.ts\\n");
-  process.exit(Number(process.env.FAKE_PY_FAIL));
-}
-if (process.env.FAKE_PY_STDOUT) {
-  const out = process.env.FAKE_PY_STDOUT.replaceAll("__WORK__", work).replaceAll("__CORE__", process.cwd());
-  process.stdout.write(out);
-}
+  writeFileSync(join(bin, "python3"), `#!${REAL_BASH}
+set -eu
+. ${bashQuote(jlibPath)}
+script=$1
+case "$script" in
+  /*) abs_script=$script ;;
+  *) abs_script="$PWD/$script" ;;
+esac
+sdir=\${abs_script%/*}
+case "$script" in
+  *deploy-org.py) ent=\${sdir%/*}; ent=\${ent%/*} ;;
+  *) ent=\${sdir%/*} ;;
+esac
+work=\${ent%/*}
+monoid_dir="$ent/monoid"
+deploy_dir=\${STILLFAIL_DEPLOY_DIR-}
+worker_mods="$ent/org-console/worker/node_modules"
+link_target() { if _is_link "$1"; then readlink "$1"; fi; }
+_jarr "$@"; j_args=$_JA
+_jstr "$work"; j_work=$_JS
+_jbool test -e "$work/ssh_key"; j_ssh_e=$_JB
+_jbool test -e "$work/known_hosts"; j_kh_e=$_JB
+_jbool test -L "$monoid_dir"; j_msym=$_JB
+_jbool _is_dir "$monoid_dir"; j_mdir=$_JB
+_jbool test -e "$monoid_dir/package.json"; j_pkg=$_JB
+_jbool test -e "$monoid_dir/.dotfile"; j_dot=$_JB
+_jbool test -e "$monoid_dir/cloud/src/index.ts"; j_csrc=$_JB
+_jbool test -e "$monoid_dir/web/src/admin/entry.ts"; j_asrc=$_JB
+_jbool test -e "$monoid_dir/.git"; j_git=$_JB
+_jbool test -e "$monoid_dir/dist"; j_dist=$_JB
+_jbool _is_link "$monoid_dir/node_modules"; j_rmod=$_JB
+_jstr "$(link_target "$monoid_dir/node_modules")"; j_rmodt=$_JS
+_jbool _is_link "$monoid_dir/cloud/node_modules"; j_cmod=$_JB
+_jstr "$(link_target "$monoid_dir/cloud/node_modules")"; j_cmodt=$_JS
+_jbool _is_link "$worker_mods"; j_wmod=$_JB
+_jstr "$(link_target "$worker_mods")"; j_wmodt=$_JS
+j_dfiles="[]"
+if [ -n "$deploy_dir" ] && [ -d "$deploy_dir" ]; then
+  LC_ALL=C
+  shopt -s dotglob nullglob
+  _df=()
+  for _f in "$deploy_dir"/*; do
+    _df+=("\${_f##*/}")
+  done
+  shopt -u dotglob nullglob
+  if [ \${#_df[@]} -gt 0 ]; then _jarr "\${_df[@]}"; j_dfiles=$_JA; fi
+fi
+keys_mode=""
+if [ -n "$deploy_dir" ] && [ -e "$deploy_dir/keys.json" ]; then
+  keys_mode=$(_mode "$deploy_dir/keys.json")
+fi
+_jstr "$keys_mode"; j_km=$_JS
+_jbool test -n "\${MONOID_ENTERPRISE_DEPLOY_KEY-}"; j_hdke=$_JB
+_jbool test -n "\${PION_TOKEN-}"; j_hpt=$_JB
+_jbool test -n "\${CLOUDFLARE_API_TOKEN+x}"; j_cf=$_JB
+_jenv ${GH_JOB_VARS.map(bashQuote).join(" ")}; j_gh=$_JO
+printf '{"tool":"python3","args":%s,"work":%s,"sshKeyExistsDuringPy":%s,"knownHostsExistsDuringPy":%s,"monoidIsSymlink":%s,"monoidIsDir":%s,"hasPkg":%s,"hasDotfile":%s,"hasCloudSrc":%s,"hasAdminSrc":%s,"hasGit":%s,"hasDist":%s,"rootModulesIsLink":%s,"rootModulesTarget":%s,"cloudModulesIsLink":%s,"cloudModulesTarget":%s,"workerModulesIsLink":%s,"workerModulesTarget":%s,"deployFiles":%s,"keysMode":%s,"hasDeployKeyEnv":%s,"hasPionTokenEnv":%s,"cfTokenSet":%s,"ghVars":%s}\\n' \\
+  "$j_args" "$j_work" "$j_ssh_e" "$j_kh_e" "$j_msym" "$j_mdir" "$j_pkg" "$j_dot" "$j_csrc" "$j_asrc" "$j_git" "$j_dist" "$j_rmod" "$j_rmodt" "$j_cmod" "$j_cmodt" "$j_wmod" "$j_wmodt" "$j_dfiles" "$j_km" "$j_hdke" "$j_hpt" "$j_cf" "$j_gh" >> "$FAKE_TRACE"
+if [ -n "\${FAKE_PY_FAIL-}" ]; then
+  if [ -n "\${FAKE_PY_STDERR-}" ]; then
+    printf '%s' "$FAKE_PY_STDERR" >&2
+  else
+    printf 'boom /tmp/private/monoid-enterprise/src/secret.ts\\n' >&2
+  fi
+  exit "$FAKE_PY_FAIL"
+fi
+if [ -n "\${FAKE_PY_STDOUT-}" ]; then
+  out=\${FAKE_PY_STDOUT//__WORK__/$work}
+  out=\${out//__CORE__/$PWD}
+  printf '%s' "$out"
+fi
 `, { mode: 0o755 });
 
   const run = (args: string[], extraEnv: Record<string, string | undefined> = {}) => {

@@ -5,7 +5,7 @@
 // extension's words are the catalog's as web/push-words.ts says them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -26,8 +26,9 @@ const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 type Lang = (typeof LANGS)[number];
 const KEY = "android-misc.invite.otherLink";
 
-// (`catalog`: the languages whose words the copy may change, all of them with true; the others' folders are the checkout's)
-function copy(opts: { catalog?: boolean | readonly Lang[] } = {}): string {
+// (`catalog`: the languages whose whole folder the copy may change; `catalogFiles`: only the named JSON files are copied
+// and sibling files stay symlinked; the other languages' folders are symlinked to the checkout)
+function copy(opts: { catalog?: boolean | readonly Lang[]; catalogFiles?: Partial<Record<Lang, readonly string[]>> } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "gen-carried-"));
   for (const rel of READONLY) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
@@ -37,7 +38,17 @@ function copy(opts: { catalog?: boolean | readonly Lang[] } = {}): string {
   mkdirSync(join(dir, "client/i18n/catalog"), { recursive: true });
   for (const lang of LANGS) {
     const rel = join("client/i18n/catalog", lang);
-    if (own.includes(lang)) cpSync(join(root, rel), join(dir, rel), { recursive: true });
+    const mutable = opts.catalogFiles?.[lang];
+    if (mutable) {
+      const srcDir = join(root, rel);
+      const dstDir = join(dir, rel);
+      mkdirSync(dstDir, { recursive: true });
+      const keepOwn = new Set(mutable);
+      for (const name of readdirSync(srcDir)) {
+        if (keepOwn.has(name)) cpSync(join(srcDir, name), join(dstDir, name));
+        else symlinkSync(join(srcDir, name), join(dstDir, name));
+      }
+    } else if (own.includes(lang)) cpSync(join(root, rel), join(dir, rel), { recursive: true });
     else symlinkSync(join(root, rel), join(dir, rel));
   }
   for (const rel of MUTABLE_DIRS) {
@@ -114,17 +125,17 @@ test("current as checked in", () => {
 });
 
 test("a word changed in the catalog: --check fails, writing puts it in", () => {
-  const dir = copy({ catalog: ["ja"] });
+  const dir = copy({ catalogFiles: { ja: ["android-misc.json"] } });
   try {
     const f = join(dir, "client/i18n/catalog/ja/android-misc.json");
     const words = JSON.parse(readFileSync(f, "utf8"));
     assert.ok(typeof words[KEY] === "string", `${KEY} is ja's`);
     words[KEY] = words[KEY] + "（改）";
     writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
-    const stale = cli(dir, "--check");
+    const stale = run(dir, "--check");
     assert.equal(stale.status, 1);
     assert.match(stale.stderr, /ja_packed is not what client\/i18n\/catalog\/ja says/);
-    assert.equal(cli(dir).status, 0);
+    assert.equal(run(dir).status, 0);
     assert.equal(run(dir, "--check").status, 0);
     assert.ok(readFileSync(join(dir, TABLES[0]!), "utf8").includes("（改）"));
   } finally {
@@ -133,7 +144,7 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
 });
 
 test("a key one language lacks: fails, nothing written", () => {
-  const dir = copy({ catalog: ["ko"] });
+  const dir = copy({ catalogFiles: { ko: ["android-misc.json"] } });
   try {
     const before = tables(dir);
     assert.ok(keysOf(dir).includes(KEY), `sfbase's tables say ${KEY}`);
@@ -377,7 +388,7 @@ test("a key under a catalog's part that no catalog has fails (the app would show
 });
 
 test("the iOS share extension's words: the catalog's, --check fails where they differ or are gone, writing puts them back", () => {
-  const dir = copy({ catalog: ["ja"] });
+  const dir = copy({ catalogFiles: { ja: ["android-misc.json"] } });
   try {
     const strings = join(dir, "pion/app/ios/share/ja.lproj/Share.strings");
     assert.match(readFileSync(strings, "utf8"), /^"extTaken" = ".+";$/m);
@@ -512,7 +523,7 @@ function merge3(ours: string, base: string, theirs: string): [string, boolean] {
 
 test("the notification service extension's words: web/push-words.ts's, --check fails where they differ or are gone, writing puts them back", async () => {
   const { pushWords } = await import("../web/push-words.ts");
-  const dir = copy({ catalog: ["ja"] });
+  const dir = copy({ catalogFiles: { ja: ["station.json"] } });
   try {
     for (const lang of LANGS) {
       const text = readFileSync(join(dir, `pion/app/ios/notify/words/${lang}.json`), "utf8");
@@ -556,7 +567,7 @@ test("a push wrapper the extension needs that a language lacks or leaves blank, 
     ["ko", "station.json", "a placeholder dropped", (w) => { w["station.adb.grantFailed"] = "허용 실패"; }, /catalog\/ko: station\.adb\.grantFailed says \{\}, en says \{said\}/],
   ];
   for (const [lang, file, what, change, said] of cases) {
-    const dir = copy({ catalog: [lang] });
+    const dir = copy({ catalogFiles: { [lang]: [file] } });
     try {
       const f = join(dir, `client/i18n/catalog/${lang}/${file}`);
       const words = JSON.parse(readFileSync(f, "utf8"));
