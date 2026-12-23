@@ -65,13 +65,13 @@ class TestPionCas(unittest.TestCase):
     def step(self, name: str) -> str:
         return self.action.split(f"    - id: {name}\n", 1)[1].split("\n    - ", 1)[0]
 
-    def test_exact_seed_before_slot_prefix(self) -> None:
+    def test_slot_prefix_before_exact_seed(self) -> None:
         restore = self.step("restore")
         self.assertIn("key: ${{ steps.key.outputs.key }}", restore)
         keys = restore.split("restore-keys: |\n", 1)[1]
         self.assertEqual(textwrap.dedent(keys).splitlines(), [
-            "${{ steps.key.outputs.seed_key }}",
             "${{ steps.key.outputs.prefix }}",
+            "${{ steps.key.outputs.seed_key }}",
             "${{ steps.key.outputs.seed_prefix }}",
         ])
 
