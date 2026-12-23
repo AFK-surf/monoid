@@ -1782,7 +1782,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }
     // (winter snow's crest on its top edge: STILLFAIL_SNOW alone; a Santa hat on its corner too, a new chat's alone,
     // roomy and wide enough, the page's words over it kept clear of the hat: new_head_node)
-    sfnoel::snow_ledge(box, "composer:" + node_key, radius=signals::untracked(box_radius), hat?=match own {
+    sfnoel::snow_ledge(box, "composer:" + node_key, radius_by=box_radius, ground=fn() { ground_now(box) }, hat?=match own {
       Some(m) => Some(fn() { (m.roomy)() && new_hat_fits((stand.wide)()) })
       Option::None => Option::None
     }, shown=fn() { !sfbase::speech_holds(w.key) })

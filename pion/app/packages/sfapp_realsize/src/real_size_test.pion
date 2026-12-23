@@ -1,6 +1,8 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "sfapptest"
+import "sfbase"
 import "sfrealsize"
 import "ui"
 import "utf16"
@@ -132,6 +134,94 @@ test "a screen not in real_size_known_wbtest.mbt over a new screen's bar is refu
   if !(real_size_new_screen_fault("phone new", "phone", 901, 500, 100) is Some(_)) { panic("assertion failed at real_size_test.mbt:139: expected true") }
   if !(real_size_new_screen_fault("phone new", "phone", 900, 1050, 280) is Option::None) { panic("assertion failed at real_size_test.mbt:140: expected true") }
   if !(real_size_new_screen_fault("wide new", "wide", 1500, 2600, 650) is Option::None) { panic("assertion failed at real_size_test.mbt:141: expected true") }
+}
+
+///|
+test "snow-on chat stays within opening budget and submits zero snow draws when idle" {
+  for win in real_size_windows {
+    let c = sfrealsize::RealSizeChanging::new()
+    let meshes : Array[Int] = [0]
+    let runs : Array[Int] = [0]
+    let uploads : Array[Int] = [0]
+    let t = sfapptest::screen_in(
+      "chat",
+      win,
+      "zh",
+      source=Some(fn(base) {
+        let ext = hostapi::host_ext()
+        ext.layer_supported = fn() { true }
+        hostapi::set_layer_upload_hook(fn(_, pw, ph, px) {
+          uploads[0] += 1
+          px.length() == pw * ph * 4
+        })
+        hostapi::set_shader_hooks(
+          fn(_, _, _, _) { true },
+          fn(_) { },
+          fn(_, _, _, _, _, _, _, _, _) {
+            runs[0] += 1
+            true
+          },
+        )
+        hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) {
+          meshes[0] += 1
+          true
+        })
+        let s = c.source(base)
+        sfbase::Source::{ ..s, topic_read: fn(name, params) {
+          let tp = (s.topic_read)(name, params)
+          match (name, tp.value) {
+            ("prefs", Some(.Object(m))) => {
+              let v = m.copy()
+              let features = match m.get("features") {
+                Some(.Object(f)) => f.copy()
+                _ => collections::ordered_map_new()
+              }
+              features.set("commaLook", codec::Json::True)
+              features.set("christmasRecap", codec::Json::True)
+              v.set("features", codec::Json::Object(features))
+              v.set("christmasRecapSeen", codec::Json::True)
+              sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+            }
+            _ => tp
+          }
+        } }
+      }),
+      moves_held=false,
+      loc="src/sfapp_realsize/real_size_test.pion@stillfail",
+    )
+    let (made, laid, words) = real_size_most()
+    let bar = match collections::ordered_map_get_mapkey(real_size_known, "\{win.0} chat") {
+      Some(b) => b
+      None => panic("\{win.0} chat missing from real_size_known")
+    }
+    if real_size_over(made, bar.0) || real_size_over(laid, bar.1) || real_size_over(words, bar.2) {
+      hostapi::reset_shader_hooks()
+      hostapi::reset_mesh_hook()
+      hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+      panic("\{win.0} snow-on chat over opening bar: made=\{made} laid=\{laid} words=\{words} bar=(\{bar.0}, \{bar.1}, \{bar.2})")
+    }
+    // Check idle frames with reduced motion on (screen_in default), then with reduced motion off.
+    for reduced in [true, false] {
+      t.set_reduce_motion(reduced)
+      t.frame()
+      t.frame()
+      meshes[0] = 0
+      runs[0] = 0
+      uploads[0] = 0
+      for _i in 0..<10 {
+        t.frame()
+      }
+      if meshes[0] != 0 || runs[0] != 0 || uploads[0] != 0 {
+        hostapi::reset_shader_hooks()
+        hostapi::reset_mesh_hook()
+        hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+        panic("\{win.0} snow-on chat (reduced=\{reduced}) kept submitting when idle: meshes=\{meshes[0]} runs=\{runs[0]} uploads=\{uploads[0]}")
+      }
+    }
+    hostapi::reset_shader_hooks()
+    hostapi::reset_mesh_hook()
+    hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+  }
 }
 
 ///|
