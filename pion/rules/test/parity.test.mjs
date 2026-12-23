@@ -1,7 +1,8 @@
 // The rules' Wasm (what the station, cloud and web read locks with) on every export: the wire vectors, edge cases, the
 // independent TypeScript oracles and the station's fork-world models, each call counted so none goes unchecked.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
+const { createHash } = nodeCrypto;
 import fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,7 +32,7 @@ const EXPECTED_EXPORTS = [
   "canonical_of", "entry_text_of", "lower_role",
   "fold_js", "admit_js", "genesis_js", "apply_js", "signer_js", "admit_one_js",
   "copied_js", "stepped_js", "fold_held_js", "person_fold_js", "admit_person_js",
-  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "signer_of_js", "signers_of_js",
+  "cert_ok_js", "vault_ok_js", "item_ok_js", "browser_listing_ok_js", "vault_reset_text_of", "vault_reset_ok_js", "vault_reset_history_ok_js", "signer_of_js", "signers_of_js",
   "vault_supersedes_js", "item_supersedes_js",
   "tie_of_js", "fork_before_js", "lock_chain_js", "person_chain_js",
   "roster_js", "carried_js", "roster_carried_js", "roster_moved_js",
@@ -46,7 +47,7 @@ const paired = Object.fromEntries(EXPECTED_EXPORTS.map((name) => [name, (...args
   return wasm[name](...args);
 }]));
 
-test("export surface (all 39 functions) and Cloudflare Worker zero-RNG load", () => {
+test("export surface (all 41 functions) and Cloudflare Worker zero-RNG load", () => {
   const exported = Object.keys(wasm).filter((name) => /_of$|_js$|^lower_role$/.test(name) && typeof wasm[name] === "function").sort();
   assert.deepEqual(exported, [...EXPECTED_EXPORTS].sort());
   for (const name of EXPECTED_EXPORTS) assert.equal(typeof wasm[name], "function", `Pion missing ${name}`);
@@ -1082,8 +1083,114 @@ test("moved_return_ok_js: a moved workspace goes back to a linear chain only on 
   void ed;
 });
 
+test("vault_reset_text_of and vault_reset_ok_js verify domain-separated reset records", () => {
+  const k = { id: "ed25519:" + "01".repeat(32) };
+  const devId = "aa".repeat(32);
+  const fromRoot = "bb".repeat(32);
+  const toRoot = "cc".repeat(32);
+  const lockView = {
+    ws: "ws_reset_1",
+    members: new Map([["u1", { sub: "u1", email: "alice@example.com", role: "owner" }]]),
+    devices: new Map([[devId, { id: devId, sub: "u1", kind: "app", label: "Mac", sign_key: k.id, own: true }]]),
+    signKeys: new Map([[devId, [k.id]]]),
+  };
+  const base = { v: 1, kind: "vault.reset", ws: "ws_reset_1", sub: "u1", gen: 1, prev: "", from: fromRoot, to: toRoot, device: devId, at: 1700000000 };
+  const text = paired.vault_reset_text_of({ ...base, sig: { key: k.id, alg: "Ed25519", sig: "x" } });
+  assert.equal(text, `stillfail-vault-reset/1\n${paired.canonical_of(base)}`);
+  const hash = createHash("sha256").update(text).digest("hex");
+  assert.equal(hash.length, 64);
+  const digest = createHash("sha256").update(paired.canonical_of(base)).digest();
+  const sigMsg = Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), digest]);
+  const realCrypto = {
+    recordSigValid: (sig, tag, txt) => {
+      assert.equal(tag, "stillfail-vault-reset/1");
+      const msg = Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]);
+      return msg.equals(sigMsg) && sig.key === k.id && sig.sig === "good";
+    },
+  };
+  const rec1 = { ...base, sig: { key: k.id, alg: "Ed25519", sig: "good" } };
+  assert.equal(paired.vault_reset_ok_js(lockView, rec1, realCrypto), null);
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...rec1, prev: fromRoot }, realCrypto), null);
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...rec1, extra: 1 }, realCrypto), null);
+  const rec2Base = { ...base, gen: 2, prev: hash, from: toRoot, to: fromRoot };
+  const rec2Digest = createHash("sha256").update(paired.canonical_of(rec2Base)).digest();
+  const rec2SigMsg = Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), rec2Digest]);
+  const realCrypto2 = {
+    recordSigValid: (sig, tag, txt) => {
+      const msg = Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]);
+      return tag === "stillfail-vault-reset/1" && msg.equals(rec2SigMsg) && sig.key === k.id && sig.sig === "good2";
+    },
+  };
+  assert.equal(paired.vault_reset_ok_js(lockView, { ...rec2Base, sig: { key: k.id, alg: "Ed25519", sig: "good2" } }, realCrypto2), null);
+  // P0-2: from != "" && from == to is rejected.
+  assert.notEqual(paired.vault_reset_ok_js(lockView, { ...base, from: toRoot, to: toRoot, sig: { key: k.id, alg: "Ed25519", sig: "good" } }, realCrypto), null);
+});
+
+test("vault_reset_history_ok_js verifies historical sign_key (distinct from log key) after removal or retire", () => {
+  const { generateKeyPairSync, sign } = nodeCrypto;
+  const genEd = () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const rawPub = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
+    return { id: `ed25519:${rawPub.toString("hex")}`, hex: rawPub.toString("hex"), privateKey };
+  };
+  const signEntry = (e, priv) => {
+    const h = paired.entry_text_of({ ...e });
+    const dig = createHash("sha256").update(h).digest();
+    const sig = sign(null, Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), dig]), priv).toString("base64url");
+    return { ...e, sig: { key: `ed25519:${publicKeyHexOf(priv)}`, alg: "Ed25519", sig } };
+  };
+  const publicKeyHexOf = (priv) => nodeCrypto.createPublicKey(priv).export({ type: "spki", format: "der" }).subarray(-32).toString("hex");
+  const entryHash = (e) => createHash("sha256").update(paired.entry_text_of(e)).digest("hex");
+  // Distinct seeds for log keys vs sign_keys!
+  const logK1 = genEd();
+  const signK1 = genEd();
+  const logK2 = genEd();
+  const signK2 = genEd();
+  const d1 = "11".repeat(32);
+  const d2 = "22".repeat(32);
+  const fromRoot = "33".repeat(32);
+  const e0 = signEntry({ v: 1, ws: "person:u1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "u1", device: { key: logK1.id, id: d1, label: "D1", sign_key: signK1.id } } }, logK1.privateKey);
+  const toRoot = entryHash(e0);
+  const e1 = signEntry({ v: 1, ws: "person:u1", seq: 1, prev: toRoot, at: 1005, kind: "device", body: { key: logK2.id, id: d2, label: "D2", sign_key: signK2.id } }, logK1.privateKey);
+  const e2 = signEntry({ v: 1, ws: "person:u1", seq: 2, prev: entryHash(e1), at: 1010, kind: "device.remove", body: { key: logK1.id } }, logK2.privateKey);
+  const e3 = signEntry({ v: 1, ws: "person:u1", seq: 3, prev: entryHash(e2), at: 1015, kind: "chain.retire", body: { by: "device" } }, logK2.privateKey);
+  const chain = [e0, e1, e2, e3];
+  const signReset = (rec, priv, keyId) => {
+    const text = paired.vault_reset_text_of({ ...rec, sig: { key: keyId, alg: "Ed25519", sig: "x" } });
+    const bodyCanon = text.slice("stillfail-vault-reset/1\n".length);
+    const dig = createHash("sha256").update(bodyCanon).digest();
+    const sig = sign(null, Buffer.concat([Buffer.from("stillfail-vault-reset/1\0"), dig]), priv).toString("base64url");
+    return { ...rec, sig: { key: keyId, alg: "Ed25519", sig } };
+  };
+  const cryptoReal = {
+    sha256Hex: (s) => createHash("sha256").update(s).digest("hex"),
+    validKeyId: (id) => /^ed25519:[0-9a-f]{64}$/.test(id),
+    sigValid: (sig, hash) => {
+      if (!sig?.key?.startsWith("ed25519:")) return false;
+      const raw = Buffer.from(sig.key.slice(8), "hex");
+      const pub = nodeCrypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+      return nodeCrypto.verify(null, Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), Buffer.from(hash, "hex")]), pub, Buffer.from(sig.sig, "base64url"));
+    },
+    recordSigValid: (sig, tag, txt) => {
+      if (!sig?.key?.startsWith("ed25519:")) return false;
+      const raw = Buffer.from(sig.key.slice(8), "hex");
+      const pub = nodeCrypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+      return nodeCrypto.verify(null, Buffer.concat([Buffer.from(`${tag}\0`), createHash("sha256").update(txt).digest()]), pub, Buffer.from(sig.sig, "base64url"));
+    },
+    endpointProof: () => false,
+    taggedSigValid: () => false,
+  };
+  const base = { v: 1, kind: "vault.reset", ws: "ws_reset_1", sub: "u1", gen: 1, prev: "", from: fromRoot, to: toRoot, device: d1, at: 1001 };
+  // Valid even after D1 removed and chain retired!
+  assert.equal(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset(base, signK1.privateKey, signK1.id), cryptoReal), null);
+  // Rejects logK1 (log key) instead of signK1!
+  assert.notEqual(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset(base, logK1.privateKey, logK1.id), cryptoReal), null);
+  // Rejects from == to!
+  assert.notEqual(paired.vault_reset_history_ok_js("ws_reset_1", "u1", chain, signReset({ ...base, from: toRoot }, signK1.privateKey, signK1.id), cryptoReal), null);
+});
+
 test("every rule was called", () => {
   console.log("Wasm calls by function", JSON.stringify(counts));
-  assert.equal(EXPECTED_EXPORTS.length, 39);
+  assert.equal(EXPECTED_EXPORTS.length, 42);
   for (const name of EXPECTED_EXPORTS) assert.ok(counts[name] > 0, `missing comparison for ${name}`);
 });

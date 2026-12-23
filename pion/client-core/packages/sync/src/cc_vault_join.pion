@@ -679,7 +679,7 @@ fn ClientCore::vault_read_joins(self : ClientCore, address : String, done : () -
         take([])
         return
       }
-      self.vault_take_chains(ws, self.membership.effective_sub(), bx)
+      let _ = self.vault_take_chains(ws, self.membership.effective_sub(), bx)
       take(vj_arr(base_codec::json_get(bx, "boxes")))
     }, on_drop=fn() -> Unit { take([]) }, may=ok)
     if !sent {

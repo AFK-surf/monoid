@@ -24,7 +24,7 @@ fn is_vault_call_known(name : String) -> Bool {
     "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
     "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
     "vault.approve" | "vault.deny" | "vault.revokeGrant" | "vault.amendGrant" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
-    "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" | "vault.acceptTofu" => true
+    "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" | "vault.acceptTofu" | "vault.reset" | "vault.revertReset" => true
     _ => false
   }
 }
@@ -93,7 +93,7 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
   // in safe mode as well: `tofu_setup_pending` is decided of it read)
   let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery" ||
-    call_name == "vault.setupPreview" || call_name == "vault.rejectTofu" || call_name == "vault.acceptTofu") &&
+    call_name == "vault.setupPreview" || call_name == "vault.rejectTofu" || call_name == "vault.acceptTofu" || call_name == "vault.reset" || call_name == "vault.revertReset") &&
   self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
   // (a press is a decision the lock makes: where the Hub routes the workspace, or the cloud said a lock no station was
   // read for, the person's stations read of it first, `lockRead`'s `personal_press_read_k`)
@@ -374,6 +374,8 @@ fn ClientCore::vault_run_more(
     "vault.rejectTofu" => self.vault_reject_tofu_k(ws, vp_text(params, "genesis"), later)
     // (Core Wave 6D-1c: this device's pre-registration claimed for the lock it is on, `cc_vault_accept.pion`)
     "vault.acceptTofu" => self.vault_accept_tofu_k(ws, params, later)
+    "vault.reset" => self.vault_reset_k(ws, params, later)
+    "vault.revertReset" => self.vault_revert_reset_k(ws, params, later)
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     _ => return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
   }
@@ -520,6 +522,8 @@ fn ClientCore::vault_create_k(
   exact : Option[Array[base_codec::Json]] = None,
   fixed_id : Option[String] = None,
   planned : Option[base_codec::Json] = None,
+  bypass_orphan_guard : Bool = false,
+  prepare_on_replay : Bool = false,
 ) -> Unit {
   let name = vault_core::js_trim(name)
   if name.length() == 0 {
@@ -602,6 +606,10 @@ fn ClientCore::vault_create_k(
     }
   } else {
     member_subs.push(sub)
+    if exact.is_none() && !bypass_orphan_guard && self.vault_has_untrusted_personal_vault(ws, sub) {
+      k(Err(vault_err("vault_orphaned", i18n::tr(self.lang, "core-misc.vault.orphaned", []))))
+      return
+    }
     // (a set-up under way here is never gone round by another vault: `tofu_setup_pending`)
     if exact.is_none() && self.tofu_wal_ws_now() == Some(ws) {
       k(Err(vault_err("tofu_setup_pending", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(ws))]))))
@@ -844,16 +852,23 @@ fn ClientCore::vault_create_k(
               }
             }
           }) }
-          // (what a set-up keeps of it before it is written, `onPrepared`: nothing written where that fails)
-          match (on_prepared, replaying) {
-            (Some(f), None) =>
+          // (what a set-up keeps of it before it is written, `onPrepared`: nothing written where that fails;
+          // R3 P1-5: callers with idempotent recovery prep pass `prepare_on_replay=true` so replayed `planned`
+          // vaults still register recovery and stage `keep` before `put()`.)
+          let run_prepared = match (on_prepared, replaying) {
+            (Some(f), None) => Some(f)
+            (Some(f), Some(_)) if prepare_on_replay => Some(f)
+            _ => None
+          }
+          match run_prepared {
+            Some(f) =>
             f(next, fn(p : Result[Unit, protocol::CoreError]) -> Unit {
               match p {
                 Err(e) => failed(e)
                 Ok(_) => if self.account_epoch != epoch || !self.vault_cap_ok(cap, epoch) { failed(self.vault_stale()) } else { put() }
               }
             })
-            _ => put()
+            None => put()
           }
         }
         match replaying {

@@ -978,3 +978,184 @@ pub fn item_ok(lock : LockView, vault : form::Json, prev : Option[form::Json], n
   }
   None
 }
+
+fn has_exact_keys(o : form::Json, wanted : Array[String]) -> Bool {
+  match o {
+    form::Json::Obj(entries) => {
+      if entries.length() != wanted.length() {
+        return false
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let mut i = 0
+      while i < entries.length() {
+        let k = entries[i].0
+        if seen.contains(k) || !str_in(wanted, k) {
+          return false
+        }
+        seen.set(k, true)
+        i = i + 1
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Canonical preimage text whose SHA-256 hex identifies a `vault.reset` record (`prev` linkage and fork tie-break).
+/// Excludes `sig`; includes all other fields. `at` is part of the record digest but never orders forks.
+pub fn vault_reset_text(raw : form::Json) -> Result[String, String] {
+  if !has_exact_keys(raw, ["v", "kind", "ws", "sub", "gen", "prev", "from", "to", "device", "at", "sig"]) {
+    return Err("a vault reset record is {v: 1, kind: \"vault.reset\", ws, sub, gen, prev, from, to, device, at, sig}")
+  }
+  match form::canonical(without_sig(raw)) {
+    Ok(s) => Ok("stillfail-vault-reset/1\n" + s)
+    Err(e) => Err(e)
+  }
+}
+
+fn vault_reset_check_fields(
+  ws : String,
+  raw : form::Json,
+  expected_sub : Option[String],
+  expected_to : Option[String],
+) -> Result[(String, String, String), String] {
+  let shape = "a vault reset record is {v: 1, kind: \"vault.reset\", ws, sub, gen, prev, from, to, device, at, sig}"
+  if !has_exact_keys(raw, ["v", "kind", "ws", "sub", "gen", "prev", "from", "to", "device", "at", "sig"]) {
+    return Err(shape)
+  }
+  let r = Some(raw)
+  if !is_num_one(field(r, "v")) || !opt_str_eq(text_of(field(r, "kind")), "vault.reset") || !opt_str_eq(text_of(field(r, "ws")), ws) {
+    return Err(shape)
+  }
+  let sub = match text_of(field(r, "sub")) {
+    Some(s) if s != "" && form::utf16_len(s) <= 200 => s
+    _ => return Err("a vault reset's sub is required")
+  }
+  match expected_sub {
+    Some(want) if sub != want => return Err("a vault reset's sub does not match the target chain")
+    _ => ()
+  }
+  if !is_whole(field(r, "gen")) || num(field(r, "gen")) < 1.0 {
+    return Err("a vault reset's gen is a positive whole number")
+  }
+  let gen = num(field(r, "gen"))
+  let prev = match text_of(field(r, "prev")) {
+    Some(s) => s
+    None => return Err("a vault reset's prev is a string")
+  }
+  if gen == 1.0 {
+    if prev != "" {
+      return Err("gen 1 must have empty prev")
+    }
+  } else if !hex32(prev) {
+    return Err("a vault reset's prev is a 32-byte hex hash")
+  }
+  let from_root = match text_of(field(r, "from")) {
+    Some(s) => s
+    None => return Err("a vault reset's from is a string")
+  }
+  if from_root != "" && !hex32(from_root) {
+    return Err("a vault reset's from is empty or a 32-byte hex genesis hash")
+  }
+  let to_root = match text_of(field(r, "to")) {
+    Some(s) if hex32(s) => s
+    _ => return Err("a vault reset's to is a 32-byte hex genesis hash")
+  }
+  if to_root == "" {
+    return Err("a vault reset's to is required")
+  }
+  match expected_to {
+    Some(want) if to_root != want => return Err("a vault reset's to does not match the target chain genesis")
+    _ => ()
+  }
+  if from_root != "" && from_root == to_root {
+    return Err("a vault reset's from and to must differ")
+  }
+  let device = match text_of(field(r, "device")) {
+    Some(s) if hex32(s) => s
+    _ => return Err("a vault reset's device is a 32-byte hex id")
+  }
+  if !is_whole(field(r, "at")) {
+    return Err("a vault reset's at is a whole number")
+  }
+  if !sig_shape(field(r, "sig")) {
+    return Err("a vault reset's sig is invalid")
+  }
+  let key = match text_of(field(field(r, "sig"), "key")) {
+    Some(k) => k
+    None => ""
+  }
+  Ok((sub, device, key))
+}
+
+/// Check a signed `vault.reset` record against `to_lock` (the single-person `LockView` built from the `to` chain alone).
+/// Requires `device` to be an active `own` app device of `sub` on `to_lock` whose current `sign_key` matches `sig.key`.
+pub fn vault_reset_ok(to_lock : LockView, raw : form::Json, c : Crypto) -> Option[String] {
+  let (sub, device, key) = match vault_reset_check_fields(to_lock.ws, raw, None, None) {
+    Ok(v) => v
+    Err(e) => return Some(e)
+  }
+  if !to_lock.members.contains(sub) {
+    return Some("a vault reset's sub is not in the target chain lock")
+  }
+  let mut dev_ok = false
+  match to_lock.devices.get(device) {
+    Some(d) => {
+      if d.sub == sub && d.kind == "app" && d.own && opt_str_eq(d.sign_key, key) {
+        dev_ok = true
+      }
+    }
+    None => ()
+  }
+  if !dev_ok {
+    let mut ei = 0
+    while ei < to_lock.extra_devices.length() {
+      let (id, d, _) = to_lock.extra_devices[ei]
+      if id == device && d.sub == sub && d.kind == "app" && d.own && opt_str_eq(d.sign_key, key) {
+        dev_ok = true
+        break
+      }
+      ei = ei + 1
+    }
+  }
+  if !dev_ok {
+    return Some("a vault reset must be signed by an active app device of sub on the target chain")
+  }
+  if !signed_ok(raw, "stillfail-vault-reset/1", c) {
+    return Some("the vault reset's signature is invalid")
+  }
+  None
+}
+
+/// Check a historical `vault.reset` record (Rule 0 selection, replay catch-up, or move) against the
+/// verified `(device_id, sign_key)` pairs that appeared anywhere in `to_root`'s validated person chain.
+/// Never requires the device to still be active and never checks log `key`s (`signed_log_keys`).
+pub fn vault_reset_history_ok(
+  ws : String,
+  sub : String,
+  to_root : String,
+  historical_signers : Array[(String, String)],
+  raw : form::Json,
+  c : Crypto,
+) -> Option[String] {
+  let (_, device, key) = match vault_reset_check_fields(ws, raw, Some(sub), Some(to_root)) {
+    Ok(v) => v
+    Err(e) => return Some(e)
+  }
+  let mut dev_ok = false
+  let mut i = 0
+  while i < historical_signers.length() {
+    if historical_signers[i].0 == device && historical_signers[i].1 == key {
+      dev_ok = true
+      break
+    }
+    i = i + 1
+  }
+  if !dev_ok {
+    return Some("a vault reset must be signed by a device sign_key present in the target chain history")
+  }
+  if !signed_ok(raw, "stillfail-vault-reset/1", c) {
+    return Some("the vault reset's signature is invalid")
+  }
+  None
+}

@@ -177,6 +177,8 @@ CONTRACT_EXACT = frozenset({
     "station/src/mesh/ws-records-routes.ts",
     "station/src/move/routes.ts",
     "pion/station-host/host_mesh/src/ws_records_plane.pion",
+    "pion/station-host/host_vault/src/member_routes.pion",
+    "pion/station-main/packages/station_vault/src/routes.pion",
 })
 
 

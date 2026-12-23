@@ -8235,9 +8235,14 @@ let words_keys : String =
 "web-pages.terminal.sendCmd\u{1e}" +
 "web-pages.terminal.title\u{1e}" +
 "web-pages.terminal.typing\u{1e}" +
+"web-pages.vault.afterRestartVault\u{1e}" +
+"web-pages.vault.afterRestartVaultNote\u{1e}" +
 "web-pages.vault.alreadyKeyed\u{1e}" +
 "web-pages.vault.approveOnOtherDevice\u{1e}" +
 "web-pages.vault.approveOnlineHint\u{1e}" +
+"web-pages.vault.archivedCount\u{1e}" +
+"web-pages.vault.archivedMeta\u{1e}" +
+"web-pages.vault.archivedTitle\u{1e}" +
 "web-pages.vault.askPerson\u{1e}" +
 "web-pages.vault.askSelf\u{1e}" +
 "web-pages.vault.askTargetAdminNote\u{1e}" +
@@ -8278,6 +8283,7 @@ let words_keys : String =
 "web-pages.vault.discover.title\u{1e}" +
 "web-pages.vault.editor.saveTo\u{1e}" +
 "web-pages.vault.hide\u{1e}" +
+"web-pages.vault.legacyStationsCount\u{1e}" +
 "web-pages.vault.lockCodeCopied\u{1e}" +
 "web-pages.vault.lockCodeNote\u{1e}" +
 "web-pages.vault.lockCodeTitle\u{1e}" +
@@ -8313,14 +8319,35 @@ let words_keys : String =
 "web-pages.vault.members.unjoinedTitle\u{1e}" +
 "web-pages.vault.members.you\u{1e}" +
 "web-pages.vault.noKeyHowWorkspace\u{1e}" +
+"web-pages.vault.openVaultPage\u{1e}" +
+"web-pages.vault.orphanedNote\u{1e}" +
+"web-pages.vault.orphanedNoteRecoverable\u{1e}" +
+"web-pages.vault.orphanedTitle\u{1e}" +
+"web-pages.vault.partialNote\u{1e}" +
+"web-pages.vault.partialNoteOffline\u{1e}" +
+"web-pages.vault.partialTitle\u{1e}" +
 "web-pages.vault.recoverReplaced.recover\u{1e}" +
 "web-pages.vault.recoverReplaced.title\u{1e}" +
 "web-pages.vault.recoveredPartialUnrecoverable\u{1e}" +
 "web-pages.vault.recoveryLost\u{1e}" +
+"web-pages.vault.resetAlertTitle\u{1e}" +
 "web-pages.vault.resetConfirmAction\u{1e}" +
 "web-pages.vault.resetConfirmNote\u{1e}" +
 "web-pages.vault.resetConfirmTitle\u{1e}" +
+"web-pages.vault.resetDialogAction\u{1e}" +
+"web-pages.vault.resetDialogArchive\u{1e}" +
+"web-pages.vault.resetDialogArchiveVal\u{1e}" +
+"web-pages.vault.resetDialogRecentWarn\u{1e}" +
+"web-pages.vault.resetDialogShared\u{1e}" +
+"web-pages.vault.resetDialogSharedVal\u{1e}" +
+"web-pages.vault.resetDialogTitle\u{1e}" +
 "web-pages.vault.resetLostLink\u{1e}" +
+"web-pages.vault.resetResume\u{1e}" +
+"web-pages.vault.resettingNote\u{1e}" +
+"web-pages.vault.resettingTitle\u{1e}" +
+"web-pages.vault.revertResetAction\u{1e}" +
+"web-pages.vault.revertResetNote\u{1e}" +
+"web-pages.vault.revertResetTitle\u{1e}" +
 "web-pages.vault.setupConfirm.action\u{1e}" +
 "web-pages.vault.setupConfirm.body\u{1e}" +
 "web-pages.vault.setupConfirm.bodyExisting\u{1e}" +
@@ -8354,6 +8381,7 @@ let words_keys : String =
 "web-pages.vault.tofuConfirm.words\u{1e}" +
 "web-pages.vault.tofuConfirm.wordsUnnamed\u{1e}" +
 "web-pages.vault.unlockWithRecovery\u{1e}" +
+"web-pages.vault.waitingStationsTitle\u{1e}" +
 "web-pages.vault.words.confirmAction\u{1e}" +
 "web-pages.vault.words.confirmBody\u{1e}" +
 "web-pages.vault.words.confirmTitle\u{1e}" +
@@ -13692,9 +13720,14 @@ let en_packed : String =
 "Enter · ⏎\u{1e}" +
 "Terminal\u{1e}" +
 "{name} is typing\u{1e}" +
+"Recover Vault\u{1e}" +
+"Your trusted device list was reset. Open Vault to recover or start a new vault.\u{1e}" +
 "This device already holds the key to this vault\u{1e}" +
 "Approve on another device\u{1e}" +
 "Requires another authorized device to be online\u{1e}" +
+"{n}\u{1e}" +
+"{device}, {when}\u{1e}" +
+"Archived Vaults\u{1e}" +
 "Ask {name} for the key\u{1e}" +
 "Ask my other devices\u{1e}" +
 "Admin\u{1e}" +
@@ -13735,6 +13768,7 @@ let en_packed : String =
 "Not in this workspace vault yet\u{1e}" +
 "Save to\u{1e}" +
 "Hide\u{1e}" +
+"{n} station(s) need an update\u{1e}" +
 "Vault code copied\u{1e}" +
 "Compare this code when confirming on your other devices\u{1e}" +
 "Vault verification code\u{1e}" +
@@ -13770,14 +13804,35 @@ let en_packed : String =
 "Not joined\u{1e}" +
 "You\u{1e}" +
 "Choose who to ask for the key so only their devices are notified\u{1e}" +
+"Open Vault\u{1e}" +
+"Your previous vault is archived on stations. Approve this device elsewhere, or reset to start a new vault.\u{1e}" +
+"Your previous vault is archived on stations. Approve this device elsewhere, or unlock with your recovery key.\u{1e}" +
+"Recover Vault\u{1e}" +
+"Update these stations to sync the vault reset.\u{1e}" +
+"These stations will sync the vault reset once online.\u{1e}" +
+"Station Update Needed\u{1e}" +
 "Restore with recovery words\u{1e}" +
 "Recover your previous personal vault\u{1e}" +
 "Recovered {n} vault(s); {u} damaged or unverified earlier secret(s) could not be migrated\u{1e}" +
 "This personal vault currently has no usable recovery code. Keep at least one other trusted device so you can recover access if this device is lost.\u{1e}" +
+"Unexpected Vault Reset\u{1e}" +
 "Reset Vault\u{1e}" +
 "Resetting starts a fresh vault. Previously encrypted secrets cannot be recovered (existing ciphertexts on stations are not erased).\u{1e}" +
 "Reset Vault\u{1e}" +
 "Reset Vault\u{1e}" +
+"Previous vault\u{1e}" +
+"Archived, not deleted\u{1e}" +
+"Another trusted device was active within 7 days. Confirm it is unavailable before resetting.\u{1e}" +
+"Shared vaults\u{1e}" +
+"Needs admin re-approval\u{1e}" +
+"Reset Vault\u{1e}" +
+"Reset Vault\u{1e}" +
+"Resume Reset\u{1e}" +
+"Your previous vault is archived. Resume to finish creating your new vault.\u{1e}" +
+"Vault Reset Incomplete\u{1e}" +
+"Restore Previous Vault\u{1e}" +
+"Switches back to your previous vault and archives the newer one untouched.\u{1e}" +
+"Restore Previous Vault\u{1e}" +
 "Turn on\u{1e}" +
 "Only authorized devices can decrypt your vault. Other devices need approval to open it.\u{1e}" +
 "Your personal vault only decrypts on authorized devices. Any unauthorized device will need approval from an authorized device while it's online.\u{1e}" +
@@ -13811,6 +13866,7 @@ let en_packed : String =
 "Your device {device} turned on your personal vault and trusted this device.\u{1e}" +
 "Another of your devices turned on your personal vault and trusted this device.\u{1e}" +
 "Use recovery key\u{1e}" +
+"Waiting for Stations\u{1e}" +
 "Close\u{1e}" +
 "These 24 words won't be shown again once closed. Make sure you've copied, saved, or written them down safely.\u{1e}" +
 "Confirm recovery words saved\u{1e}" +
@@ -19137,9 +19193,14 @@ let ja_packed : String =
 "Enter · ⏎\u{1e}" +
 "ターミナル\u{1e}" +
 "{name} が操作中\u{1e}" +
+"キー保管庫を復元\u{1e}" +
+"信頼済みデバイス一覧がリセットされました。キーページで復元または新規作成してください。\u{1e}" +
 "このデバイスはすでにこのキー保管庫のキーを保持しています\u{1e}" +
 "他のデバイスで承認\u{1e}" +
 "別の認証済みデバイスがオンラインである必要があります\u{1e}" +
+"{n} 件\u{1e}" +
+"{device}，{when}\u{1e}" +
+"封存済みの以前の保管庫\u{1e}" +
 "{name} にキーをリクエスト\u{1e}" +
 "自分の他のデバイスにリクエスト\u{1e}" +
 "管理者\u{1e}" +
@@ -19180,6 +19241,7 @@ let ja_packed : String =
 "このワークスペースのキー保管庫に未参加です\u{1e}" +
 "保存先\u{1e}" +
 "非表示\u{1e}" +
+"{n} 台のステーションの更新が必要です\u{1e}" +
 "キー保管庫の確認コードをコピーしました\u{1e}" +
 "他の事前登録デバイスで参加を確認する際にこのコードを照合してください\u{1e}" +
 "キー保管庫の確認コード\u{1e}" +
@@ -19215,14 +19277,35 @@ let ja_packed : String =
 "未参加\u{1e}" +
 "現在のアカウント\u{1e}" +
 "承認者を選んでリクエストすると、その相手だけに通知されます\u{1e}" +
+"キーページを開く\u{1e}" +
+"以前のキー保管庫はステーションに封存されています。他のデバイスで承認するか、リセットして新しく作成できます。\u{1e}" +
+"以前のキー保管庫はステーションに封存されています。他のデバイスで承認するか、リカバリーキーでロック解除できます。\u{1e}" +
+"キー保管庫を復元\u{1e}" +
+"以下のステーションを更新するとリセットが自動同期されます。\u{1e}" +
+"以下のステーションはオンラインになるとリセットを自動同期します。\u{1e}" +
+"ステーションの更新が必要\u{1e}" +
 "リカバリーワードで復元\u{1e}" +
 "以前の個人キー庫を復元\u{1e}" +
 "{n} 件の保管庫を復元しました（破損または検証できない旧シークレット {u} 件は移行できませんでした）\u{1e}" +
 "この個人キー保管庫には現在利用可能なリカバリーコードがありません。このデバイスを紛失した際に復元できるよう、他の信頼済みデバイスを少なくとも 1 台保持してください。\u{1e}" +
+"予期しないリセットを検出しました\u{1e}" +
 "リセットを確認\u{1e}" +
 "リセットすると新しいキー保管庫が作成されます。以前の暗号化されたシークレットは復元できません（古いステーション上の暗号文は消去されません）。\u{1e}" +
 "キー保管庫をリセット\u{1e}" +
 "キー保管庫をリセット\u{1e}" +
+"以前の保管庫\u{1e}" +
+"未削除のまま封存\u{1e}" +
+"過去 7 日以内に別の信頼済みデバイスがアクティブでした。利用できないことを確認してからリセットしてください。\u{1e}" +
+"共有保管庫\u{1e}" +
+"管理者の再承認が必要\u{1e}" +
+"キー保管庫をリセット\u{1e}" +
+"キー保管庫をリセット\u{1e}" +
+"リセットを再開\u{1e}" +
+"以前のキー保管庫は封存されています。再開して新しい保管庫を作成してください。\u{1e}" +
+"キー保管庫のリセット未完了\u{1e}" +
+"以前の保管庫を復元\u{1e}" +
+"以前のキー保管庫に切り替え、現在の新しい保管庫はそのまま封存されます。\u{1e}" +
+"以前の保管庫を復元\u{1e}" +
 "有効にする\u{1e}" +
 "有効にすると承認済みデバイスでのみ復号でき、他のデバイスから開くにはオンラインでの承認が必要になります。\u{1e}" +
 "個人キー保管庫は承認済みデバイスでのみ復号されます。未承認のデバイスから開くには、オンラインの承認済みデバイスによる承認が必要です。\u{1e}" +
@@ -19256,6 +19339,7 @@ let ja_packed : String =
 "お使いのデバイス「{device}」で個人キー保管庫が有効化され、このデバイスが信頼済みデバイスに設定されました。\u{1e}" +
 "お使いの別のデバイスで個人キー保管庫が有効化され、このデバイスが信頼済みデバイスに設定されました。\u{1e}" +
 "リカバリーキーでロック解除\u{1e}" +
+"ステーションの同期待ち\u{1e}" +
 "確認して閉じる\u{1e}" +
 "閉じると、この 24 個のリカバリーワードは二度と表示されません。コピー、ファイル保存、または書き留めて安全に保管したことをご確認ください。\u{1e}" +
 "リカバリーワードの保存確認\u{1e}" +
@@ -24582,9 +24666,14 @@ let ko_packed : String =
 "Enter · ⏎\u{1e}" +
 "터미널\u{1e}" +
 "{name} 입력 중\u{1e}" +
+"키 보관함 복구\u{1e}" +
+"신뢰 기기 목록이 재설정되었습니다. 키 페이지에서 복구하거나 새 보관함을 만드세요.\u{1e}" +
 "이 기기는 이미 이 키 보관함의 키를 보유하고 있습니다\u{1e}" +
 "다른 기기에서 승인\u{1e}" +
 "다른 승인된 기기가 온라인 상태여야 합니다\u{1e}" +
+"{n}개\u{1e}" +
+"{device}, {when}\u{1e}" +
+"보관된 이전 키 보관함\u{1e}" +
 "{name}님에게 키 요청\u{1e}" +
 "내 다른 기기에 요청\u{1e}" +
 "관리자\u{1e}" +
@@ -24625,6 +24714,7 @@ let ko_packed : String =
 "아직 이 워크스페이스 키 보관함에 참여하지 않음\u{1e}" +
 "저장 위치\u{1e}" +
 "숨기기\u{1e}" +
+"스테이션 {n}대 업데이트 필요\u{1e}" +
 "키 보관함 확인 코드 복사됨\u{1e}" +
 "다른 기기에서 참여를 확인할 때 이 코드를 대조하세요\u{1e}" +
 "키 보관함 확인 코드\u{1e}" +
@@ -24660,14 +24750,35 @@ let ko_packed : String =
 "미참여\u{1e}" +
 "본인\u{1e}" +
 "승인자를 선택해 요청하면 선택한 대상에게만 알림이 전송됩니다\u{1e}" +
+"키 페이지 열기\u{1e}" +
+"이전 키 보관함이 스테이션에 봉인되어 있습니다. 다른 기기에서 승인하거나 재설정하여 새 보관함을 만들 수 있습니다.\u{1e}" +
+"이전 키 보관함이 스테이션에 봉인되어 있습니다. 다른 기기에서 승인하거나 복구 키로 잠금을 해제할 수 있습니다.\u{1e}" +
+"키 보관함 복구\u{1e}" +
+"다음 스테이션을 업데이트하면 재설정이 자동으로 동기화됩니다.\u{1e}" +
+"다음 스테이션이 온라인 상태가 되면 재설정이 자동으로 동기화됩니다.\u{1e}" +
+"스테이션 업데이트 필요\u{1e}" +
 "복구 단어로 복구\u{1e}" +
 "이전 개인 키 볼트 복구\u{1e}" +
 "{n}개의 보관함을 복구했습니다(손상되었거나 검증할 수 없는 이전 비밀 {u}개는 마이그레이션하지 못했습니다)\u{1e}" +
 "이 개인 키 보관함에는 현재 사용 가능한 복구 코드가 없습니다. 이 기기를 분실했을 때 복구할 수 있도록 다른 신뢰할 수 있는 기기를 최소 한 대 이상 유지하세요.\u{1e}" +
+"예기치 않은 재설정이 감지되었습니다\u{1e}" +
 "재설정 확인\u{1e}" +
 "재설정하면 새 키 보관함이 시작됩니다. 이전에 암호화된 비밀은 복구할 수 없습니다(기존 스테이션의 암호문은 삭제되지 않습니다).\u{1e}" +
 "키 보관함 재설정\u{1e}" +
 "키 보관함 재설정\u{1e}" +
+"이전 보관함\u{1e}" +
+"삭제 없이 보관\u{1e}" +
+"최근 7일 이내에 다른 신뢰 기기가 활동했습니다. 사용할 수 없는지 확인한 뒤 재설정하세요.\u{1e}" +
+"공유 보관함\u{1e}" +
+"관리자 재승인 필요\u{1e}" +
+"키 보관함 재설정\u{1e}" +
+"키 보관함 재설정\u{1e}" +
+"재설정 계속\u{1e}" +
+"이전 키 보관함이 보관되어 있습니다. 계속해서 새 보관함을 만드세요.\u{1e}" +
+"키 보관함 재설정 미완료\u{1e}" +
+"이전 키 보관함 복원\u{1e}" +
+"이전 키 보관함으로 전환하며 현재 새 보관함은 그대로 보관됩니다.\u{1e}" +
+"이전 키 보관함 복원\u{1e}" +
 "켜기\u{1e}" +
 "켜면 승인된 기기에서만 키 보관함을 복호화할 수 있으며, 다른 기기는 온라인 승인을 받아야 열 수 있습니다.\u{1e}" +
 "개인 키 보관함은 승인된 기기에서만 복호화됩니다. 승인되지 않은 다른 기기는 승인된 기기가 온라인일 때 승인을 받아야 열 수 있습니다.\u{1e}" +
@@ -24701,6 +24812,7 @@ let ko_packed : String =
 "회원님의 기기 '{device}'에서 개인 키 보관함을 켜고 이 기기를 신뢰할 수 있는 기기로 지정했습니다.\u{1e}" +
 "회원님의 다른 기기에서 개인 키 보관함을 켜고 이 기기를 신뢰할 수 있는 기기로 지정했습니다.\u{1e}" +
 "복구 키로 잠금 해제\u{1e}" +
+"스테이션 동기화 대기 중\u{1e}" +
 "확인 후 닫기\u{1e}" +
 "창을 닫으면 이 24개의 복구 단어를 다시 볼 수 없습니다. 복사하거나 파일로 저장하거나 따로 적어 안전하게 보관했는지 확인하세요.\u{1e}" +
 "복구 단어 저장 확인\u{1e}" +
@@ -30027,9 +30139,14 @@ let zh_packed : String =
 "回车 · ⏎\u{1e}" +
 "终端\u{1e}" +
 "{name} 控制中\u{1e}" +
+"恢复密钥库\u{1e}" +
+"受信任设备列表已重置，前往密钥页恢复或新建密钥库。\u{1e}" +
 "此设备已获该密钥库的钥匙，无需重复申请\u{1e}" +
 "在其他设备上批准\u{1e}" +
 "需要另一台已授权设备当前在线\u{1e}" +
+"{n} 个\u{1e}" +
+"{device}，{when}\u{1e}" +
+"已封存的旧密钥库\u{1e}" +
 "向 {name} 申请授权\u{1e}" +
 "向我的其它设备申请\u{1e}" +
 "管理员\u{1e}" +
@@ -30070,6 +30187,7 @@ let zh_packed : String =
 "尚未加入此团队密钥库\u{1e}" +
 "保存到\u{1e}" +
 "隐藏\u{1e}" +
+"{n} 台站点需升级\u{1e}" +
 "已复制密钥库核对码\u{1e}" +
 "其他预登记设备确认加入时请核对此码\u{1e}" +
 "密钥库核对码\u{1e}" +
@@ -30105,14 +30223,35 @@ let zh_packed : String =
 "未加入\u{1e}" +
 "当前账号\u{1e}" +
 "选择一位授权人发送申请，只通知对方，不打扰其他人\u{1e}" +
+"前往密钥页\u{1e}" +
+"原有密钥库封存在站点上。可在其他设备上批准，或重置以新建密钥库。\u{1e}" +
+"原有密钥库封存在站点上。可在其他设备上批准，或用恢复密钥解锁。\u{1e}" +
+"恢复密钥库\u{1e}" +
+"升级以下站点后将自动同步密钥库重置。\u{1e}" +
+"以下站点上线后将自动同步密钥库重置。\u{1e}" +
+"站点需升级\u{1e}" +
 "用恢复词找回\u{1e}" +
 "找回之前的个人密钥库\u{1e}" +
 "已恢复 {n} 个库，另有 {u} 条受损或无法验证的旧密钥未能迁移\u{1e}" +
 "这个个人密钥库目前没有可用的恢复码。请保留至少一台其他受信任设备，以便本机丢失时找回。\u{1e}" +
+"检测到异常重置\u{1e}" +
 "确认重置\u{1e}" +
 "重置将为你开启全新的密钥库。旧密钥库中已加密的秘密无法找回（旧站点上的密文不会被清除）。\u{1e}" +
 "重置密钥库\u{1e}" +
 "重置密钥库\u{1e}" +
+"旧密钥库\u{1e}" +
+"封存保留，不删除\u{1e}" +
+"7 天内有其他受信任设备活跃，请确认已无法使用后再重置。\u{1e}" +
+"共享密钥库\u{1e}" +
+"需管理员重新批准\u{1e}" +
+"重置密钥库\u{1e}" +
+"重置密钥库\u{1e}" +
+"继续重置\u{1e}" +
+"旧密钥库已封存，继续以创建新密钥库。\u{1e}" +
+"密钥库重置未完成\u{1e}" +
+"恢复旧密钥库\u{1e}" +
+"将切回原有密钥库，当前新建密钥库会封存保留。\u{1e}" +
+"恢复旧密钥库\u{1e}" +
 "确认开启\u{1e}" +
 "开启后仅已授权设备可解密，其他设备需在线批准后才能打开。\u{1e}" +
 "密钥库仅在已授权的设备上解密。尚未授权的其他设备需要由已授权设备在线批准后才能打开。\u{1e}" +
@@ -30146,6 +30285,7 @@ let zh_packed : String =
 "你的设备「{device}」开启了个人密钥库，并将本设备设为受信任设备。\u{1e}" +
 "你的另一台设备开启了个人密钥库，并将本设备设为受信任设备。\u{1e}" +
 "输入恢复密钥解锁\u{1e}" +
+"等待站点同步\u{1e}" +
 "确认关闭\u{1e}" +
 "关闭后将无法再次查看这 24 个词的恢复码。请确认已通过复制、保存文件或抄写妥善保存。\u{1e}" +
 "确认已保存恢复码\u{1e}" +
@@ -35472,9 +35612,14 @@ let zh_tw_packed : String =
 "Enter · ⏎\u{1e}" +
 "終端機\u{1e}" +
 "{name} 控制中\u{1e}" +
+"復原金鑰庫\u{1e}" +
+"受信任裝置清單已重設，前往金鑰頁復原或新建金鑰庫。\u{1e}" +
 "此裝置已取得該金鑰庫的鑰匙，無需重複申請\u{1e}" +
 "在其他裝置上批准\u{1e}" +
 "需要另一台已授權裝置目前線上\u{1e}" +
+"{n} 個\u{1e}" +
+"{device}，{when}\u{1e}" +
+"已封存的舊金鑰庫\u{1e}" +
 "向 {name} 申請授權\u{1e}" +
 "向我的其他裝置申請\u{1e}" +
 "管理員\u{1e}" +
@@ -35515,6 +35660,7 @@ let zh_tw_packed : String =
 "尚未加入此團隊金鑰庫\u{1e}" +
 "儲存到\u{1e}" +
 "隱藏\u{1e}" +
+"{n} 台站點需升級\u{1e}" +
 "已複製金鑰庫核對碼\u{1e}" +
 "其他預先登記裝置確認加入時請核對此碼\u{1e}" +
 "金鑰庫核對碼\u{1e}" +
@@ -35550,14 +35696,35 @@ let zh_tw_packed : String =
 "未加入\u{1e}" +
 "目前帳號\u{1e}" +
 "選擇一位授權人送出申請，只通知對方，不打擾其他人\u{1e}" +
+"前往金鑰頁\u{1e}" +
+"原有金鑰庫封存在站點上。可在其他裝置上核准，或重設以新建金鑰庫。\u{1e}" +
+"原有金鑰庫封存在站點上。可在其他裝置上核准，或用復原金鑰解鎖。\u{1e}" +
+"復原金鑰庫\u{1e}" +
+"升級以下站點後將自動同步金鑰庫重設。\u{1e}" +
+"以下站點上線後將自動同步金鑰庫重設。\u{1e}" +
+"站點需升級\u{1e}" +
 "用恢復詞找回\u{1e}" +
 "找回先前的個人金鑰庫\u{1e}" +
 "已恢復 {n} 個庫，另有 {u} 條受損或無法驗證的舊金鑰未能遷移\u{1e}" +
 "這個個人金鑰庫目前沒有可用的復原碼。請保留至少一台其他受信任裝置，以便本機遺失時找回。\u{1e}" +
+"偵測到異常重設\u{1e}" +
 "確認重設\u{1e}" +
 "重設將為你開啟全新的金鑰庫。舊金鑰庫中已加密的秘密無法找回（舊站點上的密文不會被清除）。\u{1e}" +
 "重設金鑰庫\u{1e}" +
 "重設金鑰庫\u{1e}" +
+"舊金鑰庫\u{1e}" +
+"封存保留，不刪除\u{1e}" +
+"7 天內有其他受信任裝置活躍，請確認已無法使用後再重設。\u{1e}" +
+"共享金鑰庫\u{1e}" +
+"需管理員重新核准\u{1e}" +
+"重設金鑰庫\u{1e}" +
+"重設金鑰庫\u{1e}" +
+"繼續重設\u{1e}" +
+"舊金鑰庫已封存，繼續以建立新金鑰庫。\u{1e}" +
+"金鑰庫重設未完成\u{1e}" +
+"復原舊金鑰庫\u{1e}" +
+"將切回原有金鑰庫，目前新建金鑰庫會封存保留。\u{1e}" +
+"復原舊金鑰庫\u{1e}" +
 "確認開啟\u{1e}" +
 "開啟後僅已授權裝置可解密，其他裝置需線上核准後才能開啟。\u{1e}" +
 "金鑰庫僅在已授權的裝置上解密。尚未授權的其他裝置需要由已授權裝置線上核准後才能開啟。\u{1e}" +
@@ -35591,6 +35758,7 @@ let zh_tw_packed : String =
 "你的裝置「{device}」開啟了個人金鑰庫，並將本裝置設為受信任裝置。\u{1e}" +
 "你的另一台裝置開啟了個人金鑰庫，並將本裝置設為受信任裝置。\u{1e}" +
 "輸入復原金鑰解鎖\u{1e}" +
+"等待站點同步\u{1e}" +
 "確認關閉\u{1e}" +
 "關閉後將無法再次檢視這 24 個詞的復原碼。請確認已透過複製、儲存檔案或抄寫妥善保存。\u{1e}" +
 "確認已儲存復原碼\u{1e}" +

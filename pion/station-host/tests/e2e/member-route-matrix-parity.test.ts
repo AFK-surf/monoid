@@ -278,6 +278,7 @@ const EXCLUDED_ROUTES: Record<string, string[]> = {
     "GET /vault/plain",
     "GET /vault/plain/item",
     "GET /vault/requests",
+    "GET /vault/resets",
     "GET /vault/uses",
     "GET /vault/vaults",
     "POST /browser/sign-ins/:p/deny",
@@ -324,6 +325,7 @@ const EXCLUDED_ROUTES: Record<string, string[]> = {
     "PUT /vault/joins/dismiss",
     "PUT /vault/plain",
     "PUT /vault/plain/lasts",
+    "PUT /vault/reset",
     "PUT /vault/vaults",
   ],
   "Changes the release, station lifecycle or backup state": [

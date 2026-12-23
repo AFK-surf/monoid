@@ -7,8 +7,8 @@ import * as wasm from "../../pion/rules/js/rules-wasm.mjs";
 import { handover, world } from "./lock-moved-world.ts";
 import { walk, walkOf } from "./rules-walk.ts";
 
-test("the shared API exports all 39 Pion rules unchanged", () => {
-  assert.equal(rules.RULES_FUNCTIONS.length, 39);
+test("the shared API exports all 42 Pion rules unchanged", () => {
+  assert.equal(rules.RULES_FUNCTIONS.length, 42);
   assert.deepEqual(Object.keys(wasm).sort(), [...rules.RULES_FUNCTIONS, "initWasm", "preloadWasm", "wasmMemoryStats", "releaseLockHandle"].sort());
   for (const name of rules.RULES_FUNCTIONS) assert.equal(rules[name], wasm[name], name);
 });

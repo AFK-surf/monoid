@@ -13,10 +13,34 @@ import { moveResults } from "./result.ts";
 import { Moves } from "./station.ts";
 import { moveRoutes } from "./routes.ts";
 import { managesStation } from "../mesh/credential.ts";
+import { personChainsOf, seenDevicesOf } from "../cloud/state.ts";
+import { type BoxCert, type VaultReset, certOk, vaultResetOk } from "../vault/crypto.ts";
+import { applyResetEntriesForMove } from "../vault/reset.ts";
 import { plainStore } from "../vault/plain.ts";
 import { vaultStore } from "../vault/store.ts";
+import type { LockState } from "../../../shared/lock.ts";
+import type { DatabaseSync } from "node:sqlite";
 import type { JobRow, Store as StoreT } from "../store/store.ts";
 import type { CarriedJob } from "../replica/carry.ts";
+
+export function vaultResetOwnersOf(db: DatabaseSync, ws: string): string[] {
+  const resetSubs: string[] = [];
+  try {
+    let after = "";
+    while (true) {
+      const rows = db.prepare("SELECT DISTINCT sub FROM vault_resets WHERE ws = ? AND sub > ? ORDER BY sub LIMIT 500").all(ws, after) as { sub: string }[];
+      if (rows.length === 0) break;
+      for (const r of rows) {
+        resetSubs.push(r.sub);
+        after = r.sub;
+      }
+      if (rows.length < 500) break;
+    }
+  } catch (e) {
+    if (!(e instanceof Error ? e.message : String(e)).toLowerCase().includes("no such table")) throw e;
+  }
+  return resetSubs;
+}
 
 /// The groups of schedules a move back's stop is still ending here, by its `op`: the same stop asked again meanwhile
 /// waits for it.
@@ -187,10 +211,14 @@ export const MovesLive = Layer.effectDiscard(
       },
       keepSends: (sends, ws) => admin.keepSends(sends, ws),
       vault: {
-        owners: (ws) => [...new Set([
-          ...(store.db.prepare("SELECT DISTINCT owner FROM vault_plain WHERE ws = ? LIMIT 500").all(ws) as { owner: string }[]).map((r) => r.owner),
-          ...vaultStore(store.db, previous.pid === null).vaults(ws).map((x) => x.owner),
-        ])],
+        owners: (ws) => {
+          const resetSubs = vaultResetOwnersOf(store.db, ws);
+          return [...new Set([
+            ...(store.db.prepare("SELECT DISTINCT owner FROM vault_plain WHERE ws = ? LIMIT 500").all(ws) as { owner: string }[]).map((r) => r.owner),
+            ...vaultStore(store.db, previous.pid === null).vaults(ws).map((x) => x.owner),
+            ...resetSubs,
+          ])];
+        },
         // (each session's owners, of the grants it holds: one read for a page of chats)
         grantOwners: (keys) => {
           const out = new Map<string, string[]>();
@@ -207,7 +235,86 @@ export const MovesLive = Layer.effectDiscard(
           return out;
         },
         plain: plainStore(store.db),
-        vaults: vaultStore(store.db, previous.pid === null) as Json,
+        vaults: (() => {
+          const vs = vaultStore(store.db, previous.pid === null);
+          const held = {
+            version: () => vs.version(),
+            vaults: (w: string) => vs.vaults(w),
+            boxes: (w: string) => vs.boxes(w),
+            resets: (w: string) => vs.resets(w),
+            certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
+            resetOk: (l: LockState, r: VaultReset) => vaultResetOk(l, r) === null,
+          };
+          return {
+            vaults: (w: string) => vs.vaults(w),
+            vault: (w: string, id: string) => vs.vault(w, id),
+            items: (w: string, v: string) => vs.items(w, v),
+            item: (w: string, v: string, id: string) => vs.item(w, v, id),
+            putVault: (v: Json) => vs.putVault(v),
+            putItem: (i: Json) => vs.putItem(i),
+            forgetItem: (w: string, v: string, id: string) => vs.forgetItem(w, v, id),
+            forgetVault: (w: string, id: string) => vs.forgetVault(w, id),
+            resets: (w: string, sub?: string) => vs.resets(w, sub),
+            ownerSub: (w: string, owner: string) => {
+              if (!owner.includes("@")) return owner;
+              const lower = owner.toLowerCase();
+              for (const [sub, email] of seenDevicesOf(cloud).members(w)) {
+                if (email.toLowerCase() === lower && sub !== "") return sub;
+              }
+              return null;
+            },
+            ownerEmail: (w: string, ownerSub: string) => {
+              const seen = seenDevicesOf(cloud).members(w).get(ownerSub);
+              if (typeof seen === "string" && seen.includes("@")) return seen.toLowerCase();
+              const at = w === cloud.home() ? null : w;
+              const lockedEmail = cloud.locked(at)?.state?.members.get(ownerSub)?.email;
+              if (typeof lockedEmail === "string" && lockedEmail.includes("@")) return lockedEmail.toLowerCase();
+              try {
+                const rows = store.db.prepare("SELECT body FROM vault_requests WHERE ws = ?").all(w) as { body: string }[];
+                for (const r of rows) {
+                  try {
+                    const jb = JSON.parse(r.body) as Record<string, unknown>;
+                    const rSub = typeof jb.sub === "string" ? jb.sub : "";
+                    const rOwner = typeof jb.owner === "string" ? jb.owner.trim().toLowerCase() : "";
+                    if (rSub === ownerSub && rOwner.includes("@")) return rOwner;
+                  } catch { /* ignore malformed row */ }
+                }
+              } catch { /* ignore missing table */ }
+              return null;
+            },
+            chainsFor: (roots: string[]) => {
+              const pc = personChainsOf(cloud);
+              const out: Record<string, unknown[]> = {};
+              for (const r of roots) {
+                const kept = pc.kept(r);
+                if (kept !== null && kept.length > 0) out[r] = kept;
+              }
+              return out;
+            },
+            applyResets: (w: string, ownerSub: string, ownerEmail: string, resets: Json[], resetChains: Record<string, unknown[]>) => {
+              const chainMap = new Map<string, unknown[]>();
+              for (const [k, v] of Object.entries(resetChains)) {
+                if (Array.isArray(v) && v.length > 0) chainMap.set(k, v);
+              }
+              return applyResetEntriesForMove(
+                {
+                  db: store.db,
+                  vaults: vs,
+                  cloud,
+                  now: () => wall.now(),
+                  tellReset: (rec, hash) => events.tell("vault-reset", { ...rec, hash }, `vault-reset\0${rec.ws}\0${rec.sub}\0${rec.gen}`, { workspace: rec.ws, subs: [rec.sub] }),
+                  tellGrantsChanged: (ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }),
+                },
+                w,
+                ownerSub,
+                ownerEmail,
+                resets as VaultReset[],
+                chainMap,
+                held,
+              );
+            },
+          };
+        })(),
       },
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => moves.close()));

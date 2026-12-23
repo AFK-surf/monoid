@@ -233,7 +233,8 @@ export function taggedSigValid(key: string, sig: string, tag: string, digest: st
   }
 }
 
-const crypto = { sha256Hex: (s: string) => sha256(s).toString("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+export const lockRulesCrypto = { sha256Hex: (s: string) => sha256(s).toString("hex"), sigValid, validKeyId, endpointProof, taggedSigValid };
+const crypto = lockRulesCrypto;
 const held = new WeakMap<LockState, unknown>();
 // A lock state is a snapshot: apply makes a new one. These groups are made as its maps are copied, not at a lookup.
 const people = new WeakMap<LockState, { emails: Map<string, Member[]>; devices: Map<string, string[]> }>();

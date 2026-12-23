@@ -74,6 +74,10 @@ fn VaultActor::boxed_in_db(
   if cand_ids.length() == 0 { return true }
   cand_ids.sort()
 
+  let gen_before = match effective_reset_gen(self.handover, db, ws, owner_sub) {
+    Ok(g) => g
+    Err(_) => return false
+  }
   let owner_devs = locked_member_devices(lock_state, owner_sub)
   for req_id in cand_ids {
     let raw_fields = cand_fields.get(req_id).unwrap_or("")
@@ -97,6 +101,8 @@ fn VaultActor::boxed_in_db(
     }
     if already_sealed { continue }
     let sealed_res = db.tx_err(fn(tx : sql_db::Db) -> Result[Option[base_codec::Json], GrantError] {
+      let gen_now = effective_reset_gen_grant(self.handover, tx, ws, owner_sub)?
+      if gen_now != gen_before || !lock_person_matches_winning_reset_in_tx(tx, ws, owner_sub, lock_state, handover=Some(self.handover))? { return Ok(None) }
       let fresh_row = match tx.first("SELECT body FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(req_id)]) {
         Ok(Some(r)) => r
         Ok(None) => return Ok(None)
@@ -105,6 +111,9 @@ fn VaultActor::boxed_in_db(
       let fresh_raw = row_text(fresh_row, "body")
       let fresh = from_row(fresh_row, "body")?
       let sealed_arr = seal_save_for_devices(tx, ws, req_id, staged_fields, lock_state, owner_sub, owner_devs)?
+      if effective_reset_gen_grant(self.handover, tx, ws, owner_sub)? != gen_before || !lock_person_matches_winning_reset_in_tx(tx, ws, owner_sub, lock_state, handover=Some(self.handover))? {
+        return Ok(None)
+      }
       let updated_fields : Array[(String, base_codec::Json)] = match fresh {
         Obj(fs) => {
           let copy : Array[(String, base_codec::Json)] = []

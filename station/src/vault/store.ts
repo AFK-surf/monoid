@@ -2,7 +2,7 @@
 // and the box certificates the workspace's app devices published. Ciphertext and signatures only; who may write what is
 // checked before (crypto.ts). Each signing key has its own slot, even when two members use the same device id.
 import type { DatabaseSync } from "node:sqlite";
-import type { BoxCert, Item, JoinAsk, JoinDismiss, KeyAsk, Vault } from "./crypto.ts";
+import type { BoxCert, Item, JoinAsk, JoinDismiss, KeyAsk, Vault, VaultReset } from "./crypto.ts";
 import { hasInvalidVaultMembers, initializeVaultMembers, vaultMembersComplete } from "./member-index.ts";
 import { installSchema } from "./schema-install.ts";
 
@@ -40,6 +40,19 @@ CREATE TABLE IF NOT EXISTS vault_box_signers (
 -- append-only log), so creating this partial index is sub-millisecond and guarantees 0 temp B-trees on discovery.
 CREATE INDEX IF NOT EXISTS vaults_workspace_active ON vaults (ws, id DESC)
   WHERE json_valid(body) AND json_extract(body, '$.scope') = 'workspace' AND json_type(body, '$.deleted') IS NOT 'true';
+CREATE TABLE IF NOT EXISTS vault_resets (
+  ws TEXT NOT NULL,
+  sub TEXT NOT NULL,
+  gen INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  prev TEXT NOT NULL,
+  from_root TEXT NOT NULL,
+  to_root TEXT NOT NULL,
+  device TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY (ws, sub, gen, hash)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS vault_ask_signers (
   ws TEXT NOT NULL,
   vault TEXT NOT NULL,
@@ -1019,6 +1032,47 @@ export class VaultStore {
       try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
       throw error;
     }
+  }
+
+  /// Append-only `vault_resets` records for `ws` (optionally filtered to `sub`), ordered by `sub, gen ASC, hash ASC`.
+  resets(ws: string, sub?: string): VaultReset[] {
+    const rows = (sub === undefined
+      ? this.#db.prepare("SELECT body FROM vault_resets WHERE ws = ? ORDER BY sub ASC, gen ASC, hash ASC").all(ws)
+      : this.#db.prepare("SELECT body FROM vault_resets WHERE ws = ? AND sub = ? ORDER BY gen ASC, hash ASC").all(ws, sub)) as { body: string }[];
+    return rows.map((r) => JSON.parse(r.body) as VaultReset);
+  }
+
+  /// Highest-`gen` reset record for `(ws, sub)` tie-broken by smallest canonical `hash`, if any.
+  latestReset(ws: string, sub: string): VaultReset | null {
+    const row = this.#db.prepare(
+      "SELECT body FROM vault_resets WHERE ws = ? AND sub = ? ORDER BY gen DESC, hash ASC LIMIT 1",
+    ).get(ws, sub) as { body: string } | undefined;
+    return row ? (JSON.parse(row.body) as VaultReset) : null;
+  }
+
+  /// Current append-only reset generation for `(ws, sub)` (`0` when never reset).
+  resetGeneration(ws: string, sub: string): number {
+    const row = this.#db.prepare(
+      "SELECT COALESCE(MAX(gen), 0) AS gen FROM vault_resets WHERE ws = ? AND sub = ?",
+    ).get(ws, sub) as { gen: number };
+    return row.gen;
+  }
+
+  /// Append-only insert for `move.vault.put` / sync copy; never deletes or overwrites an existing `(ws, sub, gen, hash)`.
+  putResetCopy(rec: VaultReset, hash: string): boolean {
+    const res = this.#db.prepare(
+      "INSERT OR IGNORE INTO vault_resets (ws, sub, gen, hash, prev, from_root, to_root, device, at, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(rec.ws, rec.sub, rec.gen, hash, rec.prev, rec.from, rec.to, rec.device, rec.at, JSON.stringify(rec));
+    if (res.changes > 0) {
+      this.#version++;
+      return true;
+    }
+    return false;
+  }
+
+  /// Bump the cache version after an external transaction appended a `vault_resets` row on this database.
+  noteResetWritten(): void {
+    this.#version++;
   }
 
   /// Remove stored asks that are now satisfied by `keys` (matching `device` and `box`) or belong to removed devices.

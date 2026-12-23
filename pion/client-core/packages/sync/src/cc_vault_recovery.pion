@@ -405,7 +405,9 @@ fn ClientCore::vault_sweep_keeps_soon(self : ClientCore, sub : String, ks : Arra
 
 /// Recovery entropy sealed for the person (`saveTofuWalRecovery`, `user: true`), in the keeps' turn: the slot it went
 /// to and the number it was written under (`slot_owner`), which alone lets it go of again before a keep holds it.
-fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : Bytes, pub_key : String, ok : () -> Bool, epoch : Int64, k : (Result[(String, Int64), protocol::CoreError]) -> Unit) -> Unit {
+/// When `unique_slot` is true (used by `vault.reset`), writes directly to the pubkey-derived slot so concurrent
+/// workspaces never share or clobber the default slot before `resetWal` persists `recoverySlot`.
+fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : Bytes, pub_key : String, ok : () -> Bool, epoch : Int64, k : (Result[(String, Int64), protocol::CoreError]) -> Unit, unique_slot~ : Bool = false) -> Unit {
   let slot = [""]
   let gen = [0L]
   self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
@@ -415,8 +417,13 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
       Some(w) => if vj_field(w, "localRecoveryPub") == Some(pub_key) { None } else { Some(match tofu_wal_slot_of(w, sub) { Ok(Some(x)) => x; _ => vault_core::recovery_slot(sub) }) }
       None => None
     }
-    let free = vault_core::recovery_slot_free(cur, sub, pub_key)
-    let s = if Some(free) == wal_slot { vault_core::recovery_slot_for(sub, pub_key) } else { free }
+    let s = if unique_slot {
+      vault_core::recovery_slot_for(sub, pub_key)
+    } else {
+      let free = vault_core::recovery_slot_free(cur, sub, pub_key)
+      let busy = Some(free) == wal_slot || self.vault_reset_wal_holds_slot_other_pub(sub, free, pub_key)
+      if busy { vault_core::recovery_slot_for(sub, pub_key) } else { free }
+    }
     match self.vault.host {
       None => then(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
       Some(host) =>
@@ -472,7 +479,7 @@ fn ClientCore::vault_drop_unstaged_k(self : ClientCore, sub : String, slot : Str
         let held = match w {
           Ok(x) => x == Some(slot)
           Err(_) => true
-        }
+        } || self.vault_reset_wal_holds_slot(sub, slot)
         match self.vault.host {
           Some(host) => if !held {
             self.vault.slot_owner.remove(slot)
@@ -485,6 +492,137 @@ fn ClientCore::vault_drop_unstaged_k(self : ClientCore, sub : String, slot : Str
       })
     })
   })
+}
+
+/// R3 P1-5: Fail-closed check whether any workspace's active `resetWal` for `sub` references `slot`.
+fn ClientCore::vault_reset_wal_holds_slot(self : ClientCore, sub : String, slot : String) -> Bool {
+  if slot.length() == 0 {
+    return false
+  }
+  let ws_ids : Array[String] = []
+  match store::list_workspaces(self.db) {
+    sql::SqlResult::Ok(ws_list) => {
+      for w in ws_list {
+        if w.id.length() > 0 && !ws_ids.contains(w.id) {
+          ws_ids.push(w.id)
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => return true
+  }
+  for k in self.vault.held_kept.keys() {
+    if k.length() > 0 && !ws_ids.contains(k) {
+      ws_ids.push(k)
+    }
+  }
+  for ws_id in ws_ids {
+    let raw = match store::get_workspace_pref(self.db, ws_id, "vault") {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => return true
+    }
+    match vault_core::held_of(ws_id, raw) {
+      Ok(wh) => {
+        match wh.get("resetWal") {
+          Some(w) if vj_text(w, "sub") == sub && vj_text(w, "step").length() > 0 && vj_text(w, "recoverySlot") == slot => return true
+          _ => ()
+        }
+      }
+      Err(_) => return true
+    }
+  }
+  false
+}
+
+/// R6 Astra P2-1: Mark any active `resetWal` for `sub` holding `slot` with `wordsConfirmed: true`
+/// so a subsequent `plannedVault` replay does not re-stage a pending recovery keep for already-confirmed words.
+fn ClientCore::vault_reset_mark_wal_confirmed(self : ClientCore, sub : String, slot : String) -> Result[Unit, protocol::CoreError] {
+  if sub.length() == 0 || slot.length() == 0 {
+    return Ok(())
+  }
+  let ws_ids : Array[String] = []
+  match store::list_workspaces(self.db) {
+    sql::SqlResult::Ok(ws_list) => {
+      for w in ws_list {
+        if w.id.length() > 0 && !ws_ids.contains(w.id) {
+          ws_ids.push(w.id)
+        }
+      }
+    }
+    sql::SqlResult::Err(e) => return Err(vault_storage_err(e.message))
+  }
+  for k in self.vault.held_kept.keys() {
+    if k.length() > 0 && !ws_ids.contains(k) {
+      ws_ids.push(k)
+    }
+  }
+  for ws_id in ws_ids {
+    let raw = match store::get_workspace_pref(self.db, ws_id, "vault") {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(e) => return Err(vault_storage_err(e.message))
+    }
+    let matched = match vault_core::held_of(ws_id, raw) {
+      Ok(wh) => match wh.get("resetWal") {
+        Some(w) if vj_text(w, "sub") == sub && vj_text(w, "step").length() > 0 && vj_text(w, "recoverySlot") == slot && !vj_true(w, "wordsConfirmed") => true
+        _ => false
+      }
+      Err(e) => return Err(vault_storage_err(e.to_string()))
+    }
+    if matched {
+      let ok = self.vault_change(ws_id, fn(he : VaultHeldEdit) -> Unit {
+        match vault_reset_wal_of(he, sub) {
+          Some(w) if vj_text(w, "step").length() > 0 && vj_text(w, "recoverySlot") == slot => {
+            he.put("resetWal", vault_merge(w, [("wordsConfirmed", base_codec::json_bool(true))]))
+          }
+          _ => ()
+        }
+      })
+      if !ok {
+        return Err(vault_err("vault_store_failed", "could not persist confirmed recovery flag in vault reset checkpoint"))
+      }
+      self.vault_touched(ws_id)
+    }
+  }
+  Ok(())
+}
+
+/// R4 Astra P1-1: Fail-closed check whether any workspace's active `resetWal` for `sub` holds `slot`
+/// under a different `recoveryPub` (prevents a new workspace setup from clobbering an interrupted reset's entropy).
+fn ClientCore::vault_reset_wal_holds_slot_other_pub(self : ClientCore, sub : String, slot : String, pub_key : String) -> Bool {
+  if slot.length() == 0 {
+    return false
+  }
+  let ws_ids : Array[String] = []
+  match store::list_workspaces(self.db) {
+    sql::SqlResult::Ok(ws_list) => {
+      for w in ws_list {
+        if w.id.length() > 0 && !ws_ids.contains(w.id) {
+          ws_ids.push(w.id)
+        }
+      }
+    }
+    sql::SqlResult::Err(_) => return true
+  }
+  for k in self.vault.held_kept.keys() {
+    if k.length() > 0 && !ws_ids.contains(k) {
+      ws_ids.push(k)
+    }
+  }
+  for ws_id in ws_ids {
+    let raw = match store::get_workspace_pref(self.db, ws_id, "vault") {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => return true
+    }
+    match vault_core::held_of(ws_id, raw) {
+      Ok(wh) => {
+        match wh.get("resetWal") {
+          Some(w) if vj_text(w, "sub") == sub && vj_text(w, "step").length() > 0 && vj_text(w, "recoverySlot") == slot && vj_text(w, "recoveryPub") != pub_key => return true
+          _ => ()
+        }
+      }
+      Err(_) => return true
+    }
+  }
+  false
 }
 
 /// The recovery entropy sealed under `slot` read for the person, asked with `reason` (`loadTofuWalRecovery`): none
@@ -509,8 +647,48 @@ fn ClientCore::vault_load_entropy_k(self : ClientCore, slot : String, reason : S
 }
 
 /// Words of a vault that may not have landed kept before it is written (`stageUnverifiedTofuRecovery`): `unverified`.
-fn ClientCore::vault_stage_keep_k(self : ClientCore, sub : String, ws : String, pub_key : String, vault_id : String, planned : base_codec::Json, slot : String, ok : () -> Bool, epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// When `skip_if_reset_confirmed` is true, re-reads disk `resetWal` inside the `recovery_keep_key(sub)` disk turn
+/// before writing; if `wordsConfirmed` is already true for `(ws, sub, slot)`, skips writing and leaves `staged_out` false.
+fn ClientCore::vault_stage_keep_k(
+  self : ClientCore,
+  sub : String,
+  ws : String,
+  pub_key : String,
+  vault_id : String,
+  planned : base_codec::Json,
+  slot : String,
+  ok : () -> Bool,
+  epoch : Int64,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  skip_if_reset_confirmed~ : Bool = false,
+  staged_out~ : Option[Array[Bool]] = None,
+) -> Unit {
+  let wrote = [false]
+  let done = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match staged_out {
+      Some(out) => if out.length() > 0 { out[0] = (r is Ok(_)) && wrote[0] }
+      None => ()
+    }
+    k(r)
+  }
   self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
+    if skip_if_reset_confirmed && slot.length() > 0 {
+      let raw = match store::get_workspace_pref(self.db, ws, "vault") {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => { then(Err(vault_storage_err(e.message))); return }
+      }
+      let confirmed = match vault_core::held_of(ws, raw) {
+        Ok(wh) => match wh.get("resetWal") {
+          Some(w) if vj_text(w, "sub") == sub && vj_text(w, "step").length() > 0 && vj_text(w, "recoverySlot") == slot && vj_true(w, "wordsConfirmed") => true
+          _ => false
+        }
+        Err(e) => { then(Err(vault_storage_err(e.to_string()))); return }
+      }
+      if confirmed {
+        then(Ok(None))
+        return
+      }
+    }
     let next : Array[vault_core::RecoveryKeep] = []
     for x in cur {
       if x.pub_key != pub_key {
@@ -518,8 +696,9 @@ fn ClientCore::vault_stage_keep_k(self : ClientCore, sub : String, ws : String, 
       }
     }
     next.push(vault_core::recovery_keep_new(sub, ws, pub_key, "unverified", Some(vault_id), Some(planned), slot))
+    wrote[0] = true
     then(Ok(Some(next)))
-  }, k)
+  }, done)
 }
 
 /// An `unverified` keep of `pub_key` made `committed` for `vault_id` once it is known to have landed
@@ -602,8 +781,13 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
           return
         }
         let to_delete : Array[String] = []
+        let held_by_reset : Array[String] = []
         for s in slots {
-          let mut owned = wal_slot == Some(s)
+          let reset_held = self.vault_reset_wal_holds_slot(sub, s)
+          if reset_held {
+            held_by_reset.push(s)
+          }
+          let mut owned = wal_slot == Some(s) || reset_held
           for x in rest {
             if x.slot == s {
               owned = true
@@ -611,6 +795,15 @@ fn ClientCore::vault_clear_keeps_k(self : ClientCore, sub : String, pub_key : Op
           }
           if !owned {
             to_delete.push(s)
+          }
+        }
+        for rs in held_by_reset {
+          match self.vault_reset_mark_wal_confirmed(sub, rs) {
+            Ok(_) => ()
+            Err(e) => {
+              then(Err(e))
+              return
+            }
           }
         }
         self.vault_delete_slots_k(to_delete, 0, fn(d : Result[Unit, protocol::CoreError]) -> Unit {

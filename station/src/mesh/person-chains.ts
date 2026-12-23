@@ -471,6 +471,54 @@ export class PersonChains {
     return out;
   }
 
+  /// Merge a candidate `to` chain for `PUT /vault/reset` (or `move.vault.put`) with whatever is already kept
+  /// (including `aside` and revocations via `keepRevoked`), enforcing `maxActiveCountable` for new active chains
+  /// WITHOUT mutating memory or disk until the caller finishes validation and calls `commit()`.
+  prepareResetChain(
+    genesis: string,
+    sub: string,
+    brought: unknown[] | null,
+    ws: string,
+    maxActiveCountable: number,
+  ): { ok: true; chain: Entry[]; changed: boolean; isNew: boolean; commit: () => void } | { ok: false; error: string } {
+    const had = this.#kept.get(genesis);
+    const hadAside = this.#aside.get(genesis) ?? [];
+    if (had === undefined && (brought === null || brought.length === 0)) {
+      return { ok: false, error: "target personal lock chain is missing; carry toChain with PUT /vault/reset" };
+    }
+    let nextKept: Kept;
+    let changed = false;
+    if (brought !== null && brought.length > 0) {
+      const parsed = entriesOf(brought);
+      if (parsed === null) return { ok: false, error: "invalid target personal lock chain entries" };
+      const was: Kept = { entries: had ?? [], aside: hadAside };
+      const t = keepRevoked(was, parsed, personRules(genesis, `person:${sub}`));
+      if (t.kept.entries.length === 0) {
+        return { ok: false, error: "invalid target personal lock chain" };
+      }
+      nextKept = t.kept;
+      changed = t.changed;
+    } else {
+      nextKept = { entries: had!, aside: hadAside };
+    }
+    if (had === undefined && !isRetiredChain(nextKept.entries)) {
+      const activeCount = this.#countable(sub).length;
+      if (activeCount >= maxActiveCountable) {
+        return { ok: false, error: "personal vault reset chain quota exceeded" };
+      }
+    }
+    const isNew = had === undefined;
+    return {
+      ok: true,
+      chain: nextKept.entries,
+      changed,
+      isNew,
+      commit: () => {
+        this.#store(genesis, nextKept, ws, changed, false);
+      },
+    };
+  }
+
   /// Checked and let in on it: its entries kept (as heard in `ws`, when said); then whoever listens told when the chain
   /// gone by moved.
   keep(genesis: string, chain: unknown[], ws: string | null = null, fork = false, uncapped = false): void {

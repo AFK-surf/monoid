@@ -398,15 +398,15 @@ test "p3(vault-boxes-growth): exact two-cert sort order, inspected row count <= 
   debug_assert(p3_box_count(r_del_resp.body) == 1 && p3_box_device_at(r_del_resp.body, 0) == dev2, "removed device excluded")
 
   st.devices.set(dev2, p3_clone_dev(dev_rec, dev2, false, dev_rec.sign_key))
-  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[]}", "own=false excluded")
+  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "own=false excluded")
 
   st.devices.set(dev2, p3_clone_dev(dev_rec, dev2, true, Some("ed25519:" + p_rep("0", 64))))
-  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[]}", "sign_key mismatch excluded")
+  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "sign_key mismatch excluded")
 
   st.devices.set(dev2, p3_clone_dev(dev_rec, dev2, true, dev_rec.sign_key))
   let alice_mem = match st.members.get("alice") { Some(m) => m; None => panic("alice") }
   let _ = st.members.remove("alice")
-  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[]}", "removed member excluded")
+  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "removed member excluded")
 
   st.members.set("alice", alice_mem)
   let dev_sk = match dev_rec.sign_key { Some(k) => k; None => "" }
@@ -419,13 +419,13 @@ test "p3(vault-boxes-growth): exact two-cert sort order, inspected row count <= 
     ("sig", form::Json::Obj([("key", form::Json::Str(dev_sk)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(p_rep("0", 128)))])),
   ])
   debug_assert(store.put_box(bad_cert).is_ok(), "put bad sig cert")
-  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[]}", "invalid sig excluded")
+  debug_assert(form::json_stringify(station_vault::handle_get_boxes(ctx, viewer2).body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}", "invalid sig excluded")
 
   // Empty lock inspects 0 rows
   p3_clear_devices(st)
   seen.count = 0
   let r_empty = station_vault::handle_get_boxes(ctx, viewer2)
-  debug_assert(form::json_stringify(r_empty.body) == "{\"boxes\":[]}" && seen.count == 0, "empty lock inspects 0 box rows")
+  debug_assert(form::json_stringify(r_empty.body) == "{\"boxes\":[],\"serves\":[\"vault-reset\"]}" && seen.count == 0, "empty lock inspects 0 box rows")
   db.close()
 }
 

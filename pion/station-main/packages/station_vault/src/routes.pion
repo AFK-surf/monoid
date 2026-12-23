@@ -1777,6 +1777,8 @@ pub fn handle_get_boxes(
   chains_fn : Option[(String) -> form::Json] = None,
   own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
   chain_paths_fn : Option[(String) -> form::Json] = None,
+  resets_fn : Option[(String) -> Array[form::Json]] = None,
+  safe_roots_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1830,7 +1832,17 @@ pub fn handle_get_boxes(
       ("boxes", form::Json::Arr(kept)),
       ("chains", form::Json::Obj(chain_fields)),
       ("roles", form::Json::Obj(role_fields)),
+      ("serves", form::Json::Arr([form::Json::Str("vault-reset")])),
     ]
+    match resets_fn {
+      Some(rfn) => {
+        let rs = rfn(l.ws)
+        if rs.length() > 0 {
+          resp_fields.push(("resets", form::Json::Arr(rs)))
+        }
+      }
+      None => ()
+    }
     match own_chains_fn {
       Some(ofn) if viewer.sub != "" => {
         let oc = ofn(l.ws, viewer.sub)
@@ -1860,7 +1872,22 @@ pub fn handle_get_boxes(
     if path_fields.length() > 0 {
       resp_fields.push(("chainPaths", form::Json::Obj(path_fields)))
     }
+    match safe_roots_fn {
+      Some(sfn) => match sfn(l.ws) {
+        form::Json::Obj(fs) if fs.length() > 0 => {
+          let filtered : Array[(String, form::Json)] = []
+          for i in 0..<fs.length() {
+            if l.members.contains(fs[i].0) { filtered.push(fs[i]) }
+          }
+          if filtered.length() > 0 {
+            resp_fields.push(("safeRoots", form::Json::Obj(filtered)))
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
     return route_ok(form::Json::Obj(resp_fields))
   }
-  route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))
+  route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept)), ("serves", form::Json::Arr([form::Json::Str("vault-reset")]))]))
 }

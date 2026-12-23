@@ -82,7 +82,7 @@ fn VaultActor::expire_held(self : VaultActor, entries : Map[String, Held], now :
   }
 }
 
-fn locked_item(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[(Item, Array[String]), GrantError] {
+fn locked_item_with_vault(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[(Item, Array[String], base_codec::Json), GrantError] {
   let row = match tx.first("SELECT v.body AS vault,i.body AS item FROM vault_items i JOIN vaults v ON v.ws=i.ws AND v.id=i.vault WHERE i.ws=? AND i.vault=? AND i.id=?", [text(ws), text(v), text(id)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err(Refused(404, "item unavailable"))
@@ -105,7 +105,12 @@ fn locked_item(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[
       limit
     }
   }
-  Ok((item, arr(vbody, "members")))
+  Ok((item, arr(vbody, "members"), vbody))
+}
+
+fn locked_item(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[(Item, Array[String]), GrantError] {
+  let (item, members, _) = locked_item_with_vault(tx, ws, v, id)?
+  Ok((item, members))
 }
 
 fn cross_item(tx : sql_db::Db, ws : String, session : String, v : String, id : String, expected_source_ws : String, expected_owner : String) -> Result[Item, GrantError] {

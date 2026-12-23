@@ -232,6 +232,8 @@ CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
     "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
+    "pion/client-core/test/fb241-core-node-e2e.test.mjs",
+    "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
     "pion/client-core/packages/core_abi/native/core_api.h",
@@ -484,8 +486,21 @@ def _is_host_token_pr_direct(path: str) -> bool:
         path in HOST_TOKEN_TESTS_EXACT
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
-        or path.startswith(("station/native/launcher/", "pion/launcher/"))
-        or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
+        or path.startswith(("station/native/launcher/", "pion/launcher/", "station/src/vault/"))
+        or path in (
+            "cloud/test/dev.ts",
+            "cloud/test/harness.ts",
+            "cloud/test/bundles.ts",
+            "station/src/api/routes/vault.ts",
+            "station/src/cloud/vault-lock.ts",
+            "pion/station-host/host_vault/src/vault_reset.pion",
+            "pion/station-main/packages/station_cloud/src/vault_lock.pion",
+            "pion/station-main/packages/station_vault/src/store.pion",
+            "pion/client-core/packages/sync/src/cc_vault_reset_run.pion",
+            "pion/client-core/packages/sync/src/cc_vault_reset.pion",
+            "pion/client-core/packages/sync/src/cc_vault_reset_view.pion",
+            "pion/client-core/packages/sync/src/cc_vault_recovery.pion",
+        )
     )
 
 

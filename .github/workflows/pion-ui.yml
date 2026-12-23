@@ -32,6 +32,8 @@ on:
       - "station/src/mesh/ws-records-routes.ts"
       - "station/src/move/routes.ts"
       - "pion/station-host/host_mesh/src/ws_records_plane.pion"
+      - "pion/station-host/host_vault/src/member_routes.pion"
+      - "pion/station-main/packages/station_vault/src/routes.pion"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
@@ -6389,6 +6391,8 @@ jobs:
             /pion/station-host/host_mesh/pion.lock
             /pion/station-host/host_mesh/pion.toml
             /pion/station-host/host_mesh/src/ws_records_plane.pion
+            /pion/station-host/host_vault/src/member_routes.pion
+            /pion/station-main/packages/station_vault/src/routes.pion
             /client/Cargo.lock
             /client/Cargo.toml
             /client/i18n

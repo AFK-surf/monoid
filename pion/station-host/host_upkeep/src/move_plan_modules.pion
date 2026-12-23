@@ -265,11 +265,20 @@ fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base
   let out : Array[base_codec::Json] = []
   let moved = move_vault_moved_load(data)
   let mut after = ""
+  let has_resets_table = match db.has_schema("table", "vault_resets") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
   while true {
-    let rows = match db.all(
-      "SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200",
-      [base_codec::json_str(ws), base_codec::json_str(after)],
-    ) { Ok(r) => r; Err(e) => return Err(e.message) }
+    let q = if has_resets_table {
+      "SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1 UNION SELECT sub AS o FROM vault_resets WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200"
+    } else {
+      "SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200"
+    }
+    let rows = match db.all(q, [base_codec::json_str(ws), base_codec::json_str(after)]) {
+      Ok(r) => r
+      Err(e) => return Err(e.message)
+    }
     for r in rows {
       match sql_db::row_val(r, "owner") {
         Str(o) if o != "" => {

@@ -23,6 +23,11 @@ on:
       - "pion/client-core/pion.lock"
       - "pion/client-core/packages/**"
       - "pion/client-core/packages/core_abi/native/core_api.h"
+      - "pion/client-core/test/fb241-core-node-e2e.test.mjs"
+      - "pion/client-core/test/fb241-core-pion-e2e.test.mjs"
+      - "station/src/vault/**"
+      - "station/src/api/routes/vault.ts"
+      - "station/src/cloud/vault-lock.ts"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
       - "pion/sched/packages/sched_plugin/**"
@@ -157,6 +162,7 @@ env:
             $dir/member-workspaces.test.ts $dir/member-archive-infer.test.ts $dir/hub-actions.test.ts
             $dir/projects-members.test.ts $dir/ops-members.test.ts $dir/machine-sessions.test.ts) ;;
         token:core-station) files=($dir/core-station.test.ts $dir/core-local.test.ts) ;;
+        token:fb241-e2e) files=(pion/client-core/test/fb241-core-node-e2e.test.mjs pion/client-core/test/fb241-core-pion-e2e.test.mjs) ;;
         engines:hops)
           suite_args=(--test-name-pattern='Node → Pion|a mesh bind')
           files=($dir/cross-engine-handover.test.ts) ;;
@@ -2002,7 +2008,14 @@ jobs:
             /client/i18n/
             /pion/app/native/
             /pion/client-core/
+            /pion/station-host/pion.toml
+            /pion/station-host/pion.lock
+            /pion/station-host/host_vault/
+            /pion/station-host/host_native/
+            /pion/station-host/host_runtime/
             /pion/station-host/tests/e2e/
+            /pion/station-main/
+            /pion/sched/
             /pion/station/
             /pion/cli/
             /pion/runner/
@@ -2068,9 +2081,9 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_pnpm="" p_pnpm_cloud="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" unit_tmp=""
+          p_pnpm="" p_pnpm_cloud="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" p_fb241_bridge="" p_fb241="" unit_tmp=""
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_pnpm_cloud:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_pnpm_cloud:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241_bridge:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs" "$RUNNER_TEMP/fb241_pion_bridge_src"' EXIT
           # (two installs at once: only the claude token check needs cloud's packages, the station suites station's alone)
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm-cloud.log" 2>&1 & p_pnpm_cloud=$!
@@ -2127,6 +2140,21 @@ jobs:
           runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           mesh_node="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
           iroh_dir="$(node scripts/native.ts path iroh-relay linux-x64)"
+          shell_dir="$(node scripts/native.ts path shell linux-x64)"
+          fb241_bridge="$RUNNER_TEMP/fb241_pion_bridge"
+          fb241_bridge_src="$RUNNER_TEMP/fb241_pion_bridge_src"
+          # Emit the FB-241 Pion station bridge project without git credentials, then compile it with
+          # git_auth + shell:linux-x64 LIBRARY_PATH (and ensure-sqlite-dev's system sqlite3) so
+          # p_fb241 never sees git credentials or needs network access.
+          (
+            set -euo pipefail
+            node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --write-bridge-dir "$fb241_bridge_src" >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
+            env ${git_auth[@]+"${git_auth[@]}"} \
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+              LIBRARY_PATH="$shell_dir" \
+              pionc build -o "$fb241_bridge" "$fb241_bridge_src" \
+              >>"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
+          ) & p_fb241_bridge=$!
           load_suite token:workspaces
           env ${unit_env[@]+"${unit_env[@]}"} \
             STILLFAIL_MB_STATION_BIN="$host_bin" \
@@ -2155,6 +2183,18 @@ jobs:
             STILLFAIL_MESH_NATIVE="$mesh_node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 \
             && at "core and station's own end" & p_core=$!
+          wait "$p_fb241_bridge" || { p_fb241_bridge=""; cat "$RUNNER_TEMP/fb241-bridge-build.log"; exit 1; }
+          p_fb241_bridge=""
+          at "fb241 pion bridge built"
+          load_suite token:fb241-e2e
+          env ${unit_env[@]+"${unit_env[@]}"} \
+            PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+            E2E_PION_CORE_BIN="$E2E_PION_CORE_BIN" \
+            E2E_PION_SHELL_LIB_DIR="$E2E_PION_SHELL_LIB_DIR" \
+            FB241_PION_BRIDGE_BIN="$fb241_bridge" \
+            STILLFAIL_PION_READER="$reader_bin" \
+            node --import ./station/test/setup-env.mjs --test --experimental-strip-types --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/fb241-e2e.tap" 2>&1 \
+            && at "fb241 core-station e2e ended" & p_fb241=$!
           # (a short WORK: a runner's socket path is at most 108 bytes)
           wait "$p_pnpm_cloud" || { p_pnpm_cloud=""; cat "$RUNNER_TEMP/pnpm-cloud.log"; exit 1; }
           p_pnpm_cloud=""
@@ -2176,6 +2216,10 @@ jobs:
           at "core and station ended"
           # (each case ran: a core it could not build, a relay or a host not found skips them, never a green)
           verify_suite token:core-station "$RUNNER_TEMP/core-station.tap"
+          wait "$p_fb241" || { p_fb241=""; cat "$RUNNER_TEMP/fb241-e2e.tap"; exit 1; }
+          p_fb241=""
+          at "fb241 core-station e2e ended"
+          verify_suite token:fb241-e2e "$RUNNER_TEMP/fb241-e2e.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

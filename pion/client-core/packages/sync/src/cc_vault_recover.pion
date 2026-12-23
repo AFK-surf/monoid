@@ -442,19 +442,9 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
   if !self.vault_safe(ws) && (self.personal_standing() != "member" || self.lock_writes.personal.non_cas_head.is_some()) {
     let fence = self.personal_fence()
     let st_ids = self.vault_station_ids(ws)
-    // Snapshot station read timestamps before refreshing so we can count workspace-scoped unanswered stations.
-    let prev_at : Map[String, Int64] = Map::new()
-    match self.vault_held(ws) {
-      Ok(held_raw) => {
-        let h_pre = VaultHeldEdit::of(held_raw)
-        for sid in st_ids {
-          let at_val = match h_pre.get_in("at", sid) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-          prev_at.set(sid, at_val)
-        }
-      }
-      Err(_) => ()
-    }
-    self.vault_recover_read_k(ws, st_ids, 0, fn() -> Unit {
+    // Astra #6: Explicitly collect stations whose `/vault/vaults`, `/vault/items`, and `/vault/boxes` all answered.
+    let answered_vault_sids : Array[String] = []
+    self.vault_recover_read_k(ws, st_ids, 0, answered_vault_sids, fn() -> Unit {
       self.personal_refresh_with_pin_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
         if self.account_epoch != epoch || self.membership.effective_sub() != sub0 {
           k(Err(self.vault_stale()))
@@ -467,22 +457,11 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
         }
         // Count unanswered stations strictly within the current workspace `ws`.
         let mut ws_unanswered = 0
-        let cur_at_map : Map[String, Int64] = Map::new()
-        match self.vault_held(ws) {
-          Ok(held_raw) => {
-            let h_post = VaultHeldEdit::of(held_raw)
-            for sid in st_ids {
-              let at_val = match h_post.get_in("at", sid) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-              cur_at_map.set(sid, at_val)
-            }
-          }
-          Err(_) => ()
-        }
         for sid in st_ids {
           let addr = ws + "/" + sid
           let lock_answered = self.lock_writes.personal.read.shown_last.contains(addr)
-          let vault_answered = cur_at_map.get(sid).unwrap_or(0L) > prev_at.get(sid).unwrap_or(0L)
-          if !lock_answered && !vault_answered {
+          let vault_answered = answered_vault_sids.contains(sid)
+          if !lock_answered || !vault_answered {
             ws_unanswered = ws_unanswered + 1
           }
         }
@@ -681,7 +660,7 @@ fn ClientCore::vault_recover_member_k(
       None => false
     }
     if fresh {
-      self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, begin)
+      self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, [], begin)
     } else {
       begin()
     }
@@ -717,13 +696,20 @@ fn ClientCore::vault_recover_member_k(
 }
 
 /// The stations `ids` of `ws` read again one after the other (`readStationChecked(..., { force: true })`), whatever each
-/// answers; `k` once all were.
-fn ClientCore::vault_recover_read_k(self : ClientCore, ws : String, ids : Array[String], i : Int, k : () -> Unit) -> Unit {
+/// answers; records each `sid` whose vault/items/boxes reads all succeeded in `answered`; `k` once all were.
+fn ClientCore::vault_recover_read_k(self : ClientCore, ws : String, ids : Array[String], i : Int, answered : Array[String], k : () -> Unit) -> Unit {
   if i >= ids.length() {
     k()
     return
   }
-  self.vault_read_station_k(ws + "/" + ids[i], true, fn() -> Unit { self.vault_recover_read_k(ws, ids, i + 1, k) })
+  let sid = ids[i]
+  let addr = ws + "/" + sid
+  self.vault_read_station_ok_k(addr, true, fn(ok_this : Bool) -> Unit {
+    if ok_this && !answered.contains(sid) {
+      answered.push(sid)
+    }
+    self.vault_recover_read_k(ws, ids, i + 1, answered, k)
+  })
 }
 
 /// The `i`-th vault held as the recovery began, as it is held now.

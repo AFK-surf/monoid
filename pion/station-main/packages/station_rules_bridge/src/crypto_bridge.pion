@@ -557,6 +557,81 @@ pub fn vault_crypto_with(
   }
 }
 
+pub fn vault_reset_hash(raw : form::Json) -> Result[String, String] {
+  let text = vault::vault_reset_text(raw)?
+  Ok(sha256_hex_str(text))
+}
+
+pub fn vault_reset_ok(
+  to_lock : vault::LockView,
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  vault::vault_reset_ok(to_lock, raw, vault_crypto_with(verify_fn))
+}
+
+/// Shared Rule 0 historical verification: verifies `chain` via `lock::fold_person` and checks that
+/// `(record.device, record.sig.key)` appeared as a device `sign_key` anywhere in `chain`'s history
+/// (NOT `signed_log_keys`), regardless of whether that device was later removed or the chain retired.
+pub fn vault_reset_history_ok(
+  ws : String,
+  sub : String,
+  chain : Array[form::Json],
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  let lc = lock_crypto_with(verify_fn)
+  let p = match lock::fold_person(chain, sub, lc) {
+    Ok(res) => res
+    Err(e) => return Some(lock::error_msg(e))
+  }
+  let signers = lock::person_signer_history(chain, lc)
+  vault::vault_reset_history_ok(ws, sub, p.genesis, signers, raw, vault_crypto_with(verify_fn))
+}
+
+/// Cryptographic self-signature check for a historical `vault.reset` record whose `to` chain has since retired.
+pub fn vault_reset_sig_ok(
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Bool {
+  let text = match vault::vault_reset_text(raw) {
+    Ok(t) => t
+    Err(_) => return false
+  }
+  let prefix = "stillfail-vault-reset/1\n"
+  if !text.starts_with(prefix) { return false }
+  let body_canon = text.slice(prefix.length(), text.length())
+  let sig = match form::json_field(Some(raw), "sig") {
+    Some(s) => s
+    None => return false
+  }
+  record_sig_valid_with(sig, "stillfail-vault-reset/1", body_canon, verify_fn)
+}
+
+/// Validate a `vault.reset` record against a single-person `lock::LockState`.
+pub fn vault_reset_ok_for_lock(
+  to_lock : lock::LockState,
+  raw : form::Json,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Option[String] {
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  for kv in to_lock.members.entries() { members.set(kv.0, true) }
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  for kv in to_lock.members.entries() { roles.set(kv.0, kv.1.role) }
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  for kv in to_lock.devices.entries() {
+    let d = kv.1
+    devices.set(kv.0, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own })
+  }
+  let extra : Array[(String, vault::Device, Array[String])] = []
+  for row in to_lock.extra_devices {
+    let d = row.0
+    extra.push((d.id, vault::Device::{ sub: d.sub, kind: d.kind, sign_key: d.sign_key, own: d.own }, row.1))
+  }
+  let lv = vault::LockView::{ ws: to_lock.ws, members, roles, devices, sign_keys: to_lock.sign_keys, extra_devices: extra }
+  vault_reset_ok(lv, raw, verify_fn=verify_fn)
+}
+
 // ── High-level lock & form wrappers (1:1 with `shared/lock.ts` and `lock-form.ts`) ──
 
 pub fn canonical(v : form::Json) -> Result[String, String] {

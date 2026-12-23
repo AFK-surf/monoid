@@ -703,6 +703,24 @@ export function browser_listing_ok_js(l) {
   return callJson("wasm_browser_listing_ok", JSON.stringify({ kind: l.kind, modes: l.modes, hosts: l.hosts }));
 }
 
+export function vault_reset_text_of(record) {
+  const rec = encodeRecord(record, false) ?? "null";
+  const out = callStr("wasm_vault_reset_text", rec);
+  if (out.startsWith("!")) throw new Error(out.slice(1));
+  return out;
+}
+
+export function vault_reset_ok_js(toLock, record, crypto) {
+  const rec = encodeRecord(record, false) ?? "null";
+  return callJson("wasm_vault_reset_ok", `{"lock":${encodeLockView(toLock)},"record":${rec}}`, crypto);
+}
+
+export function vault_reset_history_ok_js(ws, sub, chain, record, crypto) {
+  const ch = encodeRecord(chain, false) ?? "[]";
+  const rec = encodeRecord(record, false) ?? "null";
+  return callJson("wasm_vault_reset_history_ok", `{"ws":${JSON.stringify(ws)},"sub":${JSON.stringify(sub)},"chain":${ch},"record":${rec}}`, crypto);
+}
+
 export function signer_of_js(lock, key) {
   return callJson("wasm_signer_of", `{"lock":${encodeLockView(lock)},"key":${JSON.stringify(key)}}`);
 }

@@ -26,6 +26,10 @@ pub struct VaultHandover {
   frozen : AtomicInt
   // The station's shared grants (mine_pool.pion), one an item, owner and mode; taken only under `VaultActor.held`.
   pool : Mutex[Map[String, Pooled]]
+  // Per `(ws + "\n" + sub)` reset generation barrier to block stale plaintext sealing during `PUT /vault/reset`.
+  reset_gens : Mutex[Map[String, Int64]]
+  // Optional fresh snapshot of kept `person-chains.json` for Rule 0 succession descendant checks (P0-B, Send-safe).
+  chains_json : Mutex[Array[String]]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> VaultHandover {
@@ -48,7 +52,19 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
     settled_ch: settled_ch,
     frozen: AtomicInt::new(0),
     pool: Mutex::new(Map::new()),
+    reset_gens: Mutex::new(Map::new()),
+    chains_json: Mutex::new([""]),
   }
+}
+
+pub fn VaultHandover::set_chains_json(self : VaultHandover, raw : String) -> Unit {
+  self.chains_json.with_lock(fn(slot) {
+    slot[0] = raw
+  })
+}
+
+fn VaultHandover::chains_json_text(self : VaultHandover) -> String {
+  self.chains_json.with_lock(fn(slot) { slot[0] })
 }
 
 pub struct VaultActor {

@@ -134,6 +134,8 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         return_keys(here(), l, out)
         if settings::flag(settings::field(l, "me"), "ownStep") {
           out.push("own-step")
+        } else if settings::text(vaults().value, "state") == "orphaned" || settings::text(vaults().value, "state") == "resetting" {
+          out.push("vault-after-restart")
         }
         let standing = settings::text(settings::field(l, "own"), "standing")
         if standing == "member" {
@@ -192,6 +194,20 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
         if web { uses + "\n" + risk } else { uses }
       }, loc="src/sfpages/security.pion@stillfail")
       "own-step" => own_step_node(b, core, here)
+      "vault-after-restart" =>
+      sf::page_card_node(b, footed=true, fn(k) {
+        sf::card_lines_node(k, fn() { sf::t("web-pages.vault.afterRestartVault") }, words=fn() { sf::t("web-pages.vault.afterRestartVaultNote") }, loc="src/sfpages/security.pion@stillfail")
+        sf::card_foot_node(k, fn(f) {
+          sf::button_node(f, fn() {
+            if settings::text(vaults().value, "state") == "resetting" {
+              sf::t("web-pages.vault.resetResume")
+            } else {
+              sf::t("web-pages.vault.openVaultPage")
+            }
+          }, fn() { (core.push)(.Vault) }, tone=.Primary, card_words=true, loc="src/sfpages/security.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/security.pion@stillfail")
+      }, loc="src/sfpages/security.pion@stillfail")
       "root-reset" => root_reset_node(b, core, ws)
       "tofu-confirm" => vault_tofu_confirm_node(b, core, here, vaults)
       "off" => lock_off_node(b, core, ws, lock)

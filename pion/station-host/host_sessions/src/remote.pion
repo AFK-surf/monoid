@@ -575,7 +575,16 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
   let method = req.method()
   if method == "move.vault.put" {
-    req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request) {
+    let actor_opt = match self.vault { Some((runs, _)) => Some(runs.door.actor); None => None }
+    let ev = self.events
+    let ws_ev = req.workspace
+    let told = fn(t : host_vault::VaultTold) -> Unit {
+      ev.tell(t.name, t.data, t.to, Some(t.key))
+    }
+    let grants_told = fn() -> Unit {
+      ev.tell("vault-grants-changed", base_codec::json_obj([]), base_codec::json_obj([("workspace", base_codec::json_str(ws_ev))]), Some("vault-grants-changed\u{0}" + ws_ev))
+    }
+    req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request, actor_opt=actor_opt, told=Some(told), grants_told=Some(grants_told)) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
     })
