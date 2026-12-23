@@ -1,0 +1,181 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn w193_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w193_chat_guards_test: " + msg) }
+}
+
+fn w193_text(db : sql::Sql, q : String) -> String {
+  r20_text(db, q)
+}
+
+test "w193: ensure_chat_find and schema_open upgrade drifted triggers without rebuilding or clearing rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "w193-trigger-upgrade"
+  let core = csb_core(rt, s, name)
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(csh_row(1, 1, "s1", "idle"))]))
+  let _ = core.chat_find_turn()
+  let fill_mark = "42"
+  om_run(core.db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('" + store::CHAT_FIND_FILL + "', '" + fill_mark + "')")
+  om_run(core.db, "INSERT INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('" + TS_ST + "','c1',1,0,'c1','Chat 1',101,0,0,'{\"~slim\":1,\"title\":\"Chat 1\"}')")
+  let find_rowid_before = om_int(core.db, "SELECT rowid FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'")
+  let find_key_before = w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'")
+  // Downgrade both triggers to legacy unguarded SQL.
+  om_run(core.db, "DROP TRIGGER chat_find_set")
+  om_run(core.db, "CREATE TRIGGER chat_find_set AFTER UPDATE OF station, archived, id, json, last_active, thread ON chat BEGIN UPDATE chat_find SET key = '', last_active = coalesce(old.last_active, 0) WHERE old.archived = 0 AND station = old.station AND id = old.id; INSERT INTO chat_find (station, id, key, last_active) SELECT old.station, old.id, '', coalesce(old.last_active, 0) WHERE old.archived = 0 AND NOT EXISTS (SELECT 1 FROM chat_find WHERE station = old.station AND id = old.id); UPDATE chat_find SET key = '', last_active = coalesce(new.last_active, 0) WHERE new.archived = 0 AND station = new.station AND id = new.id; INSERT INTO chat_find (station, id, key, last_active) SELECT new.station, new.id, '', coalesce(new.last_active, 0) WHERE new.archived = 0 AND NOT EXISTS (SELECT 1 FROM chat_find WHERE station = new.station AND id = new.id); END")
+  om_run(core.db, "DROP TRIGGER chat_opened_named_drop_upd")
+  om_run(core.db, "CREATE TRIGGER chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat BEGIN DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id; DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session; END")
+  let old_find_sql = w193_text(core.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_find_set'")
+  let old_upd_sql = w193_text(core.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'")
+  w193_must(old_find_sql != "" && !old_find_sql.contains("OLD.made IS NEW.made"), "downgraded chat_find_set")
+  w193_must(old_upd_sql != "" && !old_upd_sql.contains("OLD.made IS NEW.made"), "downgraded chat_opened_named_drop_upd")
+  let at = s.ran.length()
+  let reopened = om_core_again(rt, s, name)
+  w193_must(co_ran(s, at, "DROP TABLE IF EXISTS chat_find") == 0, "must not rebuild chat_find")
+  w193_must(co_ran(s, at, "CREATE TABLE IF NOT EXISTS chat_opened_named") == 0, "must not recreate chat_opened_named")
+  let mut cleared = 0
+  for i in at..<s.ran.length() {
+    if s.ran[i].starts_with("DELETE FROM chat_opened_named") { cleared += 1 }
+  }
+  w193_must(cleared == 0, "must not clear chat_opened_named")
+  w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_find_set'").contains("OLD.made IS NEW.made"), "upgraded chat_find_set")
+  w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'").contains("OLD.made IS NEW.made"), "upgraded chat_opened_named_drop_upd")
+  w193_must(w193_text(reopened.db, "SELECT value FROM meta WHERE key='" + store::CHAT_FIND_FILL + "'") == fill_mark, "chat_find_fill preserved")
+  w193_must(om_int(reopened.db, "SELECT rowid FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == find_rowid_before, "chat_find rowid preserved")
+  w193_must(w193_text(reopened.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == find_key_before, "chat_find key preserved")
+  w193_must(om_meta_rows(reopened.db) == 1, "chat_opened_named row preserved")
+  s.dispose()
+}
+
+test "w193: external SQL updates without flipping made still fire both triggers" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-external-sql")
+  let row = base_codec::json_stringify(j_set_field(nr_json(csh_row(1, 1, "s1", "idle")), "session", base_codec::json_str("s-ext")))
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(row)]))
+  om_run(core.db, "UPDATE chat_find SET key = 'pion/3/en/' WHERE station='" + TS_ST + "' AND id='c1'")
+  om_run(core.db, "INSERT INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('" + TS_ST + "','c1',1,0,'c1','Chat 1',101,0,0,'{\"~slim\":1}'),('" + TS_ST + "','s-ext',1,0,'c1','Chat 1',101,0,0,'{\"~slim\":1}')")
+  om_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', 'External'), last_active = 99999 WHERE station='" + TS_ST + "' AND id='c1'")
+  w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "", "chat_find marked dirty")
+  w193_must(w193_text(core.db, "SELECT CAST(last_active AS TEXT) FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "99999", "chat_find last_active updated")
+  w193_must(om_meta_rows(core.db) == 0, "both id and session rows dropped")
+  s.dispose()
+}
+
+test "w193: f542 volatile updates skip chat_find, last_active keeps key, searchable changes mark dirty" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-chat-find-selective")
+  let base_ev = fn(at : Int, title : String, effort : String, agent_more : String, top_more : String) -> wire::Event {
+    let raw = "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d-1\",\"thread\":101,\"session\":\"c1\",\"title\":\"" + title +
+    "\",\"lastActiveAt\":" + (1797200000000L + at.to_int64() * 1000L).to_string() +
+    ",\"summary\":\"sum-" + at.to_string() + "\",\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"model\":\"m1\",\"effort\":\"" + effort + "\",\"agentText\":\"Helper\"" + agent_more + "}]" + top_more + "}"
+    csh_shared(raw)
+  }
+  let _ = dns_ok(core.events.apply_sse_batch([base_ev(1, "Chat 1", "high", ",\"process\":\"running\",\"pending\":true,\"statusText\":\"t1\",\"watch\":true,\"lastTurn\":{\"startedAt\":1}", "")]))
+  om_run(core.db, "UPDATE chat_find SET key = 'pion/3/en/', last_active = 1797200001000 WHERE station='" + TS_ST + "' AND id='c1'")
+  // 1. Volatile agent fields + summary only -> 0 chat_find writes.
+  let at1 = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([base_ev(1, "Chat 1", "high", ",\"process\":\"idle\",\"pending\":false,\"statusText\":\"t2\",\"watch\":false,\"lastTurn\":{\"startedAt\":2,\"endedAt\":3}", ",\"waitingAsync\":true")]))
+  w193_must(co_ran(s, at1, "UPDATE chat_find") == 0 && co_ran(s, at1, "INSERT INTO chat_find") == 0, "volatile update writes 0 chat_find")
+  w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "pion/3/en/", "key intact")
+  // 2. last_active only -> updates last_active without clearing key.
+  let _ = dns_ok(core.events.apply_sse_batch([base_ev(5, "Chat 1", "high", ",\"process\":\"idle\",\"pending\":false,\"statusText\":\"t2\",\"watch\":false,\"lastTurn\":{\"startedAt\":2,\"endedAt\":3}", ",\"waitingAsync\":true")]))
+  w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "pion/3/en/", "last_active preserves key")
+  w193_must(w193_text(core.db, "SELECT CAST(last_active AS TEXT) FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "1797200005000", "last_active updated")
+  // 3. Static agent field change (effort) -> marks key dirty.
+  let _ = dns_ok(core.events.apply_sse_batch([base_ev(5, "Chat 1", "low", ",\"process\":\"idle\"", "")]))
+  w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "", "agent effort marks dirty")
+  om_run(core.db, "UPDATE chat_find SET key = 'pion/3/en/' WHERE station='" + TS_ST + "' AND id='c1'")
+  // 4. Title change -> marks key dirty.
+  let _ = dns_ok(core.events.apply_sse_batch([base_ev(6, "Chat Renamed", "low", "", "")]))
+  w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == "", "title marks dirty")
+  s.dispose()
+}
+
+test "w193: !keep_id and !keep_sess delete negative cache, json-null, and archived stale rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-stale-cleanup")
+  let r1 = base_codec::json_stringify(j_set_field(nr_json(csh_row(1, 1, "s1", "idle")), "session", base_codec::json_str("sess-1")))
+  let _ = dns_ok(core.events.apply_sse_batch([
+    csh_shared(r1),
+    csh_shared(csh_row(2, 1, "s2", "idle")),
+    csh_shared(csh_row(3, 1, "s3", "idle", more=",\"archived\":true")),
+  ]))
+  // Seed negative cache (found=0) for id and session, json IS NULL stale row, and archived=1 row.
+  om_run(core.db, "INSERT INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('" + TS_ST + "','c1',0,0,'',NULL,NULL,0,0,NULL),('" + TS_ST + "','sess-1',0,0,'',NULL,NULL,0,0,NULL),('" + TS_ST + "','c2',1,0,'c2','Chat 2',102,0,0,NULL),('" + TS_ST + "','c3',1,1,'c3','Chat 3',103,1,0,'{\"~slim\":1}')")
+  w193_must(om_meta_rows(core.db) == 4, "4 stale rows seeded")
+  let r1b = base_codec::json_stringify(j_set_field(nr_json(csh_row(1, 2, "s1b", "running")), "session", base_codec::json_str("sess-1")))
+  let _ = dns_ok(core.events.apply_sse_batch([
+    csh_shared(r1b),
+    csh_shared(csh_row(2, 2, "s2b", "running")),
+    csh_shared(csh_row(3, 2, "s3b", "running", more=",\"archived\":true")),
+  ]))
+  w193_must(om_meta_rows(core.db) == 0, "all 4 negative/stale/archived rows deleted")
+  s.dispose()
+}
+
+test "w193: put_chat_edit (hidden, pin, dismiss) deletes chat_opened_named and marks chat_find dirty" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-put-chat-edit")
+  let raw = "{\"id\":\"c-30\",\"mineOf\":[],\"digest\":\"d-30\",\"thread\":30,\"session\":\"s-30\",\"title\":\"Edit Target\",\"lastActiveAt\":1797200000000,\"card\":{\"seq\":3,\"type\":\"options\"},\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
+  let check_edit = fn(label : String, ev : wire::Event) -> Unit {
+    om_run(core.db, "UPDATE chat_find SET key = 'pion/3/en/' WHERE station='" + TS_ST + "' AND id='c-30'")
+    om_run(core.db, "INSERT OR REPLACE INTO chat_opened_named(station,req_id,found,archived,id,title,thread,archived_mark,mine,json) VALUES ('" + TS_ST + "','c-30',1,0,'c-30','Edit Target',30,0,0,'{\"~slim\":1}'),('" + TS_ST + "','s-30',1,0,'c-30','Edit Target',30,0,0,'{\"~slim\":1}')")
+    let _ = dns_ok(core.events.apply_sse_batch([ev]))
+    w193_must(om_meta_rows(core.db) == 0, label + ": dropped id and session rows")
+    w193_must(w193_text(core.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c-30'") == "", label + ": marked chat_find dirty")
+    let made = om_int(core.db, "SELECT coalesce(made, 0) FROM chat WHERE station='" + TS_ST + "' AND id='c-30'")
+    w193_must(made == 8 || made == -8, label + ": stayed derived")
+  }
+  check_edit("hidden", wire::Event::{ id: Some("h-1"), name: "hidden", data: "{\"thread\":30,\"hidden\":true}" })
+  check_edit("pin", wire::Event::{ id: Some("p-1"), name: "pin", data: "{\"session\":\"s-30\",\"at\":1234}" })
+  check_edit("dismiss", wire::Event::{ id: Some("d-1"), name: "dismiss", data: "{\"thread\":30,\"n\":3}" })
+  s.dispose()
+}
+
+test "w193: keep_sess n==0 no-op keeps session key alive in OpenedNamedLog and opened_meta" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-keep-sess-noop")
+  let make = fn(sum : String, status : String) -> String {
+    "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d-1\",\"thread\":101,\"session\":\"sess-k\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200001000,\"summary\":\"" + sum +
+    "\",\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"statusText\":\"" + status + "\"}]}"
+  }
+  let raw1 = make("s1", "t1")
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw1)]))
+  let _ = onc_read(core.db, [(TS_ST, "sess-k")], core.opened_meta)
+  core.flush_all_md_stores()
+  // End-to-end: ev1 updates slim (n==1), ev2 changes only summary (n==0) in one burst -> opened_meta stays warm.
+  let ev1 = csh_shared(make("s2", "t2"))
+  let ev2 = csh_shared(make("s3", "t2"))
+  let _ = dns_ok(core.events.apply_sse_batch([ev1, ev2]))
+  let at = s.ran.length()
+  let got = onc_read(core.db, [(TS_ST, "sess-k")], core.opened_meta)
+  w193_must(co_ran(s, at, store::sql_chat_opened_named_station()) == 0, "opened_meta must stay warm after keep_sess n==0 no-op")
+  w193_must(got == onc_read(core.db, [(TS_ST, "sess-k")], store::OpenedMetaPending::new()), "warm read matches cold read")
+  // Direct check: unchanged slim rewrite for keep_sess=true returns n==0 yet keeps ("sess-k", named) in w.rows.
+  let doc2 = nr_json(make("s3", "t2"))
+  let w_noop = match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[OpenedWrites]] {
+    write_opened_targets(b, TS_ST, "c1", false, true, doc2, doc2, Some("sess-k"), Some(101L), 0)
+  }) {
+    sql::SqlResult::Ok(Some(w)) => w
+    sql::SqlResult::Ok(None) => panic("w193_chat_guards_test: expected OpenedWrites")
+    sql::SqlResult::Err(e) => panic("w193_chat_guards_test: write_opened_targets: " + e.message)
+  }
+  w193_must(w_noop.rows.length() == 1 && w_noop.rows[0].0 == "sess-k" && w_noop.kept_sess == Some("sess-k"), "n==0 keep_sess keeps sess-k in rows")
+  let log = OpenedNamedLog::new()
+  log.note_write("c1", OpenedWrites::{ before: w_noop.before - 1L, statements: 1, rows: w_noop.rows, kept_id: false, kept_sess: Some("sess-k") })
+  log.note_write("c1", w_noop)
+  let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
+  w193_must(kept.length() == 1 && kept[0].0 == "sess-k", "OpenedNamedLog keeps sess-k across n==0 no-op")
+  s.dispose()
+}

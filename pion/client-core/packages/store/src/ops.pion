@@ -81,7 +81,10 @@ pub fn clear_thread_chat_unread_split(b : sql::Burst, station : String, thread :
   }
   match b.run(sql_chat_set_unread_legacy_json(), params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(legacy) => sql::SqlResult::Ok(ChatUnreadCleared::{ changed, legacy, writes: 2L, gen_before, gen_after: b.db.table_generation("chat") })
+    sql::SqlResult::Ok(legacy) => {
+      if legacy > 0 && b.db.verified_tables.contains(CHAT_OPENED_NAMED) && b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND (req_id IN (SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2) OR req_id IN (SELECT session FROM chat WHERE station = ?1 AND archived = 0 AND thread = ?2 AND session IS NOT NULL))", params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      sql::SqlResult::Ok(ChatUnreadCleared::{ changed, legacy, writes: 2L, gen_before, gen_after: b.db.table_generation("chat") })
+    }
   }
 }
 

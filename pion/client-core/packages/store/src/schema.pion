@@ -313,6 +313,15 @@ pub fn sql_ensure_thread_digest() -> String {
 /// triggers off: no delete trigger, and an after-insert trigger sees no old row) drops the session of the row it
 /// replaced too. Made with its triggers where any is missing, whatever it held then let go of: a row is only ever kept
 /// while its triggers stand.
+pub fn sql_chat_opened_named_drop_upd() -> String {
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
+  "  WHEN OLD.made IS NEW.made\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
+  "  DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session;\n" +
+  "END;"
+}
+
 pub fn sql_ensure_chat_opened_named() -> String {
   "CREATE TABLE IF NOT EXISTS chat_opened_named (\n" +
   "  station TEXT NOT NULL,\n" +
@@ -335,11 +344,7 @@ pub fn sql_ensure_chat_opened_named() -> String {
   "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
   "END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
-  "BEGIN\n" +
-  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
-  "  DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session;\n" +
-  "END;\n" +
+  sql_chat_opened_named_drop_upd() + "\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
   "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +
   "BEGIN\n" +

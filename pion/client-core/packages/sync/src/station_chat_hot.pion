@@ -173,18 +173,18 @@ let ANY_TABLE : String = " any"
 
 /// Whether `id`'s row of `station`'s `chat` (session `session`) has an opened chat named by it and by its session,
 /// as `read_chat_alone` reads them (`opened_joins`): none where the station names none (`has_opened_named`).
-fn HotChatRows::opened_flags(self : HotChatRows, db : sql::Sql, station : String, id : String, session : Option[String]) -> sql::SqlResult[(Bool, Option[String])] {
+fn HotChatRows::opened_flags(self : HotChatRows, db : sql::Sql, station : String, id : String, session : Option[String], archived : Int) -> sql::SqlResult[(Bool, Bool, Option[String], Option[String])] {
   if !self.has_opened_named(db, station) {
-    return sql::SqlResult::Ok((false, None))
+    return sql::SqlResult::Ok((false, false, None, None))
   }
   let by_session = match session { Some(s) if s != id => Some(s); _ => None }
-  match store::row_typed(db, opened_flags_one, [sql::SqlParam::Text(station), sql::SqlParam::Text(id), match by_session { Some(s) => sql::SqlParam::Text(s); None => sql::SqlParam::Null }], fn(r : sql::SqlRow) -> (Bool, Bool) {
-    (r.col_int(0) != 0, r.col_int(1) != 0)
+  match store::row_typed(db, opened_flags_one, [sql::SqlParam::Text(station), sql::SqlParam::Text(id), match by_session { Some(s) => sql::SqlParam::Text(s); None => sql::SqlParam::Null }], fn(r : sql::SqlRow) -> (Int, Int) {
+    (r.col_int(0), r.col_int(1))
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
-      let (by_id, by_sess) = found.unwrap_or((false, false))
-      sql::SqlResult::Ok((by_id, if by_sess { by_session } else { None }))
+      let (id_s, sess_s) = found.unwrap_or((0, 0))
+      sql::SqlResult::Ok((archived == 0 && id_s == 2, id_s != 0, if archived == 0 && sess_s == 2 { by_session } else { None }, if sess_s != 0 { by_session } else { None }))
     }
   }
 }
@@ -236,8 +236,7 @@ fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archi
   let kept_now = b.db.table_generation("chat_row")
   let named_now = b.db.table_generation(store::CHAT_OPENED_NAMED)
   let kept_again = kept_gen != kept_now && archived == 0 && self.kept
-  // (an archived row reads no opened chat: `read_chat_alone`)
-  let named_again = named_gen != named_now && archived == 0
+  let named_again = named_gen != named_now
   if !kept_again && !named_again {
     return sql::SqlResult::Ok(Some(Some(held)))
   }
@@ -254,9 +253,9 @@ fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archi
   }
   if named_again {
     // (its opened flags alone read again: its record is as held, whatever opened chats were written since)
-    match self.opened_flags(b.db, station, id, session) {
+    match self.opened_flags(b.db, station, id, session, archived) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok((by_id, by_sess)) => row = ChatExistingRow::{ ..row, opened_id_kept: by_id, opened_sess_kept: by_sess }
+      sql::SqlResult::Ok((id_kept, id_any, sess_kept, sess_any)) => row = ChatExistingRow::{ ..row, opened_id_kept: id_kept, opened_id_any: id_any, opened_sess_kept: sess_kept, opened_sess_any: sess_any }
     }
   }
   self.rows.set(key, HotChatRow::{ row: Some(row), kept_gen: if kept_again { kept_now } else { kept_gen }, named_gen: if named_again { named_now } else { named_gen } })
@@ -418,16 +417,9 @@ fn chat_row_written(
       None => return None
     }
   }
-  let mut opened_id_kept = false
-  let mut opened_sess_kept : Option[String] = None
-  match opened {
-    Some(w) => { for pair in w.rows {
-      if pair.0 == id { opened_id_kept = true } else { opened_sess_kept = Some(pair.0) }
-    } }
-    None => ()
-  }
+  let (opened_id_kept, opened_sess_kept) = match opened { Some(w) => (w.kept_id, w.kept_sess); None => (false, None) }
   Some(ChatExistingRow::{
-    opened_id_kept, opened_sess_kept,
+    opened_id_kept, opened_id_any: opened_id_kept, opened_sess_kept, opened_sess_any: opened_sess_kept,
     ord, unread, mine, pinned_at, running, tone, asks, desk, json: raw, kept_key, kept_has_state,
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
     count_old,

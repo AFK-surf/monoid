@@ -319,7 +319,7 @@ fn OctPair::step(self : OctPair, name : String, f : (ClientCore) -> String) -> U
   self.ran.set(name, (
     csh_count_from(ran, 0, csh_chat_read),
     csh_count_from(ran, 0, fn(s : String) -> Bool { s.contains("CROSS JOIN shared_mark") }),
-    csh_count_from(ran, 0, fn(s : String) -> Bool { s.starts_with("SELECT EXISTS(SELECT 1 FROM chat_opened_named") }),
+    csh_count_from(ran, 0, fn(s : String) -> Bool { s == opened_flags_one }),
   ))
   self.wrote.set(name, csh_count_from(ran, 0, fn(s : String) -> Bool { s.starts_with("INSERT INTO chat_opened (") }))
   for s in ran { self.hot_ran.push(s) }

@@ -277,11 +277,12 @@ fn archived_rows_known(
   }
   // (its id between its first columns and the target's, as `chat_rows_known_in_burst` reads them; `archived_mark` the
   // target's twelfth)
-  let read = "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, id" + chat_target_columns + " FROM chat WHERE station = ?1 AND archived = 1 AND id IN (SELECT value FROM json_each(?2))"
+  let has_opened = b.db.verified_tables.contains(store::CHAT_OPENED_NAMED)
+  let read = "SELECT c.ord, c.unread, c.mine, c.pinned_at, c.running, c.tone, c.asks, c.desk, c.json, NULL, c.id" + chat_target_columns_c + (if has_opened { opened_flags } else { "" }) + " FROM chat c" + (if has_opened { opened_joins } else { "" }) + " WHERE c.station = ?1 AND c.archived = 1 AND c.id IN (SELECT value FROM json_each(?2))"
   match b.query_each(read, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
     let id = r.col_text(10)
     stored.set(id, (r.col_double(0), r.col_int(22)))
-    rows.set("1\u{1}" + id, read_chat_existing_row(r, id, views::CountRead::Skip, 0, 8, 9, 11))
+    rows.set("1\u{1}" + id, read_chat_existing_row(r, id, views::CountRead::Skip, 0, 8, 9, 11, opened=has_opened))
     true
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

@@ -220,7 +220,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
           return shell::AskResult::Ok(base_codec::json_arr(rows))
         }
         // (a page's rows read in one statement: each held one with its id after its first columns)
-        if q.contains("SELECT ord, unread, mine, pinned_at") && q.contains("json_each(?2)") && ps.length() == 2 {
+        if q.contains("c.ord, c.unread, c.mine, c.pinned_at") && q.contains("json_each(?2)") && ps.length() == 2 {
           let rows : Array[base_codec::Json] = []
           let ids = match ps[1] {
             base_codec::Json::Str(s) => match base_codec::json_parse(s) {
@@ -242,7 +242,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
           }
           return shell::AskResult::Ok(base_codec::json_arr(rows))
         }
-        if q.contains("SELECT ord, unread, mine, pinned_at") && ps.length() >= 3 {
+        if q.contains("pinned_at") && q.contains("FROM chat") && ps.length() >= 3 {
           let id = match ps[2] { base_codec::Json::Str(s) => s; _ => "" }
           match stored.get(id) {
             Some(raw) => return shell::AskResult::Ok(base_codec::json_arr([

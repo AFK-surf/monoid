@@ -51,7 +51,9 @@ struct ChatExistingRow {
   desk : Int
   json : String
   opened_id_kept : Bool
+  opened_id_any : Bool
   opened_sess_kept : Option[String]
+  opened_sess_any : Option[String]
   kept_key : Option[String]
   kept_has_state : Bool
   count_shape : Int
@@ -187,6 +189,9 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
   }
   let key = if n > 9 { r.col_text(key_at) } else { "" }
   let kept_has_state = key.starts_with("\u{1}")
+  let oid = if opened { r.col_int(width) } else { 0 }
+  let oseq = if opened { r.col_int(width + 1) } else { 0 }
+  let osess = if oseq != 0 && n >= 27 { r.col_opt_text(width - 15) } else { None }
   ChatExistingRow::{
     ord: r.col_double(lead),
     unread: r.col_opt_int64(lead + 1),
@@ -197,8 +202,10 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
     asks: r.col_int(lead + 6),
     desk: r.col_int(lead + 7),
     json: r.col_text(json_at),
-    opened_id_kept: opened && r.col_int(width) != 0,
-    opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
+    opened_id_kept: oid == 2,
+    opened_id_any: oid != 0,
+    opened_sess_kept: if oseq == 2 { osess } else { None },
+    opened_sess_any: osess,
     kept_key: if kept_has_state { Some(key.slice(1, key.length())) } else if n > 9 { Some(key) } else { None },
     kept_has_state,
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
@@ -564,10 +571,11 @@ fn UntrackedKept::taken(self : UntrackedKept) -> Option[UntrackedKept] {
   Some(UntrackedKept::{ all: false, keys: self.keys.copy(), threads: self.threads.copy() })
 }
 
-fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, session : String = "", thread : Option[Int] = None) -> Unit {
+fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, session : String = "", thread : Option[Int] = None, named_dropped : Bool = false) -> Unit {
   self.rows_told_chat_writes += writes
   self.rows_told_untracked = 2
   self.untracked_kept.note_row(id, session, thread)
+  if named_dropped { self.rows_told_opened_named.note_gen(self.db, id=id, session=session) }
 }
 
 // `rows_told_untracked`: 0 every write of `chat` told; 1 the others changed only rows' `unread` and `tone`; 2 any else.
