@@ -3705,11 +3705,39 @@ test("check-linux keeps native handoff and bounds history only on explicit plann
   const linux = yaml.split("\n  check-linux:\n")[1]!.split(/\n  [a-z][a-z0-9-]*:\n/)[0]!;
   assert.ok(linux.includes("uses: ./.github/actions/natives"));
   assert.ok(linux.includes("PLAN_RANGE: ${{ needs.plan.outputs.range }}"));
-  const command = linux.match(/^          if \[ .*check_linux_bounded.*\n[\s\S]*?^          fi$/m)![0];
-  for (const flag of ["true", "false", ""]) {
-    const body = command.replace("${{ needs.plan.outputs.check_linux_bounded }}", flag);
-    const args = execFileSync("bash", ["-ec", 'bash() { echo "$* / ${GIT_HISTORY_REQUIRE_ANCESTOR:-}"; }\n' + body],
-      { encoding: "utf8", env: { ...process.env, GIT_HISTORY_REQUIRE_ANCESTOR: "" } });
-    assert.equal(args.trim(), flag === "true" ? "scripts/git-history.sh --bounded main / 1" : "scripts/git-history.sh main /");
+  const block = linux.match(/^          hist_log=\$\(mktemp\)\n[\s\S]*?^          trap - EXIT$/m)![0].replace(/^ {10}/gm, "");
+  for (const [flag, expectHist, expectPnpm] of [
+    ["true", "scripts/git-history.sh --bounded main / 1", 0],
+    ["false", "scripts/git-history.sh main /", 3],
+    ["", "scripts/git-history.sh main /", 3],
+  ] as const) {
+    const tmp = mkdtempSync(join(tmpdir(), "cl1-hist-"));
+    try {
+      const bin = join(tmp, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env bash\necho "$*" >> "${join(tmp, "pnpm")}"\nexit "\${STUB_PNPM_RC:-0}"\n`, { mode: 0o755 });
+      const stub = `bash() { echo "$* / \${GIT_HISTORY_REQUIRE_ANCESTOR:-}" >> "${join(tmp, "hist")}"; exit "\${STUB_HIST_RC:-0}"; }\n`;
+      const body = block.replaceAll("${{ needs.plan.outputs.check_linux_bounded }}", flag);
+      const res = spawnSync("bash", ["-euo", "pipefail", "-c", stub + body], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_HISTORY_REQUIRE_ANCESTOR: "" },
+      });
+      assert.equal(res.status, 0, res.stderr + res.stdout);
+      assert.equal(readFileSync(join(tmp, "hist"), "utf8").trim(), expectHist);
+      const pnpmCalls = existsSync(join(tmp, "pnpm")) ? readFileSync(join(tmp, "pnpm"), "utf8").trim().split("\n") : [];
+      assert.equal(pnpmCalls.length, expectPnpm);
+      if (flag !== "true") {
+        // Error from either background job must fail the step instead of proceeding to check.sh.
+        for (const [hRc, pRc, want] of [[7, 0, 7], [0, 9, 9]] as const) {
+          const failRes = spawnSync("bash", ["-euo", "pipefail", "-c", stub + body], {
+            encoding: "utf8",
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_HISTORY_REQUIRE_ANCESTOR: "", STUB_HIST_RC: String(hRc), STUB_PNPM_RC: String(pRc) },
+          });
+          assert.equal(failRes.status, want);
+        }
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
 });
