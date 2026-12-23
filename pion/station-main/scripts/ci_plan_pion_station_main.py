@@ -1337,6 +1337,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-ui-words.allow",
     "scripts/plan-covers.ts",
     "scripts/plan-inline-guards.sh",
+    "scripts/plan-job.sh",
     "scripts/plan.sh",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",

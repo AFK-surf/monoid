@@ -2437,11 +2437,10 @@ test("pipeline.yml plan separates Linux x64, Wasm, Android and cross targets and
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
     envVars[m[1]!] = m[2]!.trim();
   }
-  const scriptMatch = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml);
-  assert.ok(scriptMatch, "extracts plan natives script from pipeline.yml");
-  const script = scriptMatch[1]!
-    .replace(/^          /gm, "")
-    .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
+  const planJobSh = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
+  const scriptMatch = /# >>> natives\n([\s\S]+?)# <<< natives\n/.exec(planJobSh);
+  assert.ok(scriptMatch, "extracts plan natives script from scripts/plan-job.sh");
+  const script = scriptMatch[1]!;
 
   const allLinux = defaults(false, false, true).map(([p, t]) => `${p}:${t}`);
   const allMac = defaults(false, true, false).map(([p, t]) => `${p}:${t}`);
@@ -2480,6 +2479,7 @@ exec "${process.execPath}" "$@"
       env: {
         ...process.env,
         MAC_DESKTOP_BUILD: "false",
+        MINI1: "on",
         ...envVars,
         BRANCH_NATIVES: branchNatives,
         PATH: `${sharedBin}:${process.env.PATH}`,
@@ -3075,14 +3075,10 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
 /// Plan's natives step (pipeline.yml) run on a plan of these flags, with a node that answers every part asked missing:
 /// what it asked `native.ts missing` and what it put in GITHUB_OUTPUT.
 function nativesStep(t: TestContext) {
-  const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
-  const m = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(pipeline);
-  assert.ok(m, "pipeline.yml has plan's natives step");
-  const script = m[1]!
-    .split("\n")
-    .map((l) => (l.startsWith("          ") ? l.slice(10) : l))
-    .join("\n")
-    .replaceAll("${{ vars.MINI1 }}", "on");
+  const planJobSh = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
+  const m = /# >>> natives\n([\s\S]+?)# <<< natives\n/.exec(planJobSh);
+  assert.ok(m, "scripts/plan-job.sh has plan's natives step");
+  const script = m[1]!;
 
   // A short list can fit in the pipe before grep exits, so a successful run alone cannot rule out SIGPIPE.
   assert.doesNotMatch(script, /(?<!\|)\|\s*grep\s+-\w*q/);
@@ -3112,7 +3108,7 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   const branchEnv = Object.fromEntries(
-    [...pipeline.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
+    [...readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8").matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)].map((x) => [x[1]!, x[2]!.trim()]),
   );
   let seq = 0;
   const runNatives = async (eventName: string, planFlags: Record<string, string>, missing: string[] = [], ref = "refs/heads/branch") => {
@@ -3769,7 +3765,8 @@ test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split o
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
-  const body = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml)![1]!.replace(/^          /gm, "");
+  const planJobSh = readFileSync(join(root, "scripts/plan-job.sh"), "utf8");
+  const body = /# >>> natives\n([\s\S]+?)# <<< natives\n/.exec(planJobSh)![1]!;
   const run = async (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
     try {
@@ -3787,9 +3784,9 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
       writeFileSync(join(tmp, "plan"), Object.entries(flags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
       const out = join(tmp, "out");
       writeFileSync(out, "");
-      const res = await spawnAsync("bash", ["-euo", "pipefail", "-c", body.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
+      const res = await spawnAsync("bash", ["-euo", "pipefail", "-c", body], {
         cwd: root,
-        env: { ...process.env, MAC_DESKTOP_BUILD: "false", ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
+        env: { ...process.env, MAC_DESKTOP_BUILD: "false", MINI1: mini1, ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
       });
       assert.equal(res.status, 0, res.stderr + res.stdout);
       const kv: Record<string, string> = {};

@@ -16,10 +16,14 @@ for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete proce
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const inlineGuards = readFileSync(new URL("../scripts/plan-inline-guards.sh", import.meta.url), "utf8");
+const planJob = readFileSync(new URL("../scripts/plan-job.sh", import.meta.url), "utf8");
 const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
 
 const jobs = [...pipeline.matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1]!, body: m[2]! }));
-const jobScript = (j: { body: string }) => (j.body.includes("scripts/plan-inline-guards.sh") ? `${j.body}\n${inlineGuards}` : j.body);
+const jobScript = (j: { body: string }) => {
+  const expanded = j.body.includes("scripts/plan-job.sh") ? `${j.body}\n${planJob}` : j.body;
+  return expanded.includes("scripts/plan-inline-guards.sh") ? `${expanded}\n${inlineGuards}` : expanded;
+};
 const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(jobScript(j)));
 const partRe = /^(?:      |          )STILLFAIL_CHECK_PART: (.+)$/m;
 
@@ -187,9 +191,10 @@ test("cloud_inputs selects only cloud-consumed i18n files", () => {
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
   const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
   assert.deepEqual(parts.map((j) => j.name), ["plan", "check-linux"]);
-  const planJob = checking.find((j) => j.name === "plan")!;
-  assert.match(planJob.body, /steps\.plan\.outputs\.check_linux.*false/);
-  assert.match(planJob.body, /STILLFAIL_NO_PREP:\s*'?1'?/);
+  const planJobEntry = checking.find((j) => j.name === "plan")!;
+  assert.match(planJobEntry.body, /PLAN_CHECK_LINUX: \$\{\{ steps\.plan\.outputs\.check_linux \}\}/);
+  assert.match(jobScript(planJobEntry), /\$\{PLAN_CHECK_LINUX:-\}.*false/);
+  assert.match(planJobEntry.body, /STILLFAIL_NO_PREP:\s*'?1'?/);
   const linuxJob = checking.find((j) => j.name === "check-linux")!;
   assert.match(linuxJob.body, /needs\.plan\.outputs\.check_linux == 'true'/);
   const start = check.indexOf("if part ts; then");

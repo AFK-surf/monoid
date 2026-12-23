@@ -2994,8 +2994,10 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
   const plan = jobBlock(pipeline, "plan");
   assert.match(plan, /mac_matrix: \$\{\{ steps\.natives\.outputs\.mac_matrix \}\}/);
   assert.match(plan, /natives_mac_manifests: \$\{\{ steps\.natives\.outputs\.natives_mac_manifests \}\}/);
-  assert.match(plan, /for m in \$natives_mac_manifests; do branch_manifests\+=\("\$m"\); done/);
-  assert.doesNotMatch(plan, /branch_manifests\+=\(natives-mac\)/);
+  const planJobSh = readFileSync(new URL("../scripts/plan-job.sh", import.meta.url), "utf8");
+  assert.match(plan, /run: bash scripts\/plan-job\.sh\n/);
+  assert.match(planJobSh, /for m in \$natives_mac_manifests; do branch_manifests\+=\("\$m"\); done/);
+  assert.doesNotMatch(planJobSh, /branch_manifests\+=\(natives-mac\)/);
   assert.match(jobBlock(mainNatives, "plan"), /mac_matrix: \$\{\{ steps\.plan\.outputs\.mac_matrix \}\}/);
   assert.match(jobBlock(mainNatives, "publish-mac-reader"), /needs: \[plan, publish-mac\]/);
 });
@@ -3373,19 +3375,19 @@ test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup
       const steps = job.steps ?? [];
       for (let i = 0; i < steps.length; i++) {
         const step = steps[i]!;
-        if (step.id === "checkout") {
+        if (step.id === "checkout" || step.id === "checkout-main") {
           hardenedCount++;
           const isSeeded = step.uses === undefined && step.shell === "bash" && step.env?.SEED_DIR === ".git-pack-seed";
           assert.ok(
             step.uses === "actions/checkout@v7" || isSeeded,
-            `${wf} / ${jobName}: id=checkout must use actions/checkout@v7 or seeded bash checkout`,
+            `${wf} / ${jobName}: id=${step.id} must use actions/checkout@v7 or seeded bash checkout`,
           );
           assert.equal(step["timeout-minutes"], 1, `${wf} / ${jobName}: primary checkout must set timeout-minutes: 1`);
           assert.equal(step["continue-on-error"], true, `${wf} / ${jobName}: primary checkout must set continue-on-error: true`);
 
           const expectedIf = step.if
-            ? (step.if.includes("||") ? `(${step.if}) && steps.checkout.outcome != 'success'` : `${step.if} && steps.checkout.outcome != 'success'`)
-            : "steps.checkout.outcome != 'success'";
+            ? (step.if.includes("||") ? `(${step.if}) && steps.${step.id}.outcome != 'success'` : `${step.if} && steps.${step.id}.outcome != 'success'`)
+            : `steps.${step.id}.outcome != 'success'`;
           const expectedRm = isSeeded
             ? "rm -rf .git .git-pack-seed"
             : step.with?.path ? `rm -rf ${step.with.path}/.git` : "rm -rf .git";
@@ -3657,21 +3659,22 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
   assert.match(block, /STILLFAIL_CHECK_PART: ts/);
   assert.match(block, /STILLFAIL_NO_PREP: '1'/);
   assert.match(block, /STILLFAIL_CHECK_BASE_RUNS: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
-  assert.match(block, /\[ "\$GITHUB_REF" != refs\/heads\/main \] && \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] && \{ \[ "\$\{\{ steps\.plan\.outputs\.check_base \}\}" = false \] \|\| \[ "\$\{\{ steps\.plan\.outputs\.check_linux \}\}" = false \]; \}/);
-  const rawScript = block.match(/^        run: \|\n((?: {10}.*\n|\n)+)$/m)![1]!.replace(/^          /gm, "");
+  assert.match(block, /PLAN_CHECK_BASE: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
+  assert.match(block, /PLAN_CHECK_LINUX: \$\{\{ steps\.plan\.outputs\.check_linux \}\}/);
+  assert.match(block, /PLAN_RANGE: \$\{\{ steps\.plan\.outputs\.range \}\}/);
+  assert.match(block, /MINI1: \$\{\{ vars\.MINI1 \}\}/);
+  assert.match(block, /^        run: bash scripts\/plan-job\.sh$/m);
+  const rawScript = readFileSync(new URL("../scripts/plan-job.sh", import.meta.url), "utf8");
+  assert.match(rawScript, /\[ "\$GITHUB_REF" != refs\/heads\/main \] && \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] && \{ \[ "\$\{PLAN_CHECK_BASE:-\}" = false \] \|\| \[ "\$\{PLAN_CHECK_LINUX:-\}" = false \]; \}/);
   assert.match(rawScript, /^# >>> natives\n[\s\S]*\n# <<< natives$/m);
   const scriptWithStub = (nativesBody: string) =>
-    rawScript
-      .replace(/# >>> natives\n[\s\S]*?\n# <<< natives/, `# >>> natives\n${nativesBody}\n# <<< natives`)
-      .replaceAll("${{ steps.plan.outputs.check_base }}", "false")
-      .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
+    rawScript.replace(/# >>> natives\n[\s\S]*?\n# <<< natives/, `# >>> natives\n${nativesBody}\n# <<< natives`);
   const repoRoot = join(import.meta.dirname, "..");
   const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
   try {
     for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "sparse", "ts"]) {
       if (linux === "true" && (fail === "fetch" || fail === "sparse" || fail === "ts")) continue;
-      const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"")
-        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux);
+      const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"");
       const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
         sleep() { :; }
         git() {
@@ -3704,7 +3707,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
           esac
         }
         ${body}
-      `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", FAIL: fail } });
+      `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", FAIL: fail, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: linux, PLAN_RANGE: "parent..head" } });
       const trace = existsSync(join(dir, "trace")) ? readFileSync(join(dir, "trace"), "utf8").trim().split("\n").filter(Boolean) : [];
       rmSync(join(dir, "trace"), { force: true });
       rmSync(join(dir, "natives-ran"), { force: true });
@@ -3728,8 +3731,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
 
     // Verify early failure inside the natives subshell keeps set -e active and kills the in-flight fetch child.
     const pidFile = join(dir, "fetch.pid");
-    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN')
-      .replaceAll("${{ steps.plan.outputs.check_linux }}", "false");
+    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN');
     const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
       git() {
         case "$1" in
@@ -3748,7 +3750,7 @@ test("plan overlaps full-tree fetch and base guards with natives, preserves set 
       node() { return 0; }
       sh() { return 0; }
       ${body}
-    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile } });
+    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile, PLAN_CHECK_BASE: "false", PLAN_CHECK_LINUX: "false", PLAN_RANGE: "parent..head" } });
     assert.notEqual(r.status, 0, "expected early natives failure to exit non-zero");
     assert.ok(!r.stdout.includes("SHOULD_NOT_RUN"), "set -e must stay active inside the natives subshell");
     assert.ok(existsSync(pidFile), "expected background fetch stub to record its PID");
@@ -4184,7 +4186,7 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
 test("seeded sparse checkouts use portable cross-OS pack-seed cache with main push 2h-bucket writer", () => {
   assert.equal(existsSync(join(import.meta.dirname, "../.github/actions/checkout-seeded/action.yml")), false);
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
-  for (const name of ["check-station", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
+  for (const name of ["check-base", "check-station", "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
     const steps = jobs[name]!.steps!;
     const idx = steps.findIndex((s) => s.id === "checkout");
     assert.ok(idx > 0, name);
@@ -4205,6 +4207,13 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   }
 
   const writerSteps = jobs["station-host-sessions"]!.steps!;
+  const mainCheckout = writerSteps.find((s) => s.id === "checkout-main")!;
+  const readerSeed = writerSteps.find((s) => s.id === "pack-seed")!;
+  const readerCheckout = writerSteps.find((s) => s.id === "checkout")!;
+  assert.equal(mainCheckout.uses, "actions/checkout@v7");
+  assert.equal(mainCheckout.if, "github.event_name != 'pull_request' && github.event_name != 'merge_group'");
+  assert.equal(readerSeed.if, "github.event_name == 'pull_request' || github.event_name == 'merge_group'");
+  assert.equal(readerCheckout.if, readerSeed.if);
   const keyStep = writerSteps.find((s) => s.id === "pack-seed-key")!;
   const checkStep = writerSteps.find((s) => s.id === "pack-seed-check")!;
   const buildStep = writerSteps.find((s) => s.id === "pack-seed-build")!;
