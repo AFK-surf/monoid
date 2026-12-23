@@ -950,6 +950,44 @@ fn Copies::rosters_changed(self : Copies, w : World) -> Unit {
   if self.said != self.placed || self.places_due { self.places_changed(w) }
 }
 
+// Whether an entry inside `<data>/replica/` belongs to `replica-export` itself (excluding unrelated sibling state
+// such as `handover/`, which station startup creates unconditionally for chat hand-over spooling).
+fn is_replica_export_entry(name : String) -> Bool {
+  name == "export.db" || name.starts_with("export.db-") ||
+  name == "fold.db" || name.starts_with("fold.db-") ||
+  name == "own" || name == "chunks" || name == "manifests" ||
+  name.starts_with(".pass-spool-")
+}
+
+// Whether `dir` holds any `replica-export` entry, or cannot be ruled empty (fail-safe: run a pass when unreadable).
+fn replica_dir_has_export_state(dir : String) -> Bool {
+  match station_sys::read_dir_strict(dir) {
+    Ok(None) => false
+    Ok(Some(entries)) => {
+      for name in entries {
+        if is_replica_export_entry(name) { return true }
+      }
+      false
+    }
+    Err(_) => true
+  }
+}
+
+// Whether the station has replica export work to perform (spawning `--builder replica-export` lazily if needed).
+// False only when the station has not exported yet, has no S3 backup target or peer keeper, has no pending removal or
+// told change (or retry), and has no existing `replica-export` state on disk to clean or rescan.
+fn Copies::has_replica_work(self : Copies) -> Bool {
+  if self.exported || self.retry_at >= 0L || self.backup.s3.length() > 0 { return true }
+  for ws in self.workspaces {
+    if self.targets(ws).length() > 0 { return true }
+  }
+  if self.removals_pending() || self.removal_bases.length() > 0 || self.peer_deletions.length() > 0 { return true }
+  if self.told_sessions.length() > 0 || self.told_threads.length() > 0 || self.marks.length() > 0 || self.want_transcripts || self.transcript_sessions.length() > 0 { return true }
+  if replica_dir_has_export_state(self.data + "/replica") { return true }
+  if self.real != self.data && replica_dir_has_export_state(self.real + "/replica") { return true }
+  false
+}
+
 // The workspaces or their stations changed, or the station started (copies.ts `placesChanged`): the export told where
 // it is, what is no longer this station's to keep let go, the stations told this one is up, a pass. Asked again with
 // the backoff while the export cannot be told: nothing of it is taken as done till it is.
@@ -988,7 +1026,7 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
     }
   }
   self.publish_overview_snapshot(trigger_look=true)
-  self.pass(w)
+  if self.has_replica_work() { self.pass(w) }
   self.hello(w)
   self.run_hand_over(w)
 }
@@ -1001,7 +1039,7 @@ fn Copies::backup_changed(self : Copies, now : Int64) -> Unit {
   for key in self.keeping.keys() { self.keeping[key].known = None }
   if self.wants_transcripts() { self.want_transcripts = true }
   self.publish_overview_snapshot(trigger_look=true)
-  self.gather(now)
+  if self.has_replica_work() { self.gather(now) }
 }
 
 fn Copies::read_backup(self : Copies, w : World) -> Unit {

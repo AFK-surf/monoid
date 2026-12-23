@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { createServer as httpServer, request } from "node:http";
 import os, { tmpdir } from "node:os";
@@ -355,13 +355,15 @@ test("run: ready, serving, its heartbeat, the loopback port, the status socket, 
 test("run: a stop lets go of run/hub.json only once its sessions are let go, so a station started meanwhile waits for it", { skip: skip || (process.platform === "win32" ? "its children held by SIGSTOP" : false) }, async () => {
   const data = fresh("held");
   const app = fresh("app");
+  // seed on-disk export state so `Copies::has_replica_work()` triggers an initial pass and spawns `--builder replica-export`
+  mkdirSync(join(data, "replica", "own"), { recursive: true });
   const a = await launch(data, app);
   await a.next("ready", (m) => m.ready === true);
   await a.next("mcp", (m) => m.serving === "mcp");
   assert.equal(JSON.parse(readFileSync(join(data, "run", "hub.json"), "utf8")).pid, a.child.pid);
   // its winding down held: its processes (the sessions' program, the readers) stopped, so letting go of them waits
-  // (one that ended since `ps` looked, a short command of its own, is left out); `copies.start()` spawns
-  // `--builder replica-export` only after `door_ready`, and it is the one `wait_live_p5_5_closed()` awaits on stop: wait for it
+  // (one that ended since `ps` looked, a short command of its own, is left out); with `replica/own` present,
+  // `copies.start()` triggers `--builder replica-export` after `door_ready`, and it is the one `wait_live_p5_5_closed()` awaits on stop: wait for it
   let rows: ChildProcessRow[] = [];
   for (let i = 0; i < 250; i++) {
     rows = childProcesses(a.child.pid!);

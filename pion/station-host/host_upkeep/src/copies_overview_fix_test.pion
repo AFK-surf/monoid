@@ -21,10 +21,11 @@ fn cof_init_empty_db(data : String) -> Unit {
   db.close()
 }
 
-fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : CopiesHandle, exports : host_runtime::BoundedChan[ExportAsk]) -> Copies {
+fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : CopiesHandle, exports : host_runtime::BoundedChan[ExportAsk], real~ : String = "") -> Copies {
+  let real_dir = if real == "" { data } else { real }
   Copies::{
     data: data,
-    real: data,
+    real: real_dir,
     plane: plane,
     handle: handle,
     stop: handle.stop,
@@ -1152,5 +1153,179 @@ test "b2(F-13): overview.copies projects retiring/taking from disk and partial/l
   }
 
   handle.stop()
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "L3(Rank 1): places_changed and backup_changed skip export on empty idle station and run for every positive trigger" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = rw3_tmp("cof-rank1-lazy")
+  let ws = "ws1"
+  let here = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let handle = rw3_make_handle(data)
+  let plane = host_mesh::PlaneInbox::new()
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let c = cof_make_copies(data, plane, handle, exports)
+  c.here = here
+  c.home = ws
+  c.known_rosters = true
+  c.workspaces = [ws]
+  c.of.set(ws, [here])
+  c.said = "{\"current\":true}"
+
+  // 1. Empty idle station (no S3, no peer keepers, no pending removals/told, no replica/ dir):
+  //    places_changed sends `places` alone and skips `pass`, leaving `exported == false`.
+  //    Startup backup_changed (from watch_backup_config_fd) also skips scheduling `gather_at`.
+  let seen_empty : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match exports.recv() {
+          Some(ask) => {
+            let kind = match base_codec::json_parse(ask.line) { Ok(j) => jstr(j, "type"); Err(_) => "bad" }
+            seen_empty.with_lock(fn(xs) { xs.push(kind) })
+            let reply = if kind == "pass" { "{\"heads\":{},\"more\":false,\"empty\":true}" } else { "{}" }
+            let _ = ask.reply.send(Ok(reply))
+          }
+          None => break
+        }
+      }
+    })
+    c.places_changed(w)
+    // Empty `replica/` or unrelated sibling state like `replica/handover/` still skips `pass` and `gather_at`.
+    debug_assert(station_sys::mkdir_p(data + "/replica/handover"), "mkdir replica/handover dir")
+    debug_assert(!c.has_replica_work(), "replica/handover alone still skips pass")
+    c.places_changed(w)
+    c.backup_changed(1000L)
+    debug_assert(c.gather_at == -1L, "empty idle backup_changed with replica/handover does not schedule gather_at")
+    exports.close()
+  })
+  seen_empty.with_lock(fn(xs) {
+    debug_assert(xs.length() == 2 && xs[0] == "places" && xs[1] == "places", "empty station sent only places, never pass")
+  })
+  debug_assert(!c.exported && c.placed == c.said, "places recorded without running export pass")
+
+  // 2. Unit coverage of every positive trigger in has_replica_work() and backup_changed().
+  c.exported = true
+  debug_assert(c.has_replica_work(), "exported == true triggers pass")
+  c.exported = false
+
+  c.retry_at = 100L
+  debug_assert(c.has_replica_work(), "retry_at >= 0 triggers pass")
+  c.retry_at = -1L
+
+  c.backup.s3.push(test_s3_target())
+  debug_assert(c.has_replica_work(), "enabled S3 target triggers pass")
+  c.backup_changed(1000L)
+  debug_assert(c.gather_at == 1000L + GATHER_MS, "backup_changed schedules gather_at when S3 target enabled")
+  c.gather_at = -1L
+  c.backup.s3.clear()
+
+  c.of.set(ws, [here, peer])
+  debug_assert(c.has_replica_work(), "non-empty targets(ws) triggers pass")
+  c.backup_changed(2000L)
+  debug_assert(c.gather_at == 2000L + GATHER_MS, "backup_changed schedules gather_at when peer keeper exists")
+  c.gather_at = -1L
+  c.of.set(ws, [here])
+
+  c.removal_more = true
+  debug_assert(c.has_replica_work(), "removal_more triggers pass")
+  c.removal_more = false
+
+  c.removed_sessions.push(base_codec::json_obj([("key", base_codec::json_str("chat:r"))]))
+  debug_assert(c.has_replica_work(), "removed_sessions triggers pass")
+  c.removed_sessions.clear()
+
+  c.removed_threads.push(base_codec::json_obj([("id", base_codec::json_int64(1L))]))
+  debug_assert(c.has_replica_work(), "removed_threads triggers pass")
+  c.removed_threads.clear()
+
+  c.removal_bases.set(ws, None)
+  debug_assert(c.has_replica_work(), "removal_bases triggers pass")
+  c.removal_bases.clear()
+
+  c.told_sessions.push("chat:s")
+  debug_assert(c.has_replica_work(), "told_sessions triggers pass")
+  c.told_sessions.clear()
+
+  c.told_threads.push(42L)
+  debug_assert(c.has_replica_work(), "told_threads triggers pass")
+  c.told_threads.clear()
+
+  c.marks.push(base_codec::json_obj([("table", base_codec::json_str("pins"))]))
+  debug_assert(c.has_replica_work(), "marks triggers pass")
+  c.marks.clear()
+
+  c.want_transcripts = true
+  debug_assert(c.has_replica_work(), "want_transcripts triggers pass")
+  c.want_transcripts = false
+
+  c.transcript_sessions.push("chat:t")
+  debug_assert(c.has_replica_work(), "transcript_sessions triggers pass")
+  c.transcript_sessions.clear()
+
+  // includeTranscripts=true with mode=auto sets want_transcripts in backup_changed and schedules gather_at.
+  c.backup = station_replica::read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("includeTranscripts", base_codec::json_bool(true))]))]))
+  c.backup_changed(3000L)
+  debug_assert(c.want_transcripts && c.gather_at == 3000L + GATHER_MS, "backup_changed schedules gather_at when wants_transcripts is true")
+  c.want_transcripts = false
+  c.gather_at = -1L
+  c.backup = station_replica::read_backup_config(base_codec::json_null())
+
+  debug_assert(!c.has_replica_work(), "baseline returns false again after clearing triggers")
+
+  // 3. Existing on-disk state in data/replica triggers pass (and symlinked real/replica also triggers pass).
+  debug_assert(station_sys::write_file_atomic(data + "/replica/export.db", "state".to_bytes()), "seed export.db")
+  debug_assert(c.has_replica_work(), "non-empty data/replica triggers pass")
+  let exports_disk : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let c_disk = cof_make_copies(data, plane, handle, exports_disk)
+  c_disk.here = here
+  c_disk.home = ws
+  c_disk.known_rosters = true
+  c_disk.workspaces = [ws]
+  c_disk.of.set(ws, [here])
+  c_disk.said = "{\"current\":true}"
+  let seen_disk : Mutex[Array[String]] = Mutex::new([])
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match exports_disk.recv() {
+          Some(ask) => {
+            let kind = match base_codec::json_parse(ask.line) { Ok(j) => jstr(j, "type"); Err(_) => "bad" }
+            seen_disk.with_lock(fn(xs) { xs.push(kind) })
+            let reply = if kind == "pass" { "{\"heads\":{},\"more\":false,\"empty\":true}" } else { "{}" }
+            let _ = ask.reply.send(Ok(reply))
+          }
+          None => break
+        }
+      }
+    })
+    c_disk.places_changed(w)
+    exports_disk.close()
+  })
+  seen_disk.with_lock(fn(xs) {
+    debug_assert(xs.length() == 2 && xs[0] == "places" && xs[1] == "pass", "existing replica/ state runs places then pass")
+  })
+  debug_assert(c_disk.exported, "exported becomes true when pass runs")
+
+  // Symlinked `real` distinct from `data`.
+  let (sym_parent, sym_real) = rw3_tmp("cof-rank1-real")
+  let sym_link = sym_parent + "/link-data"
+  debug_assert(station_sys::mkdir_p(sym_real + "/replica"), "mkdir real replica")
+  debug_assert(station_sys::write_file_atomic(sym_real + "/replica/export.db", "state".to_bytes()), "seed real export.db")
+  debug_assert(station_sys::symlink(sym_real, sym_link), "symlink data -> real")
+  let c_sym = cof_make_copies(sym_link, plane, handle, host_runtime::BoundedChan::new(1), real=sym_real)
+  c_sym.here = here
+  c_sym.home = ws
+  c_sym.workspaces = [ws]
+  c_sym.of.set(ws, [here])
+  debug_assert(c_sym.has_replica_work(), "non-empty real/replica export.db triggers pass when real != data")
+  debug_assert(is_replica_export_entry("own") && is_replica_export_entry("chunks") && is_replica_export_entry("manifests"), "export subdirs match")
+  debug_assert(is_replica_export_entry("export.db-wal") && is_replica_export_entry("fold.db") && is_replica_export_entry(".pass-spool-1-0.ndjson"), "sidecars and spools match")
+  debug_assert(!is_replica_export_entry("handover") && !is_replica_export_entry("awaiting") && !is_replica_export_entry("history.json"), "sibling dirs ignored")
+
+  handle.stop()
+  let _ = remove_tree_under_root(sym_parent, sym_real)
+  let _ = remove_tree_under_root(sym_parent, sym_link)
   let _ = remove_tree_under_root(parent, data)
 }

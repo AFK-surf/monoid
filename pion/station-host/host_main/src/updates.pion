@@ -167,6 +167,9 @@ struct Updates {
   // Whether the check under way reads the runtimes too (a release out, a setting changed, an update's end: the
   // station's feed alone).
   mut checking_runtimes : Bool
+  // Skip `logins.forget_shell_paths()` once on the first automatic startup runtime check so it does not wipe
+  // shell paths `MachineLogins::start` is warming concurrently; manual and later periodic checks clear them.
+  mut startup_shell_keep : Bool
   mut again : Bool
   // Whether the check after the one under way reads the runtimes too (any ask meanwhile wanted them).
   mut again_runtimes : Bool
