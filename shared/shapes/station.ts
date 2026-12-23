@@ -2,7 +2,26 @@
 import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const STATION_SHAPES: Record<string, Shape> = {
+  StationTaint: struct([
+    ["key", "String"],
+    ["value", opt("String")],
+    ["effect", "String"],
+    ["expiresAtMs", opt("u64"), { client: opt("I54") }],
+  ]),
+  StationScheduling: struct([
+    ["labels", opt(map("String"))],
+    ["taints", opt(vec("StationTaint"))],
+    ["egressGroup", opt("String")],
+    ["taskCpuSlots", opt("u64"), { client: opt("I54") }],
+    ["maxSessions", opt("u64"), { client: opt("I54") }],
+    ["hasScreen", opt("bool")],
+  ]),
+  StationSchedulingOverview: struct([
+    ["station", "StationScheduling"],
+    ["canEdit", "bool"],
+  ]),
   Overview: struct([
+    ["scheduling", opt("StationSchedulingOverview")],
     ["archiving", opt("ArchivingView"), { doc: "How its chats go to the archive on their own (`archiving.save`). Absent from stations before it." }],
     ["autoChats", opt("AutoChatsView"), { doc: "Whether this station accepts automatically assigned new chats and presets (`autoChats.save`). Absent from stations before it." }],
     ["disabledRuntimes", opt(vec("RuntimeKind")), { doc: "Runtimes disabled on this station (`runtime.setEnabled`). Absent from stations before it." }],
@@ -55,6 +74,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["builtAt", opt("i64"), { client: opt("I54"), doc: "When this station build was built, in Unix ms (`BUILT_AT`). Absent in dev or from older stations." }],
   ], { doc: "A station's overview, with what the clients show of its connects and profiles: each part of it as `stationPart`\nsends it (STATION_PARTS). A station's page is sent its own, `StationOverview`." }),
   StationOverview: struct([
+    ["scheduling", opt("StationSchedulingOverview")],
     ["archiving", opt("ArchivingView"), { doc: "As Overview's." }],
     ["autoChats", opt("AutoChatsView"), { doc: "As Overview's." }],
     ["disabledRuntimes", opt(vec("RuntimeKind")), { doc: "As Overview's." }],

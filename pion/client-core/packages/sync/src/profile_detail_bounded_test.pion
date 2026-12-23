@@ -149,3 +149,17 @@ test "a machine's chat keeps its session key whole where text is cut to fit: it 
     panic("its session key cut")
   }
 }
+
+test "scheduling labels stay whole or are dropped before connects" {
+  for n in [600, 9000] {
+    let labels = base_codec::json_obj([("pool", base_codec::json_str(pdb_times("x", n)))])
+    let profile = base_codec::json_obj([("labels", labels), ("name", base_codec::json_str(pdb_times("x", 9000)))])
+    let connects = base_codec::json_arr([base_codec::json_str("one")])
+    let station = base_codec::json_obj([("overview", base_codec::json_obj([("connects", connects)]))])
+    let out = pd_bounded(base_codec::json_obj([("profile", profile), ("station", station)]), [])
+    let got = present::cj_get(present::cj_at(out, "profile"), "labels")
+    if n == 600 && !base_codec::json_eq(got.unwrap_or(base_codec::json_null()), labels) { panic("shortened labels") }
+    if n == 9000 && got.is_some() { panic("oversize labels") }
+    if pd_bytes(out) > PD_BYTES_MOST || !base_codec::json_eq(present::cj_at(present::cj_at(present::cj_at(out, "station"), "overview"), "connects"), connects) { panic("connects dropped") }
+  }
+}

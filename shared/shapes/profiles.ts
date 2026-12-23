@@ -121,6 +121,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["screen", opt("String"), { doc: "The screen of the tab its page is open in, in the station's browser, while it is: 回到 … 的浏览器." }],
   ]),
   Profile: struct([
+    ["labels", opt(map("String"))],
     ["id", "String"],
     ["name", "String", { said: true }],
     ["email", opt("String"), { said: true, doc: "The signed-in subscription identity; independent of the editable display name." }],
@@ -188,6 +189,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["reauthShort", opt("String"), { doc: "When the sign-in must be renewed, said short for a narrow row." }],
   ], { doc: "A profile, with its last check in words and its models' makers. What a topic sends of it is its own shape: a\nstation's page `StationProfile`, the workspace's list `ListedProfile`; the whole is a station part's (`stationPart`\n`profiles`) and the core's." }),
   StationProfile: struct([
+    ["labels", opt(map("String"))],
     ["id", "String"],
     ["name", "String", { said: true }],
     ["email", opt("String"), { said: true, doc: "As Profile's." }],

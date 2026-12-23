@@ -351,7 +351,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
       "system" =>
-      station_system_node(b, core, address, station_narrowed(s, ["agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats"]), manager, fn() {
+      station_system_node(b, core, address, station_narrowed(s, ["scheduling", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats"]), manager, fn() {
         settings::flag(top(), "online")
       })
       "logins" => station_logins_node(b, core, address, fn() { settings::flag(top(), "online") })
@@ -723,6 +723,7 @@ fn station_head_node(h : view::View, core : settings::Core, here : () -> setting
   } else {
     Option::None
   }, name, rename?=if manager { Some(fn() { station_rename(core, signals::untracked(here), signals::untracked(s)) }) } else { Option::None }, renames=fn() { !org() }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, tags=fn(t) {
+    labels_node(t, fn() { station_labels(whole()) })
     t.show(fn() { settings::station_console_only(s()) || settings::station_console_managed(s()) }, at_once=true, fn(row) {
       sf::style_node(row, fn() { pf_tags() }, loc="src/sfpages/station_node.pion@stillfail")
       row.pick(fn() { settings::station_console_only(s()) }, at_once=true, fn(k, is_co) {
@@ -1548,6 +1549,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
           }, loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
+      station_labels_node(g, core, address, s, online)
       g.show(has_search, fn(sr) {
         st_switch_node(sr, core, address, fn() { sf::t("web-pages.stations.search.personal") }, fn() { settings::flag(search(), "personal") }, fn() { sf::t("web-pages.stations.search.personalLine") }, "search.setPersonal", "personal", fn() { sf::t("web-pages.stations.search.what") }, fn() { online() && manager })
       }, loc="src/sfpages/station_node.pion@stillfail")
@@ -2952,3 +2954,80 @@ fn diag_ways_node(k : view::View, heading : () -> String, ways : () -> Array[cod
 /// (station_part_asks), so the page opens with every block of it whole. Read once, as it is (nothing followed: what
 /// it read of the workspace's is held by the app).
 // moved to 00_init_order.pion: init_station_node
+
+fn station_labels(s : Option[codec::Json]) -> Option[codec::Json] {
+  settings::field(settings::field(settings::field(settings::field(s, "overview"), "scheduling"), "station"), "labels")
+}
+
+// PUT replaces all scheduling settings. Copy the latest GET, including fields this app does not know.
+fn scheduling_with_labels(current : Option[codec::Json], labels : codec::Json) -> codec::Json {
+  let fields = match current {
+    Some(codec::Json::Object(m)) => m.copy()
+    _ => collections::ordered_map_new()
+  }
+  if labels is codec::Json::Null {
+    fields.remove("labels") |> ignore
+  } else {
+    fields.set("labels", labels)
+  }
+  if fields.keys().is_empty() { codec::Json::Null } else { codec::Json::Object(fields) }
+}
+
+fn station_labels_node(g : view::View, core : settings::Core, address : String, s : () -> Option[codec::Json], online : () -> Bool) -> Unit {
+  let title = fn() { sf::t("web-pages.labels.title") }
+  let target = settings::obj([("station", settings::str(address))])
+  let open = signals::signal(false)
+  let busy = signals::signal(false)
+  let loaded : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { a == b })
+  let editable = fn() { online() && settings::flag(loaded.get(), "supported") && settings::flag(loaded.get(), "canEdit") }
+  let labels = fn() {
+    if settings::flag(loaded.get(), "supported") {
+      settings::field(settings::field(loaded.get(), "scheduling"), "labels")
+    } else { station_labels(s()) }
+  }
+  let failed = fn() { busy.set(false) }
+  let read = fn(change : Option[codec::Json]) {
+    busy.set(true)
+    settings::act(core, title(), "scheduling.station", target, failed=failed, then=fn(reply) {
+      if change is Some(value) && settings::flag(Some(reply), "supported") && settings::flag(Some(reply), "canEdit") {
+        let next = scheduling_with_labels(settings::field(Some(reply), "scheduling"), value)
+        settings::act(core, title(), "scheduling.setStation", settings::obj([("station", settings::str(address)), ("scheduling", next)]), failed=failed, then=fn(saved) {
+          busy.set(false)
+          if settings::flag(Some(saved), "supported") {
+            (core.say)(sf::t("web-pages.profiles.saved"))
+            open.set(false)
+            loaded.set(Option::None)
+          } else { loaded.set(Some(saved)) }
+        })
+      } else {
+        busy.set(false)
+        loaded.set(Some(reply))
+      }
+    })
+  }
+  sf::group_rows_node(g, fn(gr) {
+    sf::link_row_node(gr, title, fn() {
+      if busy.untracked() { return }
+      if open.untracked() {
+        open.set(false)
+      } else if signals::untracked(online) {
+        loaded.set(Option::None)
+        open.set(true)
+        read(Option::None)
+      } else { settings::mark_offline(core, settings::text(signals::untracked(s), "name")) }
+    }, note=fn() { collections::arr_map(label_pairs(station_labels(s())), label_text).join(", ") }, folds=fn() { open.get() }, busy=fn() { busy.get() })
+    sf::fold_part_node(gr, fn() { open.get() }, fn(ed) {
+      ed.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0))) |> ignore
+      ed.show(editable, fn(k) {
+        labels_editor_node(k, signals::untracked(labels), fn() { busy.get() }, fn(value) { read(Some(value)) })
+      })
+      ed.show(fn() { loaded.get() is Some(_) && !editable() }, fn(row) {
+        labels_node(row, labels)
+        sf::page_said_node(row, fn() { if settings::flag(loaded.get(), "supported") { sf::t("web-pages.labels.local") } else { sf::t("web-pages.labels.upgrade") } })
+      })
+      ed.show(fn() { loaded.get() is Option::None && !busy.get() }, fn(row) {
+        sf::button_node(row, fn() { sf::t("common.retry") }, fn() { read(Option::None) }, busy=fn() { busy.get() }) |> ignore
+      })
+    })
+  })
+}

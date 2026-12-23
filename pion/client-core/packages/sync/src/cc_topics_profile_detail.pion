@@ -537,7 +537,8 @@ fn pd_texts_cut(v : base_codec::Json, most : Int) -> base_codec::Json {
     base_codec::Json::Obj(kvs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in kvs {
-        let kept = PD_TEXT_KEPT.contains(kv.0) && !(kv.1 is base_codec::Json::Obj(_))
+        // Labels are edited as a whole. Never give the editor shortened values.
+        let kept = kv.0 == "labels" || (PD_TEXT_KEPT.contains(kv.0) && !(kv.1 is base_codec::Json::Obj(_)))
         out.push((kv.0, if kept { kv.1 } else { pd_texts_cut(kv.1, most) }))
       }
       base_codec::json_obj(out)
@@ -614,7 +615,7 @@ fn pd_bounded(v : base_codec::Json, places : Array[String]) -> base_codec::Json 
     return out
   }
   out = pd_texts_cut(out, PD_TEXT_LEAST)
-  for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login"] {
+  for field_name in ["quota", "env", "usedBy", "decisionModels", "workspaces", "withheld", "login", "labels"] {
     if pd_bytes(out) <= PD_BYTES_MOST { return out }
     let profile = present::cj_at(out, "profile")
     match present::cj_get(profile, field_name) {

@@ -1,0 +1,37 @@
+import "codec"
+import "settings"
+
+test "station labels preserve other scheduling fields and clear the last field with null" {
+  let labels = settings::obj([("pool", settings::str("edge-a"))])
+  let rest = settings::obj([("hasScreen", codec::Json::False), ("taskCpuSlots", codec::Json::Number(0.0, Option::None)), ("taints", codec::Json::Array([])), ("future", settings::str("kept"))])
+  let added = scheduling_with_labels(Some(rest), labels)
+  if settings::field(Some(added), "labels") != Some(labels) { panic("missing labels") }
+  if scheduling_with_labels(Some(added), codec::Json::Null) != rest { panic("lost settings") }
+  if settings::field(Some(rest), "labels") is Some(_) { panic("mutated GET") }
+  if scheduling_with_labels(Some(settings::obj([("labels", labels)])), codec::Json::Null) != codec::Json::Null { panic("empty settings") }
+}
+
+test "bulk labels merge, remove and clear only confirmed maps" {
+  let detail = fn(labels : codec::Json) {
+    Some(settings::obj([("profile", settings::obj([("labels", labels)]))]))
+  }
+  let put = fn(labels : codec::Json) { ProfileChange::Put(settings::obj([("labels", labels)])) }
+  let vip = settings::obj([("vip", settings::str("true"))])
+  let region = settings::obj([("region", settings::str("us-east"))])
+  let both = settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))])
+  if pb_label_change(detail(vip), 0, region) != put(both) { panic("merge") }
+  if pb_label_change(detail(settings::obj([("region", settings::str("west"))])), 0, region) != put(region) { panic("update") }
+  if pb_label_change(detail(both), 0, vip) != .Same { panic("unchanged") }
+  if pb_label_change(detail(both), 1, region) != put(vip) { panic("remove") }
+  if pb_label_change(detail(vip), 1, region) != .Same { panic("no match") }
+  if pb_label_change(detail(vip), 1, vip) != put(codec::Json::Null) { panic("last label") }
+  if pb_label_change(detail(both), 2, codec::Json::Null) != put(codec::Json::Null) { panic("clear") }
+  if pb_label_change(detail(codec::Json::Null), 2, codec::Json::Null) != .Same { panic("already empty") }
+  let full : Array[(String, codec::Json)] = []
+  for i in 0..<64 { full.push((i.to_string(), settings::str("true"))) }
+  if pb_label_change(detail(settings::obj(full)), 0, vip) != .Unsupported { panic("over 64") }
+  let cut = Some(settings::obj([("profile", settings::obj([])), ("cut", codec::Json::Array([settings::str("labels")]))]))
+  for mode in [0, 1, 2] {
+    if pb_label_change(cut, mode, vip) != .Unconfirmed || pb_label_change(None, mode, vip) != .Unconfirmed { panic("partial labels") }
+  }
+}

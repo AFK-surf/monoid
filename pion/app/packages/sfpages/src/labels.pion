@@ -1,0 +1,112 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+fn label_pairs(labels : Option[codec::Json]) -> Array[(String, String)] {
+  let pairs : Array[(String, String)] = []
+  if labels is Some(codec::Json::Object(m)) {
+    for k in m.keys() {
+      pairs.push((k, settings::text(labels, k)))
+    }
+  }
+  pairs
+}
+
+fn label_text(pair : (String, String)) -> String {
+  if pair.1 == "true" { pair.0 } else { pair.0 + "=" + pair.1 }
+}
+
+fn labels_node(t : view::View, labels : () -> Option[codec::Json]) -> Unit {
+  let pairs = fn() { label_pairs(labels()) }
+  t.show(at_once=true, fn() { !pairs().is_empty() }, fn(row) {
+    sf::style_node(row, fn() { pf_tags() })
+    row.wraps(.Is(Some(pf_tags_line_gap))) |> ignore
+    row.each(pairs, fn(x) { x.0 }, fn(item, pair) {
+      sf::tag_node(item, fn() { label_text(pair.get()) })
+    })
+  })
+}
+
+struct LabelRow {
+  key : ui::Field
+  value : ui::Field
+}
+
+fn label_draft_row(key : String, value : String) -> LabelRow {
+  LabelRow::{ key: ui::Field::new(text=key), value: ui::Field::new(text=value) }
+}
+
+fn label_rows(labels : Option[codec::Json]) -> signals::Signal[Array[LabelRow]] {
+  signals::signal_by(collections::arr_map(label_pairs(labels), fn(x) { label_draft_row(x.0, x.1) }), same=fn(a, b) { physical_equal(a, b) })
+}
+
+fn label_input(rows : Array[LabelRow], keys_only : Bool) -> Option[codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for row in rows {
+    let key = utf16::trim(row.key.text(), chars=" \t\n")
+    if key == "" || out.get(key) is Some(_) { return None }
+    let value = if keys_only { "" } else { row.value.text() }
+    out.set(key, settings::str(if value == "" { "true" } else { value }))
+  }
+  Some(if rows.is_empty() { codec::Json::Null } else { codec::Json::Object(out) })
+}
+
+fn label_fields(k : view::View, rows : signals::Signal[Array[LabelRow]], keys_only : Bool, error : signals::Signal[String]) -> Unit {
+  k.box(fn(t) {
+    sf::style_node(t, fn() { pf_env_table() })
+    t.each_of(fn() { rows.get() }, fn(r, row) {
+      sf::style_node(r, fn() { pf_env_row() })
+      let input = fn(field : ui::Field, hint : String) {
+        r.box(fn(c) {
+          sf::style_node(c, fn() { pf_input_grow() }, in_row=true)
+          c.basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+          sf::input_node(c, field, placeholder=hint) |> ignore
+        }) |> ignore
+      }
+      input(row.key, sf::t("web-pages.labels.key"))
+      if !keys_only { input(row.value, sf::t("web-pages.labels.value")) }
+      sf::button_node(r, fn() { sf::t("common.delete") }, fn() {
+        rows.set(collections::arr_filter(rows.untracked(), fn(x) { !physical_equal(x, row) }))
+        error.set("")
+      }, tone=.Ghost) |> ignore
+    })
+    sf::button_node(t, fn() { sf::t("web-pages.labels.add") }, fn() {
+      if rows.untracked().length() >= 64 {
+        error.set(sf::t("web-pages.labels.limit"))
+        return
+      }
+      rows.set(collections::arr_concat(rows.untracked(), [label_draft_row("", "")]))
+    }, tone=.Ghost, icon="plus") |> ignore
+    t.show(fn() { error.get() != "" }, fn(e) {
+      sf::page_said_node(e, fn() { error.get() }, bad=true)
+    })
+  }) |> ignore
+}
+
+fn labels_editor_node(k : view::View, labels : Option[codec::Json], busy : () -> Bool, save : (codec::Json) -> Unit) -> Unit {
+  let rows = label_rows(labels)
+  let error = signals::signal("")
+  label_fields(k, rows, false, error)
+  sf::card_foot_node(k, at_end=true, fn(f) {
+    f.show(fn() { !rows.get().is_empty() }, fn(c) {
+      sf::button_node(c, fn() { sf::t("web-pages.labels.clear") }, fn() {
+        rows.set([])
+        error.set("")
+      }, tone=.Ghost) |> ignore
+    })
+    sf::button_node(f, fn() { sf::t("common.save") }, fn() {
+      match label_input(rows.untracked(), false) {
+        None => error.set(sf::t("web-pages.labels.invalid"))
+        Some(value) => {
+          error.set("")
+          save(value)
+        }
+      }
+    }, tone=.Primary, busy=busy) |> ignore
+  })
+}

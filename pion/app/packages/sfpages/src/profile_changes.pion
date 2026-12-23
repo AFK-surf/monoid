@@ -456,6 +456,9 @@ fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
       item("power", ws, edit.here.name, fn(d) { settings::flag(settings::field(settings::field(d, "station"), "overview"), "profileWithheld") }, fn() { pb_toggle(edit, ws, "", edit.here.name) })
       item("cpu", sf::t("web-pages.profiles.bulk.models"), sf::t("web-pages.profiles.modelPolicy"), pb_models_available, fn() { pb_models(edit) })
       item("chats", sf::t("web-pages.profiles.maxConcurrentSessions"), sf::t("web-pages.profiles.bulk.sessions"), fn(d) { profile_max_sessions(settings::field(d, "profile")) }, fn() { pb_limit(edit) })
+      if edit.core.read_only == "" {
+        item("list", sf::t("web-pages.labels.title"), sf::t("web-pages.labels.note"), pb_labels_available, fn() { pb_labels(edit) })
+      }
       item("sliders", sf::t("web-pages.profiles.bulk.preferences"), sf::t("web-pages.profiles.bulk.prefsNote"), fn(d) { pb_has_prefs(settings::field(d, "profile")) }, fn() { pb_preferences(edit) })
     })
   })
@@ -502,4 +505,70 @@ fn pb_adjust(edit : ProfileEdit) -> Unit {
     if !collections::arr_iter(list).all(fn(id) { current.contains(id) }) { return ProfileChange::Unconfirmed }
     pb_share_delta(r, d, list, mode.get() == 0)
   }, sharing=true)
+}
+
+fn pb_labels_available(d : Option[codec::Json]) -> Bool {
+  let profile = settings::field(d, "profile")
+  profile is Some(codec::Json::Object(_)) && !profile_copy(profile) && !settings::strings(d, "cut").contains("labels")
+}
+
+// Each account has its own full label map. Never replace it from a partial detail.
+fn pb_label_change(d : Option[codec::Json], mode : Int, input : codec::Json) -> ProfileChange {
+  if !pb_labels_available(d) { return .Unconfirmed }
+  let current = settings::field(settings::field(d, "profile"), "labels")
+  let next = match current {
+    Some(codec::Json::Object(m)) => m.copy()
+    _ => collections::ordered_map_new()
+  }
+  if mode == 2 {
+    if next.keys().is_empty() { return .Same }
+    return .Put(settings::obj([("labels", codec::Json::Null)]))
+  }
+  let mut changed = false
+  for pair in label_pairs(Some(input)) {
+    if mode == 1 {
+      if next.get(pair.0) is Some(_) {
+        next.remove(pair.0) |> ignore
+        changed = true
+      }
+    } else if next.get(pair.0) != Some(settings::str(pair.1)) {
+      next.set(pair.0, settings::str(pair.1))
+      changed = true
+    }
+  }
+  if !changed { return .Same }
+  if next.keys().length() > 64 { return .Unsupported }
+  .Put(settings::obj([("labels", if next.keys().is_empty() { codec::Json::Null } else { codec::Json::Object(next) })]))
+}
+
+fn pb_labels(edit : ProfileEdit) -> Unit {
+  let mode = signals::signal(0)
+  let rows = label_rows(None)
+  rows.set([label_draft_row("", "")])
+  let error = signals::signal("")
+  let title = sf::t("web-pages.labels.title")
+  let input = fn() { label_input(rows.get(), mode.get() == 1) }
+  pb_edit(edit, title, fn(v) {
+    pb_segments(v, fn() { [sf::t("web-pages.labels.merge"), sf::t("web-pages.profiles.bulk.remove"), sf::t("web-pages.labels.clear")] }, fn() { mode.get() }, fn(i) {
+      mode.set(i)
+      error.set("")
+    }, title)
+    v.pick(at_once=true, fn() { mode.get() }, fn(line, choice) {
+      if choice != 2 {
+        sf::style_node(line, fn() { sf::panel_field_in_node(line) })
+        label_fields(line, rows, choice == 1, error)
+        line.show(fn() {
+          if input() is Some(_) { return false }
+          let draft = rows.get()
+          if draft.is_empty() { return false }
+          let last = draft[draft.length() - 1]
+          return last.key.text() != "" || (choice != 1 && last.value.text() != "") || draft.length() > 1
+        }, fn(w) {
+          sf::page_said_node(w, fn() { sf::t("web-pages.labels.invalid") }, bad=true)
+        })
+      }
+    })
+  }, fn() { mode.get() == 2 || (!rows.get().is_empty() && input() is Some(_)) }, fn(_, d) {
+    pb_label_change(d, mode.get(), if mode.get() == 2 { codec::Json::Null } else { input().unwrap_or(codec::Json::Null) })
+  })
 }

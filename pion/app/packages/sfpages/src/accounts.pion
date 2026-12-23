@@ -631,7 +631,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     m.pick(at_once=true, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(l, k) {
       sf::provider_logo_node(l, k.0, k.1, glyph, k.2, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, address, id, p, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, loc="src/sfpages/accounts.pion@stillfail")
+  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=fn() { settings::is_doing(core, ["profile.put"], on) }, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { settings::field(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, address, id, p, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|

@@ -6,7 +6,8 @@
 // order the page lists them) that serves it; `scheduling.explain {stations, request}` asks `POST /scheduling/explain`
 // what pion/sched would decide for `request` over the workspace as it stands, and why (`lines`). A station from before
 // them (404, 405, 501) is passed over for the next; none serving them answers `{supported: false}`, never an error. A
-// request the station refuses (400) is its answer (`ok: false` with the station's words). Nothing is kept or written.
+// request the station refuses (400) is its answer (`ok: false` with the station's words). Station settings instead address exactly one station.
+// A write replaces the entire scheduling object, so never interpret a malformed reply as empty settings.
 
 import "base_codec"
 import "i18n"
@@ -19,13 +20,21 @@ fn sched_before(status : Int) -> Bool {
 
 /// `scheduling.policy` and `scheduling.explain` (`core/calls.ts` `kind: "scheduling"`).
 fn is_scheduling_call(call_name : String) -> Bool {
-  call_name == "scheduling.policy" || call_name == "scheduling.explain"
+  call_name == "scheduling.station" || call_name == "scheduling.setStation" || call_name == "scheduling.policy" || call_name == "scheduling.explain"
+}
+
+#derive(Eq)
+enum SchedulingOperation {
+  Policy
+  Explain
+  ReadStation
+  SetStation
 }
 
 /// One ask of `scheduling.*`, carried from one station of `stations` to the next.
 struct SchedAsk {
   id : Int64
-  explain : Bool
+  operation : SchedulingOperation
   stations : Array[String]
   body : base_codec::Json
   ws : String
@@ -65,12 +74,26 @@ fn sched_stations_of(lang : String, params : base_codec::Json) -> Result[Array[S
 /// answered, or none did (`None` now).
 fn ClientCore::call_scheduling(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let lang = self.lang
-  let stations = match sched_stations_of(lang, params) {
+  let operation = match call_name {
+    "scheduling.station" => SchedulingOperation::ReadStation
+    "scheduling.setStation" => SchedulingOperation::SetStation
+    "scheduling.explain" => SchedulingOperation::Explain
+    _ => SchedulingOperation::Policy
+  }
+  let single = operation == SchedulingOperation::ReadStation || operation == SchedulingOperation::SetStation
+  let targets = if single {
+    base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_get(params, "station").unwrap_or(base_codec::json_null())]))])
+  } else { params }
+  let stations = match sched_stations_of(lang, targets) {
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let explain = call_name == "scheduling.explain"
-  let body = if explain {
+  let body = if operation == SchedulingOperation::SetStation {
+    match base_codec::json_get(params, "scheduling") {
+      Some(value) if value is base_codec::Json::Obj(_) || value is base_codec::Json::Null => base_codec::json_obj([("scheduling", value)])
+      _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "scheduling")]))))
+    }
+  } else if operation == SchedulingOperation::Explain {
     match base_codec::json_get(params, "request") {
       Some(base_codec::Json::Obj(f)) => base_codec::json_obj([("request", base_codec::json_obj(f))])
       _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "request")]))))
@@ -79,7 +102,7 @@ fn ClientCore::call_scheduling(self : ClientCore, id : Int64, call_name : String
     base_codec::json_null()
   }
   let ws = ca_of_address(stations[0])
-  self.sched_ask(SchedAsk::{ id, explain, stations, body, ws, gen: self.auth.workspace_auth_gen(ws) }, 0, None)
+  self.sched_ask(SchedAsk::{ id, operation, stations, body, ws, gen: self.auth.workspace_auth_gen(ws) }, 0, None)
   None
 }
 
@@ -97,7 +120,11 @@ fn ClientCore::sched_ask(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
   let got = fn(g : StationGot) -> Unit { self.sched_got(ask, i, failed, g) }
   // (what it was asked under gone meanwhile: its answer dropped)
   let dropped = fn() -> Unit { self.reply_later(protocol::CoreEvent::Err(ask.id, self.auth_stale_err())) }
-  let sent = if ask.explain {
+  let sent = if ask.operation == SchedulingOperation::ReadStation {
+    self.station_get_k(st, "/scheduling/station", "scheduling-station", got, on_drop=dropped, require_json=true)
+  } else if ask.operation == SchedulingOperation::SetStation {
+    self.station_send_k(st, "PUT", "/scheduling/station", ask.body, "scheduling-set-station", got, on_drop=dropped, require_json=true)
+  } else if ask.operation == SchedulingOperation::Explain {
     self.station_send_k(st, "POST", "/scheduling/explain", ask.body, "scheduling-explain", got, on_drop=dropped, reads=true, require_json=true)
   } else {
     self.station_get_k(st, "/scheduling/policy", "scheduling-policy", got, on_drop=dropped, require_json=true)
@@ -119,7 +146,22 @@ fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
   let e = match g {
     StationGot::Answered(status, said) => {
       if status >= 200 && status < 300 {
-        self.reply_later(protocol::CoreEvent::Ok(ask.id, sched_answered(ask.explain, st, said), None))
+        if ask.operation == SchedulingOperation::ReadStation || ask.operation == SchedulingOperation::SetStation {
+          let scheduling = match base_codec::json_get(said, "scheduling") {
+            Some(value) if value is base_codec::Json::Obj(_) || value is base_codec::Json::Null => value
+            _ => {
+              self.reply_later(protocol::CoreEvent::Err(ask.id, protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }))
+              return
+            }
+          }
+          let fields = [("supported", base_codec::json_bool(true)), ("station", base_codec::json_str(st)), ("scheduling", scheduling)]
+          if ask.operation == SchedulingOperation::ReadStation {
+            fields.push(("canEdit", base_codec::json_bool(base_codec::json_get(said, "canEdit") is Some(base_codec::Json::Bool(true)))))
+          }
+          self.reply_later(protocol::CoreEvent::Ok(ask.id, base_codec::json_obj(fields), None))
+        } else {
+          self.reply_later(protocol::CoreEvent::Ok(ask.id, sched_answered(ask.operation == SchedulingOperation::Explain, st, said), None))
+        }
         return
       }
       if sched_before(status) {
@@ -127,7 +169,7 @@ fn ClientCore::sched_got(self : ClientCore, ask : SchedAsk, i : Int, failed : Op
         return
       }
       let e = station_http_error(self.lang, status, base_codec::json_stringify(said).to_bytes(), origin=self.cloud_origin)
-      if ask.explain && status == 400 {
+      if ask.operation == SchedulingOperation::Explain && status == 400 {
         self.reply_later(protocol::CoreEvent::Ok(ask.id, base_codec::json_obj([
           ("supported", base_codec::json_bool(true)),
           ("station", base_codec::json_str(st)),
