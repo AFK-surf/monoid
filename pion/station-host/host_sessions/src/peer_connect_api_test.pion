@@ -107,12 +107,12 @@ test "a peer station's Slack connect is the call's, never a missing local one" (
   db.close()
 }
 
-fn pca_learn_bot(data : String, local : String, station : String, wire : String, name : String, user : String, runtime : String) -> Unit {
+fn pca_learn_bot(data : String, local : String, station : String, wire : String, name : String, user : String, runtime : String, team~ : String = "T_PEER") -> Unit {
   let desc = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
     ("workspace", base_codec::json_str(if name == "Far-Bot" { "ws_b" } else { "ws_a" })),
     ("botName", base_codec::json_str(name)),
-    ("team", base_codec::json_str("T_PEER")),
+    ("team", base_codec::json_str(team)),
     ("botUserId", base_codec::json_str(user)),
     ("bind", pca_args([("runtime", runtime)])),
   ])
@@ -162,7 +162,7 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
   debug_assert(pca_pick(data, "GPT-Bot", "", "claude") == "gpt-88@hub.ws_a at hub", "kept under two ids")
   debug_assert(pca_pick(data, "gem@st-b", "cla", "claude") == "gem-77@hub.ws_a at hub", "by the id of its record that is not called")
   debug_assert(pca_pick(data, "GEM", "", "claude") == "gem-77@hub.ws_a at hub", "by id alone, any case")
-  debug_assert(pca_pick(data, "", "gem", "claude") == "gem-77@hub.ws_a at hub" && pca_pick(data, "", "gem@st-b", "claude") == "gem-77@hub.ws_a at hub", "the chat's own, by either id")
+  debug_assert(pca_pick(data, "", "gem", "claude") == "gem-77@hub.ws_a at hub", "the chat's own, by its id from before")
   debug_assert(pca_pick(data, "", "cla", "agy") == "cla@st-b at st-b", "the chat's own, moved, before its runtime's")
   debug_assert(pca_pick(data, "", "", "agy") == "gem-77@hub.ws_a at hub", "bound to the runtime, served twice")
   debug_assert(pca_pick(data, "", "", "codex") == "gpt-88@hub.ws_a at hub", "bound to the runtime, kept under two ids")
@@ -220,6 +220,16 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     // It is who the Hub's own record says, called by that one's name and id alone; with no such record, by none.
     debug_assert(pca_pick(routed, "Bot-new@hub.ws_a", "", "") == "new@hub.ws_a at hub", "who it is now")
     for was in ["Bot-old@st-a", "old@st-a"] { debug_assert(pca_pick(routed, was, "", "").starts_with("refused: no enabled Slack bot matching "), "who it was: " + was) }
+    // So it is where the old record is from before a connector id was kept, or says its team alone.
+    for old in [("", "T_PEER", "U1", false), ("ops", "T_OLD", "", false), ("ops", "T_PEER", "", true)] {
+      let kept = pca_dir("bots-kept-" + order.to_string() + "-" + old.0 + old.1 + old.2)
+      for i in [order, 1 - order] {
+        if i == 0 { pca_learn_bot(kept, "ops@st-a", "hub", old.0, "Alpha", old.2, "claude", team=old.1) } else { pca_learn_bot(kept, "ops@hub.ws_a", "hub", "ops", "Beta", "U2", "claude") }
+      }
+      debug_assert(pca_pick(kept, "Beta", "", "") == "ops@hub.ws_a at hub", "who it is now: " + old.1 + old.2)
+      for was in ["Alpha", "ops@st-a"] { debug_assert((pca_pick(kept, was, "", "") == "ops@hub.ws_a at hub") == old.3, "who it was: " + was + " " + old.1 + old.2) }
+      debug_assert(host_connects::slack_connects_same(workspace_slack_bots(kept, "ws_a", "ws_a"), "ops@st-a", "ops@hub.ws_a"), "one route: " + old.1 + old.2)
+    }
     let unsure = pca_dir("bots-unsure-" + order.to_string())
     for i in [order, 1 - order] { pca_learn_bot(unsure, "a" + i.to_string() + "@st-a", "hub", "new", "Bot-" + i.to_string(), "U" + i.to_string(), "claude") }
     debug_assert(pca_pick(unsure, "Bot-0", "", "").ends_with("bot is one of: none") && pca_pick(unsure, "", "", "claude").starts_with("refused: "), "not known who")
@@ -230,7 +240,7 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     for i in [order, 1 - order] {
       if i == 0 { pca_learn_bot(stale, "cl@st-a@st-b", "st-b", "", "Told-Bot", "", "claude") } else { pca_learn_bot(stale, "cl@st-a", "st-c", "", "Told-Bot", "U4", "claude") }
     }
-    debug_assert(pca_pick(stale, "Told-Bot", "", "") == "cl@st-a at st-c" && pca_pick(stale, "", "cl@st-a@st-b", "") == "cl@st-a at st-c", "where it is now")
+    debug_assert(pca_pick(stale, "Told-Bot", "", "") == "cl@st-a at st-c" && pca_pick(stale, "cl@st-a@st-b", "", "") == "cl@st-a at st-c", "where it is now")
     // Two records alike of one user: either's name finds it, and the same one stands for both in any order.
     let alike = pca_dir("bots-alike-" + order.to_string())
     for i in [order, 1 - order] {
@@ -287,6 +297,9 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     Err(e) => debug_assert(e.starts_with("this chat's Slack connect gone is not enabled in this workspace: pass bot, one of: "), "gone: " + e)
     Ok(t) => panic("another bot for one that is gone: " + t.id)
   }
+  // Another station's id without its origin never hides one here of that name.
+  pca_learn_bot(data, "here-bot@st-d", "st-d", "", "Beta-Bot", "U8", "codex")
+  debug_assert(pca_pick(data, "Here-Bot", "", "") == "here at " && pca_pick(data, "here-bot@st-d", "", "") == "here-bot@st-d at st-d", "a name here, an id there")
   // One turned off here is not another station's of the same id, which answers only where it is named.
   pca_local_bots(data, [("here", "Here-Bot", "codex"), ("cla", "Off-Bot", "claude")])
   let mesh = Some(host_mesh::PlaneInbox::new())
