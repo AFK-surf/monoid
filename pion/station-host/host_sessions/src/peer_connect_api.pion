@@ -108,17 +108,19 @@ fn remote_slack_bot(data : String, bot : String, session_connect : String, sessi
   let by_runtime : Array[String] = []
   let wanted = http::ascii_lower(if bot != "" { bot } else { session_connect })
   match remote_connects_kept(data) {
-    Obj(fs) => for f in fs {
-      let desc = prop(f.1, "described")
-      if field(f.1, "station") == "" || field(desc, "kind") != "slack" || field(desc, "workspace") != want_ws { continue }
-      let name = field(desc, "botName")
-      let id = http::ascii_lower(f.0)
-      if bot != "" && id == wanted { return Ok(Some(f.0)) }
-      ids.push(f.0)
-      named.push(if name != "" { f.0 + " (" + name + ")" } else { f.0 })
-      if wanted != "" && http::ascii_lower(connect_known_of(f.0, "").0) == wanted { by_id.push(f.0) }
-      if bot != "" && name != "" && http::ascii_lower(name) == wanted { by_name.push(f.0) }
-      if session_runtime != "" && field(prop(desc, "bind"), "runtime") == session_runtime { by_runtime.push(f.0) }
+    Obj(fs) => {
+      for f in fs {
+        let desc = prop(f.1, "described")
+        if field(f.1, "station") == "" || field(desc, "kind") != "slack" || field(desc, "workspace") != want_ws { continue }
+        let name = field(desc, "botName")
+        let id = http::ascii_lower(f.0)
+        if bot != "" && id == wanted { return Ok(Some(f.0)) }
+        ids.push(f.0)
+        named.push(if name != "" { f.0 + " (" + name + ")" } else { f.0 })
+        if wanted != "" && http::ascii_lower(connect_known_of(f.0, "").0) == wanted { by_id.push(f.0) }
+        if bot != "" && name != "" && http::ascii_lower(name) == wanted { by_name.push(f.0) }
+        if session_runtime != "" && field(prop(desc, "bind"), "runtime") == session_runtime { by_runtime.push(f.0) }
+      }
     }
     _ => ()
   }
