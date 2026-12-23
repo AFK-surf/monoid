@@ -663,6 +663,13 @@ fn filter_prunable_ghost_keys(
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
+        match t.run(
+          "UPDATE thread_sessions SET connect=?1 WHERE connect=?2 AND session IN (SELECT key FROM sessions WHERE ws=?3 OR (?4=1 AND (ws IS NULL OR ws='')))",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
         Ok(())
       }, fn(e : sql_db::SqlError) -> String { e.message })
       if repoint.is_err() { ok = false }
@@ -672,7 +679,11 @@ fn filter_prunable_ghost_keys(
         Ok(None) => false
         _ => true
       }
-      if !has_sess { prunable.push(gk) }
+      let has_ts = match db.first("SELECT 1 FROM thread_sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(gk)]) {
+        Ok(None) => false
+        _ => true
+      }
+      if !has_sess && !has_ts { prunable.push(gk) }
     }
   }
   db.close()

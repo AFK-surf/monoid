@@ -152,10 +152,13 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
   let gone_cid = "gone-bot@retired-st"
   let gone_ghost = "gone-bot@retired-st@old-peer"
   let stale_double = stale_cid + "@old-peer"
+  let stale_wrong_kind = stale_cid + "@other-peer"
   let peer_desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-demo"))])
+  let stale_desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-demo"))])
   debug_assert(remote_connect_learn(dir, gone_cid, "old-peer", peer_desc).is_ok(), "seed gone peer")
   debug_assert(remote_connect_learn(dir, gone_ghost, "old-peer", peer_desc).is_ok(), "seed gone double-@")
-  debug_assert(remote_connect_learn(dir, stale_double, "old-peer", peer_desc).is_ok(), "seed stale double-@")
+  debug_assert(remote_connect_learn(dir, stale_double, "old-peer", stale_desc).is_ok(), "seed stale double-@")
+  debug_assert(remote_connect_learn(dir, stale_wrong_kind, "other-peer", peer_desc).is_ok(), "seed mismatched-kind double-@")
   let gone_claim = base_codec::json_obj([
     ("known", base_codec::json_obj([("id", base_codec::json_str("gone-bot")), ("origin", base_codec::json_str("retired-st"))])),
     ("workspace", base_codec::json_str("ws-demo")),
@@ -171,6 +174,7 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
   debug_assert(remote_connect_of(dir, gone_cid).is_some(), "single-@ removed entry must stay for late Hub alias adoption")
   debug_assert(remote_connect_of(dir, gone_ghost).is_none(), "removed double-@ residue must be pruned")
   debug_assert(remote_connect_of(dir, stale_double).is_none(), "Hub-migrated double-@ residue must be pruned")
+  debug_assert(remote_connect_of(dir, stale_wrong_kind).is_some(), "mismatched-kind double-@ residue must be kept")
   match remote_connect_of(dir, stale_cid) {
     Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "Hub alias must remain intact, got " + st)
     None => panic("Hub alias must not be pruned")

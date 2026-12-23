@@ -497,12 +497,10 @@ test("v6: loaded missing Hub connectId refuses calls, interleaved moves converge
   } as never);
   await wc.remote.ready();
 
-  // P1-3: loaded Hub record without connectId refuses all operations with zero connectorHub calls.
+  // Loaded Hub record without connectId keeps origin/main and Pion remote_hub_wire_id bare-ID fallback for parity.
   const noCidSurface = wc.remote.surface("nocid@st-orig");
-  assert.ok(noCidSurface !== undefined);
-  await assert.rejects(() => noCidSurface!.api("auth.test", {}), /Hub connector id is missing/);
-  await assert.rejects(() => noCidSurface!.begin("C1", "hi"), /Hub connector id is missing/);
-  await assert.rejects(() => noCidSurface!.moveRoute("C1", "1.1", "st-next"), /Hub connector id is missing/);
+  assert.ok(noCidSurface instanceof HubConnectSurface);
+  assert.equal(noCidSurface.known.id, "nocid");
   assert.equal(hubCalls, 0);
 
   // P1-1: interleaved moves from ghost-only state converge to the later target (st-q).
@@ -534,4 +532,133 @@ test("v6: loaded missing Hub connectId refuses calls, interleaved moves converge
   assert.equal(saved["hb@st-orig"]?.station, "st-old", "single-@ peer record kept intact");
   assert.equal(saved["hb@st-orig@st-old"], undefined, "double-@ ghost deleted after repointing to Hub alias");
   assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-hb'").get() as { connect: string }).connect, "hb-9999@hub.ws_a");
+});
+
+test("v7: repointConnect updates same-ws guest thread_sessions rows and keeps ghost if another ws still references it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "guest-thread-residue-"));
+  const store = Store.open(join(dir, "store.db"), null);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.db.exec(`
+    INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws)
+    VALUES
+      ('s-own','ember@orig-a@st-b','thread','claude','p1','m','/tmp','tok-1',0,1,1,'ws_a'),
+      ('s-guest','other@orig-a','thread','claude','p1','m','/tmp','tok-2',0,1,1,'ws_a'),
+      ('s-other-ws','other@orig-b','thread','claude','p1','m','/tmp','tok-3',0,1,1,'ws_b');
+    INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES (1,'slack:T1','C1','1.1',1),(2,'slack:T1','C2','2.1',1);
+    INSERT INTO thread_sessions(thread,session,connect,joined_at)
+    VALUES
+      (1,'s-own','ember@orig-a@st-b',1),
+      (1,'s-guest','ember@orig-a@st-b',2),
+      (2,'s-other-ws','xws@orig-a@st-b',3);
+  `);
+  const handlers = new Map<string, (peer: string, req: unknown, w?: string) => Promise<unknown>>();
+  const wc = new WorkspaceConnects({
+    data: dir,
+    here: () => "st-here",
+    home: () => "ws_a",
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {}, listen: () => () => {} },
+    store,
+    bus: { on: (m: string, h: (peer: string, req: unknown, w?: string) => Promise<unknown>) => { handlers.set(m, h); }, ask: async () => ({}) },
+    stations: () => [{ id: "st-new", name: "new" }],
+    names: () => null,
+  } as never);
+  await wc.remote.ready();
+  wc.remote.learn("ember@orig-a@st-b", "st-b", desc("ws_a"));
+  wc.remote.learn("xws@orig-a@st-b", "st-b", desc("ws_a"));
+  wc.remote.learn("other@orig-a", "orig-a", desc("ws_a"));
+  await wc.remote.written();
+  await handlers.get("connect.moved")!("st-new", { connect: { id: "ember", origin: "orig-a" }, station: "st-new" }, "ws_a");
+  await handlers.get("connect.moved")!("st-new", { connect: { id: "xws", origin: "orig-a" }, station: "st-new" }, "ws_a");
+  await wc.remote.written();
+
+  const saved = JSON.parse(readFileSync(join(dir, "remote-connects.json"), "utf8")) as Record<string, { station: string }>;
+  const t1 = (store.db.prepare("SELECT session, connect FROM thread_sessions WHERE thread = 1 ORDER BY session").all() as { session: string; connect: string }[])
+    .map((r) => ({ session: r.session, connect: r.connect }));
+  assert.deepEqual(t1, [
+    { session: "s-guest", connect: "ember@orig-a" },
+    { session: "s-own", connect: "ember@orig-a" },
+  ]);
+  assert.equal(saved["ember@orig-a"]?.station, "st-new");
+  assert.equal(saved["ember@orig-a@st-b"], undefined, "fully cleared guest+owned ghost pruned");
+
+  const t2 = (store.db.prepare("SELECT session, connect FROM thread_sessions WHERE thread = 2").all() as { session: string; connect: string }[])
+    .map((r) => ({ session: r.session, connect: r.connect }));
+  assert.deepEqual(t2, [{ session: "s-other-ws", connect: "xws@orig-a@st-b" }]);
+  assert.equal(saved["xws@orig-a@st-b"]?.station, "st-b", "cross-ws guest reference keeps ghost alive");
+});
+
+test("v8: concurrent learn during persist skips stale ghost repoint/delete and never rolls back newer route", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ghost-conc-"));
+  const store = Store.open(join(dir, "store.db"), null);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  store.db.exec(`
+    INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws)
+    VALUES
+      ('s-ghost','conc@orig-a@st-b','thread','claude','p1','m','/tmp','tok-1',0,1,1,'ws_a'),
+      ('s-rb','rb@orig-a','thread','claude','p1','m','/tmp','tok-2',0,1,1,'ws_a');
+  `);
+  const wc = new WorkspaceConnects({
+    data: dir,
+    here: () => "st-here",
+    home: () => "ws_a",
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {}, listen: () => () => {} },
+    store,
+    bus: { on: () => {}, ask: async () => ({}) },
+    stations: () => [],
+    names: () => null,
+  } as never);
+  await wc.remote.ready();
+
+  // Case 1: ghost updated via learn() while persist is suspended must not be repointed or deleted.
+  const t1Desc = { ...desc("ws_a"), team: "T1" };
+  const t2Desc = { ...desc("ws_a"), team: "T2" };
+  wc.remote.learn("conc@orig-a@st-b", "st-b", t1Desc);
+  await wc.remote.written();
+
+  const file = (wc.remote as unknown as { file: { write: (s: string) => Promise<void> } }).file;
+  const origWrite = file.write.bind(file);
+  let releaseWrite!: () => void;
+  let enteredWrite!: () => void;
+  const entered = new Promise<void>((res) => { enteredWrite = res; });
+  let holdFirst = true;
+  file.write = async (s: string) => {
+    if (!holdFirst) return origWrite(s);
+    holdFirst = false;
+    enteredWrite();
+    await new Promise<void>((res) => { releaseWrite = res; });
+    await origWrite(s);
+  };
+  wc.remote.moved("conc@orig-a", "st-p", undefined, "ws_a", { kind: "slack" });
+  await entered;
+  wc.remote.learn("conc@orig-a@st-b", "st-b", t2Desc);
+  file.write = origWrite;
+  releaseWrite();
+  await wc.remote.written();
+
+  assert.equal((store.db.prepare("SELECT connect FROM sessions WHERE key = 's-ghost'").get() as { connect: string }).connect, "conc@orig-a@st-b");
+  assert.equal(wc.remote.surface("conc@orig-a@st-b")?.described.team, "T2", "newer T2 ghost must survive stale migration");
+
+  // Case 2: failing persist must not overwrite a concurrent learn() update with the old value.
+  wc.remote.learn("rb@orig-a", "st-old", t1Desc);
+  wc.remote.learn("rb@orig-a@st-old", "st-old", t1Desc);
+  await wc.remote.written();
+  let enteredFail!: () => void;
+  let rejectFail!: (e: Error) => void;
+  const failEntered = new Promise<void>((res) => { enteredFail = res; });
+  let failFirst = true;
+  file.write = async (s: string) => {
+    if (!failFirst) return origWrite(s);
+    failFirst = false;
+    enteredFail();
+    await new Promise<void>((_, rej) => { rejectFail = rej; });
+  };
+  wc.remote.moved("rb@orig-a", "st-p", undefined, "ws_a", { kind: "slack" });
+  await failEntered;
+  wc.remote.learn("rb@orig-a", "st-newer", t2Desc);
+  file.write = origWrite;
+  rejectFail(new Error("simulated disk failure"));
+  await wc.remote.written();
+
+  assert.equal(wc.remote.surface("rb@orig-a")?.described.team, "T2", "rollback must not clobber concurrent learn()");
+  assert.equal(wc.remote.surface("rb@orig-a")?.station, "st-newer");
 });

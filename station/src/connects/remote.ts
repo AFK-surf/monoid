@@ -683,19 +683,30 @@ export class RemoteConnects {
     ghosts: Array<[string, Remote]>,
     target: string | null,
     workspace?: string,
+    expectedTarget?: { present: boolean; ref: Remote | undefined },
   ): Promise<void> {
     const repoint = this.#ghostHooks.repoint;
     if (repoint === undefined) return;
-    const cleared: string[] = [];
+    if (expectedTarget !== undefined && target !== null) {
+      if (expectedTarget.present) {
+        if (this.known.get(target) !== expectedTarget.ref) return;
+      } else if (this.known.has(target)) {
+        return;
+      }
+    }
+    const cleared: Array<[string, Remote]> = [];
     for (const [key, r] of ghosts) {
+      if (this.known.get(key) !== r) continue;
       const gws = r.described.workspace !== "" ? r.described.workspace : (workspace ?? "");
       const effTo = target !== null && this.#ghostTargetCompatible(r, gws, target) ? target : null;
-      if (repoint(key, effTo, gws)) cleared.push(key);
+      if (repoint(key, effTo, gws)) cleared.push([key, r]);
     }
     if (cleared.length === 0) return;
-    for (const key of cleared) {
-      this.known.delete(key);
-      this.surfaces.delete(key);
+    for (const [key, r] of cleared) {
+      if (this.known.get(key) === r) {
+        this.known.delete(key);
+        this.surfaces.delete(key);
+      }
     }
     try {
       await this.#persistNow();
@@ -837,13 +848,13 @@ export class RemoteConnects {
     hubConnectId: string | undefined,
     workspace: string | undefined,
     opts: { keepHub?: boolean; kind?: string; team?: string | null } | undefined,
-  ): { changed: boolean; target: string | null; effWs: string } {
+  ): { changed: boolean; target: string | null; effWs: string; written: Remote | undefined } {
     const effWs = workspace !== undefined && workspace !== "" ? workspace : had.described.workspace;
     if (workspace !== undefined && workspace !== "" && had.described.workspace !== "" && had.described.workspace !== workspace) {
-      return { changed: false, target: null, effWs };
+      return { changed: false, target: null, effWs, written: had };
     }
     if (typeof opts?.kind === "string" && opts.kind.trim() !== "" && normKind(had.described.kind) !== normKind(opts.kind.trim())) {
-      return { changed: false, target: null, effWs };
+      return { changed: false, target: null, effWs, written: had };
     }
     let changed = false;
     let target: string | null = id;
@@ -851,7 +862,7 @@ export class RemoteConnects {
       this.known.delete(id);
       changed = true;
     } else if (station === HUB_PEER) {
-      if (typeof hubConnectId !== "string" || hubConnectId.trim() === "") return { changed: false, target: null, effWs };
+      if (typeof hubConnectId !== "string" || hubConnectId.trim() === "") return { changed: false, target: null, effWs, written: had };
       const existing = this.hubAlias(had.described.workspace, hubConnectId);
       if (existing !== null && existing !== id) {
         // Keep the single-@ peer entry intact while directing double-@ residue cleanup to the confirmed Hub alias.
@@ -865,7 +876,7 @@ export class RemoteConnects {
       changed = true;
     }
     if (changed) this.surfaces.delete(id);
-    return { changed, target, effWs };
+    return { changed, target, effWs, written: this.known.get(id) };
   }
 
   async #applyMove(
@@ -879,13 +890,14 @@ export class RemoteConnects {
     const allGhosts = id.includes("@") ? this.#doubleAtGhosts(id, workspace) : [];
     const ghosts = filterGhostsByClaim(allGhosts, opts);
     if (had !== undefined) {
-      const { changed, target, effWs } = this.#applyMoveToKnown(id, had, station, hubConnectId, workspace, opts);
+      const { changed, target, effWs, written } = this.#applyMoveToKnown(id, had, station, hubConnectId, workspace, opts);
       if (target === null) return;
-      if (changed || (ghosts.length > 0 && this.known.has(target))) {
+      const expectedTarget = { present: this.known.has(target), ref: this.known.get(target) };
+      if (changed || (ghosts.length > 0 && expectedTarget.present)) {
         try {
           await this.#persistNow();
         } catch (error) {
-          if (changed) {
+          if (changed && this.known.get(id) === written) {
             this.known.set(id, had);
             this.surfaces.delete(id);
           }
@@ -893,7 +905,7 @@ export class RemoteConnects {
           return;
         }
       }
-      if (ghosts.length > 0) await this.#repointAndDeleteGhosts(ghosts, target, effWs);
+      if (ghosts.length > 0) await this.#repointAndDeleteGhosts(ghosts, target, effWs, expectedTarget);
       return;
     }
     if (ghosts.length === 0) return;
@@ -929,6 +941,12 @@ export class RemoteConnects {
     }
     if (effWs === "") effWs = ghosts[0]![1].described.workspace;
     // Step 1: persist coexistence of canonical target and ghosts before touching SQLite.
+    const expectedTarget =
+      promoted !== null
+        ? { present: true, ref: promoted }
+        : target !== null
+          ? { present: this.known.has(target), ref: this.known.get(target) }
+          : undefined;
     if (promoted !== null) {
       this.known.set(id, promoted);
       this.surfaces.delete(id);
@@ -942,7 +960,7 @@ export class RemoteConnects {
         log.warn("connects", "promoted connect could not be persisted; keeping double-@ residue", { connect: id, error: (error as Error).message });
         return;
       }
-    } else if (target !== null && this.known.has(target)) {
+    } else if (target !== null && expectedTarget?.present === true) {
       try {
         await this.#persistNow();
       } catch (error) {
@@ -951,7 +969,7 @@ export class RemoteConnects {
       }
     }
     // Steps 2 & 3: validate compatibility, repoint references, then delete cleared ghosts and persist.
-    await this.#repointAndDeleteGhosts(ghosts, target, effWs);
+    await this.#repointAndDeleteGhosts(ghosts, target, effWs, expectedTarget);
   }
 
   /// Prunes same-workspace double-`@` residue (`id@peer...`) once the directory confirms removal.
@@ -974,7 +992,8 @@ export class RemoteConnects {
       else if (effWs !== "" && this.#ghostHooks.hubIdOf !== undefined) {
         to = this.hubAlias(effWs, this.#ghostHooks.hubIdOf(id));
       }
-      if (to !== null && this.known.has(to)) {
+      const expectedTo = to === null ? undefined : { present: this.known.has(to), ref: this.known.get(to) };
+      if (to !== null && expectedTo?.present === true) {
         try {
           await this.#persistNow();
         } catch (error) {
@@ -982,7 +1001,7 @@ export class RemoteConnects {
           return;
         }
       }
-      await this.#repointAndDeleteGhosts(ghosts, to, effWs);
+      await this.#repointAndDeleteGhosts(ghosts, to, effWs, expectedTo);
     });
   }
 
@@ -1004,11 +1023,7 @@ export class RemoteConnects {
     if (had !== undefined) return had;
     const r = this.known.get(id);
     if (r === undefined) return undefined;
-    const known = r.station === HUB_PEER
-      ? { id: typeof r.connectId === "string" ? r.connectId.trim() : "", origin: "hub" }
-      : r.connectId === undefined
-        ? knownOf(id, this.here())
-        : { id: r.connectId, origin: "hub" };
+    const known = r.connectId === undefined ? knownOf(id, this.here()) : { id: r.connectId, origin: "hub" };
     const names = this.names(r.described.kind);
     const made = this.surfaceFor?.(id, known, r, names) ?? new RemoteSurface(id, known, r.station, r.described, this.ask, names, this.here);
     this.surfaces.set(id, made);
