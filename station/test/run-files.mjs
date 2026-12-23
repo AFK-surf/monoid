@@ -4,7 +4,7 @@ import { spec } from "node:test/reporters";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 // Worker mode: run one isolated file or a batch of pure small files in-process (`isolation: "none"`),
 // streaming spec output and writing per-file durations to the timing file for the parent's `[timing]` report.
@@ -97,8 +97,62 @@ if (process.argv[2] === "--batch") {
     /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|rules-fork-runner|dirsync-pair)\.ts["']/,
     /\bnew\s+Jobs\b/,
   ];
+  // Global state mutations inside local test/ helper files (e.g. fixture files calling catalog learn())
+  // still leak across files sharing a --batch worker, even when the .test.ts entry file itself looks pure.
+  const UNSAFE_HELPER_STATE = [
+    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(/,
+    /mock\.module|mock\.timers|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
+  ];
+  const LOCAL_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'](\.[^"']+)["']/g;
   const REGISTERS_OWN_TESTS = /\b(test|it|describe)\s*\(/;
   const USES_FORK_POOL = /from\s+["']\.\/(?:lock-fork-pool|rules-fork-runner)\.ts["']/;
+  const helperCache = new Map();
+
+  function inspectHelper(absPath) {
+    const cached = helperCache.get(absPath);
+    if (cached) return cached;
+    let src;
+    try { src = readFileSync(absPath, "utf8"); } catch {
+      const empty = { unsafe: false, deps: [] };
+      helperCache.set(absPath, empty);
+      return empty;
+    }
+    const unsafe = UNSAFE_HELPER_STATE.some((re) => re.test(src));
+    const deps = [];
+    for (const m of src.matchAll(LOCAL_IMPORT)) {
+      const dep = resolve(dirname(absPath), m[1]);
+      const depRel = relative(process.cwd(), dep).replaceAll("\\", "/");
+      if (depRel.startsWith("test/")) deps.push(dep);
+    }
+    const info = { unsafe, deps };
+    helperCache.set(absPath, info);
+    return info;
+  }
+
+  function importsUnsafeHelper(entryFile, entrySrc) {
+    const seen = new Set([resolve(entryFile)]);
+    const queue = [];
+    for (const m of entrySrc.matchAll(LOCAL_IMPORT)) {
+      const dep = resolve(dirname(entryFile), m[1]);
+      const depRel = relative(process.cwd(), dep).replaceAll("\\", "/");
+      if (depRel.startsWith("test/") && !seen.has(dep)) {
+        seen.add(dep);
+        queue.push(dep);
+      }
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      const info = inspectHelper(cur);
+      if (info.unsafe) return true;
+      for (const dep of info.deps) {
+        if (!seen.has(dep)) {
+          seen.add(dep);
+          queue.push(dep);
+        }
+      }
+    }
+    return false;
+  }
 
   function usesForkPool(file) {
     const rel = file.replaceAll("\\", "/");
@@ -113,6 +167,7 @@ if (process.argv[2] === "--batch") {
     try { src = readFileSync(file, "utf8"); } catch { return false; }
     if (!REGISTERS_OWN_TESTS.test(src)) return false;
     for (const re of UNSAFE_FOR_POOL) if (re.test(src)) return false;
+    if (importsUnsafeHelper(file, src)) return false;
     return true;
   }
 
