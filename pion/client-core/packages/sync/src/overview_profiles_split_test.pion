@@ -37,7 +37,7 @@ test "real SQLite: split overview preserves field order, reads, patches and gene
   sab_slot_writes(sh, start, 0, 0, 0)
   ch_must(db.wal_dirty_bytes() < owf_kept_text(core).length().to_int64(), "patch dirtied less than one overview")
   let warm = sh.ran.length()
-  ps[3] = sab_profile(3, 99, "ok")
+  ps[3] = oph_profile(3, 99, "ok")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[3]))
   sab_slot_writes(sh, warm, 1, 0, 0)
   mt_run(db, "INSERT INTO station_fit(address,shapes,readable) VALUES ('ws/a','older-shapes',0)")

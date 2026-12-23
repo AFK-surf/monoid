@@ -1,0 +1,788 @@
+// Tests and real-SQLite WAL benchmark for volatile profile quota / `check.checkedAt` readings held in
+// `OverviewReadings` (`overview_profile_readings.pion`).
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn opr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview profile readings: " + msg)
+  }
+}
+
+fn opr_profile(
+  i : Int,
+  used : Int,
+  checked_at : Int64,
+  quota_checked_at : Int64,
+  state : String = "ok",
+  quota_state : String = "ok",
+  plan : Option[String] = None,
+  check_plan : Option[String] = None,
+  resets_at : Int64 = 1797300000000L,
+  borrowed : Bool = false,
+  machines : Option[base_codec::Json] = None,
+  scoped : Option[base_codec::Json] = None,
+  credits : Option[base_codec::Json] = None,
+  detail : String = "ok",
+) -> base_codec::Json {
+  let n = i.to_string()
+  let cfs : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str(state)),
+    ("detail", base_codec::json_str(detail)),
+    ("checkedAt", base_codec::json_int64(checked_at)),
+  ]
+  match check_plan {
+    Some(cp) => cfs.push(("plan", base_codec::json_str(cp)))
+    None => ()
+  }
+  let qfs : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str(quota_state)),
+    ("checkedAt", base_codec::json_int64(quota_checked_at)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("minutes", base_codec::json_int(300)),
+        ("usedPercent", base_codec::json_int(used)),
+        ("resetsAt", base_codec::json_int64(resets_at + i.to_int64() * 60000L)),
+      ]),
+    ])),
+  ]
+  match plan {
+    Some(pl) => qfs.push(("plan", base_codec::json_str(pl)))
+    None => ()
+  }
+  match machines {
+    Some(m) => qfs.push(("machines", m))
+    None => ()
+  }
+  match scoped {
+    Some(sc) => qfs.push(("scoped", sc))
+    None => ()
+  }
+  match credits {
+    Some(cr) => qfs.push(("credits", cr))
+    None => ()
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("p-" + n)),
+    ("name", base_codec::json_str("Claude " + n)),
+    ("email", base_codec::json_str("lin" + n + "@example.com")),
+    ("runtime", base_codec::json_str("claude")),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-sonnet-5-5")])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+    ("home", base_codec::json_str("/home/lin/.profiles/claude-" + n)),
+    ("homeExists", base_codec::json_bool(true)),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("claude")),
+    ("check", base_codec::json_obj(cfs)),
+    ("quota", base_codec::json_obj(qfs)),
+  ]
+  if borrowed {
+    fs.push(("share", base_codec::json_obj([
+      ("id", base_codec::json_str("sh-" + n)),
+      ("role", base_codec::json_str("user")),
+      ("host", base_codec::json_str("st2")),
+    ])))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn opr_open(name : String, n_profiles : Int) -> (OchCore, Array[String]) {
+  let o = och_open(name)
+  let prof_told : Array[String] = []
+  o.core.events.rd.on_profiles_changed = fn(st : String) -> Unit {
+    prof_told.push(st)
+    o.core.overview_profile_readings_changed(st)
+  }
+  o.ps.clear()
+  for i in 0..<n_profiles {
+    o.ps.push(opr_profile(i, (i % 50) + 1, 1797225000000L, 1797225000000L, borrowed=(i % 3 == 0)))
+  }
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  // Drain bounded `pc_settle` slices until all profiles in `o.ps` are settled (`fresh`).
+  for _ in 0..<16 {
+    o.core.pc_settle(CH_WS)
+  }
+  (o, prof_told)
+}
+
+fn opr_slot(core : ClientCore, i : Int) -> String {
+  match core.db.all("SELECT json FROM station_profile WHERE address = ? AND ord = ?", params=[base_codec::json_str(och_st()), base_codec::json_int(i)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => ""
+  }
+}
+
+fn opr_sql_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("INSERT ") || q.starts_with("UPDATE ") || q.starts_with("DELETE ") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn opr_profile_used(p : base_codec::Json) -> Int {
+  match present::cj_get(present::cj_at(p, "quota"), "windows") {
+    Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => present::cj_num(ws[0], "usedPercent").unwrap_or(-1.0).to_int()
+    _ => -1
+  }
+}
+
+fn opr_profile_checked(p : base_codec::Json) -> Int64 {
+  present::cj_num(present::cj_at(p, "check"), "checkedAt").unwrap_or(-1.0).to_int64()
+}
+
+fn opr_find_profile(arr : base_codec::Json, pid : String) -> base_codec::Json {
+  match arr {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        if present::cj_string(x, "id") == Some(pid) { return x }
+      }
+      base_codec::Json::Null
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+fn opr_listed_left(items : base_codec::Json, pid : String) -> Int {
+  match items {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          match present::cj_get(present::cj_at(p, "quota"), "windows") {
+            Some(base_codec::Json::Arr(ws)) if ws.length() > 0 =>
+            return present::cj_num(ws[0], "left").unwrap_or(-1.0).to_int()
+            _ => return -2
+          }
+        }
+      }
+      -3
+    }
+    _ => -4
+  }
+}
+
+fn opr_listed_checked(items : base_codec::Json, pid : String) -> Int64 {
+  match items {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          return present::cj_num(present::cj_at(p, "check"), "checkedAt").unwrap_or(-1.0).to_int64()
+        }
+      }
+      -3L
+    }
+    _ => -4L
+  }
+}
+
+fn opr_profile_left(p : base_codec::Json) -> Int {
+  match present::cj_get(present::cj_at(p, "quota"), "windows") {
+    Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => present::cj_num(ws[0], "left").unwrap_or(-1.0).to_int()
+    _ => -1
+  }
+}
+
+fn opr_check_all_views(o : OchCore, pid : String, want_used : Int, want_checked : Int64, label : String) -> Unit {
+  let st = och_st()
+  let want_left = 100 - want_used
+  // 1. overview
+  let ov = o.value(och_topic("overview", [("station", st)]))
+  let ov_p = opr_find_profile(present::cj_at(ov, "profiles"), pid)
+  opr_must(opr_profile_used(ov_p) == want_used && opr_profile_checked(ov_p) == want_checked, label + ": overview used=" + opr_profile_used(ov_p).to_string() + " checked=" + opr_profile_checked(ov_p).to_string() + " want_used=" + want_used.to_string() + " want_checked=" + want_checked.to_string())
+  // 2. station (`StationProfile` carries `left`, omitting raw `usedPercent` / `checkedAt`)
+  let st_v = o.value(och_topic("station", [("scope", CH_WS), ("station", st)]))
+  let st_p = opr_find_profile(present::cj_at(present::cj_at(st_v, "overview"), "profiles"), pid)
+  opr_must(opr_profile_left(st_p) == want_left, label + ": station left=" + opr_profile_left(st_p).to_string() + " want=" + want_left.to_string())
+  // 3. stationPart(profiles) returns the `profiles` array directly
+  let part_v = o.value(och_topic("stationPart", [("station", st), ("part", "profiles")]))
+  let part_p = opr_find_profile(part_v, pid)
+  opr_must(opr_profile_left(part_p) == want_left, label + ": stationPart(profiles) left=" + opr_profile_left(part_p).to_string() + " want=" + want_left.to_string() + " part=" + base_codec::json_stringify(part_p))
+  // 4. profiles (fresh pw_profiles_whole / pw_profiles_window)
+  let pr_whole = o.value(och_topic("profiles", [("scope", CH_WS)]))
+  opr_must(opr_listed_left(present::cj_at(pr_whole, "items"), pid) == want_left, label + ": profiles whole left")
+  let pr_win = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(50))] })
+  let win_left = opr_listed_left(present::cj_at(pr_win, "items"), pid)
+  opr_must(win_left == want_left, label + ": profiles window left=" + win_left.to_string() + " want=" + want_left.to_string())
+  // 5. profilesOverview + fallback profile_station_parts_of
+  let pov = o.value(och_topic("profilesOverview", [("scope", CH_WS)]))
+  opr_must(present::cj_is_obj(pov), label + ": profilesOverview")
+  match o.core.profile_station_parts_of(CH_WS) {
+    Ok(parts) => {
+      let mut found_left = -99
+      let mut found_checked = -99L
+      for entry in parts {
+        if entry.0 != st { continue }
+        for item in entry.2 {
+          let listed = present::cj_at(item, "listed")
+          if present::cj_string(listed, "id") == Some(pid) {
+            found_checked = present::cj_num(present::cj_at(listed, "check"), "checkedAt").unwrap_or(-1.0).to_int64()
+            match present::cj_get(present::cj_at(listed, "quota"), "windows") {
+              Some(base_codec::Json::Arr(ws)) if ws.length() > 0 => found_left = present::cj_num(ws[0], "left").unwrap_or(-1.0).to_int()
+              _ => ()
+            }
+          }
+        }
+      }
+      opr_must(found_left == want_left, label + ": profile_station_parts_of left=" + found_left.to_string() + " want=" + want_left.to_string())
+      let _ = found_checked
+    }
+    Err(e) => panic("overview profile readings: profile_station_parts_of: " + e)
+  }
+  // 6. profileDetail (`ProfileDetailProfile` carries `left`; `pd_profile` carries raw `checkedAt`)
+  let pd = o.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", pid)]))
+  let pd_p = present::cj_at(pd, "profile")
+  opr_must(opr_profile_left(pd_p) == want_left, label + ": profileDetail left=" + opr_profile_left(pd_p).to_string() + " want=" + want_left.to_string() + " pd=" + base_codec::json_stringify(pd))
+  match o.core.pd_profile(st, pid) {
+    Some(raw_pd) => opr_must(opr_profile_checked(raw_pd) == want_checked, label + ": pd_profile checkedAt=" + opr_profile_checked(raw_pd).to_string() + " want=" + want_checked.to_string())
+    None => panic("overview profile readings: pd_profile none")
+  }
+  // 7. choose_model_overview
+  match o.core.choose_model_overview(st) {
+    Some(mo) => {
+      let mp = opr_find_profile(present::cj_at(mo, "profiles"), pid)
+      opr_must(opr_profile_used(mp) == want_used && opr_profile_checked(mp) == want_checked, label + ": choose_model_overview")
+    }
+    None => panic("overview profile readings: choose_model_overview none")
+  }
+  // 8. choose_agent_overview_or_null
+  let ao = o.core.choose_agent_overview_or_null(st)
+  let ap = opr_find_profile(present::cj_at(ao, "profiles"), pid)
+  opr_must(opr_profile_used(ap) == want_used && opr_profile_checked(ap) == want_checked, label + ": choose_agent_overview_or_null")
+  // 9. overview_profiled
+  match o.core.overview_profiled(st) {
+    Some(op) => {
+      let opp = opr_find_profile(present::cj_at(op, "profiles"), pid)
+      opr_must(opr_profile_used(opp) == want_used && opr_profile_checked(opp) == want_checked, label + ": overview_profiled")
+    }
+    None => panic("overview profile readings: overview_profiled none")
+  }
+}
+
+test "overview profile readings: profiles_quota_only accepts volatile edits and fails open on every boundary" {
+  let base = opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"))
+  let arr = fn(p : base_codec::Json) -> base_codec::Json { base_codec::json_arr([p]) }
+  // Positive cases
+  opr_must(profiles_quota_only(Some(arr(base)), arr(base)), "identical")
+  let vol_q = opr_profile(1, 73, 1000L, 2000L, plan=Some("max"), check_plan=Some("max"), resets_at=1797300060000L)
+  opr_must(profiles_quota_only(Some(arr(base)), arr(vol_q)), "volatile quota")
+  let vol_c = opr_profile(1, 20, 3600000L, 1000L, plan=Some("max"), check_plan=Some("max"))
+  opr_must(profiles_quota_only(Some(arr(base)), arr(vol_c)), "volatile check.checkedAt")
+  let vol_both = opr_profile(1, 99, 3600000L, 3600000L, plan=Some("max"), check_plan=Some("max"))
+  opr_must(profiles_quota_only(Some(arr(base)), arr(vol_both)), "volatile both")
+  let base_empty_m = opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(base_codec::json_arr([])))
+  let vol_empty_m = opr_profile(1, 25, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(base_codec::json_arr([])))
+  opr_must(profiles_quota_only(Some(arr(base_empty_m)), arr(vol_empty_m)), "empty machines preserved allowed")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(vol_empty_m)), "absent to empty machines fails open")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 73, 1000L, 2000L, plan=Some("max"), check_plan=Some("max"), credits=Some(base_codec::json_obj([("remaining", base_codec::json_int(5))]))))), "credits addition fails open")
+  let exh_a = opr_profile(1, 100, 1000L, 1000L)
+  let exh_b = opr_profile(1, 101, 1000L, 2000L)
+  opr_must(profiles_quota_only(Some(arr(exh_a)), arr(exh_b)), "staying >=100 with same resetsAt allowed")
+  // Negative / fail-open cases
+  opr_must(!profiles_quota_only(None, arr(vol_q)), "missing was")
+  opr_must(!profiles_quota_only(Some(arr(base)), base_codec::json_arr([])), "length mismatch")
+  opr_must(!profiles_quota_only(Some(base_codec::json_arr([base, base])), base_codec::json_arr([vol_q, base])), "duplicate id")
+  opr_must(!profiles_quota_only(Some(arr(present::cj_with(base, "id", base_codec::json_str("")))), arr(present::cj_with(vol_q, "id", base_codec::json_str("")))), "empty id")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(present::cj_with(vol_q, "name", base_codec::json_str("Other")))), "top-level name change")
+  opr_must(!profiles_quota_only(Some(arr(present::cj_without(base, "quota"))), arr(base)), "quota added")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(present::cj_without(base, "quota"))), "quota removed")
+  opr_must(!profiles_quota_only(Some(arr(present::cj_without(base, "check"))), arr(base)), "check added")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 2000L, 1000L, plan=Some("max"), check_plan=Some("max"), detail="changed"))), "check.detail change")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 0L, 1000L, plan=Some("max"), check_plan=Some("max")))), "check.checkedAt to 0")
+  opr_must(!profiles_quota_only(Some(arr(opr_profile(1, 20, 0L, 1000L, plan=Some("max"), check_plan=Some("max")))), arr(base)), "check.checkedAt from 0")
+  let login_old = opr_profile(1, 20, 1000L, 1000L, state="login", plan=Some("max"), check_plan=Some("max"))
+  let login_new = opr_profile(1, 20, 2000L, 1000L, state="login", plan=Some("max"), check_plan=Some("max"))
+  opr_must(!profiles_quota_only(Some(arr(login_old)), arr(login_new)), "login alert checkedAt fails open")
+  let reauth_old = present::cj_with(base, "reauthAt", base_codec::json_int64(9999L))
+  let reauth_new = present::cj_with(vol_c, "reauthAt", base_codec::json_int64(9999L))
+  opr_must(!profiles_quota_only(Some(arr(reauth_old)), arr(reauth_new)), "reauthAt alert checkedAt fails open")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, quota_state="blocked", plan=Some("max"), check_plan=Some("max")))), "quota.state blocked")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("pro"), check_plan=Some("max")))), "quota.plan change")
+  let gpu_m = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("gpu1"))])])
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 20, 1000L, 1000L, plan=Some("max"), check_plan=Some("max"), machines=Some(gpu_m)))), "non-empty machines")
+  opr_must(!profiles_quota_only(Some(arr(base)), arr(opr_profile(1, 100, 1000L, 1000L, plan=Some("max"), check_plan=Some("max")))), "<100 to >=100")
+  opr_must(!profiles_quota_only(Some(arr(opr_profile(1, 100, 1000L, 1000L, plan=Some("max"), check_plan=Some("max")))), arr(base)), ">=100 to <100")
+  opr_must(!profiles_quota_only(Some(arr(exh_a)), arr(opr_profile(1, 100, 1000L, 1000L, resets_at=1797400000000L))), "exhausted resetsAt changed")
+  // newer_quota planText priority flip
+  let pt_old = opr_profile(1, 20, 2000L, 1000L, plan=Some("pro"), check_plan=Some("max"))
+  let pt_new = opr_profile(1, 20, 2000L, 3000L, plan=Some("pro"), check_plan=Some("max"))
+  opr_must(!profiles_quota_only(Some(arr(pt_old)), arr(pt_new)), "planText priority flip")
+  // Partial overlay must not inject extra raw fields
+  let partial = base_codec::json_obj([
+    ("id", base_codec::json_str("p-1")),
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int64(1000L))])),
+    ("quota", base_codec::json_obj([("state", base_codec::json_str("ok")), ("used", base_codec::json_int(1))])),
+  ])
+  let overlaid = profile_reading_overlay(partial, vol_both)
+  opr_must(base_codec::json_get(overlaid, "email").is_none() && base_codec::json_get(overlaid, "home").is_none(), "overlay does not inject extra fields")
+  opr_must(opr_profile_checked(overlaid) == 3600000L && opr_profile_used(overlaid) == 99, "overlay applies quota and check.checkedAt")
+  // Duplicate keys fail open
+  let dup_top = base_codec::Json::Obj([("id", base_codec::json_str("p-1")), ("quota", base_codec::json_obj([])), ("quota", base_codec::json_obj([]))])
+  opr_must(!profiles_quota_only(Some(arr(dup_top)), arr(base)), "duplicate top-level key fails open")
+}
+
+test "overview profile readings: lossless views, quiet chat, mixed overlay, flush, untagged whole, rollback, and drop" {
+  let (o, prof_told) = opr_open("acct-opr-views", 12)
+  let db = o.core.db
+  let st = och_st()
+  // Subscribe a chat page and verify volatile quota emits zero chat frames.
+  o.subscribe(77, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":1}")
+  o.turns()
+  o.sent.clear()
+  // Patch p-3 (borrowed) and p-4 (owned) with volatile quota & check.checkedAt
+  let p3_old = opr_slot(o.core, 3)
+  let p3 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  let at = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3))
+  opr_must(opr_sql_writes(o.sh, at) == 0 && db.wal_dirty_bytes() == 0L, "volatile patch writes 0 SQL and 0 WAL")
+  opr_must(opr_slot(o.core, 3) == p3_old && p3_old.length() > 0, "SQLite slot remains at baseline")
+  opr_must(prof_told.length() == 1 && prof_told[0] == st, "on_profiles_changed fired once")
+  o.turns()
+  opr_must(o.frames(77) == 0, "chat stays quiet on volatile quota")
+  opr_check_all_views(o, "p-3", 64, 1797228600000L, "after volatile patch")
+  // Mixed overlay field (`builtAt`) + volatile profile change: writes only station_overview_field
+  let p4 = opr_profile(4, 37, 1797232200000L, 1797232200000L, borrowed=false)
+  let at_mix = o.sh.ran.length()
+  let mix_patch = base_codec::json_obj([
+    ("set", base_codec::json_obj([("builtAt", base_codec::json_int(42))])),
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([p4]))])),
+  ])
+  owf_event(o.core, "overview-patch", base_codec::json_stringify(mix_patch))
+  opr_must(pcs_asked(o.sh, at_mix, o.sh.ran.length(), "UPDATE station_profile ") == 0, "mixed patch skips station_profile")
+  opr_must(pcs_asked(o.sh, at_mix, o.sh.ran.length(), "INSERT INTO station_overview_field") == 1, "mixed patch writes overlay field")
+  opr_check_all_views(o, "p-3", 64, 1797228600000L, "mixed preserves p-3")
+  opr_check_all_views(o, "p-4", 37, 1797232200000L, "mixed applies p-4")
+  // Untagged whole overview with volatile-only change holds in memory (preserves `builtAt: 42` set above)
+  let next_ps : Array[base_codec::Json] = []
+  for i in 0..<o.ps.length() { next_ps.push(o.ps[i]) }
+  next_ps[3] = opr_profile(3, 68, 1797235800000L, 1797235800000L, borrowed=true)
+  next_ps[4] = p4
+  let whole_fs = och_fields(next_ps, och_counts(3, 1, 0))
+  whole_fs.push(("builtAt", base_codec::json_int(42)))
+  let at_whole = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
+  owf_whole(o.core, whole_fs)
+  opr_must(opr_sql_writes(o.sh, at_whole) == 0 && db.wal_dirty_bytes() == 0L, "untagged whole volatile writes 0")
+  opr_check_all_views(o, "p-3", 68, 1797235800000L, "untagged whole updates p-3")
+  // Transaction rollback restores pre-batch profile_slots
+  match db.exec("CREATE TEMP TRIGGER opr_boom BEFORE UPDATE OF json ON station WHEN new.json LIKE '%\"name\":\"boom\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let p3_rb = opr_profile(3, 88, 1797239400000L, 1797239400000L, borrowed=true)
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let rb_res = o.core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(p3_rb) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  opr_must(rb_res is sql::SqlResult::Err(_), "rollback batch failed")
+  opr_check_all_views(o, "p-3", 68, 1797235800000L, "rollback restored p-3")
+  match db.exec("DROP TRIGGER opr_boom") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  // Structural edit on p-5 flushes held p-3 (68%) and p-4 (37%) atomically and clears profile_slots
+  let p5_struct = opr_profile(5, 10, 1797225000000L, 1797225000000L, detail="structural-change")
+  let at_flush = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p5_struct))
+  opr_must(pcs_asked(o.sh, at_flush, o.sh.ran.length(), "UPDATE station_profile ") == 3, "structural flush wrote p-3, p-4, p-5")
+  opr_must(!o.core.overview_readings.has_any_profiles(db.id), "profile_slots cleared after flush")
+  opr_must(opr_slot(o.core, 3).contains("\"usedPercent\":68") && opr_slot(o.core, 4).contains("\"usedPercent\":37"), "flushed slots keep volatile values: s3=" + opr_slot(o.core, 3) + " s4=" + opr_slot(o.core, 4))
+  // Tagged whole overview (overview_tag) flushes volatile profile atomically and clears overlay
+  let p3_tag = opr_profile(3, 72, 1797243000000L, 1797243000000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_tag))
+  opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "held before tag")
+  let tag_ps : Array[base_codec::Json] = []
+  for i in 0..<o.ps.length() { tag_ps.push(o.ps[i]) }
+  tag_ps[3] = opr_profile(3, 75, 1797246600000L, 1797246600000L, borrowed=true)
+  tag_ps[4] = p4
+  tag_ps[5] = p5_struct
+  let tag_fs = och_fields(tag_ps, och_counts(3, 1, 0))
+  tag_fs.push(("builtAt", base_codec::json_int(42)))
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    o.core.events.write_overview(b, base_codec::json_obj(tag_fs), [], overview_tag=Some(("\"etag-opr\"", "scope-opr")))
+  }))
+  opr_must(!o.core.overview_readings.has_any_profiles(db.id), "tagged whole cleared profile_slots")
+  opr_must(opr_slot(o.core, 3).contains("\"usedPercent\":75"), "tagged whole persisted p-3=75")
+  // Reverting a volatile patch back to DB baseline drops profile_slots
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(3, 76, 1797250200000L, 1797250200000L, borrowed=true)))
+  opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "held 76")
+  owf_event(o.core, "overview-patch", sab_profiles_patch(tag_ps[3]))
+  opr_must(!o.core.overview_readings.has_station_profiles(db.id, st), "revert dropped profile_slots")
+  // drop_stations clears profile_slots and bumps profiles_rev
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(3, 77, 1797253800000L, 1797253800000L, borrowed=true)))
+  let rev_before = o.core.overview_readings.profiles_rev_of(db.id)
+  o.core.overview_readings.drop_stations(fn(s : String) -> Bool { s == st })
+  opr_must(!o.core.overview_readings.has_any_profiles(db.id) && o.core.overview_readings.profiles_rev_of(db.id) > rev_before, "drop_stations cleared and bumped rev")
+  // db_id switch clears profile_slots and bumps profiles_rev
+  owf_event(o.core, "overview-patch", sab_profiles_patch(opr_profile(3, 78, 1797257400000L, 1797257400000L, borrowed=true)))
+  let rev_sw = o.core.overview_readings.profiles_rev_of(db.id)
+  opr_must(o.core.overview_readings.profiles_rev_of(db.id + 999) > rev_sw && !o.core.overview_readings.has_any_profiles(db.id + 999), "db_id switch clears and bumps rev")
+  o.sh.dispose()
+}
+
+test "overview profile readings: cold profile_station_parts_of never poisons SQLite profile_item cache" {
+  let (o, _) = opr_open("acct-opr-cold-pi", 12)
+  let db = o.core.db
+  let st = och_st()
+  match db.run("DELETE FROM profile_item") {
+    sql::SqlResult::Err(e) => panic("delete profile_item: " + e.message)
+    _ => ()
+  }
+  let p3_vol = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_vol))
+  let listed_left_of = fn(parts : Array[(String, base_codec::Json, Array[base_codec::Json])], pid : String) -> Int {
+    for entry in parts {
+      if entry.0 != st { continue }
+      for item in entry.2 {
+        let listed = present::cj_at(item, "listed")
+        if present::cj_string(listed, "id") == Some(pid) {
+          match present::cj_get(present::cj_at(listed, "quota"), "windows") {
+            Some(base_codec::Json::Arr(ws)) if ws.length() > 0 =>
+            return present::cj_num(ws[0], "left").unwrap_or(-1.0).to_int()
+            _ => return -2
+          }
+        }
+      }
+    }
+    -3
+  }
+  match o.core.profile_station_parts_of(CH_WS) {
+    Ok(parts) => opr_must(listed_left_of(parts, "p-3") == 36, "cold volatile read should show left=36, got " + listed_left_of(parts, "p-3").to_string())
+    Err(e) => panic("cold profile_station_parts_of: " + e)
+  }
+  match db.all("SELECT row FROM profile_item WHERE address = ? AND ord = 3", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(rs) => {
+      opr_must(rs.length() == 1, "expected cold read to populate profile_item ord=3, got " + rs.length().to_string())
+      let cached = sql::col_text(rs[0], 0)
+      opr_must(!cached.contains("\"left\":36"), "profile_item poisoned with volatile left=36: " + cached)
+      opr_must(cached.contains("\"left\":96"), "profile_item should keep baseline left=96: " + cached)
+    }
+    sql::SqlResult::Err(e) => panic("select profile_item: " + e.message)
+  }
+  owf_event(o.core, "overview-patch", sab_profiles_patch(o.ps[3]))
+  opr_must(!o.core.overview_readings.has_station_profiles(db.id, st), "revert dropped profile_slots")
+  match o.core.profile_station_parts_of(CH_WS) {
+    Ok(parts) => opr_must(listed_left_of(parts, "p-3") == 96, "reverted read should show baseline left=96, got " + listed_left_of(parts, "p-3").to_string())
+    Err(e) => panic("reverted profile_station_parts_of: " + e)
+  }
+  o.sh.dispose()
+}
+
+test "overview profile readings: empty-scope profilesOverview subscription receives pushed volatile quota update" {
+  let (o, _) = opr_open("acct-opr-empty-scope", 12)
+  let with_weekly = fn(p : base_codec::Json, used : Int) -> base_codec::Json {
+    let q = present::cj_at(p, "quota")
+    let ws = present::cj_arr(q, "windows").copy()
+    ws.push(base_codec::json_obj([
+      ("label", base_codec::json_str("7d")),
+      ("minutes", base_codec::json_int(10080)),
+      ("usedPercent", base_codec::json_int(used)),
+      ("resetsAt", base_codec::json_int64(1797300000000L)),
+    ]))
+    present::cj_with(p, "quota", present::cj_with(q, "windows", base_codec::json_arr(ws)))
+  }
+  for i in 0..<o.ps.length() {
+    o.ps[i] = with_weekly(o.ps[i], (i % 50) + 1)
+  }
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  o.subscribe(88, "{\"topic\":\"profilesOverview\",\"scope\":\"\"}")
+  o.turns()
+  let claude_pool = fn(v : base_codec::Json) -> (Int, Int) {
+    let pools = present::cj_arr(v, "pools")
+    for i in 0..<pools.length() {
+      if present::cj_string(pools[i], "title") == Some("Claude") {
+        return (i, present::cj_num(pools[i], "nowPct").unwrap_or(-1.0).to_int())
+      }
+    }
+    (-1, -1)
+  }
+  let (claude_idx, init_pct) = claude_pool(o.value(och_topic("profilesOverview", [("scope", "")])))
+  o.sent.clear()
+  let p3_vol = with_weekly(opr_profile(3, 94, 1797228600000L, 1797228600000L, borrowed=true), 94)
+  let at = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_vol))
+  opr_must(opr_sql_writes(o.sh, at) == 0 && o.core.db.wal_dirty_bytes() == 0L, "empty-scope volatile patch writes 0")
+  o.turns()
+  let (_, after_pct) = claude_pool(o.value(och_topic("profilesOverview", [("scope", "")])))
+  opr_must(claude_idx >= 0 && after_pct != init_pct && after_pct >= 0 && init_pct >= 0, "Claude nowPct should move: idx=" + claude_idx.to_string() + " init=" + init_pct.to_string() + " after=" + after_pct.to_string())
+  opr_must(o.frames(88) >= 1, "profilesOverview(scope=\"\") subscriber should receive push frame")
+  let mut saw_new_pct = false
+  for msg in o.sent {
+    if !msg.starts_with("{\"id\":88,") { continue }
+    match base_codec::json_parse(msg) {
+      base_codec::JsonParseResult::Ok(frame) => {
+        match present::cj_get(frame, "delta") {
+          Some(base_codec::Json::Arr(ops)) => {
+            for op in ops {
+              match (present::cj_get(op, "path"), present::cj_num(op, "set")) {
+                (Some(base_codec::Json::Arr(path)), Some(v)) if path.length() == 3 &&
+                v == after_pct.to_double() => {
+                  match (path[0], path[1], path[2]) {
+                    (base_codec::Json::Str("pools"), base_codec::Json::Num(idx, _), base_codec::Json::Str("nowPct")) if idx == claude_idx.to_double() => {
+                      saw_new_pct = true
+                      break
+                    }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if !saw_new_pct {
+          match present::cj_get(frame, "value") {
+            Some(v) if claude_pool(v).1 == after_pct => saw_new_pct = true
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if saw_new_pct { break }
+  }
+  opr_must(saw_new_pct, "pushed frame for profilesOverview(scope=\"\") should set pools[" + claude_idx.to_string() + "].nowPct=" + after_pct.to_string() + ", sent=" + o.sent.join(" || "))
+  o.sh.dispose()
+}
+
+test "overview profile readings: per-window exhaustion boundary ignores unlimited overage_credits on windows and scoped" {
+  let (o, _) = opr_open("acct-opr-overage-boundary", 4)
+  let credits = base_codec::json_obj([("hasCredits", base_codec::json_bool(true)), ("unlimited", base_codec::json_bool(true))])
+  let mk_scoped = fn(used : Int) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_obj([
+      ("scope", base_codec::json_str("gpt-6-sol")),
+      ("label", base_codec::json_str("5h")),
+      ("minutes", base_codec::json_int(300)),
+      ("usedPercent", base_codec::json_int(used)),
+      ("resetsAt", base_codec::json_int64(1797300000000L)),
+    ])])
+  }
+  let mk_p = fn(w_used : Int, s_used : Int) -> base_codec::Json {
+    opr_profile(0, w_used, 1797225000000L, 1797225000000L, borrowed=true, scoped=Some(mk_scoped(s_used)), credits=Some(credits))
+  }
+  o.ps[0] = mk_p(99, 99)
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  // 1. windows 99 -> 100
+  let at1 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p(100, 99)))
+  opr_must(pcs_asked(o.sh, at1, o.sh.ran.length(), "UPDATE station_profile ") == 1, "windows 99->100 must write SQLite")
+  // 2. windows 100 -> 99
+  let at2 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p(99, 99)))
+  opr_must(pcs_asked(o.sh, at2, o.sh.ran.length(), "UPDATE station_profile ") == 1, "windows 100->99 must write SQLite")
+  // 3. scoped 99 -> 100
+  let at3 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p(99, 100)))
+  opr_must(pcs_asked(o.sh, at3, o.sh.ran.length(), "UPDATE station_profile ") == 1, "scoped 99->100 must write SQLite")
+  // 4. scoped 100 -> 99
+  let at4 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p(99, 99)))
+  opr_must(pcs_asked(o.sh, at4, o.sh.ran.length(), "UPDATE station_profile ") == 1, "scoped 100->99 must write SQLite")
+  o.sh.dispose()
+}
+
+test "overview profile readings: unchanged duplicate ids force SQLite write and preserve each slot" {
+  let (o, _) = opr_open("acct-opr-dup-ids", 3)
+  let mk_a = fn(used : Int) -> base_codec::Json {
+    opr_profile(0, used, 1797225000000L, 1797225000000L, borrowed=false)
+  }
+  let mk_b = fn(used : Int) -> base_codec::Json {
+    opr_profile(1, used, 1797225000000L, 1797225000000L, borrowed=false)
+  }
+  owf_whole(o.core, och_fields([mk_a(10), mk_a(60), mk_b(20)], och_counts(3, 1, 0)))
+  let at = o.sh.ran.length()
+  owf_whole(o.core, och_fields([mk_a(10), mk_a(60), mk_b(21)], och_counts(3, 1, 0)))
+  opr_must(opr_sql_writes(o.sh, at) > 0, "duplicate unchanged ids must fail closed to SQLite")
+  opr_must(!o.core.overview_readings.has_station_profiles(o.core.db.id, och_st()), "duplicate ids must not enter profile_slots")
+  opr_must(opr_slot(o.core, 0).contains("\"usedPercent\":10"), "slot 0 keeps 10%: " + opr_slot(o.core, 0))
+  opr_must(opr_slot(o.core, 1).contains("\"usedPercent\":60"), "slot 1 keeps 60%: " + opr_slot(o.core, 1))
+  opr_must(opr_slot(o.core, 2).contains("\"usedPercent\":21"), "slot 2 updated to 21%: " + opr_slot(o.core, 2))
+  o.sh.dispose()
+}
+
+test "overview profile readings: empty-string key, unknown quota field, and window type changes fail open to SQLite" {
+  let (o, _) = opr_open("acct-opr-strict-fields", 4)
+  let with_empty_key = fn(p : base_codec::Json, v : String) -> base_codec::Json {
+    present::cj_with(p, "check", present::cj_with(present::cj_at(p, "check"), "", base_codec::json_str(v)))
+  }
+  // 1. check."": "old" -> "new"
+  o.ps[0] = with_empty_key(o.ps[0], "old")
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  let at1 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(with_empty_key(o.ps[0], "new")))
+  opr_must(pcs_asked(o.sh, at1, o.sh.ran.length(), "UPDATE station_profile ") == 1, "check empty-string key must write SQLite")
+  // 2. quota unknown object field added
+  let p1_unk = present::cj_with(o.ps[1], "quota", present::cj_with(present::cj_at(o.ps[1], "quota"), "vendorExtra", base_codec::json_obj([("tier", base_codec::json_str("plus"))])))
+  let at2 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p1_unk))
+  opr_must(pcs_asked(o.sh, at2, o.sh.ran.length(), "UPDATE station_profile ") == 1, "quota unknown field must write SQLite")
+  // 3. window.usedPercent: 20 -> "20"
+  let p2_base = opr_profile(2, 20, 1797225000000L, 1797225000000L, borrowed=false)
+  o.ps[2] = p2_base
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  let bad_win = base_codec::json_arr([base_codec::json_obj([
+    ("label", base_codec::json_str("5h")),
+    ("minutes", base_codec::json_int(300)),
+    ("usedPercent", base_codec::json_str("20")),
+    ("resetsAt", base_codec::json_int64(1797300000000L + 2L * 60000L)),
+  ])])
+  let p2_str = present::cj_with(p2_base, "quota", present::cj_with(present::cj_at(p2_base, "quota"), "windows", bad_win))
+  let at3 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p2_str))
+  opr_must(pcs_asked(o.sh, at3, o.sh.ran.length(), "UPDATE station_profile ") == 1, "window.usedPercent type change must write SQLite")
+  o.sh.dispose()
+}
+
+test "overview profile readings: display left=0 rounding boundary and resetsAt presence changes write SQLite" {
+  let (o, _) = opr_open("acct-opr-r4-boundaries", 2)
+  let mk_win = fn(used : Double, resets_at : Int64) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_obj([
+      ("label", base_codec::json_str("5h")),
+      ("minutes", base_codec::json_int(300)),
+      ("usedPercent", base_codec::json_num(used)),
+      ("resetsAt", base_codec::json_int64(resets_at)),
+    ])])
+  }
+  let mk_scoped = fn(used : Double) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_obj([
+      ("scope", base_codec::json_str("gpt-6-sol")),
+      ("label", base_codec::json_str("5h")),
+      ("minutes", base_codec::json_int(300)),
+      ("usedPercent", base_codec::json_num(used)),
+      ("resetsAt", base_codec::json_int64(1797300000000L)),
+    ])])
+  }
+  let mk_p0 = fn(w_used : Double, s_used : Double, resets_at : Int64) -> base_codec::Json {
+    let base = opr_profile(0, 99, 1797225000000L, 1797225000000L, borrowed=false)
+    let q = present::cj_with(present::cj_at(base, "quota"), "windows", mk_win(w_used, resets_at))
+    present::cj_with(base, "quota", present::cj_with(q, "scoped", mk_scoped(s_used)))
+  }
+  let mk_p1 = fn(resets_at : Option[Int]) -> base_codec::Json {
+    let base = opr_profile(1, 20, 1797225000000L, 1797225000000L, borrowed=false)
+    let fs : Array[(String, base_codec::Json)] = [
+      ("label", base_codec::json_str("5h")),
+      ("minutes", base_codec::json_int(300)),
+      ("usedPercent", base_codec::json_int(20)),
+    ]
+    match resets_at {
+      Some(ms) => fs.push(("resetsAt", base_codec::json_int(ms)))
+      None => ()
+    }
+    let q = present::cj_with(present::cj_at(base, "quota"), "windows", base_codec::json_arr([base_codec::json_obj(fs)]))
+    present::cj_with(base, "quota", q)
+  }
+  o.ps[0] = mk_p0(99.4, 99.4, 1797300000000L)
+  o.ps[1] = mk_p1(None)
+  owf_whole(o.core, och_fields(o.ps, och_counts(2, 1, 0)))
+  // 1. windows 99.4 -> 99.6
+  let at1 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.6, 99.4, 1797300000000L)))
+  opr_must(pcs_asked(o.sh, at1, o.sh.ran.length(), "UPDATE station_profile ") == 1, "windows 99.4->99.6 must write SQLite")
+  // 2. windows 99.6 -> 99.4
+  let at2 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.4, 99.4, 1797300000000L)))
+  opr_must(pcs_asked(o.sh, at2, o.sh.ran.length(), "UPDATE station_profile ") == 1, "windows 99.6->99.4 must write SQLite")
+  // 3. scoped 99.4 -> 99.6
+  let at3 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.4, 99.6, 1797300000000L)))
+  opr_must(pcs_asked(o.sh, at3, o.sh.ran.length(), "UPDATE station_profile ") == 1, "scoped 99.4->99.6 must write SQLite")
+  // 4. scoped 99.6 -> 99.4
+  let at4 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.4, 99.4, 1797300000000L)))
+  opr_must(pcs_asked(o.sh, at4, o.sh.ran.length(), "UPDATE station_profile ") == 1, "scoped 99.6->99.4 must write SQLite")
+  // 5. resetsAt changing while display left == 0 (99.6)
+  let at5 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.6, 99.4, 1797300000000L)))
+  opr_must(pcs_asked(o.sh, at5, o.sh.ran.length(), "UPDATE station_profile ") == 1, "setup 99.6 must write SQLite")
+  let at6 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p0(99.6, 99.4, 1797300060000L)))
+  opr_must(pcs_asked(o.sh, at6, o.sh.ran.length(), "UPDATE station_profile ") == 1, "resetsAt change at 99.6 (left==0) must write SQLite")
+  // 6. resetsAt absent -> 123 (usedPercent stays 20)
+  let at7 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p1(Some(123))))
+  opr_must(pcs_asked(o.sh, at7, o.sh.ran.length(), "UPDATE station_profile ") == 1, "resetsAt absent->123 must write SQLite")
+  // 7. resetsAt 123 -> absent (usedPercent stays 20)
+  let at8 = o.sh.ran.length()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_p1(None)))
+  opr_must(pcs_asked(o.sh, at8, o.sh.ran.length(), "UPDATE station_profile ") == 1, "resetsAt 123->absent must write SQLite")
+  o.sh.dispose()
+}
+
+test "overview profile readings bench: 80 profiles x 200 volatile quota patches vs 200 structural slot writes" {
+  // Volatile arm
+  let (ov, _) = opr_open("acct-opr-bench-vol", 80)
+  let _ = ov.value(och_topic("profiles", [("scope", CH_WS)]))
+  let _ = ov.value(och_topic("profilesOverview", [("scope", CH_WS)]))
+  let v_at = ov.sh.ran.length()
+  ov.core.db.clear_wal_dirty_writes()
+  let mut last_pid = ""
+  let mut last_used = 0
+  let mut last_checked = 0L
+  let vt0 = clock_monotonic_us()
+  for r in 0..<200 {
+    let idx = (r * 7 + 3) % 80
+    let used = (r % 95) + 1
+    let checked = 1797225000000L + (r.to_int64() + 1L) * 3600000L
+    let p = opr_profile(idx, used, checked, checked, borrowed=(idx % 3 == 0))
+    owf_event(ov.core, "overview-patch", sab_profiles_patch(p))
+    if r == 199 {
+      last_pid = "p-" + idx.to_string()
+      last_used = used
+      last_checked = checked
+    }
+  }
+  let v_us = clock_monotonic_us() - vt0
+  let v_updates = pcs_asked(ov.sh, v_at, ov.sh.ran.length(), "UPDATE station_profile ")
+  let v_writes = opr_sql_writes(ov.sh, v_at)
+  let v_wal = ov.core.db.wal_dirty_bytes()
+  opr_must(v_updates == 0, "volatile bench UPDATE station_profile = 0, got " + v_updates.to_string())
+  opr_must(v_writes == 0, "volatile bench total SQL writes = 0, got " + v_writes.to_string())
+  opr_must(v_wal == 0L, "volatile bench WAL dirty bytes = 0, got " + v_wal.to_string())
+  opr_check_all_views(ov, last_pid, last_used, last_checked, "bench volatile final")
+  ov.sh.dispose()
+
+  // Structural control arm (same 80 profiles x 200 patches, changing check.detail each round)
+  let (os, _) = opr_open("acct-opr-bench-str", 80)
+  let _ = os.value(och_topic("profiles", [("scope", CH_WS)]))
+  let s_at = os.sh.ran.length()
+  os.core.db.clear_wal_dirty_writes()
+  let st0 = clock_monotonic_us()
+  for r in 0..<200 {
+    let idx = (r * 7 + 3) % 80
+    let used = (r % 95) + 1
+    let checked = 1797225000000L + (r.to_int64() + 1L) * 3600000L
+    let p = opr_profile(idx, used, checked, checked, borrowed=(idx % 3 == 0), detail="tick-" + r.to_string())
+    owf_event(os.core, "overview-patch", sab_profiles_patch(p))
+  }
+  let s_us = clock_monotonic_us() - st0
+  let s_updates = pcs_asked(os.sh, s_at, os.sh.ran.length(), "UPDATE station_profile ")
+  let s_writes = opr_sql_writes(os.sh, s_at)
+  let s_wal = os.core.db.wal_dirty_bytes()
+  opr_must(s_updates == 200, "structural control UPDATE station_profile = 200, got " + s_updates.to_string())
+  cw_say(
+    "overview-profile-readings-bench profiles=80 rounds=200" +
+    " slot_updates=" + s_updates.to_string() + "->" + v_updates.to_string() +
+    " sql_writes=" + s_writes.to_string() + "->" + v_writes.to_string() +
+    " wal_dirty_bytes=" + s_wal.to_string() + "->" + v_wal.to_string() +
+    " total_us=" + s_us.to_string() + "->" + v_us.to_string(),
+  )
+  os.sh.dispose()
+}

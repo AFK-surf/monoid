@@ -1015,8 +1015,8 @@ test "overview readings profile_diff integrates with station_events_sse profiles
   let _ = core.take_overview_profile_diffs()
   let _ = core.take_overview_writes()
   let _ = core.take_overview_write_builds()
-  // Only quota.windows changes on borrowed profile 1
-  ps[1] = mk_borrowed(25)
+  // Cross exhaustion boundary (<100 -> 100) so quota.windows flushes to SQLite and records profile_diff
+  ps[1] = mk_borrowed(100)
   oph_patch(core, Some(ps[1]), [])
   let got = core.take_overview_profile_diffs()
   or_must(got == "b:q.win=1", "profilesPatch borrowed quota.windows: " + got)

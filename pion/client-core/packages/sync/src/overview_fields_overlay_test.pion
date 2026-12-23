@@ -150,7 +150,7 @@ test "overview fields overlay: whole tagged and mixed profiles, guarded primary 
   let before = sh.ran.length()
   // The direct write above shares its input with the cache. A new event owns a separate array.
   let next = ps.copy()
-  next[1] = ocs_profile(1, 91, "ok")
+  next[1] = ocs_slot_profile(1, 91, "ok")
   let mixed = ofo_fields(next, 0)
   for i in 0..<mixed.length() {
     if mixed[i].0 == "disk" { mixed[i] = ("disk", or_disk(501)) }

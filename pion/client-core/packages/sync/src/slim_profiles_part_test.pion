@@ -162,7 +162,7 @@ test "slim profiles part: the accounts' rows let go of as a profile moves, kept 
   or_patch(core, [("counts", base_codec::json_obj([("sessions", base_codec::json_int(4)), ("running", base_codec::json_int(2)), ("warm", base_codec::json_int(0))]))])
   spp_must(owf_profile_rows(core) == rows && pcs_int(core, "SELECT profiled_rev FROM station_part_profiles WHERE address = 'ws/a'") == rev, "counts: the rows kept")
   // (a profile moved, its part's text the same: the revision moved, the rows let go of, made again as read)
-  ps[9] = sab_profile(9, 61, "ok")
+  ps[9] = oph_profile(9, 61, "ok")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[9]))
   spp_must(pcs_int(core, "SELECT profiled_rev FROM station_part_profiles WHERE address = 'ws/a'") == rev + 1, "a profile: the revision moved")
   spp_must(owf_profile_rows(core) == "", "a profile: the rows let go of")
