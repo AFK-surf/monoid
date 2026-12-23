@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { freePort } from "../../../station/test/free-port.ts";
@@ -202,6 +202,7 @@ const inWorkspace = (data: string) => {
   writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin: "http://127.0.0.1:9", station: "st-here", workspace: "w1", workspace_name: "W", name: "here", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }));
 };
 
+describe("r2-regressions", { concurrency: 2 }, () => {
 test("P1-4: Claude new account login enters needs_code and POST /admin-api/logins/:id/code completes profile", { skip }, async () => {
   const data = fresh("claude-login-data");
   const app = fresh("claude-login-app");
@@ -867,4 +868,5 @@ test("R3: what goes to a sandbox carries the directory's links as links and an e
   const second = await run("test -x run.sh && echo exec || echo plain");
   assert.equal(second.status, 0, second.out);
   assert.match(second.out, /^exec$/m, second.out);
+});
 });

@@ -15,7 +15,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Events } from "../../../../station/src/api/events.ts";
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -230,6 +230,7 @@ async function nodeStream(events: Events, since: string | null) {
   return { resumed: (answer.headers as Record<string, string>)["stillfail-resumed"] === "1", told: () => toldIn(heard.join("")), close: () => it.return?.() };
 }
 
+describe("live-accounts-handover", { concurrency: 2 }, () => {
 test("the event streams' handover: the program's to the program's, to Node's, and Node's to the program's, each stream resumed with nothing missed", { skip }, async () => {
   const { data, app, thread } = stationData();
   // ── the program, then the program again ──
@@ -489,4 +490,5 @@ test("a session archived keeps its jobs that ended and their logs, and a hand-ov
   }
   a.tell({ op: "stop" });
   assert.equal(await stopped(a, "handover a"), 0, a.err());
+});
 });
