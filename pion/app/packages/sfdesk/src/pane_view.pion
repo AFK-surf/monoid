@@ -70,36 +70,44 @@ struct FoldLook {
 
 ///|
 /// `a` at `k` of the way to `b`.
+/// Returns `a` whole when `k` is `NaN`; for finite `k`, clamps non-negative geometry and `[0, 1]` ratios/opacities so
+/// spring undershoot/overshoot (`k < 0`, `k > 1`) never feeds negative radii/sizes/alphas into consumers, while keeping
+/// signed offsets and margins continuous.
 fn fold_mix(a : FoldLook, b : FoldLook, k : Double) -> FoldLook {
+  if !(k == k) {
+    return a
+  }
   let m = fn(x : Double, y : Double) { x + (y - x) * k }
+  let nonneg = fn(v : Double) { if v > 0.0 { v } else { 0.0 } }
+  let unit = fn(v : Double) { if v > 1.0 { 1.0 } else if v > 0.0 { v } else { 0.0 } }
   FoldLook::{
     x: m(a.x, b.x),
     col: m(a.col, b.col),
     aside: m(a.aside, b.aside),
-    bar_pl: m(a.bar_pl, b.bar_pl),
+    bar_pl: nonneg(m(a.bar_pl, b.bar_pl)),
     bar_ml: m(a.bar_ml, b.bar_ml),
     bar_mr: m(a.bar_mr, b.bar_mr),
-    brand: m(a.brand, b.brand),
-    band: m(a.band, b.band),
-    mark: m(a.mark, b.mark),
+    brand: nonneg(m(a.brand, b.brand)),
+    band: unit(m(a.band, b.band)),
+    mark: unit(m(a.mark, b.mark)),
     ml: m(a.ml, b.ml),
     mt: m(a.mt, b.mt),
     mr: m(a.mr, b.mr),
     mb: m(a.mb, b.mb),
-    line: m(a.line, b.line),
-    showing: m(a.showing, b.showing),
-    blur: m(a.blur, b.blur),
-    fall: m(a.fall, b.fall),
-    shade: m(a.shade, b.shade),
-    corner: m(a.corner, b.corner),
-    glass: m(a.glass, b.glass),
-    ground: if k >= 1.0 { b.ground } else if k <= 0.0 { a.ground } else { sf::mix(b.ground, k, a.ground) },
-    side_w: m(a.side_w, b.side_w),
-    rail_w: m(a.rail_w, b.rail_w),
-    rail_pl: m(a.rail_pl, b.rail_pl),
-    rail_pt: m(a.rail_pt, b.rail_pt),
-    rail_pb: m(a.rail_pb, b.rail_pb),
-    rail_top: m(a.rail_top, b.rail_top),
+    line: unit(m(a.line, b.line)),
+    showing: unit(m(a.showing, b.showing)),
+    blur: nonneg(m(a.blur, b.blur)),
+    fall: nonneg(m(a.fall, b.fall)),
+    shade: unit(m(a.shade, b.shade)),
+    corner: nonneg(m(a.corner, b.corner)),
+    glass: unit(m(a.glass, b.glass)),
+    ground: if k >= 1.0 { b.ground } else if !(k > 0.0) { a.ground } else { sf::mix(b.ground, k, a.ground) },
+    side_w: nonneg(m(a.side_w, b.side_w)),
+    rail_w: nonneg(m(a.rail_w, b.rail_w)),
+    rail_pl: nonneg(m(a.rail_pl, b.rail_pl)),
+    rail_pt: nonneg(m(a.rail_pt, b.rail_pt)),
+    rail_pb: nonneg(m(a.rail_pb, b.rail_pb)),
+    rail_top: nonneg(m(a.rail_top, b.rail_top)),
     edge: m(a.edge, b.edge),
   }
 }

@@ -2811,7 +2811,7 @@ pub fn look_radius(r : ui::Radius) -> ui::Radius {
 /// A corner worked out, as a style's: one on its way between two of the scale's (the wide frame's block closing to its
 /// bar: sfdesk's pane_view.mbt).
 pub fn radius_between(x : Double) -> ui::Radius {
-  rounded(x)
+  rounded(if x > 0.0 { x } else { 0.0 })
 }
 
 ///|
