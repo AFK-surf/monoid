@@ -177,7 +177,7 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
   }
   // 2d. Stale holder==here claim must NOT wipe a confirmed Hub alias (even with hub_rows=[]).
   let local_hub_dir = fb217_dir("keep-hub-over-here")
-  let local_cfg = "{"connects":[{"id":"slack-a","kind":"slack","enabled":true,"workspace":"ws-demo","slack":{"botToken":"bt","appToken":"at"}}]}"
+  let local_cfg = "{\"connects\":[{\"id\":\"slack-a\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws-demo\",\"slack\":{\"botToken\":\"bt\",\"appToken\":\"at\"}}]}"
   debug_assert(station_sys::write_file_atomic(local_hub_dir + "/config.json", local_cfg.to_bytes(), mode=384), "write config.json")
   let local_fp = connect_print("slack", base_codec::json_obj([("botToken", base_codec::json_str("bt")), ("appToken", base_codec::json_str("at"))]))
   let local_hub_row = base_codec::json_obj([
@@ -254,11 +254,11 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
   match station_store::Store::open(db_dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
   let db = match sql_db::Db::attach(db_dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
   let seed_sql =
-    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES" +
-    "('s-hub', 'claude-bot@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-hub', 1, 1, 'ws-demo')," +
-    "('s-gone', 'dead@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-gone', 1, 1, 'ws-demo');" +
-    "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.1', 1),(2, 'slack:T1', 'C1', '2.2', 1);" +
-    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's-hub', 'claude-bot@orig-a@st-b', 1),(2, 's-gone', 'dead@orig-a@st-b', 1);"
+  "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES" +
+  "('s-hub', 'claude-bot@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-hub', 1, 1, 'ws-demo')," +
+  "('s-gone', 'dead@orig-a@st-b', 'thread', 'claude', 'p1', '/tmp', 'tok-gone', 1, 1, 'ws-demo');" +
+  "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1, 'slack:T1', 'C1', '1.1', 1),(2, 'slack:T1', 'C1', '2.2', 1);" +
+  "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(1, 's-hub', 'claude-bot@orig-a@st-b', 1),(2, 's-gone', 'dead@orig-a@st-b', 1);"
   debug_assert(db.exec(seed_sql).is_ok(), "seed sessions and thread_sessions")
   db.close()
   debug_assert(remote_connect_learn(db_dir, "claude-bot@orig-a", station_mesh::HUB_PEER, slack_desc, wire_id="claude-wire").is_ok(), "seed canonical hub")

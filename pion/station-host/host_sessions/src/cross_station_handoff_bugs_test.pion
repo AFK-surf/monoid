@@ -599,8 +599,8 @@ test "handoff target never appends peer origin onto an already-qualified connect
   debug_assert(remote_hub_wire_id(dir_b, "hub-bot@station-a") == "hub-wire-1", "Hub wire id preserved")
   // Sender fallback for a taken-over local connect (`id@origin`) must emit split `(kid, korg)`, never `(id@origin, here)`.
   let sender_dir = scratch("handoff-sender-split")
-  let sender_cfg = "{"language":"en","connects":[{"id":"slack-bot@station-a","kind":"slack","enabled":true,"workspace":"ws-1","slack":{"botToken":"bt","appToken":"at"}}]}"
-  debug_assert(station_sys::write_file_atomic(sender_dir + "/config.json", sender_cfg.to_bytes(), 384), "write sender config")
+  let sender_cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"slack-bot@station-a\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws-1\",\"slack\":{\"botToken\":\"bt\",\"appToken\":\"at\"}}]}"
+  debug_assert(station_sys::write_file_atomic(sender_dir + "/config.json", sender_cfg.to_bytes(), mode=384), "write sender config")
   match resolve_handoff_connect_host(sender_dir, "ws-1", "station-b", "slack-bot@station-a", "slack") {
     Ok((host, _, kid, korg, _)) => {
       debug_assert(host == "station-b", "sender host is here, got " + host)

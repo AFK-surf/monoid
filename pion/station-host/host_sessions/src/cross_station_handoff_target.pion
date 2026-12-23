@@ -364,7 +364,9 @@ fn handoff_handle_prepare(
   let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
   let raw_connect = if raw_known_id != "" { raw_known_id } else { field(sess, "connect") }
   // Peel any legacy multi-hop `@peer` suffixes so `known_id` never embeds `@`.
-  let (mut known_id, mut known_origin) = connect_known_of(raw_connect, raw_known_origin)
+  let init_known = connect_known_of(raw_connect, raw_known_origin)
+  let mut known_id = init_known.0
+  let mut known_origin = init_known.1
   while known_id.contains("@") {
     let (next_id, next_origin) = connect_known_of(known_id, known_origin)
     if next_id == known_id { return Err("invalid handoff: malformed connect id") }
