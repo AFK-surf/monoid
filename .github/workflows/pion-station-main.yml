@@ -1486,6 +1486,10 @@ jobs:
         /pion/plugin_registry/
         /pion/plugin_sdk/
         /pion/tools/codecgen/
+        # fb241_pion_bridge emitter and its two station/ imports for station-host-linux-bin
+        /pion/client-core/test/fb241-core-pion-e2e.test.mjs
+        /station/src/vault/crypto.ts
+        /station/src/secret-run/seal.ts
       HOST_E2E_PATHS: |
         /*
         !/*/
@@ -1558,20 +1562,20 @@ jobs:
           set -euo pipefail
           git update-index -q --refresh > /dev/null 2>&1 || true
           rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
-          # Detach into its own session so the download overlaps setup, toolchain, Zig, sysroot, and pion-cas restores.
-          # Unset GITHUB_ENV in the worker so it never writes step env files asynchronously; build-portable exports STILLFAIL_NATIVE_INBOX.
+          # Detach into its own session so the download and ensure overlap setup, toolchain, Zig, sysroot, and pion-cas restores.
+          # Unset GITHUB_ENV in the worker so it never writes step env files asynchronously; build steps export STILLFAIL_NATIVE_INBOX.
           nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
             rc=0
-            bash scripts/acquire-shell-station.sh "$1" 80 > "$2/acq-shell.log" 2>&1 || rc=$?
+            {
+              bash scripts/acquire-shell-station.sh "$1" 80 &&
+              mkdir -p "$2/natives" &&
+              STILLFAIL_NATIVE_INBOX="$2/natives" node scripts/native.ts ensure "shell-station:$1"
+            } > "$2/acq-shell.log" 2>&1 || rc=$?
             printf "%s\n" "$rc" > "$2/acq-shell.status.tmp"
             mv "$2/acq-shell.status.tmp" "$2/acq-shell.status"
           ' _ "${{ matrix.target }}" "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
-      - if: matrix.target == 'linux-x64'
-        uses: ./.github/actions/setup
-        with:
-          node: 'false'
-          pnpm-save: 'false'
       - name: Restore pinned host compiler
         if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
@@ -1617,100 +1621,164 @@ jobs:
         uses: ./.github/actions/pion-cas
         # (linux-x64 builds the portable host and the client core's stdio driver: seed host objects from station-host-linux-bin's slot)
         with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-e2e-faults-0' || '' }}" }
-      - name: Build the portable host and check what it links
-        id: build-portable
+      - name: Start portable host, E2E natives, and core compile in background (linux-x64)
+        id: start-portable-build
+        if: matrix.target == 'linux-x64'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          p_pnpm="" p_e2e_nat="" p_core=""
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
+          inbox="$RUNNER_TEMP/natives"
           core_objs="$RUNNER_TEMP/core-e2e-objs"
-          stop_bg_shell() {
-            if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
-              local spid
-              spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
-              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+          mkdir -p "$inbox"
+          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
+          rm -rf "$core_objs"
+          for prefix in e2e-nat core-compile portable-host; do
+            rm -f "$RUNNER_TEMP/$prefix.status" "$RUNNER_TEMP/$prefix.status.tmp" "$RUNNER_TEMP/$prefix.pid"
+          done
+          rm -f "$RUNNER_TEMP/acq-e2e.log" "$RUNNER_TEMP/natives-e2e.log" "$RUNNER_TEMP/core-e2e-build.log" "$RUNNER_TEMP/portable-host-build.log"
+          # Acquire and ensure all E2E natives (including iroh-relay) in the background beside shell-station,
+          # setup, and build.sh so the E2E gate never cold-builds iroh-relay or serially ensures natives.
+          nohup setsid env -u GITHUB_ENV -u PION_TOKEN GH_TOKEN="$gh_token" bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher shell > "$RUNNER_TEMP/acq-e2e.log" 2>&1 &&
+              mkdir -p "$RUNNER_TEMP/natives-e2e" &&
+              STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
+                node scripts/native.ts ensure shell:linux-x64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-e2e.log" 2>&1
+            } || rc=$?
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/e2e-nat.status.tmp"
+            mv "$RUNNER_TEMP/e2e-nat.status.tmp" "$RUNNER_TEMP/e2e-nat.status"
+          ' > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/e2e-nat.pid"
+          # Compile the Pion core E2E stdio driver objects in parallel with setup, host build, and E2E natives;
+          # --compile-only does not read shell:linux-x64, and --link-from runs once e2e-nat finishes.
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN PION_TOKEN="$pion_token" bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path) &&
+              if [ -n "${PION_TOKEN:-}" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf '\''x-access-token:%s'\'' "$PION_TOKEN" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi &&
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$RUNNER_TEMP/core-e2e-objs"
+            } > "$RUNNER_TEMP/core-e2e-build.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/core-compile.status.tmp"
+            mv "$RUNNER_TEMP/core-compile.status.tmp" "$RUNNER_TEMP/core-compile.status"
+          ' > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/core-compile.pid"
+          # Wait for acq-shell (which also pre-ensured shell-station) and build the portable host overlapping ./.github/actions/setup.
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN PION_TOKEN="$pion_token" bash -c '
+            set -uo pipefail
+            rc=0
+            (
+              set -euo pipefail
+              shell_pid=""
+              [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+              while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
+                if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
+                  echo "::error::acquire-shell-station did not finish before build deadline"
+                  cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+                  exit 124
+                fi
+                if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+                  [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
+                  echo "::error::acquire-shell-station exited without status"
+                  cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+                  exit 1
+                fi
+                sleep 0.2
+              done
+              shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
+              if [ "$shell_rc" != 0 ]; then
+                cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+                exit "$shell_rc"
+              fi
+              [ ! -s "$RUNNER_TEMP/acq-shell.log" ] || cat "$RUNNER_TEMP/acq-shell.log"
+              export STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives"
+              bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+              if [ -n "${PION_TOKEN:-}" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf '\''x-access-token:%s'\'' "$PION_TOKEN" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh linux-x64 "$bin"
+            ) > "$RUNNER_TEMP/portable-host-build.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/portable-host.status.tmp"
+            mv "$RUNNER_TEMP/portable-host.status.tmp" "$RUNNER_TEMP/portable-host.status"
+          ' > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/portable-host.pid"
+      - if: matrix.target == 'linux-x64'
+        uses: ./.github/actions/setup
+        with:
+          node: 'false'
+          pnpm-save: 'false'
+      - name: Build the portable host and check what it links
+        id: build-portable
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          pion_token=${PION_TOKEN:-}
+          unset PION_TOKEN
+          p_pnpm=""
+          core_objs="$RUNNER_TEMP/core-e2e-objs"
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
             fi
           }
-          trap 'stop_bg_shell; bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_pnpm:-} ${p_e2e_nat:-} ${p_core:-}; rm -rf "$core_objs"' EXIT
+          wait_bg() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            shift 3
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                cat "$@" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                cat "$@" 2>/dev/null || true
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            if [ "$rc" != 0 ]; then
+              cat "$@" 2>/dev/null || true
+              return "$rc"
+            fi
+          }
+          trap 'stop_bg acq-shell; stop_bg e2e-nat; stop_bg core-compile; stop_bg portable-host; bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_pnpm:-}; rm -rf "$core_objs"' EXIT
+          bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
-            env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
               pnpm --dir cloud install --frozen-lockfile --prefer-offline
             ' > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-            # Acquire and ensure all E2E natives (including iroh-relay) in the background beside shell-station and
-            # build.sh so the E2E gate never cold-builds iroh-relay or serially ensures natives.
-            (
-              set -euo pipefail
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                bash scripts/acquire-pipeline-natives.sh linux-x64 85 "$RUNNER_TEMP/natives-e2e" mesh runner launcher shell > "$RUNNER_TEMP/acq-e2e.log" 2>&1
-              mkdir -p "$RUNNER_TEMP/natives-e2e"
-              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
-                node scripts/native.ts ensure shell:linux-x64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-e2e.log" 2>&1
-            ) & p_e2e_nat=$!
-            # Compile the Pion core E2E stdio driver objects in parallel with shell fetch, host build, and E2E natives;
-            # --compile-only does not read shell:linux-x64, and --link-from runs once p_e2e_nat finishes.
-            (
-              set -euo pipefail
-              rm -rf "$core_objs"
-              compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
-              if [ -n "${PION_TOKEN:-}" ]; then
-                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-                export GIT_CONFIG_VALUE_0
-              fi
-              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs"
-            ) > "$RUNNER_TEMP/core-e2e-build.log" 2>&1 & p_core=$!
-          fi
-          shell_pid=""
-          [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
-          while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
-            if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
-              echo "::error::acquire-shell-station did not finish before build deadline"
-              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
-              exit 124
-            fi
-            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
-              [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
-              echo "::error::acquire-shell-station exited without status"
-              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
-              exit 1
-            fi
-            sleep 0.2
-          done
-          shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
-          if [ "$shell_rc" != 0 ]; then
-            cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
-            exit "$shell_rc"
-          fi
-          [ ! -s "$RUNNER_TEMP/acq-shell.log" ] || cat "$RUNNER_TEMP/acq-shell.log"
-          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
-          mkdir -p "$STILLFAIL_NATIVE_INBOX"
-          echo "STILLFAIL_NATIVE_INBOX=$STILLFAIL_NATIVE_INBOX" >> "$GITHUB_ENV"
-          bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
-          (
-            if [ -n "${PION_TOKEN:-}" ]; then
-              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-              GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-              export GIT_CONFIG_VALUE_0
-            fi
-            bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh ${{ matrix.target }} "$bin"
-          )
-          ls -lh "$bin"
-          if [ "${{ matrix.target }}" = "linux-x64" ]; then
+            wait_bg portable-host "portable host build" "$((JOB_END - 20))" "$RUNNER_TEMP/portable-host-build.log" || exit $?
+            [ ! -s "$RUNNER_TEMP/portable-host-build.log" ] || cat "$RUNNER_TEMP/portable-host-build.log"
+            ls -lh "$bin"
             ldd "$bin"
             "$bin" --version | grep -E '^stillfail-station-pion '
             wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
             p_pnpm=""
-            wait "$p_e2e_nat" || { p_e2e_nat=""; cat "$RUNNER_TEMP/acq-e2e.log" "$RUNNER_TEMP/natives-e2e.log" 2>/dev/null; exit 1; }
-            p_e2e_nat=""
-            wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
-            p_core=""
+            wait_bg e2e-nat "E2E natives ensure" "$((JOB_END - 20))" "$RUNNER_TEMP/acq-e2e.log" "$RUNNER_TEMP/natives-e2e.log" || exit $?
+            wait_bg core-compile "core E2E stdio compile" "$((JOB_END - 20))" "$RUNNER_TEMP/core-e2e-build.log" || exit $?
             # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): link its stdio driver
-            # objects compiled above against the shell library ensured by p_e2e_nat)
+            # objects compiled above against the shell library ensured by e2e-nat)
             core_bin="$RUNNER_TEMP/core_runtime_e2e_stdio"
             core_out=$(
               bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --link-from "$core_objs" "$core_bin" 2>>"$RUNNER_TEMP/core-e2e-build.log"
@@ -1718,14 +1786,32 @@ jobs:
             rm -rf "$core_objs"
             echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
             echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
+          else
+            wait_bg acq-shell "acquire-shell-station" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-shell.log" || exit $?
+            [ ! -s "$RUNNER_TEMP/acq-shell.log" ] || cat "$RUNNER_TEMP/acq-shell.log"
+            export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+            mkdir -p "$STILLFAIL_NATIVE_INBOX"
+            echo "STILLFAIL_NATIVE_INBOX=$STILLFAIL_NATIVE_INBOX" >> "$GITHUB_ENV"
+            (
+              if [ -n "$pion_token" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh ${{ matrix.target }} "$bin"
+            )
+            ls -lh "$bin"
           fi
-      - name: Stop background shell-station acquire if skipped
-        if: always() && steps.start-shell.outcome == 'success' && steps.build-portable.outcome != 'success'
+      - name: Stop background portable workers if skipped
+        if: always() && (steps.start-shell.outcome == 'success' || steps.start-portable-build.outcome == 'success') && steps.build-portable.outcome != 'success'
         run: |
-          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
-            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
-            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
-          fi
+          for prefix in acq-shell e2e-nat core-compile portable-host; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
+          rm -rf "$RUNNER_TEMP/core-e2e-objs"
       - name: Run real-binary Pion station E2E gate (linux-x64)
         id: e2e
         if: matrix.target == 'linux-x64'
@@ -1911,6 +1997,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          BUILD_FB241_BRIDGE: ${{ needs.pion-main-unit.outputs.host_token == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
@@ -1920,6 +2007,7 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
+          fb241_bridge_src="$RUNNER_TEMP/fb241_pion_bridge_src"
           stop_bg_shell() {
             if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
               local spid
@@ -1927,7 +2015,7 @@ jobs:
               [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
             fi
           }
-          trap 'stop_bg_shell' EXIT
+          trap 'stop_bg_shell; rm -rf "$fb241_bridge_src"' EXIT
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -1965,6 +2053,20 @@ jobs:
           chmod +x "$host_bin"
           ls -lh "$host_bin"
           at "host built"
+          if [ "${BUILD_FB241_BRIDGE:-0}" = 1 ]; then
+            # Reuse the freshly warmed 3ce68b25 host CAS, mold linker, and shell-station static lib instead of
+            # recompiling all 13 host/station crates under pion/app/TOOLCHAIN in station-host-token.
+            fb241_bridge="$RUNNER_TEMP/fb241_pion_bridge"
+            rm -rf "$fb241_bridge" "$fb241_bridge_src"
+            node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --write-bridge-dir "$fb241_bridge_src" >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1 || { cat "$RUNNER_TEMP/fb241-bridge-build.log"; exit 1; }
+            bash scripts/with-timeout.sh @$((JOB_END - 25)) env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} \
+              pionc build -o "$fb241_bridge" "$fb241_bridge_src" \
+              >>"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1 || { cat "$RUNNER_TEMP/fb241-bridge-build.log"; exit 1; }
+            rm -rf "$fb241_bridge_src"
+            chmod +x "$fb241_bridge"
+            ls -lh "$fb241_bridge"
+            at "fb241 pion bridge built"
+          fi
       - name: Stop background shell-station acquire if skipped
         if: always() && steps.start-shell.outcome == 'success' && steps.build-linux-bin.outcome != 'success'
         run: |
@@ -1978,6 +2080,14 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}/stillfail-station-host-linux-x64
+          retention-days: 1
+          compression-level: 1
+      - name: Upload prebuilt FB-241 Pion bridge binary
+        if: ${{ needs.pion-main-unit.outputs.host_token == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: fb241-pion-bridge-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/fb241_pion_bridge
           retention-days: 1
           compression-level: 1
       - if: always() && !cancelled() && github.ref == 'refs/heads/main'
@@ -2522,12 +2632,59 @@ jobs:
           sparse-checkout: *host-token-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - name: Start acquiring token natives in background
+        id: start-natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          git update-index -q --refresh > /dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" "$RUNNER_TEMP/acq-other.status" "$RUNNER_TEMP/acq-other.status.tmp" "$RUNNER_TEMP/acq-other.pid"
+          # Unset GITHUB_ENV in the detached worker; PION_TOKEN stays in this worker alone for local launcher builds.
+          nohup setsid env -u GITHUB_ENV bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$1/natives-other" runner mesh launcher shell > "$1/acq-other.log" 2>&1 &&
+              mkdir -p "$1/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts ensure shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$1/natives-other.log" 2>&1
+            } || rc=$?
+            printf "%s\n" "$rc" > "$1/acq-other.status.tmp"
+            mv "$1/acq-other.status.tmp" "$1/acq-other.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-other.pid"
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/setup
         with:
+          node: 'false'
           pnpm-save: 'false'
-          allow-preinstalled-node: 'true'
+      - name: Start station and cloud pnpm installs in background
+        id: start-pnpm
+        run: |
+          set -euo pipefail
+          for prefix in pnpm-bg pnpm-cloud-bg; do
+            rm -f "$RUNNER_TEMP/$prefix.status" "$RUNNER_TEMP/$prefix.status.tmp" "$RUNNER_TEMP/$prefix.pid"
+          done
+          rm -f "$RUNNER_TEMP/pnpm.log" "$RUNNER_TEMP/pnpm-cloud.log"
+          # Two installs at once: only the claude token check needs cloud's packages, the station suites station's alone.
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            rc=0
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$1/pnpm.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/pnpm-bg.status.tmp"
+            mv "$1/pnpm-bg.status.tmp" "$1/pnpm-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pnpm-bg.pid"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            rc=0
+            pnpm --dir cloud install --frozen-lockfile --prefer-offline > "$1/pnpm-cloud.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/pnpm-cloud-bg.status.tmp"
+            mv "$1/pnpm-cloud-bg.status.tmp" "$1/pnpm-cloud-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pnpm-cloud-bg.pid"
       - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -2551,44 +2708,68 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
+      - name: Download prebuilt FB-241 Pion bridge binary
+        uses: actions/download-artifact@v8
+        with:
+          name: fb241-pion-bridge-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}
       - name: Sign a Claude subscription in by a token on two shared hosts
+        id: token
         env:
-          GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
-          # PION_TOKEN to the toolchain bootstrap and local launcher build, its git credentials (git_auth) to
-          # the Pion commands alone. Nothing else here (pnpm, the suites, the binaries they start) sees any of them.
-          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
-          unset GH_TOKEN PION_TOKEN
+          # Only ensure-pionc.sh and build-e2e-stdio.sh / core-station's Pion build receive git credentials (git_auth);
+          # nothing else here (the suites, the binaries they start) sees PION_TOKEN or git_auth.
+          pion_token=${PION_TOKEN:-}
+          unset PION_TOKEN
           git_auth=()
           if [ -n "$pion_token" ]; then
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_pnpm="" p_pnpm_cloud="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" p_fb241_bridge="" p_fb241="" unit_tmp=""
+          stop_bg() {
+            local prefix=$1 pid
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+            fi
+          }
+          wait_bg() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            shift 3
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                cat "$@" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                cat "$@" 2>/dev/null || true
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            if [ "$rc" != 0 ]; then
+              cat "$@" 2>/dev/null || true
+              return "$rc"
+            fi
+          }
+          p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" p_fb241="" unit_tmp=""
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_pnpm_cloud:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241_bridge:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs" "$RUNNER_TEMP/fb241_pion_bridge_src"' EXIT
-          # (two installs at once: only the claude token check needs cloud's packages, the station suites station's alone)
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
-          pnpm --dir cloud install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm-cloud.log" 2>&1 & p_pnpm_cloud=$!
-          # runner, mesh, launcher, the client shell and the relay are acquired and ensured beside pnpm install and
-          # toolchain setup; host_bin is downloaded from station-host-linux-bin.
-          (
-            set -euo pipefail
-            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher shell > "$RUNNER_TEMP/acq-other.log" 2>&1
-            mkdir -p "$RUNNER_TEMP/natives-other"
-            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
-              node scripts/native.ts ensure shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
-          ) & p_other=$!
+          trap 'stop_bg acq-other; stop_bg pnpm-bg; stop_bg pnpm-cloud-bg; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
           export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
+          fb241_bridge="$RUNNER_TEMP/fb241_pion_bridge"
+          chmod +x "$fb241_bridge"
           # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
           # instead of rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job whenever `client/shell`
           # or reader sources change.
@@ -2605,12 +2786,10 @@ jobs:
               sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs" \
               >"$RUNNER_TEMP/core-e2e-build.out" 2>"$RUNNER_TEMP/core-e2e-build.log"
           ) & p_stdio=$!
-          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
-          p_other=""
+          wait_bg acq-other "acquire-pipeline-natives" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" || exit $?
           at "natives ready"
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 & p_relay=$!
-          wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
-          p_pnpm=""
+          wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
           at "station's packages installed"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
@@ -2626,21 +2805,6 @@ jobs:
           runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           mesh_node="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
           iroh_dir="$(node scripts/native.ts path iroh-relay linux-x64)"
-          shell_dir="$(node scripts/native.ts path shell linux-x64)"
-          fb241_bridge="$RUNNER_TEMP/fb241_pion_bridge"
-          fb241_bridge_src="$RUNNER_TEMP/fb241_pion_bridge_src"
-          # Emit the FB-241 Pion station bridge project without git credentials, then compile it with
-          # git_auth + shell:linux-x64 LIBRARY_PATH (and ensure-sqlite-dev's system sqlite3) so
-          # p_fb241 never sees git credentials or needs network access.
-          (
-            set -euo pipefail
-            node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --write-bridge-dir "$fb241_bridge_src" >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
-            env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} \
-              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-              LIBRARY_PATH="$shell_dir" \
-              pionc build -o "$fb241_bridge" "$fb241_bridge_src" \
-              >>"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
-          ) & p_fb241_bridge=$!
           load_suite token:workspaces
           env ${unit_env[@]+"${unit_env[@]}"} \
             STILLFAIL_MB_STATION_BIN="$host_bin" \
@@ -2669,9 +2833,6 @@ jobs:
             STILLFAIL_MESH_NATIVE="$mesh_node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 \
             && at "core and station's own end" & p_core=$!
-          wait "$p_fb241_bridge" || { p_fb241_bridge=""; cat "$RUNNER_TEMP/fb241-bridge-build.log"; exit 1; }
-          p_fb241_bridge=""
-          at "fb241 pion bridge built"
           load_suite token:fb241-e2e
           env ${unit_env[@]+"${unit_env[@]}"} \
             PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
@@ -2682,8 +2843,7 @@ jobs:
             node --import ./station/test/setup-env.mjs --test --experimental-strip-types --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/fb241-e2e.tap" 2>&1 \
             && at "fb241 core-station e2e ended" & p_fb241=$!
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          wait "$p_pnpm_cloud" || { p_pnpm_cloud=""; cat "$RUNNER_TEMP/pnpm-cloud.log"; exit 1; }
-          p_pnpm_cloud=""
+          wait_bg pnpm-cloud-bg "cloud pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm-cloud.log" || exit $?
           load_suite token:claude-token
           ct_work="${unit_tmp:-/tmp}/ct"
           env ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK="$ct_work" node "${suite_args[@]}" > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 "$ct_work/token-a/station.log" "$ct_work/token-b/station.log" || true; exit 1; }
@@ -2706,6 +2866,15 @@ jobs:
           p_fb241=""
           at "fb241 core-station e2e ended"
           verify_suite token:fb241-e2e "$RUNNER_TEMP/fb241-e2e.tap"
+      - name: Stop background token natives and pnpm if skipped
+        if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.token.outcome != 'success'
+        run: |
+          for prefix in acq-other pnpm-bg pnpm-cloud-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
