@@ -40,11 +40,12 @@ fn w7u_seed_chat(w : World, data : String, key : String, ts : String, call_count
       "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'person','ada','hi',100)",
       [sql_db::int64_to_json(tid), base_codec::json_str(ts)],
     )?
-    for i in 0..<call_count {
-      let cid = prefix + "-" + i.to_string()
+    if call_count > 0 {
       let _ = t.run(
-        "INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) VALUES(?1,?2,?3,'claude','cc','claude-sonnet-4-5',10,2,0,0,0,1,100,?4)",
-        [base_codec::json_str(cid), base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_int(1000 + i)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ?4) "
+        + "INSERT INTO usage(id,session,thread,runtime,profile,model,input,output,cache_read,cache_write,cache_write_long,calls,context,at) "
+        + "SELECT ?1 || '-' || i, ?2, ?3, 'claude', 'cc', 'claude-sonnet-4-5', 10, 2, 0, 0, 0, 1, 100, 1000 + i FROM seq",
+        [base_codec::json_str(prefix), base_codec::json_str(key), sql_db::int64_to_json(tid), base_codec::json_int(call_count - 1)],
       )?
     }
     let _ = t.run(
