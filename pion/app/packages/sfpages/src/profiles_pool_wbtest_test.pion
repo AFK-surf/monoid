@@ -467,7 +467,7 @@ test "batch management sharing filter includes Monoid-provided category and excl
     }
     sf::set_language(Some("en"))
     t.draw()
-    let en_btn = !t.all(.Button, label="Sharing is Provided by Monoid").is_empty()
+    let en_btn = t.find("Sharing") is Some(_) && !t.all(.Button, label="is").is_empty() && !t.all(.Button, label="Provided by Monoid").is_empty()
     sf::set_language(None)
     t.draw()
     if !en_btn {

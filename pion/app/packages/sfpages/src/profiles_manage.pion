@@ -970,6 +970,132 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
   }
   let build_controls = fn(b : view::View, narrow : Bool) {
+    let toggle = fn(filter : PmFilter) {
+      let old = filters.untracked()
+      let keep = collections::arr_filter(old, fn(f) { f.field != filter.field || f.value != filter.value })
+      if !old.contains(filter) { keep.push(filter) }
+      filters.set(keep)
+    }
+    let has_filter_key = fn(field : String, value : String) -> Bool {
+      collections::arr_iter(filters.get()).any(fn(f) { f.field == field && f.value == value })
+    }
+    let flip_filter = fn(field : String, value : String) {
+      let next : Array[PmFilter] = []
+      for f in filters.untracked() {
+        if f.field == field && f.value == value {
+          let ex = !f.exclude
+          let title = if field == "labels" && value == "" {
+            if ex { sf::t("web-pages.profiles.manage.labelled") } else { sf::t("web-pages.profiles.manage.unlabelled") }
+          } else {
+            f.title
+          }
+          next.push(PmFilter::{ ..f, exclude: ex, title })
+        } else {
+          next.push(f)
+        }
+      }
+      filters.set(next)
+    }
+    let remove_filter = fn(field : String, value : String) {
+      filters.set(collections::arr_filter(filters.untracked(), fn(f) { f.field != field || f.value != value }))
+    }
+    let build_field_choices = fn(field : String, replace_value : Option[String]) -> Array[Option[sf::MenuItem]] {
+      let choices : Array[Option[sf::MenuItem]] = []
+      let pick_item = fn(next : PmFilter) {
+        match replace_value {
+          Some(old_val) => {
+            let out : Array[PmFilter] = []
+            let mut replaced = false
+            for cur in filters.untracked() {
+              if cur.field == field && cur.value == old_val {
+                if !replaced {
+                  out.push(PmFilter::{ ..next, exclude: cur.exclude })
+                  replaced = true
+                }
+              } else if cur.field == field && cur.value == next.value {
+                ()
+              } else {
+                out.push(cur)
+              }
+            }
+            filters.set(out)
+          }
+          None => toggle(next)
+        }
+      }
+      if field == "labels" {
+        if replace_value is None {
+          let labelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.labelled"), exclude: true }
+          let unlabelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.unlabelled"), exclude: false }
+          choices.push(Some(sf::menu_item_of(labelled.title, fn() { toggle(labelled) }, checked=filters.get().contains(labelled))))
+          choices.push(Some(sf::menu_item_of(unlabelled.title, fn() { toggle(unlabelled) }, checked=filters.get().contains(unlabelled))))
+        }
+        let (standalone, groups) = pm_label_sections(all_rows())
+        let has_label_items = !standalone.is_empty() || !groups.is_empty()
+        if replace_value is None && has_label_items { choices.push(None) }
+        for pair in standalone {
+          let entry_id = pb_label_entry_id(pair.0, pair.1)
+          let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
+          choices.push(Some(sf::menu_item_of(pair.0, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
+        }
+        if !standalone.is_empty() && !groups.is_empty() { choices.push(None) }
+        for gi, group in groups {
+          if gi > 0 { choices.push(None) }
+          choices.push(Some(sf::menu_item_of(group.0, fn() {}, heading=true)))
+          for pair in group.1 {
+            let entry_id = pb_label_entry_id(pair.0, pair.1)
+            let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
+            choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
+          }
+        }
+        return choices
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let sts = stations_list()
+      let add = fn(pair : (String, String)) {
+        if seen.contains(pair.0) { return }
+        seen.set(pair.0, true)
+        let f = PmFilter::{ field, value: pair.0, title: pair.1, exclude: false }
+        let active = match replace_value {
+          Some(ov) => ov == pair.0
+          None => has_filter_key(field, pair.0)
+        }
+        choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=active)))
+      }
+      if field == "station" {
+        for st in sts { add((settings::text(Some(st), "station"), settings::text(Some(st), "name"))) }
+      }
+      if field == "sharing" {
+        add(("auto", sf::t("web-pages.profiles.sharing.filter.whitelist")))
+        add(("manual", sf::t("web-pages.profiles.sharing.filter.custom")))
+        add(("off", sf::t("web-pages.profiles.sharing.filter.unshared")))
+        add(("pool", profile_pool_label()))
+      }
+      for row in all_rows() {
+        for pair in pm_values(row, field, sts) { add(pair) }
+      }
+      choices
+    }
+    let build_filter_pills = fn(row : view::View) {
+      row.each(fn() { filters.get() }, fn(f) { f.field + "\u{1e}" + f.value }, fn(chip, f_sig) {
+        pm_filter_pill_node(
+          chip,
+          fn() { f_sig.get() },
+          fn() {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            flip_filter(cur.field, cur.value)
+          },
+          fn(at) {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            sf::menu(build_field_choices(cur.field, Some(cur.value)), from=sf::Beside::Node(at))
+          },
+          fn() {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            remove_filter(cur.field, cur.value)
+          },
+        )
+      })
+    }
     b.box(fn(bar) {
       sf::style_node(bar, fn() { if narrow { pm_narrow_controls_bar() } else { pm_controls_bar() } }, loc="src/sfpages/profiles_manage.pion@stillfail")
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -977,112 +1103,6 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         search.width(.Is(Some(if narrow { 150.0 } else { 220.0 }))).min_width(.Is(Some(0.0))) |> ignore
         sf::input_node(search, query, placeholder=sf::t("web-pages.profiles.manage.search")) |> ignore
       }) |> ignore
-      let toggle = fn(filter : PmFilter) {
-        let old = filters.untracked()
-        let keep = collections::arr_filter(old, fn(f) { f.field != filter.field || f.value != filter.value })
-        if !old.contains(filter) { keep.push(filter) }
-        filters.set(keep)
-      }
-      let has_filter_key = fn(field : String, value : String) -> Bool {
-        collections::arr_iter(filters.get()).any(fn(f) { f.field == field && f.value == value })
-      }
-      let flip_filter = fn(field : String, value : String) {
-        let next : Array[PmFilter] = []
-        for f in filters.untracked() {
-          if f.field == field && f.value == value {
-            let ex = !f.exclude
-            let title = if field == "labels" && value == "" {
-              if ex { sf::t("web-pages.profiles.manage.labelled") } else { sf::t("web-pages.profiles.manage.unlabelled") }
-            } else {
-              f.title
-            }
-            next.push(PmFilter::{ ..f, exclude: ex, title })
-          } else {
-            next.push(f)
-          }
-        }
-        filters.set(next)
-      }
-      let remove_filter = fn(field : String, value : String) {
-        filters.set(collections::arr_filter(filters.untracked(), fn(f) { f.field != field || f.value != value }))
-      }
-      let build_field_choices = fn(field : String, replace_value : Option[String]) -> Array[Option[sf::MenuItem]] {
-        let choices : Array[Option[sf::MenuItem]] = []
-        let pick_item = fn(next : PmFilter) {
-          match replace_value {
-            Some(old_val) => {
-              let out : Array[PmFilter] = []
-              let mut replaced = false
-              for cur in filters.untracked() {
-                if cur.field == field && cur.value == old_val {
-                  if !replaced {
-                    out.push(PmFilter::{ ..next, exclude: cur.exclude })
-                    replaced = true
-                  }
-                } else if cur.field == field && cur.value == next.value {
-                  ()
-                } else {
-                  out.push(cur)
-                }
-              }
-              filters.set(out)
-            }
-            None => toggle(next)
-          }
-        }
-        if field == "labels" {
-          if replace_value is None {
-            let labelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.labelled"), exclude: true }
-            let unlabelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.unlabelled"), exclude: false }
-            choices.push(Some(sf::menu_item_of(labelled.title, fn() { toggle(labelled) }, checked=filters.get().contains(labelled))))
-            choices.push(Some(sf::menu_item_of(unlabelled.title, fn() { toggle(unlabelled) }, checked=filters.get().contains(unlabelled))))
-          }
-          let (standalone, groups) = pm_label_sections(all_rows())
-          let has_label_items = !standalone.is_empty() || !groups.is_empty()
-          if replace_value is None && has_label_items { choices.push(None) }
-          for pair in standalone {
-            let entry_id = pb_label_entry_id(pair.0, pair.1)
-            let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
-            choices.push(Some(sf::menu_item_of(pair.0, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
-          }
-          if !standalone.is_empty() && !groups.is_empty() { choices.push(None) }
-          for gi, group in groups {
-            if gi > 0 { choices.push(None) }
-            choices.push(Some(sf::menu_item_of(group.0, fn() {}, heading=true)))
-            for pair in group.1 {
-              let entry_id = pb_label_entry_id(pair.0, pair.1)
-              let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
-              choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
-            }
-          }
-          return choices
-        }
-        let seen : Map[String, Bool] = Map::new()
-        let sts = stations_list()
-        let add = fn(pair : (String, String)) {
-          if seen.contains(pair.0) { return }
-          seen.set(pair.0, true)
-          let f = PmFilter::{ field, value: pair.0, title: pair.1, exclude: false }
-          let active = match replace_value {
-            Some(ov) => ov == pair.0
-            None => has_filter_key(field, pair.0)
-          }
-          choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=active)))
-        }
-        if field == "station" {
-          for st in sts { add((settings::text(Some(st), "station"), settings::text(Some(st), "name"))) }
-        }
-        if field == "sharing" {
-          add(("auto", sf::t("web-pages.profiles.sharing.filter.whitelist")))
-          add(("manual", sf::t("web-pages.profiles.sharing.filter.custom")))
-          add(("off", sf::t("web-pages.profiles.sharing.filter.unshared")))
-          add(("pool", profile_pool_label()))
-        }
-        for row in all_rows() {
-          for pair in pm_values(row, field, sts) { add(pair) }
-        }
-        choices
-      }
       pm_menu_button(bar, fn() { sf::t("web-pages.profiles.manage.filter") }, fn() {
         let menu : Array[Option[sf::MenuItem]] = []
         for field in ["station", "provider", "status", "sharing", "plan", "labels"] {
@@ -1118,30 +1138,24 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         }
         menu
       })
-      bar.each(fn() { filters.get() }, fn(f) { f.field + "\u{1e}" + f.value }, fn(chip, f_sig) {
-        pm_filter_pill_node(
-          chip,
-          fn() { f_sig.get() },
-          fn() {
-            let cur = signals::untracked(fn() { f_sig.get() })
-            flip_filter(cur.field, cur.value)
-          },
-          fn(at) {
-            let cur = signals::untracked(fn() { f_sig.get() })
-            sf::menu(build_field_choices(cur.field, Some(cur.value)), from=sf::Beside::Node(at))
-          },
-          fn() {
-            let cur = signals::untracked(fn() { f_sig.get() })
-            remove_filter(cur.field, cur.value)
-          },
-        )
-      })
-      bar.show(at_once=true, fn() { !filters.get().is_empty() || query.text() != "" }, fn(clear) {
+      if !narrow {
+        build_filter_pills(bar)
+      }
+      bar.show(at_once=true, fn() { if narrow { filters.get().is_empty() && query.text() != "" } else { !filters.get().is_empty() || query.text() != "" } }, fn(clear) {
         sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
       })
       pb_results(bar, here, all_rows, stations_list, batch, still_here, core.say)
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
+    if narrow {
+      // Animate the active-filter strip as a column child so adding/removing filters smoothly
+      // pushes rows below instead of snapping 40pt in one frame when the toolbar row wraps.
+      b.show(fn() { !filters.get().is_empty() }, fn(strip) {
+        strip.row(.Is(true)).width_share(.Is(1.0)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)).padding(.Is((4.0, 0.0, 0.0, 8.0))).wraps(.Is(Some(8.0))) |> ignore
+        build_filter_pills(strip)
+        sf::button_node(strip, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
+      }, loc="src/sfpages/profiles_manage.pion@stillfail")
+    }
   }
   let build_whitelist_hint = fn(b : view::View) {
     sf::group_node(b, fn(g) {
