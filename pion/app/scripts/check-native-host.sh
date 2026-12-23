@@ -314,20 +314,27 @@ print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
     else
       sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
     fi
-    RC_SYM=0
+    # Verify exported symbols in parallel with waiting for pion_rt.c and running lld-link / llvm-readobj;
+    # lld-link and hard-link export only read $LIB. Keep EXIT trap fail-closed so syms.log is always reaped and printed.
+    PID_SYM=""
+    rm -f "$OUT_DIR/syms.log"
     if [ "$RC_BUILD" -eq 0 ]; then
-      check_syms llvm-nm "$LIB" \
-        main pion_stillfail_host_attach pion_sf_win_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
-        mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
-        mb_post mb_host_run mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
-        stillfail_host_station_win_init invar_host_app_calls_utf8 bsh_start bsh_random || RC_SYM=$?
+      (
+        check_syms llvm-nm "$LIB" \
+          main pion_stillfail_host_attach pion_sf_win_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
+          mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
+          mb_post mb_host_run mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
+          stillfail_host_station_win_init invar_host_app_calls_utf8 bsh_start bsh_random
+      ) > "$OUT_DIR/syms.log" 2>&1 &
+      PID_SYM=$!
+      trap '[ -z "${PID_RT:-}" ] || kill "$PID_RT" 2>/dev/null || true; [ -z "${PID_SYM:-}" ] || kill "$PID_SYM" 2>/dev/null || true' INT TERM
+      trap '_rc=$?; if [ -n "${PID_SYM:-}" ]; then wait "$PID_SYM" 2>/dev/null || true; PID_SYM=""; cat "$OUT_DIR/syms.log" 2>/dev/null || true; fi; exit "$_rc"' EXIT
     fi
     RC_RT=0
     wait "$PID_RT" || RC_RT=$?
-    trap - INT TERM
+    PID_RT=""
     cat "$OUT_DIR/rt_compile.log"
     [ "$RC_BUILD" -eq 0 ] || exit "$RC_BUILD"
-    [ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
     [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
     echo "Phase Windows $WIN_ARCH link start"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol. (Never
@@ -386,6 +393,12 @@ if rc != 0:
     llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
     grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr '[:lower:]' '[:upper:]')" "$OUT_DIR/machine.txt" ||
       { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
+    RC_SYM=0
+    wait "$PID_SYM" || RC_SYM=$?
+    PID_SYM=""
+    trap - INT TERM EXIT
+    cat "$OUT_DIR/syms.log"
+    [ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
     echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
     if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
       echo "OK: exported and lld-link verified Windows $WIN_ARCH prebuilt host artifacts in $STILLFAIL_EXPORT_PREBUILT_DIR"
