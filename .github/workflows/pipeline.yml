@@ -6789,16 +6789,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-      - name: Upload darwin-arm64 desktop-mac symbol map
-        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/symmaps
-          if-no-files-found: ignore
-          retention-days: 90
-          compression-level: 0
       # (main's hosted fallback: the UI's CAS as this build left it, where it changed)
       - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui
@@ -6820,6 +6810,17 @@ jobs:
         with:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
   # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
   # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built by desktop-build and
   # signed and notarized here on GitHub's Mac, monoid's beside it (scripts/release.sh desktop). The beta Windows app is
@@ -6907,16 +6908,6 @@ jobs:
         with:
           name: mac-unsigned-${{ github.sha }}
           path: .ci/mac-unsigned
-      - name: Upload darwin-arm64 desktop-mac symbol map
-        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
-          path: .ci/mac-unsigned/symmaps
-          if-no-files-found: ignore
-          retention-days: 90
-          compression-level: 0
       - name: Check the app handed over for signing
         run: |
           set -eu
@@ -7028,6 +7019,17 @@ jobs:
               echo "monoid_key=$monoid_key" >> "$GITHUB_OUTPUT"
             fi
           fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: .ci/mac-unsigned/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
   # The beta Windows app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place, as the Mac
   # one), on win/beta/latest.json and desktop/stillfail-beta.yml (which moves an installed Electron beta over): built on
   # GitHub's Windows runner as preview.yml's windows job builds it, packed in its installer (pion/app/windows/setup.c)

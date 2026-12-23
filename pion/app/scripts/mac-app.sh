@@ -330,10 +330,13 @@ else
     fi
     uuidfile="$DESKTOP_MAC_SYMMAP_DIR/desktop-mac-$VARIANT-darwin-arm64.uuid"
     # Keep UUID capture in its own subshell so a missing or failing dwarfdump does not affect the symbol map.
+    # Run dwarfdump on the basename from its directory so the output omits runner absolute paths.
     if ! (
       set -euo pipefail
       mkdir -p "$DESKTOP_MAC_SYMMAP_DIR" &&
-        dwarfdump --uuid "$BIN" > "$uuidfile.tmp" &&
+        bin_dir=$(dirname "$BIN") &&
+        bin_base=$(basename "$BIN") &&
+        (cd "$bin_dir" && dwarfdump --uuid "$bin_base") > "$uuidfile.tmp" &&
         mv -f "$uuidfile.tmp" "$uuidfile"
     ); then
       rm -f "$uuidfile.tmp" || true
