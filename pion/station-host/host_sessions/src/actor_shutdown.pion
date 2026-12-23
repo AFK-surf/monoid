@@ -47,7 +47,11 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     RunningSessions(ch) => { let _ = ch.send("") }
     EvictAllIdle(ch) => { let _ = ch.send(0) }
     IsSessionRunning(_,ch) => { let _ = ch.send(false) }
-    Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    Http(cmd,done) => if (cmd is Mcp(_,_)) || (cmd is McpScoped(_,_,_)) {
+      mcp_busy_reply(done, "station stopping")
+    } else {
+      let _ = done.send(reply(503,"station stopping"))
+    }
     // (a local events stream waiting to be opened: told none, so its thread ends and the door's scope with it)
     LocalEventsOpen(_,_,_,ch) => { let _ = ch.send(0L) }
     DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
