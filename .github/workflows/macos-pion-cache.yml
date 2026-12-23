@@ -196,6 +196,7 @@ jobs:
         if: steps.pion-cas.outputs.hit != 'true' || steps.pion-cas.outputs.git-hit != 'true' || steps.toolchain.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
           if ! SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"; then
@@ -205,11 +206,29 @@ jobs:
           fi
           echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          if [ "${{ matrix.name }}" = "macos-sessions" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
+            rm -f "$cli_dir_file"
+            node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+            node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
+            rrc=0
+            crc=0
+            wait "$p_runner" || rrc=$?
+            wait "$p_cli" || crc=$?
+            if [ "$rrc" -ne 0 ]; then exit "$rrc"; fi
+            echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+            if [ "$crc" -eq 0 ] && [ -s "$cli_dir_file" ] && [ -x "$(cat "$cli_dir_file")/stillfail-cli" ]; then
+              echo "STILLFAIL_CLI=$(cat "$cli_dir_file")/stillfail-cli" >> "$GITHUB_ENV"
+            else
+              echo "cli:darwin-arm64 is not prebuilt; will ensure it in the warm step after pionc setup"
+            fi
+          fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - id: warm
         name: Warm hosted macOS Pion CAS (${{ matrix.name }})
         if: steps.install.outputs.ready == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
@@ -266,9 +285,66 @@ jobs:
               warm_package host_main "strip_trailing_nl trims at most one trailing newline"
               ;;
             macos-sessions)
-              # Compile and link the full host_sessions test binary into ~/.cache/pion/cas (obj/sig/testbin/testmeta)
-              # while executing only a single pure-string test (<1 ms) instead of the 2,100+ live test suite.
-              warm_package host_sessions "Claude OAuth code checks ignore URL fragments"
+              if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+                # On main, ordinary pushes skip pipeline.yml's station-host-macos-sessions; run the full host_sessions
+                # suite here to publish both the warm CAS and the darwin-arm64 pion-reach baseline for PR / merge_group.
+                pionc_sha=$(shasum -a 256 "$compiler" | awk '{print $1}')
+                [ "${#tc_sha}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$tc_sha'"; exit 1; }
+                [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$compiler' to key reach cache by"; exit 1; }
+                if [ -z "${STILLFAIL_CLI:-}" ] || [ ! -x "$STILLFAIL_CLI" ]; then
+                  node scripts/native.ts ensure cli:darwin-arm64
+                  STILLFAIL_CLI="$(node scripts/native.ts file cli darwin-arm64)"
+                  export STILLFAIL_CLI
+                fi
+                reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
+                ext_out="$RUNNER_TEMP/station-host-sessions-ext.sha256"
+                ext_now=$(
+                  find \
+                    station/test/golden-corpus \
+                    station/test/golden-corpus.test.ts \
+                    station/side/pion-scale-gate.test.ts \
+                    station/test/fixtures/agy-kept.json \
+                    station/test/fixtures/mention-vectors.json \
+                    station/test/fixtures/notice-reader-page.json \
+                    station/test/fixtures/thumbs \
+                    station/test/fake/generic-acp.mjs \
+                    station/test/fake/fx.mjs \
+                    station/assets/skills \
+                    station/assets/agents/dsh-bridge.mjs \
+                    pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
+                    pion/sched/packages/sched_plugin/testdata \
+                    pion/station-host/host_plugins/testdata \
+                    pion/plugin_sdk/examples/sched_model_router/manifest.json \
+                    pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
+                    pion/plugin_sdk/examples/hook_audit/manifest.json \
+                    pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
+                    -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
+                )
+                [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid host_sessions ext_now '$ext_now'"; exit 1; }
+                rm -f "$reach_out" "$ext_out"
+                printf '%s\n' "$ext_now" > "$ext_out"
+                echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v1-${tc_sha}-${pionc_sha}" >> "$GITHUB_OUTPUT"
+                source scripts/station-host-macos-cleanup.sh
+                job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+                test_pid=
+                cleanup() {
+                  trap '' INT TERM
+                  stop_tree "$test_pid" || return 1
+                  find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+                  rm -rf "$job_tmp"
+                }
+                trap cleanup EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                export TMPDIR="$job_tmp"
+                pionc test --json --timings --package host_sessions pion/station-host --jobs 6 --write-reach "$reach_out" & test_pid=$!
+                rc=0
+                wait "$test_pid" || rc=$?
+                test_pid=
+                exit "$rc"
+              else
+                warm_package host_sessions "Claude OAuth code checks ignore URL fragments"
+              fi
               ;;
             macos-build)
               # Phase 1 build only (release host_main + 6 debug contract/integration binaries); skips Phase 2 test execution.
@@ -335,3 +411,46 @@ jobs:
           slot: ${{ matrix.slot }}
           key: ${{ steps.pion-cas.outputs.key }}
           hit: ${{ steps.pion-cas.outputs.hit }}
+      - name: Check host_sessions reach save budget (main)
+        id: reach-budget
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.name == 'macos-sessions' && steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 4 ]; then
+            echo "Skipping host_sessions reach save (${left}s left, 4 s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_out="$RUNNER_TEMP/station-host-sessions-reach.json"
+          ext_out="$RUNNER_TEMP/station-host-sessions-ext.sha256"
+          if [ -z "${{ steps.warm.outputs.reach_prefix }}" ] || [ ! -s "$reach_out" ] || [ ! -s "$ext_out" ]; then
+            echo "::warning title=host_sessions reach snapshot missing::skipping reach cache save"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - "$reach_out" <<'PY' || { echo "::warning title=host_sessions reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert isinstance(d, dict), "not object"
+          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
+          pkgs = d.get("packages")
+          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
+          for p in pkgs:
+              efp = p.get("env_fp") if isinstance(p, dict) else None
+              assert isinstance(efp, str) and len(efp) == 64, f"bad env_fp: {efp!r}"
+          PY
+          reach_dir="$HOME/.cache/pion-reach/host-sessions-darwin-arm64"
+          rm -rf "$reach_dir" && mkdir -p "$reach_dir"
+          mv "$reach_out" "$reach_dir/reach.json"
+          mv "$ext_out" "$reach_dir/ext.sha256"
+          echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.warm.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - name: Save host_sessions reach cache (main)
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.name == 'macos-sessions' && steps.reach-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/host-sessions-darwin-arm64
+          key: ${{ steps.warm.outputs.reach_prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
