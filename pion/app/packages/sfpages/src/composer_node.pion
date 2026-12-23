@@ -706,6 +706,41 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         w.field.let_go()
       }
     })
+    let over_node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let over_node_said = signals::signal(0, same=fn(a, b) { a == b })
+    let watch_over = fn(o : view::View) {
+      over_node.v = Some(o)
+      over_node_said.set(over_node_said.untracked() + 1)
+      o.owns(fn() {
+        match over_node.v {
+          Some(cur) if cur.id() == o.id() => {
+            over_node.v = Option::None
+            over_node_said.set(over_node_said.untracked() + 1)
+          }
+          _ => ()
+        }
+      })
+      |> ignore
+    }
+    let has_over = match made {
+      Option::None => over_it is Some(_)
+      Option::Some(pos) => pos.over_it is Some(_)
+    }
+    // Keep `/` and `@` menus above the composer's `over_it` bar while leaving `box` as the click-outside anchor.
+    let over_anchor : Option[() -> Option[view::View]] = if over_full || !has_over {
+      Option::None
+    } else {
+      Some(fn() {
+        over_node_said.get() |> ignore
+        if roomy() || moving_now() || ui::system_tabletop() is Some(_) {
+          return Option::None
+        }
+        match over_node.v {
+          Some(o) if o.alive() && !o.leaving() => Some(o)
+          _ => Option::None
+        }
+      })
+    }
     match made {
       Option::None =>
       match over_it {
@@ -713,6 +748,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
           // (hidden under the field's menu, and while its draft is heard: the recording grows over where it stands)
           let field_menu_hides = fn() { (ui::field_menu_now() is Some(_) && w.field.focused()) || sfbase::speech_holds(w.key) }
           foot.box(fn(o) {
+            watch_over(o)
             o.lends(composer_badge_layer, foot) |> ignore
             o
             .width(view::Live::By(fn() { Some(stand.at(if over_full { stand.wide } else { stand.composer_w })) }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -744,6 +780,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         Option::None => ()
       }
       Option::Some(pos) if (match pos.over_it { Some(f) => true, _ => false }) => match pos.over_it { Some(f) => foot.show(fn() { !roomy() }, at_once=true, fn(o) {
+        watch_over(o)
         o
         .width(view::Live::By(fn() { Some(stand.at(stand.composer_w)) }), loc="src/sfpages/composer_node.pion@stillfail")
         .offset(view::Live::By(fn() { (0.0, over_drawn(o)) }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -764,7 +801,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     composer_box_node(foot, src, r, station_at, w, tips, head, note, locked, stand, foot_shift, fn(f) {
       drawn_top.v = f
       drawn_top_said.set(drawn_top_said.untracked() + 1)
-    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, shared=shared)
+    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, over_anchor?=over_anchor, shared=shared)
     // (what went wrong, under it)
     foot.show(at_once=true, fn() { composer_wrong(w) != "" && !moving_now() }, fn(e) {
       sf::style_node(e, fn() { error_box() }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -963,7 +1000,7 @@ fn new_hat_fits(w : Double) -> Bool {
 ///|
 /// The composer's box in `foot`, `width()` wide: its capsule or its box, its field, ＋, what it says before send, send;
 /// a chat's, or as `spec` says, or a new chat's (`own`) as that says.
-fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], shared? : ChatBoxShared) -> Unit {
+fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], over_anchor? : () -> Option[view::View], shared? : ChatBoxShared) -> Unit {
   let spec = match spec { Some(v2) => v2, None => chat_box_spec() }
   let from_at = match from_at { Some(v2) => v2, None => Option::None }
   let own = match own { Some(v2) => v2, None => Option::None }
@@ -1753,9 +1790,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)
       fn(v) { if spec.chat { grow.shown(v) } else { 0.0 } }, morph_dy, pad_room, quotes_room, files_room)
+    let menu_anchor : Option[() -> view::NodeId] = match over_anchor {
+      Some(f) => Some(fn() {
+        match f() {
+          Some(o) => o.id()
+          Option::None => box.id()
+        }
+      })
+      Option::None => Option::None
+    }
     // (`@` and a few letters: the chats they find, over it: a chat's)
     if spec.chat {
-      ref_menu_node(box, src, r, station_at, w, stand.composer_w, tips)
+      ref_menu_node(box, src, r, station_at, w, stand.composer_w, tips, place_anchor?=menu_anchor)
     }
     // (`/` and a few letters: lazily mount the skill popover on the first `/` edit so cold chat open adds zero nodes
     // and zero bindings; `around=foot` so its Escape handler never overwrites ref_menu_node's on `box`)
@@ -1775,7 +1821,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           Option::None => ""
         }
       }
-      skill_menu_node(foot, box, src, r, station_at, w, skill_runtime, skill_preset, fn() { found_stacked((stand.composer_w)()) })
+      skill_menu_node(foot, box, src, r, station_at, w, skill_runtime, skill_preset, fn() { found_stacked((stand.composer_w)()) }, place_anchor?=menu_anchor)
     }
     // (its words, then what is said before send and send: one line as a capsule, ＋ laid over its start; opened, the
     // words the whole of the first line, the rest on a second, at its end)
@@ -3945,7 +3991,7 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 /// The composer searches chats with @ and workspace stations with #.
 /// Hovering over a truncated chat title shows the full title in a tip.
 /// Enter, Tab and a row press insert a reference. Only the move button can transfer a chat.
-fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, composer_w : () -> Double, tips : sf::TipLayer) -> Unit {
+fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, composer_w : () -> Double, tips : sf::TipLayer, place_anchor? : () -> view::NodeId) -> Unit {
   let stacked = fn() { found_stacked(composer_w()) }
   let into_now = fn() { settings::workspace_of(station_at()) }
   let at = fn() { if w.field.focused() { sfbase::refs_at(w.key) } else { None } }
@@ -4183,7 +4229,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
         }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))
       }
     }
-  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), label_by=heading, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, group=offer_group, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
+  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), label_by=heading, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, group=offer_group, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, place_anchor?=place_anchor, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {
@@ -4220,12 +4266,13 @@ fn composer_skills_at(w : sfbase::Writing) -> Option[(Int, String)] {
 }
 
 ///|
-/// The `/` skill menu over composer `box` (anchored to `box`, keyboard handlers on parent `around` so they never
+/// The `/` skill menu over composer `box` (anchored to `place_anchor` when given, else `box`, while `box` remains the
+/// outside-press anchor; keyboard handlers on parent `around` so they never
 /// overwrite `ref_menu_node`'s `on_key` on `box`). Lists skills belonging to the attached agent's runtime (e.g.
 /// Antigravity, Claude Code, Codex) along with session, preset, workspace, and built-in skills; ↑ / ↓ choose, Enter or
 /// Tab or a press inserts `/<name> `, Escape dismisses for this `/`. Narrow (`stacked`): its name and where it comes
 /// from on one baseline, what it says the whole of a line under them, its mark on the middle of the first.
-fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, runtime : () -> String, preset : () -> String, stacked : () -> Bool) -> Unit {
+fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, runtime : () -> String, preset : () -> String, stacked : () -> Bool, place_anchor? : () -> view::NodeId) -> Unit {
   let at = fn() {
     guard station_at() != "" && w.field.focused() && composer_skills_at(w) is Some((start, query)) else { return None }
     if sfbase::skills_closed(w.key, start) {
@@ -4371,7 +4418,7 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
       sf::t("web-main.skillMenu.title")
     }
     (title, collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or(""))
-  }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
+  }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, place_anchor?=place_anchor, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {

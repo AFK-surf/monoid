@@ -181,7 +181,8 @@ pub fn offers_bindings() -> Array[view::Binding] {
 ///|
 /// What a field offers, under it, while `open()` (going over pop_out_ms once not). `around`: what holds the field (its
 /// keys asked there as the field has the focus: `Offers`); `anchor`: what it stands under and is as wide as (the
-/// field's frame). `keys()`: what it offers, by key, in order; `current`: the one chosen, by its place among them;
+/// field's frame; also kept for outside-press checks). `place_anchor`: when given, what it stands beside and is as
+/// wide as instead of `anchor`, while `anchor` remains the field's frame for outside-press checks. `keys()`: what it offers, by key, in order; `current`: the one chosen, by its place among them;
 /// `row`: what the row of `key` holds (in a row, 10 apart, lined up across its middle: a picture, words), `on()`
 /// whether it is the one chosen; `name`: what a screen reader calls it. `take` with the place of the one taken (by
 /// Enter, Tab or a press), once for each; `close` as Escape or a press outside closes it. `head()`: what it offers and
@@ -191,7 +192,7 @@ pub fn offers_bindings() -> Array[view::Binding] {
 /// say on more lines than one (a narrow window's two), so each lines up from its top by the middle of its first line (a
 /// picture beside two lines on the first of them, View::lines_up_first_line), never across the row's middle.
 
-pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, keys : () -> Array[String], current : signals::Signal[Int], row : (view::View, String, () -> Bool) -> Unit, name : (String) -> String, take : (Int) -> Unit, close : () -> Unit, label : String, label_by? : () -> String, head? : () -> (String, String), group? : (String) -> String, side? : view::Side, offset? : Double, none? : (view::View) -> Unit, first_line? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, keys : () -> Array[String], current : signals::Signal[Int], row : (view::View, String, () -> Bool) -> Unit, name : (String) -> String, take : (Int) -> Unit, close : () -> Unit, label : String, label_by? : () -> String, head? : () -> (String, String), group? : (String) -> String, side? : view::Side, offset? : Double, none? : (view::View) -> Unit, first_line? : () -> Bool, place_anchor? : () -> view::NodeId, loc~ : String = "") -> Unit {
   let say = match label_by { Some(f) => f, None => fn() { label } }
   let head = match head { Some(v2) => v2, None => fn() { ("", "") } }
   let first_line = match first_line { Some(v2) => v2, None => fn() { false } }
@@ -308,8 +309,12 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
         })
         shown.box(fn(p) {
           panel.v = Some(p)
-          p
-          .beside(anchor.id(), side=side, along=view::Along::Start, offset=offset, padding=8.0, width=.Anchor)
+          match place_anchor {
+            Some(anchor_id) =>
+            p.beside_by(.By(anchor_id), side=side, along=view::Along::Start, offset=offset, padding=8.0, width=.Anchor, loc="src/controls/offers_node.pion@ui")
+            Option::None =>
+            p.beside(anchor.id(), side=side, along=view::Along::Start, offset=offset, padding=8.0, width=.Anchor)
+          }
           .max_height(.By(fn() { Some(dmax(0.0, over_room(shown).1 - 16.0)) }), loc="src/controls/offers_node.pion@ui")
           |> ignore
           if comma_look_set.untracked() { comma_active_surface(p, panel_ground, fn() { true }, radius=r_menu, clips=true) } else { glass::liquid_panel_surface_decorate(p, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, clips=true) }
