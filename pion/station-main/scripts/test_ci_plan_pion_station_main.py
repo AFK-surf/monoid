@@ -331,7 +331,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
     def test_github_actions_main_ignored_and_fail_open_anti_drift(self) -> None:
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
-        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "node", "pion-cas", "setup"])
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node", "pion-cas", "setup"])
         ignored_prefixes = set(planner.MAIN_IGNORED_PREFIXES)
         for name in used_actions:
             prefix = f".github/actions/{name}/"

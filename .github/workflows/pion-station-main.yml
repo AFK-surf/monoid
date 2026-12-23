@@ -341,6 +341,7 @@ jobs:
             mv "$1/pnpm-bg.status.tmp" "$1/pnpm-bg.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/pnpm-bg.pid"
+      - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-e2e-faults-0 }
@@ -368,7 +369,7 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Resolve station-host reach key
         id: reach-key
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
           toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
@@ -377,16 +378,16 @@ jobs:
           if [ -x "$cached_pionc" ]; then
             pionc_sha=$(sha256sum "$cached_pionc" | awk '{print $1}')
             [ "${#pionc_sha}" -eq 64 ] || { echo "::error::invalid pionc sha256 at '$cached_pionc'"; exit 1; }
-            # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
-            # same `(toolchain_rev, pionc_sha)` pair; `cache_prune.pion` collapses `<pionc_sha>-<run_id>-<attempt>`.
+            # Decoupled from source hashes so PR / merge_group / main runs can restore the latest main reach snapshot
+            # for the same `(toolchain_rev, pionc_sha)` pair; `cache_prune.pion` collapses `<pionc_sha>-<run_id>-<attempt>`.
             echo "prefix=pion-station-reach-station-host-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
           else
             echo "No cached pionc at $cached_pionc; skipping reach baseline restore"
             echo "prefix=" >> "$GITHUB_OUTPUT"
           fi
-      - name: Restore station-host reach snapshot (PR / merge_group)
+      - name: Restore station-host reach snapshot
         id: reach-cache
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.reach-key.outputs.prefix != ''
+        if: ((github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) && steps.reach-key.outputs.prefix != ''
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/station-host-linux-x64
@@ -398,6 +399,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PREV_REACH_KEY: ${{ steps.reach-cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
@@ -485,16 +487,67 @@ jobs:
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
           env ${git_auth[@]+"${git_auth[@]}"} pionc fmt --check pion/station-host & p_fmt=$!
+          select_reach_args() {
+            local label="$1" prev_reach="$2" prev_ext="$3" ext_now="$4" prev_key="${5:-}"
+            selected_reach_args=()
+            if [ ! -f "$prev_reach" ] || [ ! -s "$prev_reach" ]; then
+              echo "reach mode: full (${label}, reason=missing_prev_reach)"
+              return 0
+            fi
+            if [ "$prev_ext" != "-" ] || [ "$ext_now" != "-" ]; then
+              if [ ! -f "$prev_ext" ] || [ ! -s "$prev_ext" ]; then
+                echo "reach mode: full (${label}, reason=missing_prev_ext)"
+                return 0
+              fi
+              if ! printf '%s\n' "$ext_now" | cmp -s - "$prev_ext"; then
+                echo "reach mode: full (${label}, reason=ext_mismatch)"
+                return 0
+              fi
+            fi
+            local v_reason
+            if ! v_reason=$(python3 - "$prev_reach" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as f:
+                  d = json.load(f)
+          except Exception as exc:
+              print(f"invalid_json:{type(exc).__name__}")
+              sys.exit(1)
+          if not isinstance(d, dict):
+              print("not_object")
+              sys.exit(1)
+          if d.get("format") != "reach-snap-v1":
+              print(f"bad_format:{d.get('format')!r}")
+              sys.exit(1)
+          if d.get("verified") is not True:
+              print(f"unverified:{d.get('verified')!r}")
+              sys.exit(1)
+          pkgs = d.get("packages")
+          if not isinstance(pkgs, list) or len(pkgs) == 0:
+              print("empty_packages")
+              sys.exit(1)
+          for p in pkgs:
+              if not isinstance(p, dict):
+                  print("bad_package_entry")
+                  sys.exit(1)
+              efp = p.get("env_fp")
+              if not isinstance(efp, str) or len(efp) != 64 or any(c not in "0123456789abcdef" for c in efp):
+                  print("bad_env_fp")
+                  sys.exit(1)
+          PY
+            ); then
+              echo "reach mode: full (${label}, reason=invalid_prev_reach:${v_reason:-unknown})"
+              return 0
+            fi
+            selected_reach_args=(--affected-from "$prev_reach")
+            echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
+          }
           reach_in="$HOME/.cache/pion-reach/station-host-linux-x64/reach.json"
           reach_out="$RUNNER_TEMP/station-host-reach.json"
           reach_args=()
           if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
-            if [ -s "$reach_in" ]; then
-              echo "Using station-host reach baseline: $reach_in"
-              reach_args+=(--affected-from "$reach_in")
-            else
-              echo "No station-host reach baseline restored; running full suite"
-            fi
+            select_reach_args "station-host" "$reach_in" "-" "-" "${PREV_REACH_KEY:-}"
+            reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"})
           elif [ "${GITHUB_REF:-}" = refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; }; then
             toolchain_rev=$(cat "$PION_TOOLCHAIN_FILE")
             pionc_sha=$(sha256sum "$compiler" | awk '{print $1}')
@@ -502,7 +555,8 @@ jobs:
             [ "${#pionc_sha}" -eq 64 ] || { echo "::error::invalid pionc sha256 at '$compiler'"; exit 1; }
             echo "reach_prefix=pion-station-reach-station-host-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
             rm -f "$reach_out"
-            reach_args+=(--write-reach "$reach_out")
+            select_reach_args "station-host" "$reach_in" "-" "-" "${PREV_REACH_KEY:-}"
+            reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"} --write-reach "$reach_out")
           fi
           # The tests' scratch files (SQLite databases, repos and files each test makes and fsyncs) on a tmpfs of their own,
           # as pion-ui.yml's (pion/client-core/test/ci-node-tmp.sh: empty, under 1 GiB free in /dev/shm, keeps TMPDIR): on
@@ -513,9 +567,9 @@ jobs:
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           at "phase 1 started"
-          env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host ${reach_args[@]+"${reach_args[@]}"} & p_test=$!
+          env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host ${reach_args[@]+"${reach_args[@]}"} & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
-          env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
+          env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
             prefix="$(dirname "$(dirname "$compiler")")"
             cc -std=c11 -O2 -Wall -Wextra -Werror -I "$prefix/share/pion/runtime" \
@@ -945,7 +999,7 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Resolve station-host-mesh reach key
         id: reach-key
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
           toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
@@ -959,9 +1013,9 @@ jobs:
             echo "No cached pionc at $cached_pionc; skipping host_mesh reach baseline restore"
             echo "prefix=" >> "$GITHUB_OUTPUT"
           fi
-      - name: Restore station-host-mesh reach snapshot (PR / merge_group)
+      - name: Restore station-host-mesh reach snapshot
         id: reach-cache
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.reach-key.outputs.prefix != ''
+        if: ((github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) && steps.reach-key.outputs.prefix != ''
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/station-host-mesh-linux-x64
@@ -981,6 +1035,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PREV_REACH_KEY: ${{ steps.reach-cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
@@ -1060,17 +1115,69 @@ jobs:
           at "shell ready"
           export PATH="$(dirname "$compiler"):$PATH"
           deadline="@$((JOB_END - 15))"
+          select_reach_args() {
+            local label="$1" prev_reach="$2" prev_ext="$3" ext_now="$4" prev_key="${5:-}"
+            selected_reach_args=()
+            if [ ! -f "$prev_reach" ] || [ ! -s "$prev_reach" ]; then
+              echo "reach mode: full (${label}, reason=missing_prev_reach)"
+              return 0
+            fi
+            if [ "$prev_ext" != "-" ] || [ "$ext_now" != "-" ]; then
+              if [ ! -f "$prev_ext" ] || [ ! -s "$prev_ext" ]; then
+                echo "reach mode: full (${label}, reason=missing_prev_ext)"
+                return 0
+              fi
+              if ! printf '%s\n' "$ext_now" | cmp -s - "$prev_ext"; then
+                echo "reach mode: full (${label}, reason=ext_mismatch)"
+                return 0
+              fi
+            fi
+            local v_reason
+            if ! v_reason=$(python3 - "$prev_reach" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as f:
+                  d = json.load(f)
+          except Exception as exc:
+              print(f"invalid_json:{type(exc).__name__}")
+              sys.exit(1)
+          if not isinstance(d, dict):
+              print("not_object")
+              sys.exit(1)
+          if d.get("format") != "reach-snap-v1":
+              print(f"bad_format:{d.get('format')!r}")
+              sys.exit(1)
+          if d.get("verified") is not True:
+              print(f"unverified:{d.get('verified')!r}")
+              sys.exit(1)
+          pkgs = d.get("packages")
+          if not isinstance(pkgs, list) or len(pkgs) == 0:
+              print("empty_packages")
+              sys.exit(1)
+          for p in pkgs:
+              if not isinstance(p, dict):
+                  print("bad_package_entry")
+                  sys.exit(1)
+              efp = p.get("env_fp")
+              if not isinstance(efp, str) or len(efp) != 64 or any(c not in "0123456789abcdef" for c in efp):
+                  print("bad_env_fp")
+                  sys.exit(1)
+          PY
+            ); then
+              echo "reach mode: full (${label}, reason=invalid_prev_reach:${v_reason:-unknown})"
+              return 0
+            fi
+            selected_reach_args=(--affected-from "$prev_reach")
+            echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
+          }
           mesh_reach_args=()
+          mesh_reach_dir="$HOME/.cache/pion-reach/station-host-mesh-linux-x64"
           mesh_reach_out="$RUNNER_TEMP/host-mesh-reach.json"
           mesh_ext_out="$RUNNER_TEMP/host-mesh-ext.sha256"
           mesh_ext_now=$(sha256sum station/test/front-wire-golden.json libs/mesh-transport/tests/fixtures/registration.json | sha256sum | awk '{print $1}')
           if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "merge_group" ]; then
-            mesh_reach_dir="$HOME/.cache/pion-reach/station-host-mesh-linux-x64"
-            if [ -s "$mesh_reach_dir/host_mesh.json" ] && [ -s "$mesh_reach_dir/ext.sha256" ] && [ "$(cat "$mesh_reach_dir/ext.sha256")" = "$mesh_ext_now" ]; then
-              mesh_reach_args=(--affected-from "$mesh_reach_dir/host_mesh.json")
-            elif [ -s "$mesh_reach_dir/host_mesh.json" ]; then
-              echo "host_mesh external fixtures changed; running full host_mesh unit tests"
-            fi
+            select_reach_args "host_mesh" "$mesh_reach_dir/host_mesh.json" "$mesh_reach_dir/ext.sha256" "$mesh_ext_now" "${PREV_REACH_KEY:-}"
+            mesh_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"})
           elif [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             toolchain_rev=$(cat "$PION_TOOLCHAIN_FILE")
             [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
@@ -1079,7 +1186,8 @@ jobs:
             echo "reach_prefix=pion-station-reach-host-mesh-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
             rm -f "$mesh_reach_out" "$mesh_ext_out"
             printf '%s\n' "$mesh_ext_now" > "$mesh_ext_out"
-            mesh_reach_args=(--write-reach "$mesh_reach_out")
+            select_reach_args "host_mesh" "$mesh_reach_dir/host_mesh.json" "$mesh_reach_dir/ext.sha256" "$mesh_ext_now" "${PREV_REACH_KEY:-}"
+            mesh_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"} --write-reach "$mesh_reach_out")
           fi
           # All four lanes share a private tmpfs for test files. Keep the compiler cache on disk.
           # On four Linux CPUs the lanes peaked at 351.3 MB together. The longest socket path used 90 of 108 bytes.
@@ -2715,7 +2823,7 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - name: Resolve station-host-upkeep reach key
         id: reach-key
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
         run: |
           set -euo pipefail
           toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
@@ -2729,9 +2837,9 @@ jobs:
             echo "No cached pionc at $cached_pionc; skipping station-host-upkeep reach baseline restore"
             echo "prefix=" >> "$GITHUB_OUTPUT"
           fi
-      - name: Restore station-host-upkeep reach snapshot (PR / merge_group)
+      - name: Restore station-host-upkeep reach snapshot
         id: reach-cache
-        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.reach-key.outputs.prefix != ''
+        if: ((github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) && steps.reach-key.outputs.prefix != ''
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-reach/station-host-upkeep-linux-x64
@@ -2743,6 +2851,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PREV_REACH_KEY: ${{ steps.reach-cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
@@ -2839,24 +2948,75 @@ jobs:
           at "natives ready"
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           archive_rs_bin="$(node scripts/native.ts file archive-rs linux-x64)"
+          select_reach_args() {
+            local label="$1" prev_reach="$2" prev_ext="$3" ext_now="$4" prev_key="${5:-}"
+            selected_reach_args=()
+            if [ ! -f "$prev_reach" ] || [ ! -s "$prev_reach" ]; then
+              echo "reach mode: full (${label}, reason=missing_prev_reach)"
+              return 0
+            fi
+            if [ "$prev_ext" != "-" ] || [ "$ext_now" != "-" ]; then
+              if [ ! -f "$prev_ext" ] || [ ! -s "$prev_ext" ]; then
+                echo "reach mode: full (${label}, reason=missing_prev_ext)"
+                return 0
+              fi
+              if ! printf '%s\n' "$ext_now" | cmp -s - "$prev_ext"; then
+                echo "reach mode: full (${label}, reason=ext_mismatch)"
+                return 0
+              fi
+            fi
+            local v_reason
+            if ! v_reason=$(python3 - "$prev_reach" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as f:
+                  d = json.load(f)
+          except Exception as exc:
+              print(f"invalid_json:{type(exc).__name__}")
+              sys.exit(1)
+          if not isinstance(d, dict):
+              print("not_object")
+              sys.exit(1)
+          if d.get("format") != "reach-snap-v1":
+              print(f"bad_format:{d.get('format')!r}")
+              sys.exit(1)
+          if d.get("verified") is not True:
+              print(f"unverified:{d.get('verified')!r}")
+              sys.exit(1)
+          pkgs = d.get("packages")
+          if not isinstance(pkgs, list) or len(pkgs) == 0:
+              print("empty_packages")
+              sys.exit(1)
+          for p in pkgs:
+              if not isinstance(p, dict):
+                  print("bad_package_entry")
+                  sys.exit(1)
+              efp = p.get("env_fp")
+              if not isinstance(efp, str) or len(efp) != 64 or any(c not in "0123456789abcdef" for c in efp):
+                  print("bad_env_fp")
+                  sys.exit(1)
+          PY
+            ); then
+              echo "reach mode: full (${label}, reason=invalid_prev_reach:${v_reason:-unknown})"
+              return 0
+            fi
+            selected_reach_args=(--affected-from "$prev_reach")
+            echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
+          }
           upkeep_reach_args=()
           connects_reach_args=()
           upkeep_use_aff=0
+          upkeep_reach_dir="$HOME/.cache/pion-reach/station-host-upkeep-linux-x64"
           upkeep_reach_out="$RUNNER_TEMP/host-upkeep-reach.json"
           connects_reach_out="$RUNNER_TEMP/host-connects-reach.json"
           upkeep_ext_out="$RUNNER_TEMP/host-upkeep-ext.sha256"
           upkeep_ext_now=$(sha256sum station/test/replica-patch-golden.json scripts/station-bundle.sh "$archive_rs_bin" | sha256sum | awk '{print $1}')
           if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "merge_group" ]; then
-            upkeep_reach_dir="$HOME/.cache/pion-reach/station-host-upkeep-linux-x64"
-            if [ -s "$upkeep_reach_dir/host_connects.json" ]; then
-              connects_reach_args=(--affected-from "$upkeep_reach_dir/host_connects.json")
-            fi
-            if [ -s "$upkeep_reach_dir/host_upkeep.json" ] && [ -s "$upkeep_reach_dir/ext.sha256" ] && [ "$(cat "$upkeep_reach_dir/ext.sha256")" = "$upkeep_ext_now" ]; then
-              upkeep_reach_args=(--affected-from "$upkeep_reach_dir/host_upkeep.json")
-              upkeep_use_aff=1
-            elif [ -s "$upkeep_reach_dir/host_upkeep.json" ]; then
-              echo "host_upkeep external fixtures changed; running full host_upkeep unit tests"
-            fi
+            select_reach_args "host_connects" "$upkeep_reach_dir/host_connects.json" "-" "-" "${PREV_REACH_KEY:-}"
+            connects_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"})
+            select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now" "${PREV_REACH_KEY:-}"
+            upkeep_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"})
+            [ "${#upkeep_reach_args[@]}" -eq 0 ] || upkeep_use_aff=1
           elif [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             toolchain_rev=$(cat "$PION_TOOLCHAIN_FILE")
             [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
@@ -2865,8 +3025,11 @@ jobs:
             echo "reach_prefix=pion-station-reach-station-host-upkeep-linux-x64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
             rm -f "$upkeep_reach_out" "$connects_reach_out" "$upkeep_ext_out"
             printf '%s\n' "$upkeep_ext_now" > "$upkeep_ext_out"
-            upkeep_reach_args=(--write-reach "$upkeep_reach_out")
-            connects_reach_args=(--write-reach "$connects_reach_out")
+            select_reach_args "host_connects" "$upkeep_reach_dir/host_connects.json" "-" "-" "${PREV_REACH_KEY:-}"
+            connects_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"} --write-reach "$connects_reach_out")
+            select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now" "${PREV_REACH_KEY:-}"
+            [ "${#selected_reach_args[@]}" -eq 0 ] || upkeep_use_aff=1
+            upkeep_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"} --write-reach "$upkeep_reach_out")
           fi
           (
             set -o pipefail
