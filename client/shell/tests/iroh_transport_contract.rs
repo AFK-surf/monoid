@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_void};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::slice;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use iroh::SecretKey;
+use iroh::{EndpointAddr, RelayMode, SecretKey};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use stillfail_shell::{
     Shell, sf_free, sf_shell_call, sf_shell_call_sync, sf_shell_screen_ack,
     sf_shell_screen_ack_wait, sf_shell_screen_input, sf_shell_set_say, sf_shell_start,
@@ -21,7 +23,10 @@ use tokio::net::UnixListener;
 type Answer = Result<(Value, Option<Vec<u8>>), String>;
 
 const PIPE_END: u32 = 0xFFFF_FFFE;
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const HEAD_KIND_STREAM: u8 = 2;
+#[cfg(unix)]
 const HEAD_KIND_SKIP: u8 = 3;
 
 struct CallbackState {
@@ -188,7 +193,7 @@ impl Native {
     }
 
     fn answer_id(&mut self, id: u64) -> Answer {
-        self.answer_id_timeout(id, Duration::from_secs(10))
+        self.answer_id_timeout(id, ANSWER_TIMEOUT)
     }
 
     fn call(&mut self, op: &str, args: Value) -> Answer {
@@ -289,6 +294,53 @@ impl Native {
         let server_conn = server_reply["id"].as_u64().unwrap();
         assert_eq!(server_reply["alpn"].as_str(), Some(hex::encode(alpn).as_str()));
         (server_ep, client_ep, server_conn, client_conn, server_id, client_id)
+    }
+
+    fn connect(&mut self, server: u64, client: u64, addr: &Value, alpn: &[u8]) -> (u64, u64) {
+        let accept = self.start_call("iroh.accept", json!({ "id": server }), None);
+        let dial = self
+            .call_bytes("iroh.connect", json!({ "id": client, "addr": addr }), alpn)
+            .unwrap()
+            .0;
+        let taken = self.answer_id(accept).unwrap().0;
+        assert_eq!(taken["alpn"], hex::encode(alpn));
+        (taken["id"].as_u64().unwrap(), dial["id"].as_u64().unwrap())
+    }
+
+    fn open_bi(&mut self, server: u64, client: u64, prefix: &[u8]) -> (u64, u64) {
+        let reply = self.call("conn.openBi", json!({ "id": client })).unwrap().0;
+        let send = reply["id"].as_u64().unwrap();
+        self.call_bytes("istream.write", json!({ "id": send }), prefix)
+            .unwrap();
+        let reply = self
+            .call("conn.acceptBi", json!({ "id": server }))
+            .unwrap()
+            .0;
+        (reply["id"].as_u64().unwrap(), send)
+    }
+
+    fn read_exact(&mut self, stream: u64, length: usize) -> Vec<u8> {
+        let mut received = Vec::with_capacity(length);
+        while received.len() < length {
+            let (_, bytes) = self.call("istream.read", json!({ "id": stream })).unwrap();
+            let bytes = bytes.expect("stream ended before the expected bytes");
+            assert!(!bytes.is_empty());
+            received.extend(bytes);
+            assert!(received.len() <= length);
+        }
+        received
+    }
+
+    fn finish(&mut self, stream: u64) {
+        self.call("istream.finish", json!({ "id": stream }))
+            .unwrap();
+    }
+
+    fn expect_end(&mut self, stream: u64) {
+        assert_eq!(
+            self.call("istream.read", json!({ "id": stream })).unwrap(),
+            (json!({ "end": true }), None)
+        );
     }
 
     fn stats(&self) -> Value {
@@ -674,6 +726,357 @@ fn istream_bi_uni_half_close_payload_copy_and_reset() {
     native.call("conn.close", json!({ "id": server_conn, "forget": true })).unwrap();
     native.call("iroh.close", json!({ "id": client_ep, "forget": true })).unwrap();
     native.call("iroh.close", json!({ "id": server_ep, "forget": true })).unwrap();
+}
+
+#[test]
+#[ignore = "side: in-process iroh-relay over real sockets and reconnect timers"]
+fn iroh_relay_only_stream_roundtrip_after_relay_disconnect() {
+    use iroh_relay::server::{
+        Access, AccessControl, ClientRequest, ConnectionId, RelayConfig, Server, ServerConfig,
+    };
+
+    #[derive(Debug)]
+    struct RelayEvents(Sender<iroh::EndpointId>);
+    impl AccessControl for RelayEvents {
+        async fn on_connect(&self, _: &ClientRequest) -> Access {
+            Access::Allow
+        }
+
+        fn on_disconnect(&self, endpoint: iroh::EndpointId, _: ConnectionId) {
+            let _ = self.0.send(endpoint);
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (events, disconnected) = channel();
+    let mut relay_config = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+    relay_config.access = std::sync::Arc::new(RelayEvents(events));
+    let mut config = ServerConfig::default();
+    config.relay = Some(relay_config);
+    let relay = runtime.block_on(Server::spawn(config)).unwrap();
+    let addr = relay.http_addr().unwrap();
+    let url = format!("http://{addr}/");
+    let alpn = b"stillfail/contract-relay-stream";
+    let mut native = Native::start();
+    let mut bind = |seed| {
+        native.call_bytes("iroh.bind", json!({
+            "relayOnly": true, "relayUrls": [url], "alpns": [hex::encode(alpn)], "dht": false
+        }), &[seed; 32]).unwrap().0["id"].as_u64().unwrap()
+    };
+    let server = bind(0x61);
+    let client = bind(0x62);
+    for ep in [server, client] {
+        native.call("iroh.online", json!({ "id": ep })).unwrap();
+        assert_eq!(
+            native
+                .call_sync("iroh.sockets", json!({ "id": ep }))
+                .unwrap(),
+            json!([])
+        );
+    }
+    let server_key = SecretKey::from_bytes(&[0x61; 32]).public();
+    let addr = json!({ "id": hex::encode(server_key.as_bytes()), "relays": [url] });
+    let (server_conn, client_conn) = native.connect(server, client, &addr, alpn);
+    let (receiver, sender) = native.open_bi(server_conn, client_conn, b"relay\x00request");
+    assert_eq!(native.read_exact(receiver, 13), b"relay\x00request");
+    assert_eq!(
+        native
+            .call_sync("conn.via", json!({ "id": client_conn }))
+            .unwrap(),
+        "relay"
+    );
+    let frames = &relay.metrics().server.send_packets_recv;
+    assert!(frames.get() > 0);
+
+    // Drop the relay socket with the QUIC stream open. The next reply needs a new relay socket.
+    let before = frames.get();
+    let accepted = relay.metrics().server.accepts.get();
+    assert!(
+        relay
+            .relay_service()
+            .unwrap()
+            .clients()
+            .disconnect(server_key, None)
+    );
+    let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .expect("relay did not disconnect the server endpoint");
+        let endpoint = disconnected
+            .recv_timeout(remaining)
+            .expect("relay did not disconnect the server endpoint");
+        if endpoint == server_key {
+            break;
+        }
+    }
+    native
+        .call_bytes(
+            "istream.write",
+            json!({ "id": receiver }),
+            b"relay\x00reply",
+        )
+        .unwrap();
+    assert_eq!(native.read_exact(sender, 11), b"relay\x00reply");
+    assert!(frames.get() > before);
+    assert!(relay.metrics().server.accepts.get() > accepted);
+
+    let closed = native.start_call("conn.closed", json!({ "id": client_conn }), None);
+    native
+        .call(
+            "conn.close",
+            json!({ "id": server_conn, "code": 73, "reason": "relay test ended" }),
+        )
+        .unwrap();
+    let reason = native.answer_id(closed).unwrap().0;
+    assert_eq!(reason["kind"], "application");
+    assert_eq!(reason["reason"], "relay test ended");
+    assert_eq!(
+        native
+            .call_sync("conn.closeReason", json!({ "id": client_conn }))
+            .unwrap(),
+        reason
+    );
+
+    let (server_next, client_next) = native.connect(server, client, &addr, alpn);
+    assert_ne!(server_next, server_conn);
+    assert_ne!(client_next, client_conn);
+    let (receiver, sender) = native.open_bi(server_next, client_next, b"after close");
+    native.finish(sender);
+    assert_eq!(native.read_exact(receiver, 11), b"after close");
+    native.expect_end(receiver);
+    native
+        .call_bytes("istream.write", json!({ "id": receiver }), b"ok")
+        .unwrap();
+    native.finish(receiver);
+    assert_eq!(native.read_exact(sender, 2), b"ok");
+    native.expect_end(sender);
+    for conn in [server_conn, client_conn, server_next, client_next] {
+        native
+            .call("conn.close", json!({ "id": conn, "forget": true }))
+            .unwrap();
+    }
+    for ep in [server, client] {
+        native
+            .call("iroh.close", json!({ "id": ep, "forget": true }))
+            .unwrap();
+    }
+    runtime.block_on(relay.shutdown()).unwrap();
+}
+
+fn loopback_addr(address: EndpointAddr) -> EndpointAddr {
+    let loopback = address.ip_addrs().map(|addr| {
+        let ip = match addr {
+            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        SocketAddr::new(ip, addr.port())
+    });
+    let address = EndpointAddr::new(address.id).with_addrs(loopback.map(iroh::TransportAddr::Ip));
+    assert!(
+        address.ip_addrs().next().is_some(),
+        "underlay must expose a UDP port"
+    );
+    address
+}
+
+#[test]
+fn iroh_mesh_flow_control_and_half_close_on_concurrent_streams() {
+    let mut native = Native::start();
+    let alpn = b"stillfail/contract-mesh-stream";
+    let scope = hex::encode([0x78; 32]);
+    let mut bind =
+        |seed| {
+            let ep = native.call_bytes("iroh.bind", json!({
+            "relayOnly": true, "relayUrls": [], "alpns": [hex::encode(alpn)], "dht": false
+        }), &[seed; 32]).unwrap().0["id"].as_u64().unwrap();
+            let mut descriptor = native
+                .call(
+                    "iroh.meshConfigure",
+                    json!({
+                        "id": ep, "scope": scope, "peers": []
+                    }),
+                )
+                .unwrap()
+                .0;
+            let addr = serde_json::from_value(descriptor["address"].take()).unwrap();
+            descriptor["address"] = json!(loopback_addr(addr));
+            (ep, descriptor)
+        };
+    let (server, server_peer) = bind(0x71);
+    let (client, client_peer) = bind(0x72);
+    for (ep, peer) in [(server, client_peer), (client, server_peer)] {
+        native
+            .call(
+                "iroh.meshConfigure",
+                json!({ "id": ep, "scope": scope, "peers": [peer] }),
+            )
+            .unwrap();
+    }
+    let server_id = native
+        .call_sync("iroh.endpointId", json!({ "id": server }))
+        .unwrap();
+    let addr = json!({ "id": server_id, "meshScope": scope });
+    let (server_conn, client_conn) = native.connect(server, client, &addr, alpn);
+
+    // Match the stream receive window in client/shell/src/iroh_ops.rs:322.
+    const WINDOW: usize = 4 * 1024 * 1024;
+    const CHUNK: usize = 256 * 1024;
+    let payload: Vec<_> = (0..WINDOW + CHUNK)
+        .map(|i| ((i + i / CHUNK) % 251) as u8)
+        .collect();
+    let (receiver, sender) = native.open_bi(server_conn, client_conn, &payload[..CHUNK]);
+    for chunk in payload[CHUNK..WINDOW].chunks_exact(CHUNK) {
+        native
+            .call_bytes("istream.write", json!({ "id": sender }), chunk)
+            .unwrap();
+    }
+    let blocked = native.start_call(
+        "istream.write",
+        json!({ "id": sender }),
+        Some(&payload[WINDOW..]),
+    );
+
+    // Read nothing from the full stream while a second stream on the same connection completes.
+    let (control_recv, control_send) = native.open_bi(server_conn, client_conn, b"control");
+    native.finish(control_send);
+    assert_eq!(native.read_exact(control_recv, 7), b"control");
+    native.expect_end(control_recv);
+    native
+        .call_bytes("istream.write", json!({ "id": control_recv }), b"ok")
+        .unwrap();
+    native.finish(control_recv);
+    assert_eq!(native.read_exact(control_send, 2), b"ok");
+    native.expect_end(control_send);
+    assert_eq!(
+        native.callback_count(blocked),
+        0,
+        "write exceeded the unconsumed stream credit"
+    );
+
+    let received = native.read_exact(receiver, payload.len());
+    native.answer_id(blocked).unwrap();
+    assert_eq!(native.callback_count(blocked), 1);
+    native.finish(sender);
+    native.expect_end(receiver);
+    let digest = Sha256::digest(&received);
+    assert_eq!(digest, Sha256::digest(&payload));
+    native
+        .call_bytes("istream.write", json!({ "id": receiver }), &digest)
+        .unwrap();
+    native.finish(receiver);
+    assert_eq!(native.read_exact(sender, digest.len()), digest[..]);
+    native.expect_end(sender);
+
+    let paths = native
+        .call_sync("conn.paths", json!({ "id": client_conn }))
+        .unwrap();
+    let path = paths
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|path| path["selected"] == true)
+        .unwrap();
+    assert_eq!(path["ip"], Value::Null);
+    assert_eq!(path["relay"], Value::Null);
+    assert!(path["txPackets"].as_u64().unwrap() > 0);
+    for conn in [server_conn, client_conn] {
+        native
+            .call("conn.close", json!({ "id": conn, "forget": true }))
+            .unwrap();
+    }
+    for ep in [server, client] {
+        native
+            .call("iroh.meshRemove", json!({ "id": ep, "scope": scope }))
+            .unwrap();
+        native
+            .call("iroh.close", json!({ "id": ep, "forget": true }))
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn iroh_datagram_mtu_and_queue_loss_do_not_block_control() {
+    tokio::time::timeout(ANSWER_TIMEOUT, datagram_exchange())
+        .await
+        .unwrap();
+}
+
+async fn datagram_exchange() {
+    use bytes::Bytes;
+    use iroh::endpoint::{QuicTransportConfig, SendDatagramError};
+
+    let alpn = b"stillfail/contract-datagram";
+    let bind = || async {
+        mesh_transport::pq_endpoint_builder()
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![alpn.to_vec()])
+            .bind_addr((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .initial_mtu(1200)
+                    .mtu_discovery_config(None)
+                    .datagram_send_buffer_size(1200)
+                    .build(),
+            )
+            .bind()
+            .await
+            .unwrap()
+    };
+    let (client, server) = tokio::join!(bind(), bind());
+    let address = loopback_addr(EndpointAddr::from_parts(
+        server.id(),
+        server
+            .bound_sockets()
+            .into_iter()
+            .map(iroh::TransportAddr::Ip),
+    ));
+    let (dial, taken) = tokio::join!(client.connect(address, alpn), async {
+        server.accept().await.unwrap().await.unwrap()
+    });
+    let dial = dial.unwrap();
+    let max = dial.max_datagram_size().expect("peer accepts datagrams");
+    assert!(matches!(
+        dial.send_datagram(Bytes::from(vec![0; max + 1])),
+        Err(SendDatagramError::TooLarge)
+    ));
+    let mut exact = vec![0xa5; max];
+    exact[0] = 3;
+    let exact = Bytes::from(exact);
+    dial.send_datagram(exact.clone()).unwrap();
+    assert_eq!(taken.read_datagram().await.unwrap(), exact);
+    taken.send_datagram(Bytes::from_static(b"ack 3")).unwrap();
+    assert_eq!(dial.read_datagram().await.unwrap(), b"ack 3"[..]);
+
+    // Both writes queue before the single-threaded runtime can drive the socket.
+    // The second write evicts sequence 2. Sequence 1 then arrives after sequence 3.
+    dial.send_datagram(Bytes::from(vec![2; 1000])).unwrap();
+    assert!(dial.datagram_send_buffer_space() < 1000);
+    let older = Bytes::from(vec![1; 1000]);
+    dial.send_datagram(older.clone()).unwrap();
+    assert_eq!(taken.read_datagram().await.unwrap(), older);
+    let evicted = taken.read_datagram();
+    tokio::pin!(evicted);
+    assert!(futures::poll!(&mut evicted).is_pending());
+
+    let (mut send, mut recv) = dial.open_bi().await.unwrap();
+    send.write_all(b"first").await.unwrap();
+    send.write_all(b"second").await.unwrap();
+    send.finish().unwrap();
+    let (mut reply, mut request) = taken.accept_bi().await.unwrap();
+    assert_eq!(request.read_to_end(11).await.unwrap(), b"firstsecond");
+    reply.write_all(b"ok").await.unwrap();
+    reply.finish().unwrap();
+    assert_eq!(recv.read_to_end(2).await.unwrap(), b"ok");
+    assert!(futures::poll!(&mut evicted).is_pending());
+    dial.close(0u32.into(), b"done");
+    client.close().await;
+    server.close().await;
 }
 
 #[test]
