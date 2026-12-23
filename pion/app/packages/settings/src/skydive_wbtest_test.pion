@@ -536,3 +536,40 @@ test "skydive_codex_profile_choices handles real ProfileRow items without member
     panic("unexpected ProfileRow choice: " + got[0].station + "#" + got[0].id + "|" + got[0].label)
   }
 }
+
+test "skydive_profile_bind_start clears prior lease before updating state and resets email/expiry" {
+  reset()
+  let events : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-a",
+    auth_profile_id: "cx-a",
+    auth_profile_label: "a@example.com (Pro)",
+    auth_status: "signed_in",
+    auth_email: "a@example.com",
+    auth_error: "old err",
+    auth_expires_at_ms: 1700000999000L,
+  })
+  skydive_set_profile_lease_requester(fn(st, id, _label, _force) {
+    events.v.push("req:" + st + "#" + id)
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    auth_clear_lease: fn() {
+      events.v.push("clear:" + skydive_state_untracked().auth_profile_id)
+    },
+  })
+  skydive_profile_bind_start("ws1/st-b", "cx-b", "b@example.com (Pro)")
+  let next = skydive_state_untracked()
+  if events.v != ["clear:cx-a", "req:ws1/st-b#cx-b"] {
+    panic("expected auth_clear_lease before state update and lease request, got " + events.v.join(","))
+  }
+  if next.auth_source != "profile" || next.auth_profile_station != "ws1/st-b" || next.auth_profile_id != "cx-b" {
+    panic("bind_start did not switch profile binding to B")
+  }
+  if next.auth_status != "signing_in" || next.auth_email != "" || next.auth_error != "" || next.auth_expires_at_ms != 0L {
+    panic("bind_start did not clear stale email/error/expiry and enter signing_in")
+  }
+  reset()
+}

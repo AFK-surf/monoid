@@ -159,6 +159,7 @@ pub struct SkydiveUiActions {
   pub auth_cancel : () -> Unit
   pub auth_import_json : (String) -> Unit
   pub auth_apply_lease : (String, String, String, String, Int64) -> Unit
+  pub auth_clear_lease : () -> Unit
   pub auth_logout : () -> Unit
   pub set_hotkey_enabled : (Bool) -> Unit
   pub set_hotkey_accel : (String) -> Unit
@@ -185,6 +186,7 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     auth_cancel: fn() { },
     auth_import_json: fn(_) { },
     auth_apply_lease: fn(_, _, _, _, _) { },
+    auth_clear_lease: fn() { },
     auth_logout: fn() { },
     set_hotkey_enabled: fn(_) { },
     set_hotkey_accel: fn(_) { },
@@ -305,6 +307,7 @@ pub fn skydive_profile_lease_needs_refresh(expires_at_ms : Int64, now_ms : Int64
 ///|
 /// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
 pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
+  (skydive_actions().auth_clear_lease)()
   skydive_update_state(fn(s) {
     SkydiveUiState::{
       ..s,
@@ -313,6 +316,7 @@ pub fn skydive_profile_bind_start(station : String, id : String, label : String)
       auth_profile_id: id,
       auth_profile_label: label,
       auth_status: "signing_in",
+      auth_email: "",
       auth_error: "",
       auth_expires_at_ms: 0L,
     }

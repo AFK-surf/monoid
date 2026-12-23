@@ -22,6 +22,8 @@ extern "C" fn pion_skydive_free(p : Ptr) -> Unit
 extern "C" fn pion_skydive_wipe_free(p : Ptr, len : Int64) -> Unit
 
 struct SkydiveLease {
+  station : String
+  profile_id : String
   access_token : String
   account_id : String
   sub : String
@@ -255,6 +257,29 @@ fn profile_aware_secret_port() -> skydive_client::SkydiveSecretPort {
   sd_secret_guard.wrap(native_secret_port())
 }
 
+fn has_matching_profile_lease(cur : settings::SkydiveUiState) -> Bool {
+  sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool {
+    match st.lease {
+      Some(l) => profile_lease_matches(l.station, l.profile_id, l.access_token, cur.auth_profile_station, cur.auth_profile_id)
+      None => false
+    }
+  })
+}
+
+fn refuse_unleased_profile_start(cur : settings::SkydiveUiState) -> Bool {
+  if profile_session_can_start(cur.auth_source, has_matching_profile_lease(cur)) {
+    return false
+  }
+  sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
+  maybe_refresh_profile_lease(false)
+  if cur.auth_status == "error" && cur.auth_error != "" {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, last_error: cur.auth_error }
+    })
+  }
+  true
+}
+
 fn maybe_refresh_profile_lease(force_if_expired : Bool) -> Unit {
   let cur = settings::skydive_state_untracked()
   if cur.auth_source != "profile" || cur.auth_profile_station == "" || cur.auth_profile_id == "" {
@@ -265,7 +290,10 @@ fn maybe_refresh_profile_lease(force_if_expired : Bool) -> Unit {
   let near_expiry = settings::skydive_profile_lease_needs_refresh(cur.auth_expires_at_ms, now_ms)
   let force = force_if_expired || expired_now
   let should_request = sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool {
-    let has_lease = st.lease is Some(_)
+    let has_lease = match st.lease {
+      Some(l) => profile_lease_matches(l.station, l.profile_id, l.access_token, cur.auth_profile_station, cur.auth_profile_id)
+      None => false
+    }
     if !has_lease {
       return true
     }
@@ -364,8 +392,9 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
   if cur.auth_source == "profile" {
     sd_secret_guard.enter_profile_mode()
     match sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[SkydiveLease] { st.lease }) {
-      Some(l) => initial.push(lease_auth_set_line(l))
-      None => ()
+      Some(l) if profile_lease_matches(l.station, l.profile_id, l.access_token, cur.auth_profile_station, cur.auth_profile_id) =>
+      initial.push(lease_auth_set_line(l))
+      _ => ()
     }
   } else {
     sd_secret_guard.enter_standalone_mode()
@@ -502,10 +531,12 @@ fn handle_helper_line(line : String) -> Unit {
       let status = settings::text(Some(v), "status")
       let email = settings::text(Some(v), "email")
       let err = settings::text(Some(v), "error")
+      let cur = settings::skydive_state_untracked()
+      let has_lease = if cur.auth_source == "profile" { has_matching_profile_lease(cur) } else { false }
       settings::skydive_update_state(fn(s) {
         if s.auth_source == "profile" {
-          // Preserve Profile binding state against stale helper echoes; only reflect active sign-in email if provided.
-          if status == "signed_out" {
+          // Preserve Profile binding state against stale helper echoes; ignore logout or pre-lease signed_in.
+          if status == "signed_out" || (status == "signed_in" && !has_lease) {
             return s
           }
           return settings::SkydiveUiState::{
@@ -752,7 +783,8 @@ pub fn install(w : World) -> Unit {
     },
     auth_apply_lease: fn(access_token : String, account_id : String, sub : String, email : String, expires_at_ms : Int64) {
       settings::skydive_lease_clear_in_flight()
-      if settings::skydive_state_untracked().auth_source != "profile" {
+      let cur = settings::skydive_state_untracked()
+      if cur.auth_source != "profile" || cur.auth_profile_station == "" || cur.auth_profile_id == "" {
         return
       }
       if access_token == "" {
@@ -762,6 +794,8 @@ pub fn install(w : World) -> Unit {
         return
       }
       let lease = SkydiveLease::{
+        station: cur.auth_profile_station,
+        profile_id: cur.auth_profile_id,
         access_token: access_token,
         account_id: account_id,
         sub: sub,
@@ -771,7 +805,7 @@ pub fn install(w : World) -> Unit {
       sd_secret_guard.enter_profile_mode()
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
         let changed = match st.lease {
-          Some(prev) => prev.access_token != access_token
+          Some(prev) => prev.station != lease.station || prev.profile_id != lease.profile_id || prev.access_token != access_token
           None => true
         }
         st.lease = Some(lease)
@@ -790,6 +824,23 @@ pub fn install(w : World) -> Unit {
           auth_error: "",
         }
       })
+    },
+    auth_clear_lease: fn() {
+      settings::skydive_lease_clear_in_flight()
+      sd_secret_guard.enter_profile_mode()
+      let existing = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
+        st.lease = None
+        st.lease_refresh_attempted = false
+        st.link
+      })
+      match existing {
+        Some(l) if !l.is_exited() => {
+          // Queue ignore BEFORE request_logout() so the worker's delayed secrets.delete cannot wipe standalone Keychain auth.
+          sd_secret_guard.begin_profile_logout()
+          l.request_logout()
+        }
+        _ => ()
+      }
     },
     auth_logout: fn() {
       settings::skydive_lease_clear_in_flight()
@@ -851,9 +902,12 @@ pub fn install(w : World) -> Unit {
     close_capsule: close_capsule_now,
     toggle_capsule: toggle_capsule_now,
     start_prompt: fn(prompt : String) {
+      let cur = settings::skydive_state_untracked()
+      if refuse_unleased_profile_start(cur) {
+        return
+      }
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
       maybe_refresh_profile_lease(false)
-      let cur = settings::skydive_state_untracked()
       let _ = send_cmd(start_session_cmd(cur, prompt, false))
     },
     send_text: fn(text : String) {
@@ -867,6 +921,9 @@ pub fn install(w : World) -> Unit {
     set_mic: fn(on : Bool) {
       let cur = settings::skydive_state_untracked()
       if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
+        if refuse_unleased_profile_start(cur) {
+          return
+        }
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
         maybe_refresh_profile_lease(false)
         let _ = send_cmd(start_session_cmd(cur, "", true))

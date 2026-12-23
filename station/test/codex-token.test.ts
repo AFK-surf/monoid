@@ -196,3 +196,59 @@ test("mintCodexToken handles fresh hit, forceRefresh rotation, missing/expired 4
   assert.equal(bRefreshed.ok, true);
   if (bRefreshed.ok) assert.equal(bRefreshed.body.access_token, access2);
 });
+
+test("mintCodexToken never falls back to direct OAuth refresh when running app-server renew throws", async () => {
+  const now = 1_800_000_000_000;
+  const freshExp = Math.floor((now + 3_600_000) / 1000);
+  const home = tempDir("single-writer");
+  const access1 = fakeJwt({ exp: freshExp, sub: "s1", email: "lin@example.com" });
+  const access2 = fakeJwt({ exp: freshExp + 3600, sub: "s1", email: "lin@example.com" });
+  const idTok = fakeJwt({ email: "lin@example.com" });
+  writeAuth(home, access1, idTok, "REFRESH_ORIG", "acct_1");
+  const authPath = join(home, "auth.json");
+  const originalAuth = readFileSync(authPath, "utf8");
+
+  let fetchCalls = 0;
+  const countFetch = (async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({ access_token: access2, refresh_token: "REFRESH_RACE", id_token: idTok }), { status: 200 });
+  }) as typeof fetch;
+
+  const transient = await mintCodexToken(makeProfile(home), true, {
+    env: {},
+    now: () => now,
+    codexRenewRunning: async () => {
+      throw new Error("rpc timeout");
+    },
+    fetchImpl: countFetch,
+  });
+  assert.equal(transient.ok, false);
+  assert.equal(transient.status, 503);
+  assert.equal(fetchCalls, 0);
+  assert.equal(readFileSync(authPath, "utf8"), originalAuth);
+
+  const authOver = await mintCodexToken(makeProfile(home), true, {
+    env: {},
+    now: () => now,
+    codexRenewRunning: async () => {
+      throw new Error("refresh_token_reused");
+    },
+    fetchImpl: countFetch,
+  });
+  assert.equal(authOver.ok, false);
+  assert.equal(authOver.status, 401);
+  assert.equal(fetchCalls, 0);
+  assert.equal(readFileSync(authPath, "utf8"), originalAuth);
+
+  // When no app-server is running (returns false), direct OAuth refresh proceeds normally.
+  const direct = await mintCodexToken(makeProfile(home), true, {
+    env: {},
+    now: () => now,
+    codexRenewRunning: async () => false,
+    fetchImpl: countFetch,
+  });
+  assert.equal(direct.ok, true);
+  assert.equal(direct.status, 200);
+  assert.equal(fetchCalls, 1);
+  assert.equal(JSON.parse(readFileSync(authPath, "utf8")).tokens.refresh_token, "REFRESH_RACE");
+});
