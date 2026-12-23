@@ -26,13 +26,18 @@ fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
   let _ = terminate(a.id, 1)
 }
 
+// Ranks stay monotonic across mixed binary versions: older stations jumping
+// "actors" -> "sessions" still advance (6 > 3), and older launchers ignore the
+// finer phases as unknown (rank 0 <= 3). Cold start stays capped at ready_max.
 fn startup_phase_rank(phase : String) -> Int {
   match phase {
     "lock" => 1
     "schema" => 2
     "actors" => 3
-    "sessions" => 4
-    "doors" => 5
+    "sessions_open" => 4
+    "sessions_recover" => 5
+    "sessions" => 6
+    "doors" => 7
     _ => 0
   }
 }

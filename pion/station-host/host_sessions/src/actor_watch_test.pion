@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_runtime"
 import "station_common"
+import "station_ops"
 import "station_sys"
 test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
@@ -194,4 +196,61 @@ test "actorWatch names each stopping sub-step in logs and the handover failure m
     let msg = watch_failure_message("still stopping after 20 s", label, "the next station taking over", "")
     debug_assert(msg == "sessions actor: still stopping after 20 s, on " + expected + "; the process ends without it, the next station taking over", "message " + name)
   }
+}
+
+fn test_pressure_delta(io_wait : Option[Int64], io_stall : Option[Int64]) -> station_ops::PressureDelta {
+  station_ops::PressureDelta::{
+    window_cpu_wait_ms: 5900L,
+    window_memory_wait_ms: 0L,
+    window_memory_stall_ms: 0L,
+    window_io_wait_ms: io_wait,
+    window_io_stall_ms: io_stall,
+    window_compact_stalls: 0L,
+    window_alloc_stalls: 0L,
+  }
+}
+
+test "io_starved requires both Linux PSI io_some >= 75% and io_full >= 50%" {
+  debug_assert(!io_starved(None, 90000L), "no PSI sample")
+  debug_assert(!io_starved(Some(test_pressure_delta(None, None)), 90000L), "missing io fields")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(88760L), None)), 90000L), "missing io_stall")
+  debug_assert(!io_starved(Some(test_pressure_delta(None, Some(62859L))), 90000L), "missing io_wait")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(100L), Some(50L))), 90000L), "logic deadlock low IO")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(67499L), Some(60000L))), 90000L), "below 75% io_some")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(80000L), Some(44999L))), 90000L), "below 50% io_full")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(88760L), Some(62859L))), 90000L), "extreme slow-disk sample")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(67500L), Some(45000L))), 90000L), "exact 75% and 50%")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(75L), Some(51L))), 101L), "odd elapsed below 75% wait")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(76L), Some(50L))), 101L), "odd elapsed below 50% stall")
+  debug_assert(io_starved(Some(test_pressure_delta(Some(76L), Some(51L))), 101L), "odd elapsed meets exact ratios")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(90000L), Some(90000L))), 0L), "zero elapsed")
+  debug_assert(!io_starved(Some(test_pressure_delta(Some(90000L), Some(90000L))), -5L), "negative elapsed")
+}
+
+test "io_grace grants at most one renewal and shares renewed with sleep wakes" {
+  let starved = Some(test_pressure_delta(Some(88760L), Some(62859L)))
+  let idle = Some(test_pressure_delta(Some(500L), Some(100L)))
+  let (s0, r0, g0) = io_grace(0L, false, idle, 90000L)
+  debug_assert(s0 == 0L && !r0 && !g0, "non-starved stall refused")
+  let (s1, r1, g1) = io_grace(0L, false, starved, 90000L)
+  debug_assert(s1 == 90000L && r1 && g1, "first IO starvation grants once")
+  let (s2, r2, g2) = io_grace(s1, r1, starved, 180000L)
+  debug_assert(s2 == 90000L && r2 && !g2, "second IO starvation refused")
+  let (sw, rw) = after_look(0L, false, true, 60000L)
+  let (s3, r3, g3) = io_grace(sw, rw, starved, 150000L)
+  debug_assert(s3 == 60000L && r3 && !g3, "sleep wake already consumed single renewal")
+}
+
+test "report_starting_phase writes newline-delimited launcher frames and ignores negative fd" (w : World) {
+  report_starting_phase(w, -1, "sessions_open")
+  let (write_fd, read_fd) = match host_runtime::socketpair() {
+    Ok(pair) => pair
+    Err(e) => panic("socketpair failed: " + e)
+  }
+  report_starting_phase(w, write_fd, "sessions_open")
+  report_starting_phase(w, write_fd, "sessions_recover")
+  let got = tcp_read(w, read_fd, 256)
+  tcp_close(w, write_fd)
+  tcp_close(w, read_fd)
+  debug_assert(got == "{\"starting\":\"sessions_open\"}\n{\"starting\":\"sessions_recover\"}\n", "unexpected wire bytes: " + got)
 }

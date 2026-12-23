@@ -436,10 +436,28 @@ test "cold start progress extends readiness only up to the absolute deadline" (w
     debug_assert(a.by == 130010L && a.start_rank == 2, "deadline and rank unchanged")
   }
   debug_assert(abandon_reason(a, "not ready") == "ready_timeout_schema", "last valid phase")
-  debug_assert(advance_starting(s, a, 100010L, "actors") && a.by == 160010L, "actors")
-  debug_assert(advance_starting(s, a, 140010L, "sessions") && a.by == 180010L, "cap")
-  debug_assert(advance_starting(s, a, 170010L, "doors") && a.by == 180010L, "stay capped")
+  debug_assert(advance_starting(s, a, 100010L, "actors") && a.by == 160010L && a.start_rank == 3, "actors")
+  debug_assert(advance_starting(s, a, 110010L, "sessions_open") && a.by == 170010L && a.start_rank == 4, "sessions_open")
+  for phase in ["actors", "sessions_open", "unknown"] {
+    debug_assert(!advance_starting(s, a, 115010L, phase), "reject " + phase)
+    debug_assert(a.by == 170010L && a.start_rank == 4, "sessions_open deadline and rank unchanged")
+  }
+  debug_assert(abandon_reason(a, "not ready") == "ready_timeout_sessions_open", "sessions_open timeout reason")
+  debug_assert(advance_starting(s, a, 125010L, "sessions_recover") && a.by == 180010L && a.start_rank == 5, "sessions_recover capped")
+  for phase in ["sessions_open", "sessions_recover", "actors"] {
+    debug_assert(!advance_starting(s, a, 130010L, phase), "reject " + phase)
+    debug_assert(a.by == 180010L && a.start_rank == 5, "sessions_recover deadline and rank unchanged")
+  }
+  debug_assert(abandon_reason(a, "not ready") == "ready_timeout_sessions_recover", "sessions_recover timeout reason")
+  debug_assert(advance_starting(s, a, 140010L, "sessions") && a.by == 180010L && a.start_rank == 6, "cap")
+  debug_assert(advance_starting(s, a, 170010L, "doors") && a.by == 180010L && a.start_rank == 7, "stay capped")
   debug_assert(a.start_phase == "doors" && a.ready == never, "progress does not imply readiness")
+  // Older station skipping the finer phases straight from "actors" to "sessions" still advances.
+  let legacy = child(24, -1, empty_engine(), 10L, 60010L)
+  s.current = legacy
+  debug_assert(advance_starting(s, legacy, 30010L, "actors") && legacy.by == 90010L && legacy.start_rank == 3, "legacy actors")
+  debug_assert(advance_starting(s, legacy, 140010L, "sessions") && legacy.by == 180010L && legacy.start_rank == 6 && legacy.start_phase == "sessions", "legacy jump to sessions")
+  debug_assert(abandon_reason(legacy, "not ready") == "ready_timeout_sessions", "legacy timeout reason")
 }
 
 test "startup progress cannot extend handoff or change ready or ending children" {
