@@ -22,6 +22,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 // The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
 // imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../e2e/pion-core-driver.ts";
@@ -217,14 +218,32 @@ function dumpRecords(s: Station): { argv: string[]; env: Record<string, string>;
 const starts = (s: Station) => dumpRecords(s).filter((r) => r.argv?.includes("--input-format"));
 /// The probes of token logins' allowances the station ran (accounts/claude-probe.ts: `-p ok`, no session kept).
 const probes = (s: Station) => dumpRecords(s).filter((r) => r.argv?.includes("--no-session-persistence"));
-/// Whether what a station keeps of its chats (its database) holds `text`.
-const said = (s: Station, text: string): boolean => {
+function queryDb<T>(s: Station, read: (db: DatabaseSync) => T, fallback: T): T {
+  let db: DatabaseSync | null = null;
   try {
-    return execFileSync("sqlite3", ["-readonly", join(s.data, "stillfail.db"), ".dump"], { encoding: "utf8", maxBuffer: 1 << 28 }).includes(text);
+    db = new DatabaseSync(join(s.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    return read(db);
   } catch {
-    return false;
+    return fallback;
+  } finally {
+    db?.close();
   }
-};
+}
+/// Whether what a station keeps of its chats (its database) holds `text`.
+const said = (s: Station, text: string): boolean =>
+  queryDb(
+    s,
+    (db) =>
+      Boolean(
+        db
+          .prepare(
+            "SELECT 1 FROM entries WHERE instr(coalesce(text,''), ?) > 0 OR instr(coalesce(card,''), ?) > 0 OR instr(coalesce(options,''), ?) > 0 OR instr(coalesce(proposal,''), ?) > 0 LIMIT 1",
+          )
+          .get(text, text, text, text) ??
+          db.prepare("SELECT 1 FROM turns WHERE instr(coalesce(detail,''), ?) > 0 OR instr(coalesce(need,''), ?) > 0 LIMIT 1").get(text, text),
+      ),
+    false,
+  );
 const told = (s: Station): string => (existsSync(`${s.dump}.stdin`) ? readFileSync(`${s.dump}.stdin`, "utf8") : "");
 
 // ── the owner's core ──
@@ -391,7 +410,12 @@ rl.on("close", () => child.stdin.end());
   check("the turn ran to its end, all_done through the station's tools", `its card in A's store: ${said(A, "answered the question that was asked")}`, said(A, "answered the question that was asked"));
   const toldA = await until(async () => (used(profileOn(overviewA, id)?.quota) === "5 小时=8,每周=17" ? profileOn(overviewA, id).quota : null), "A's quota told by the turn", 100).catch(() => null);
   // (extra usage is not in the overview the core sends: read where A keeps it)
-  const keptA = JSON.parse(execFileSync("sqlite3", ["-readonly", join(A.data, "stillfail.db"), `SELECT quota_json FROM profile_status WHERE profile = '${id}'`], { encoding: "utf8" }).trim() || "null");
+  const keptRaw = queryDb(
+    A,
+    (db) => (db.prepare("SELECT quota_json FROM profile_status WHERE profile = ?").get(id) as { quota_json?: string | null } | undefined)?.quota_json ?? null,
+    null,
+  );
+  const keptA = JSON.parse(keptRaw?.trim() || "null");
   check("what the turn told (rate_limit_event) is its quota on A: ok, 5 hours 8%, weekly 17%, resets in ms, extra usage off", `overview: ${JSON.stringify(toldA).slice(0, 240)}; kept: ${JSON.stringify(keptA).slice(0, 240)}`,
     toldA?.state === "ok" && used(toldA) === "5 小时=8,每周=17" && toldA.windows[0].resetsAt === 1795960200000 && toldA.windows[1].resetsAt === 1796313600000 && keptA?.extraUsage === false);
   check("it says when it was last seen, apart from a reading of the provider (seenAt, in words for the app)", `seenAt ${toldA?.seenAt}; kept ${keptA?.seenAt}; in words ${JSON.stringify(toldA?.time?.seenAt ?? null).slice(0, 120)}`,
@@ -413,11 +437,13 @@ rl.on("close", () => child.stdin.end());
     await until(async () => starts(B).length > 0, "the fake claude started on B", 150).catch(() => null);
     const envB = starts(B).at(-1)?.env ?? {};
     check("on B the borrowed copy's turn got the lent token in its env", `token ok: ${envB.CLAUDE_CODE_OAUTH_TOKEN === GOOD}; refresh flag: ${envB.CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH}`, envB.CLAUDE_CODE_OAUTH_TOKEN === GOOD);
-    await owner.call("profile.check", { station: addr(B), id: borrowed.id }).catch(() => null);
-    await owner.call("profile.quota", { station: addr(B), id: borrowed.id }).catch(() => null);
-    await sleep(1500);
-    const pb = profileOn(overviewB, borrowed.id);
-    const signedOut = JSON.stringify([pb?.check, pb?.quota, pb?.signedOut, pb?.state]).toLowerCase().includes("signed");
+    const checkB = await owner.call("profile.check", { station: addr(B), id: borrowed.id }).catch(() => null);
+    const quotaB = await owner.call("profile.quota", { station: addr(B), id: borrowed.id }).catch(() => null);
+    const pb = await until(async () => {
+      const p = profileOn(overviewB, borrowed.id);
+      return p?.check && p?.quota ? p : null;
+    }, "B's rechecked status", 100).catch(() => profileOn(overviewB, borrowed.id));
+    const signedOut = JSON.stringify([checkB, quotaB, pb?.check, pb?.quota, pb?.signedOut, pb?.state]).toLowerCase().includes("signed");
     check("B's view of it, rechecked, is not signed out (quota ok or unsupported)", `check ${JSON.stringify(pb?.check)}; quota ${JSON.stringify(pb?.quota).slice(0, 200)}`, !signedOut && (pb?.check?.state === "ok" || pb?.check?.ok === true) && ["ok", "unsupported"].includes(pb?.quota?.state));
     check("B's copy shows its host's quota as its turns told it", `quota ${JSON.stringify(pb?.quota).slice(0, 200)}`, pb?.quota?.state === "ok" && used(pb?.quota) === "5 小时=8,每周=17");
     // A turn on A finds the 5 hours used up: the copy on B is told without being asked.
@@ -448,7 +474,22 @@ rl.on("close", () => child.stdin.end());
   await until(async () => starts(A).length > processes, "a process on the first token", 150);
   const oldProcess = starts(A).at(-1)!;
   check("the process that will see the token refused runs on the first token", `token ok: ${oldProcess.env.CLAUDE_CODE_OAUTH_TOKEN === GOOD}`, oldProcess.env.CLAUDE_CODE_OAUTH_TOKEN === GOOD);
-  await sleep(1500);
+  await until(async () =>
+    queryDb(
+      A,
+      (db) =>
+        Boolean(
+          db
+            .prepare(
+              "SELECT 1 FROM entries e JOIN threads th ON th.id = e.thread JOIN sessions s ON s.key = th.home WHERE e.kind = 'message' AND e.author_kind = 'agent' AND e.text = 'warm' AND s.running = 0 AND EXISTS (SELECT 1 FROM turns t WHERE t.session_key = s.key AND t.ended_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key = s.key AND t.ended_at IS NULL) LIMIT 1",
+            )
+            .get(),
+        ),
+      false,
+    ),
+    "the warm turn ended on A",
+    150,
+  );
   await owner.call("profile.loginToken", { station: addr(A), id, token: NEXT });
   const creds2 = JSON.parse(readFileSync(credFile, "utf8")).claudeAiOauth;
   check("profile.loginToken replaces the login", `accessToken is the second: ${creds2.accessToken === NEXT}; refreshToken ${JSON.stringify(creds2.refreshToken)}; expiresAt-now ${((creds2.expiresAt - Date.now()) / 86400000).toFixed(2)}d`, creds2.accessToken === NEXT && !creds2.refreshToken);

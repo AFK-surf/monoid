@@ -1381,19 +1381,23 @@ test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwi
   }
 
   const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
+  const resolveStep = job.steps!.find((step) => step.name === "Resolve host compiler and reach key")!;
   const testStep = job.steps!.find((step) => step.name === "Run macOS host_sessions unit tests")!;
   const envOf = (step: { env?: Record<string, string> }) => step.env ?? {};
   assert.equal(envOf(installStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  assert.equal(envOf(resolveStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
   assert.equal(envOf(testStep).GH_TOKEN, "${{ github.token }}");
   assert.equal(envOf(testStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  const resolveRun = String(resolveStep.run ?? "");
   const testRun = String(testStep.run ?? "");
-  const pioncAt = testRun.indexOf("ensure-pionc.sh --print-path");
+  assert.ok(resolveRun.includes("ensure-pionc.sh --print-path"), "resolve step resolves host pionc");
+  assert.ok(resolveRun.includes("PION_HOST_PIONC=$compiler"), "resolve step exports PION_HOST_PIONC");
   const authAt = testRun.indexOf("GIT_CONFIG_VALUE_0=");
   const pathAt = testRun.indexOf('export PATH="$(dirname "$compiler"):$PATH"');
   const ensureCliAt = testRun.indexOf("node scripts/native.ts ensure cli:darwin-arm64");
   const testAt = testRun.indexOf("pionc test --json --timings --package host_sessions");
-  assert.ok(pioncAt > 0 && authAt > pioncAt && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
-    "cli:darwin-arm64 fallback must run after ensure-pionc.sh, PION_TOKEN git auth, and PATH setup, and before pionc test");
+  assert.ok(authAt > 0 && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
+    "cli:darwin-arm64 fallback must run after PION_TOKEN git auth and PATH setup, and before pionc test");
   const readerHeader = pipeline.slice(pipeline.indexOf("  # Build the Mac reader"), pipeline.indexOf("  natives-mac-reader:"));
   assert.doesNotMatch(readerHeader, /needs only the CLI from this job/);
 
@@ -2023,6 +2027,14 @@ test("merge groups only restore launcher, Mac check, bundle and Windows desktop 
     assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
     count += saves.length;
     for (const save of saves) {
+      if (name === "launcher-windows") {
+        // warm-launcher-windows owns writes on main; workflow_dispatch on main must only restore.
+        assert.equal(save.if, "github.event_name != 'merge_group' && github.ref != 'refs/heads/main'", name);
+        const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
+        assert.deepEqual(restore?.with, save.with, name);
+        assert.equal(restore?.if, "github.event_name == 'merge_group' || github.ref == 'refs/heads/main'", name);
+        continue;
+      }
       assert.match(save.if ?? "", /github\.event_name != 'merge_group'$/, name);
       const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
       assert.deepEqual(restore?.with, save.with, name);
@@ -3752,7 +3764,7 @@ test("darwin-arm64 station-pion builds capture nm symbol maps before strip and u
   const stripIdx = buildSh.indexOf('strip "$out"');
   assert.ok(symmapIdx >= 0, "build.sh checks STATION_HOST_SYMMAP / STATION_HOST_SYMMAP_DIR for darwin-arm64");
   assert.ok(stripIdx > symmapIdx, "build.sh writes the symbol map before stripping the darwin-arm64 binary");
-  assert.match(buildSh.slice(symmapIdx, stripIdx), /nm -n "\$out" \| gzip -c > "\$symmap\.tmp"/);
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /LC_ALL=C nm -n "\$out" \| gzip -n -c > "\$symmap\.tmp"/);
   assert.match(buildSh.slice(symmapIdx, stripIdx), /mv -f "\$symmap\.tmp" "\$symmap"/);
 
   const checkUploadStep = (
@@ -3788,14 +3800,68 @@ test("darwin-arm64 station-pion builds capture nm symbol maps before strip and u
     nativeMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
   );
 
-  const stableMacSteps = docs[".github/workflows/stable.yml"]!.jobs!["station-natives-mac"]!.steps!;
+  const stableJobs = docs[".github/workflows/stable.yml"]!.jobs!;
+  const stableMacSteps = stableJobs["station-natives-mac"]!.steps!;
   const stableBuildStep = stableMacSteps.find((s) => s.name === "Build and publish what neither has")!;
   assert.equal(stableBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
-  assert.equal(stableBuildStep.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}");
-  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-symmap-darwin-arm64-"));
-  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-darwin-arm64-*.tar.gz"));
+  assert.equal(stableBuildStep.env?.PIPELINE_RUN, undefined);
+  assert.doesNotMatch(String(stableBuildStep.run ?? ""), /rm\s+-f.*station-pion-darwin-arm64/);
+  assert.doesNotMatch(String(stableBuildStep.run ?? ""), /station-pion-darwin-arm64-\*\.tar\.gz/);
   checkUploadStep(
     "stable.yml station-natives-mac",
     stableMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
   );
+
+  const symmapJob = stableJobs["station-pion-symmap-mac"] as {
+    needs?: unknown;
+    "runs-on"?: unknown;
+    "timeout-minutes"?: unknown;
+    "continue-on-error"?: unknown;
+    permissions?: Record<string, string>;
+    steps?: Array<{
+      id?: string;
+      name?: string;
+      if?: string;
+      uses?: string;
+      run?: string;
+      env?: Record<string, string>;
+      "continue-on-error"?: unknown;
+      with?: Record<string, unknown>;
+    }>;
+  } | undefined;
+  assert.ok(symmapJob, "stable.yml defines station-pion-symmap-mac");
+  assert.deepEqual(symmapJob.needs, ["plan"]);
+  assert.equal(symmapJob["runs-on"], "macos-26");
+  assert.equal(symmapJob["continue-on-error"], true);
+  assert.ok(Number(symmapJob["timeout-minutes"]) >= 10, "station-pion-symmap-mac timeout-minutes >= 10");
+  assert.deepEqual(symmapJob.permissions, { contents: "read", actions: "read" });
+
+  const stableStation = stableJobs["station"] as { needs?: unknown; if?: unknown };
+  const stationNeeds = Array.isArray(stableStation.needs) ? stableStation.needs : [stableStation.needs];
+  assert.ok(!stationNeeds.includes("station-pion-symmap-mac"), "station.needs excludes station-pion-symmap-mac");
+  assert.doesNotMatch(String(stableStation.if ?? ""), /station-pion-symmap-mac/);
+
+  const symmapSteps = symmapJob.steps ?? [];
+  const checkStep = symmapSteps.find((s) => s.id === "symmap");
+  assert.match(String(checkStep?.run ?? ""), /gh api --paginate/);
+  assert.match(String(checkStep?.run ?? ""), /station-pion-symmap-darwin-arm64-/);
+
+  const supportStep = symmapSteps.find((s) => s.id === "support");
+  assert.match(String(supportStep?.run ?? ""), /grep -q 'STATION_HOST_SYMMAP' pion\/station-host\/scripts\/build\.sh/);
+
+  const tcRestore = symmapSteps.find(
+    (s) => s.uses === "actions/cache/restore@v6" && s.with?.path === "~/.cache/pion-station-toolchain",
+  );
+  assert.ok(tcRestore, "station-pion-symmap-mac restores pion-station-toolchain cache");
+
+  const symmapBuild = symmapSteps.find((s) => s.id === "build");
+  assert.equal(symmapBuild?.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  assert.doesNotMatch(String(symmapBuild?.run ?? ""), /native\.ts ensure|--publish|rm\s+-f/);
+  assert.match(String(symmapBuild?.run ?? ""), /pion\/station-host\/scripts\/build\.sh darwin-arm64/);
+
+  const symmapUpload = symmapSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map");
+  checkUploadStep("stable.yml station-pion-symmap-mac", symmapUpload);
+  assert.equal(symmapUpload?.with?.name, "station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}");
+  assert.equal(symmapUpload?.with?.["retention-days"], 90);
+  assert.equal(symmapUpload?.with?.["compression-level"], 0);
 });

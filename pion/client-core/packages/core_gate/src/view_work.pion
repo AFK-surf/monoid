@@ -206,7 +206,6 @@ let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
 ]
 
 let VW_OVER_HELD : Array[(String, Array[String])] = [
-  ("quota", ["rows", "bytes"]),
   ("minute", ["rows", "bytes"]),
   // With folders first, the held 3x window reads 48 more bytes from the rows it contains.
   ("renamed", ["rows", "bytes"]),

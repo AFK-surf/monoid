@@ -282,16 +282,16 @@ test "overview counts held: an overview told whole moving its counts, or its pro
   och_must(och_writes(o.sh, from) == 0 && db.wal_dirty_bytes() == 0L, "counts told whole write nothing: " + och_writes(o.sh, from).to_string())
   o.turns()
   o.all_running(6, "told whole")
-  // (a profile's quota beside the counts, as a patch of both: the profile's slot alone)
-  o.ps[3] = sab_profile(3, 77, "ok")
+  // (a profile's exhaustion boundary beside the counts, as a patch of both: the profile's slot alone)
+  o.ps[3] = sab_profile(3, 100, "ok")
   let from2 = o.sh.ran.length()
   och_patch(o.core, [("counts", och_counts(3, 5, 0))], profiles=[o.ps[3]])
   och_must(pcs_asked(o.sh, from2, o.sh.ran.length(), "INSERT INTO station ") == 0, "a profiles patch beside counts writes no station row")
   sab_slot_writes(o.sh, from2, 1, 0, 0)
   o.turns()
   o.all_running(5, "profiles patch beside counts")
-  // (told whole: a profile's quota and the counts)
-  o.ps[4] = sab_profile(4, 88, "ok")
+  // (told whole: a profile's exhaustion boundary and the counts)
+  o.ps[4] = sab_profile(4, 100, "ok")
   let from3 = o.sh.ran.length()
   owf_whole(o.core, och_fields(o.ps, och_counts(3, 4, 0)))
   och_must(pcs_asked(o.sh, from3, o.sh.ran.length(), "INSERT INTO station ") == 0, "an overview told whole moving a profile and counts writes no station row")
@@ -302,7 +302,18 @@ test "overview counts held: an overview told whole moving its counts, or its pro
     sql::SqlResult::Ok(Some(t)) => t
     _ => panic("overview counts held: no profiles part")
   }
-  och_must(quota.contains("\"usedPercent\":88"), "the profile told whole is kept")
+  let p4_used = match base_codec::json_parse(quota) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let p4 = present::cj_at(j, "p-4")
+      match present::cj_get(present::cj_at(p4, "quota"), "windows") {
+        Some(base_codec::Json::Arr(ws)) if ws.length() > 0 =>
+        present::cj_num(ws[0], "usedPercent").unwrap_or(-1.0).to_int()
+        _ => -1
+      }
+    }
+    _ => panic("overview counts held: bad profiles part json")
+  }
+  och_must(p4_used == 100, "the profile p-4 told whole is kept at usedPercent=100, got " + p4_used.to_string())
   och_must(o.core.overview_readings.counts_of(db.id, och_st()) is Some(_), "the counts held still")
   o.sh.dispose()
 }
@@ -439,8 +450,8 @@ test "overview counts held: an overview told whole after readings were held says
   o.turns()
   o.all_running(7, "held")
   och_must(base_codec::json_stringify(o.shown("machine")) == "{\"cpu\":9,\"memory\":27}", "the machine held")
-  // (told whole: one profile's quota moved, its counts and machine as the row kept says them)
-  o.ps[3] = sab_profile(3, 99, "ok")
+  // (told whole: one profile crossing the exhaustion boundary, its counts and machine as the row kept says them)
+  o.ps[3] = sab_profile(3, 100, "ok")
   let from = o.sh.ran.length()
   owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
   let mut inserts = 0

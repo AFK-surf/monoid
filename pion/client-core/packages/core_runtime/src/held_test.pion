@@ -845,7 +845,7 @@ test "core.held omits stillfail.overview.profile_diff when empty, reports it on 
   let w1 = run_held()
   held_must(w1.length() > 0 && !w1.contains("stillfail.overview.profile_diff"), "window 1 should omit profile_diff: " + w1)
   h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
-  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(25)]))]))])
+  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(100)]))]))])
   match sess.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(patch) }]) {
     sql::SqlResult::Err(e) => panic("held profile_diff patch: " + e.to_string())
     _ => ()

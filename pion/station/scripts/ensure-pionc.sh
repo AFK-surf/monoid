@@ -23,7 +23,24 @@
 # Usage:
 #   sh pion/station/scripts/ensure-pionc.sh [--print-path | --print-env | --env]
 #   sh pion/station/scripts/ensure-pionc.sh --with-cc WRAPPER COMMAND [ARG...]
+#   sh pion/station/scripts/ensure-pionc.sh --verify-provenance BINARY TARGET
 set -eu
+
+# Check the final binary after strip and signing. Cross builds can otherwise record the host runtime.
+if [ "${1:-}" = --verify-provenance ]; then
+  manifest=$("$PIONC" provenance --json -- "$2") || exit 1
+  printf '%s' "$manifest" | python3 -c '
+import hashlib, json, sys
+m = json.load(sys.stdin)
+target, runtime = sys.argv[1:]
+kind = "ld64" if target == "arm64_apple" else "lld"
+if m["target"] != target or m["link"]["linker_kind"] != kind:
+    sys.exit("unexpected provenance target or linker")
+if m["link"]["rt_sha256"] != hashlib.sha256(open(runtime, "rb").read()).hexdigest():
+    sys.exit("provenance does not match the linked runtime")
+' "$3" "$PION_RT_LIB"
+  exit $?
+fi
 
 # pionc keys C objects by CC. Keep the wrapper private, but give the same
 # compiler command the same name on every build, including cross builds.

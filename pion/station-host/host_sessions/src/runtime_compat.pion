@@ -454,17 +454,28 @@ fn normalize_quota_comparable_fields(q : base_codec::Json, ref_at : Option[Int64
   out
 }
 
+fn has_distinct_plans(check_v : base_codec::Json, quota_v : base_codec::Json) -> Bool {
+  if !is_obj(check_v) || !is_obj(quota_v) { return false }
+  match (base_codec::json_get(check_v, "plan"), base_codec::json_get(quota_v, "plan")) {
+    (Some(Str(c)), Some(Str(q))) => { let cp = c.trim(); let qp = q.trim(); cp != "" && qp != "" && cp != qp }
+    _ => false
+  }
+}
+
 fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = None) -> base_codec::Json {
   if !is_obj(p) { return p }
   let mut out = p
   let check_v = prop(p, "check")
   let mut check_at : Option[Double] = None
   if is_obj(check_v) && base_codec::json_get(check_v, "checkedAt").is_some() {
-    match prop(check_v, "checkedAt") {
-      Num(n, _) => check_at = Some(n)
-      _ => ()
+    let next_check = match prop(check_v, "checkedAt") {
+      Num(n, _) => {
+        check_at = Some(n)
+        if n != 0.0 && n == n { with_key(check_v, "checkedAt", sql_db::int64_to_json(1L)) } else { without_key(check_v, "checkedAt") }
+      }
+      _ => without_key(check_v, "checkedAt")
     }
-    out = with_key(out, "check", without_key(check_v, "checkedAt"))
+    out = with_key(out, "check", next_check)
   }
   let quota_v = prop(p, "quota")
   let mut quota_at : Option[Double] = None
@@ -490,7 +501,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
     }
   }
   match (check_at, quota_at) {
-    (Some(ca), Some(qa)) => out = with_key(out, "__quotaNewer", base_codec::json_bool(qa > ca))
+    (Some(ca), Some(qa)) if has_distinct_plans(check_v, quota_v) => out = with_key(out, "__quotaNewer", base_codec::json_bool(qa > ca))
     _ => ()
   }
   out

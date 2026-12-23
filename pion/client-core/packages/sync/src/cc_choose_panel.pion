@@ -35,7 +35,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let ov_ix = self.choose_ov_index_cached(station, overview)
   let all_stations = self.choose_station_metas(scope_ws)
   let stations = auto_outside(agg, all_stations, station)
-  let here_options = if agg.is_some() { own } else { present::sourced_options(own, overview, stations, lang) }
+  let here_options = if agg.is_some() { own } else { self.choose_sourced_options(station, scope_ws, choose_station_is_joined(all_stations, station), own, overview, stations) }
   let fixed_rt = if fixed { value_rt } else { None }
   let is_new = match o { present::ChooseOf::New => true; _ => false }
   let is_board = match o { present::ChooseOf::Board(_) => true; _ => false }

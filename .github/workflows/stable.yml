@@ -1471,26 +1471,8 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
-          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
           STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
         run: |
-          if [ -n "${STILLFAIL_NATIVE_INBOX:-}" ] && [ -n "${PIPELINE_RUN:-}" ] \
-            && grep -q 'STATION_HOST_SYMMAP' pion/station-host/scripts/build.sh \
-            && ls "$STILLFAIL_NATIVE_INBOX"/station-pion-darwin-arm64-*.tar.gz >/dev/null 2>&1; then
-            case " $MISSING " in
-              *" station-pion:darwin-arm64 "*)
-                if sym_arts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>/dev/null); then
-                  case "$sym_arts" in
-                    *station-pion-symmap-darwin-arm64-*) ;;
-                    *)
-                      echo "station-natives-mac: pipeline run ${PIPELINE_RUN} has no darwin-arm64 symbol map; rebuilding station-pion:darwin-arm64 to capture exact .nm.gz"
-                      rm -f "$STILLFAIL_NATIVE_INBOX"/station-pion-darwin-arm64-*.tar.gz
-                      ;;
-                  esac
-                fi
-                ;;
-            esac
-          fi
           # shellcheck disable=SC2086 # part:target words
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             node scripts/native.ts ensure --publish-store $MISSING
@@ -1499,6 +1481,133 @@ jobs:
           fi
       - name: Upload darwin-arm64 station-pion symbol map
         if: steps.missing.outputs.list != ''
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
+
+  # Best-effort darwin-arm64 station-pion symbol map backfill when the pipeline run lacks one.
+  # Decoupled from station-natives-mac so missing symbol maps never force a rebuild of verified binaries
+  # or hold the stable release. Read-only: never publishes or modifies R2/Release native assets.
+  station-pion-symmap-mac:
+    needs: [plan]
+    runs-on: macos-26
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - id: symmap
+        name: Check whether pipeline run already has darwin-arm64 symbol map
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+        run: |
+          if [ -z "${PIPELINE_RUN:-}" ]; then
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if sym_arts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${PIPELINE_RUN}/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>/dev/null); then
+            case "$sym_arts" in
+              *station-pion-symmap-darwin-arm64-*)
+                echo "station-pion-symmap-mac: pipeline run ${PIPELINE_RUN} already has darwin-arm64 symbol map; skipping"
+                echo "missing=false" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "station-pion-symmap-mac: pipeline run ${PIPELINE_RUN} lacks darwin-arm64 symbol map"
+                echo "missing=true" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          else
+            echo "::warning::station-pion-symmap-mac: failed to list artifacts for pipeline run ${PIPELINE_RUN}; skipping"
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.symmap.outputs.missing == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: '${{ needs.plan.outputs.sha }}'
+      - id: support
+        name: Check whether release revision supports station-pion symbol maps
+        if: steps.symmap.outputs.missing == 'true'
+        run: |
+          if [ -f pion/station-host/scripts/build.sh ] \
+            && grep -q 'STATION_HOST_SYMMAP' pion/station-host/scripts/build.sh \
+            && grep -q stillfail-station-pion scripts/station-bundle.sh; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "station-pion-symmap-mac: release revision does not support STATION_HOST_SYMMAP or stillfail-station-pion; skipping"
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        uses: ./.github/actions/node
+      - if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      - id: build
+        name: Build station-pion (darwin-arm64) for symbol map only
+        if: steps.symmap.outputs.missing == 'true' && steps.support.outputs.supported == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          STATION_HOST_SYMMAP_DIR: ${{ runner.temp }}/symmaps
+          PIPELINE_RUN: ${{ needs.plan.outputs.pipeline_run }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          # Fetch prebuilt shell-apple-station read-only (store, release, or pipeline handoff).
+          # Never compile Rust or publish/modify R2/Release assets here.
+          shell_dir=""
+          if shell_dir="$(node scripts/native.ts fetch shell-apple-station darwin-arm64 2>/dev/null)" \
+            && [ -f "$shell_dir/libstillfail_shell.a" ]; then
+            :
+          elif [ -n "${PIPELINE_RUN:-}" ]; then
+            inbox="$RUNNER_TEMP/native-inbox"
+            mkdir -p "$inbox"
+            if ! git cat-file -e "$GITHUB_SHA:scripts/native-handoff.mjs" 2>/dev/null; then
+              git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA" || true
+            fi
+            if git show "$GITHUB_SHA:scripts/native-handoff.mjs" > "$RUNNER_TEMP/native-handoff.mjs" 2>/dev/null \
+              && gh run download "$PIPELINE_RUN" -R "$GITHUB_REPOSITORY" -n "natives-mac-shell-station-${RELEASE_SHA}" -D "$inbox" 2>/dev/null; then
+              STILLFAIL_NATIVE_CACHE="" node "$RUNNER_TEMP/native-handoff.mjs" get "$inbox" "$RELEASE_SHA" --targets darwin-arm64 || true
+              shell_dir="$(STILLFAIL_NATIVE_INBOX="$inbox" node scripts/native.ts fetch shell-apple-station darwin-arm64 2>/dev/null || true)"
+            fi
+          fi
+          shell_lib="${shell_dir:+$shell_dir/libstillfail_shell.a}"
+          if [ -z "$shell_lib" ] || [ ! -f "$shell_lib" ]; then
+            echo "::warning::station-pion-symmap-mac: prebuilt shell-apple-station:darwin-arm64 not available; skipping"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git_auth=()
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git_auth=(
+              GIT_CONFIG_COUNT=1
+              GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              "GIT_CONFIG_VALUE_0=Authorization: Basic $auth_b64"
+            )
+          fi
+          env ${git_auth[@]+"${git_auth[@]}"} \
+            SHELL_LIB="$shell_lib" \
+            PION_REQUIRE_PINNED=1 \
+            bash pion/station-host/scripts/build.sh darwin-arm64 "$RUNNER_TEMP/stillfail-station-pion"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+      - name: Upload darwin-arm64 station-pion symbol map
+        if: steps.build.outputs.built == 'true'
         uses: actions/upload-artifact@v7
         timeout-minutes: 1
         continue-on-error: true

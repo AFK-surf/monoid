@@ -251,7 +251,19 @@ fn ClientCore::pw_page_items(
     }
     match self.pc.parsed_get(ws, address, pid) {
       // (one kept as no profile, `null`: no member, as `pc_account_list` reads it)
-      Some(x) => if x.sum == sum && !present::cj_none(x.p) { Some(self.pc_parsed_listed(x)) } else { None }
+      Some(x) => if x.sum == sum && !present::cj_none(x.p) {
+        match self.overview_readings.profile_of(self.db.id, address, pid) {
+          Some(held_p) => {
+            let overlaid = profile_reading_overlay(x.p, held_p)
+            if physical_equal(overlaid, x.p) {
+              Some(self.pc_parsed_listed(x))
+            } else {
+              Some(pc_listed_row(overlaid, self.lang))
+            }
+          }
+          None => Some(self.pc_parsed_listed(x))
+        }
+      } else { None }
       None => None
     }
   }
@@ -450,7 +462,7 @@ fn ClientCore::pw_note_making(self : ClientCore, ws : String, keys : Array[Strin
 /// What the list whole is made under (`ident`: its database, roster, language, origin), the making it is of, and both
 /// (`stamp`): a list whole of another stamp is not the list now.
 fn ClientCore::pw_stamp(self : ClientCore, ws : String, roster : PcRoster) -> (String, Int, String) {
-  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
+  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin + "\u{1}" + self.overview_readings.profiles_rev_of(self.db.id).to_string()
   let made = self.pc.made.get(ws).unwrap_or(0)
   (ident, made, made.to_string() + "\u{1}" + ident)
 }

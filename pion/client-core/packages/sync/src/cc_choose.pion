@@ -74,6 +74,9 @@ struct ChooseState {
   models_made : Map[String, ChooseModelsMade]
   /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
   lent_made : Map[String, ChooseLentMade]
+  /// Bounded per-station `sourced_options` cache (<= 64) and per-pool `AutoOptions` cache (<= 16).
+  sourced_made : Map[String, ChooseSourcedMade]
+  auto_pool_made : Map[String, ChooseAutoPoolMade]
   /// What `#likedFirst` made of each scope and station, kept while it reads the same overview objects.
   borrow_made : Map[String, ChooseBorrowMade]
   liked_made : Map[String, ChooseLikedMade]
@@ -178,6 +181,8 @@ fn ChooseState::new() -> ChooseState {
     checked_scanned: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
+    sourced_made: Map::new(),
+    auto_pool_made: Map::new(),
     borrow_made: Map::new(),
     liked_made: Map::new(),
     usual_cache_db_id: -1,
@@ -233,6 +238,8 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.checked_scanned.clear()
   self.models_made.clear()
   self.lent_made.clear()
+  self.sourced_made.clear()
+  self.auto_pool_made.clear()
   self.borrow_made.clear()
   self.liked_made.clear()
   self.usual_cache.clear()
@@ -260,7 +267,9 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
     Some(h) => if h.ws == ws { self.presets_held = None }
     None => ()
   }
-  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || present::ch_has(stations, st) }
+  let st_set : Map[String, Bool] = Map::new()
+  for s in stations { st_set.set(s, true) }
+  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || st_set.contains(st) }
   // (a pick's key names its station: `pick\u{1}<station>\u{1}<of>`)
   let pick_of = fn(k : String) -> Bool {
     let parts = present::mn_split(k, 1)
@@ -296,6 +305,11 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.checked_scanned, of_ws), fn(k : String) -> Unit { self.checked_scanned.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
+  maps_drop(choose_keys_where(self.models_made, fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    of_ws(parts[0]) || (parts.length() > 1 && parts[1] == ws)
+  }), fn(k : String) -> Unit { self.models_made.remove(k) })
+  drop_auto_caches_for_workspace(self, ws, of_ws)
   // (a starred default's key: `<scope>\u{1}<station>`)
   let liked_of = fn(k : String) -> Bool {
     let parts = present::mn_split(k, 1)
@@ -1363,6 +1377,10 @@ fn ClientCore::choose_borrow_overview_for(
 /// says how it was joined (`servingIn`), else of the overview as it is: made once while the overview, the minute and
 /// the language stay, for each station, workspace and `joined` (`servingIn`'s one object, `stationModels`' cache).
 fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Array[base_codec::Json] {
+  self.choose_models_of_keyed(addr, raw, ws, joined).0
+}
+
+fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> (Array[base_codec::Json], String) {
   let effective_joined = match joined {
     Some(j) => {
       let profiles = present::cj_arr(raw, "profiles")
@@ -1381,9 +1399,11 @@ fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_cod
   let minute = now / 60000L
   let key = addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
   match self.choose.models_made.get(key) {
-    Some(m) if m.minute == minute && m.lang == self.lang && json_text_same(m.raw, raw) => return m.list
+    Some(m) if m.minute == minute && m.lang == self.lang && (physical_equal(m.raw, raw) || json_text_same(m.raw, raw)) => return (m.list, key)
     _ => ()
   }
+  self.choose.models_made.remove(key)
+  self.evict_auto_caches_for_models_key(key)
   self.choose.models_runs += 1
   let served = match effective_joined {
     Some(j) => present::serving_in(raw, ws, j)
@@ -1391,7 +1411,7 @@ fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_cod
   }
   let list = present::station_models(served, now, self.lang)
   self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, lang: self.lang, list })
-  list
+  (list, key)
 }
 
 /// Cached single-profile lent models for `borrowable_options` (`models.ts` `lentModels`), keyed by

@@ -17,7 +17,7 @@ import "protocol"
 import "store"
 
 /// The keys a station tells raw in a patch (`OVERVIEW_READING_KEYS`).
-let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts", "connects", "updates"]
+let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts", "connects", "updates", "profiles"]
 
 /// Free space at most this is low, told in steps of `LOW_DISK_STEP` (`events.ts` `LOW_DISK_BYTES`).
 let LOW_DISK_BYTES : Double = 10737418240.0
@@ -35,13 +35,15 @@ let DISK_HYSTERESIS_DIVISOR : Double = 4.0
 pub struct OverviewReadings {
   mut db_id : Int
   by : Map[String, Array[(String, base_codec::Json)]]
+  profile_slots : Map[String, Map[String, base_codec::Json]]
+  mut profiles_rev : Int64
   writes : Map[String, Int]
   build_writes : Map[String, (Int, Int, Int)]
   profile_diffs : Map[String, Int]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), profiles_rev: 0L, writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -56,7 +58,10 @@ pub struct StationReadings {
   mut told_counts : Int
   mut told_connects : Bool
   mut told_updates : Bool
+  mut told_profiles : Bool
+  mut told_other : Bool
   mut on_changed : (String, Bool, Bool, Bool, Bool) -> Unit
+  mut on_profiles_changed : (String) -> Unit
   mut before : Option[Array[(String, base_codec::Json)]]
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
@@ -93,15 +98,12 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
 pub fn OverviewReadings::of(self : OverviewReadings, db_id : Int, station : String) -> Array[(String, base_codec::Json)] {
-  if self.db_id != db_id {
-    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
-    self.db_id = db_id
-  }
+  self.sync_db(db_id)
   match self.by.get(station) {
     Some(fs) => fs
     None => []
@@ -224,19 +226,21 @@ fn fields_same_but_updates_progress(a : Array[(String, base_codec::Json)], b : A
 }
 
 fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String, fields : Array[(String, base_codec::Json)]) -> Unit {
-  if self.db_id != db_id {
-    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
-    self.db_id = db_id
+  self.sync_db(db_id)
+  let old_profiles = match self.by.get(station) {
+    Some(fs) => readings_key(fs, "profiles")
+    None => None
   }
   if fields.length() == 0 {
     self.by.remove(station)
   } else {
     self.by.set(station, fields)
   }
+  self.update_profile_slots(station, old_profiles, readings_key(fields, "profiles"))
 }
 
 fn OverviewReadings::note_write(self : OverviewReadings, db_id : Int, mode : String, moved : Option[Map[String, Option[base_codec::Json]]]) -> Unit {
-  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear(); self.db_id = db_id }
+  self.sync_db(db_id)
   let label = match moved { None => "whole"; Some(m) if m.length() == 0 => "same"; Some(m) => { let ks = m.keys(); ks.sort(); if ks.length() <= 4 { ks.join("+") } else { ks[0] + "+" + ks[1] + "+" + ks[2] + "+" + ks[3] + "+.." } } }
   let b = mode + ":" + label; let k = if !self.writes.contains(b) && self.writes.length() >= 32 { "other" } else { b }
   self.writes.set(k, self.writes.get(k).unwrap_or(0) + 1)
@@ -252,7 +256,7 @@ pub fn ClientCore::take_overview_writes(self : ClientCore) -> String { self.over
 fn OverviewReadings::note_write_build(
   self : OverviewReadings, db_id : Int, build : String, profile_slots : Int, profile_full : Bool,
 ) -> Unit {
-  if self.db_id != db_id { self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear(); self.db_id = db_id }
+  self.sync_db(db_id)
   let b = if build.length() > 0 { build } else { "?" }
   let k = if !self.build_writes.contains(b) && self.build_writes.length() >= 32 { "other" } else { b }
   let cur = self.build_writes.get(k).unwrap_or((0, 0, 0))
@@ -434,10 +438,7 @@ fn OverviewReadings::note_profile_diff(
   profile_slots : Int,
 ) -> Unit {
   if profile_slots <= 0 { return }
-  if self.db_id != db_id {
-    self.by.clear(); self.writes.clear(); self.build_writes.clear(); self.profile_diffs.clear()
-    self.db_id = db_id
-  }
+  self.sync_db(db_id)
   let bump = fn(bucket : String, delta : Int) -> Unit {
     let k = if self.profile_diffs.contains(bucket) {
       bucket
@@ -648,6 +649,7 @@ pub fn OverviewReadings::drop_stations(self : OverviewReadings, owns : (String) 
   for st in self.by.keys() {
     if owns(st) { self.by.remove(st) }
   }
+  self.drop_profile_slots(owns)
 }
 
 /// `fields` with `readings` over them (each in its place, one it lacks after), as `{ ...overview, ...readings }`.
@@ -785,6 +787,7 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
     }
     if k == "connects" && !connects_sessions_only(was, v) { return None }
     if k == "updates" && !updates_progress_only(was, v) { return None }
+    if k == "profiles" && !profiles_quota_only(was, v) { return None }
     if k == "disk" && !disk_tier_same(was, v) {
       return None
     }
@@ -845,6 +848,37 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
     None => true
   }
   self.rd.told_updates = match self.rd.before { Some(held) => updates_station_progress_moved(readings_key(held, "updates"), readings_key(now, "updates")); None => true }
+  self.rd.told_profiles = match self.rd.before {
+    Some(held) => match (readings_key(held, "profiles"), readings_key(now, "profiles")) {
+      (None, None) => false
+      (Some(a), Some(b)) => !(physical_equal(a, b) || protocol::json_equal(a, b))
+      _ => true
+    }
+    None => true
+  }
+  self.rd.told_other = match self.rd.before {
+    Some(held) => {
+      let mut moved = false
+      for f in held {
+        if f.0 == "profiles" { continue }
+        match readings_key(now, f.0) {
+          Some(b) if physical_equal(f.1, b) || protocol::json_equal(f.1, b) => ()
+          _ => { moved = true; break }
+        }
+      }
+      if !moved {
+        for f in now {
+          if f.0 == "profiles" { continue }
+          match readings_key(held, f.0) {
+            Some(a) if physical_equal(a, f.1) || protocol::json_equal(a, f.1) => ()
+            _ => { moved = true; break }
+          }
+        }
+      }
+      moved
+    }
+    None => true
+  }
   self.rd.before = None
 }
 fn updates_station_progress_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Bool {
@@ -884,12 +918,21 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
   let counts = self.rd.told_counts
   let connects = self.rd.told_connects
   let updates = self.rd.told_updates
+  let profiles = self.rd.told_profiles
+  let other = self.rd.told_other
   self.rd.told = 0
   self.rd.told_counts = 0
   self.rd.told_connects = false
   self.rd.told_updates = false
+  self.rd.told_profiles = false
+  self.rd.told_other = false
   if told == 2 || !written {
-    (self.rd.on_changed)(self.station, counts > 0, counts > 1, connects, updates)
+    if !profiles || other {
+      (self.rd.on_changed)(self.station, counts > 0, counts > 1, connects, updates)
+    }
+    if profiles {
+      (self.rd.on_profiles_changed)(self.station)
+    }
   }
 }
 

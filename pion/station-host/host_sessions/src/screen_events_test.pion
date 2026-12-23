@@ -23,7 +23,7 @@ fn screen_events_first(w : World, adb : String, runs : Int) -> Array[String] {
   let ran = host_connects::with_connects(w,dir,"",fn(connects : host_connects::ConnectsHandle) -> Unit {
     let result : Mutex[Option[ImmArray[ScreenProjection]]] = Mutex::new(None)
     for _ in 0..<runs {
-      ScreenSnapshot::{connects,data:dir,viewers:[ScreenAudience::{viewer:fb197_readonly_viewer(),lang:"en"}],result}.run(w,stop)
+      ScreenSnapshot::{connects,data:dir,viewers:[ScreenAudience::{viewer:fb197_readonly_viewer(),lang:"en"}],result,simulators:false}.run(w,stop)
       ids.clear()
       let told = result.lock()
       result.unlock()
@@ -80,7 +80,7 @@ test "screens event: a stream resumed beside others of its workspace begins the 
   let stop = host_runtime::CancelToken::new()
   let pool = WaitPool::new(1,4)
   let ran = host_connects::with_connects(w,ev.data,"",fn(connects : host_connects::ConnectsHandle) -> Unit {
-    let updates = ScreenUpdates::new(Some(connects))
+    let updates = ScreenUpdates::new(Some(connects),simulators=false)
     let publish = fn() -> Unit { updates.publish(ev.data,ev,pool) }
     let _ = ev.open_local("noping=1",None,follower_box(16))
     publish()

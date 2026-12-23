@@ -232,11 +232,11 @@ test "an overview patch lets go of what it moved: a quota, sharing, a model" {
   let (core, s) = pfd_open()
   pfd_warm(core)
   let st = pcs_address(3)
-  // (a quota under 100% moved: the model and profiled projections, never the lender's or its fit)
+  // (a structural profile field moved: the model and profiled projections, never the lender's or its fit)
   let ov = store::station_part_parsed(mm_overview(""))
   let p = present::cj_arr(ov, "profiles")[0]
-  let q = present::cj_with(present::cj_at(p, "quota"), "windows", base_codec::json_arr([present::cj_with(present::cj_arr(present::cj_at(p, "quota"), "windows")[0], "usedPercent", base_codec::json_int(55))]))
-  let moved = base_codec::json_arr([present::cj_with(p, "quota", q)])
+  let c = present::cj_with(present::cj_at(p, "check"), "detail", base_codec::json_str("updated"))
+  let moved = base_codec::json_arr([present::cj_with(p, "check", c)])
   let d = match pfd_patch(core, 3, "{\"profiles\":" + pfd_s(moved) + "}") { Some(d) => d; None => panic("quota delta") }
   pfd_must(d.trusted && d.model_changed && d.profiled_changed && !d.borrow_changed && !d.fit_changed, "quota delta")
   pfd_must(pfd_kept(core, st) == "B--F", "quota: " + pfd_kept(core, st))
@@ -249,6 +249,7 @@ test "an overview patch lets go of what it moved: a quota, sharing, a model" {
   pfd_must(present::cj_false(core.choose_borrow_overview(st), "sharing"), "sharing off read")
   pfd_warm(core)
   // (a new model: the lender's and the model projections)
+  let q = present::cj_with(present::cj_at(p, "quota"), "windows", base_codec::json_arr([present::cj_with(present::cj_arr(present::cj_at(p, "quota"), "windows")[0], "usedPercent", base_codec::json_int(55))]))
   let more = base_codec::json_arr([present::cj_with(present::cj_with(p, "quota", q), "models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5"), base_codec::json_str("claude-sonnet-5-5")]))])
   let d3 = match pfd_patch(core, 3, "{\"sharing\":true,\"profiles\":" + pfd_s(more) + "}") { Some(d) => d; None => panic("model delta") }
   pfd_must(d3.trusted && d3.borrow_changed && d3.model_changed, "model delta")

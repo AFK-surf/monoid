@@ -163,7 +163,7 @@ test "profile item rows: a slot's row lost or spoiled is made again, another lan
   pir_must(pir_items(db) == 0 && pir_kept(db).is_none(), "another language's slots let go of")
   let _ = pir_same(db, None, 50, "made again")
   // (read-only: read as kept, none written)
-  ps[9] = sab_profile(9, 99, "ok")
+  ps[9] = oph_profile(9, 99, "ok")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[9]))
   pir_must(pir_items(db) == 49, "the slot's row dropped")
   db.set_read_only(true)

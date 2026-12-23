@@ -543,10 +543,12 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     profiles.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
   }
   // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
-  for account in ps_stable_sort(profiles, model_account_order) {
+  let seen_at : Map[String, Int] = Map::new()
+  let sorted_profiles = ps_stable_sort(profiles, model_account_order)
+  for pi in 0..<sorted_profiles.length() {
+    let account = sorted_profiles[pi]
     let rts = account.rts
     let ms = account.models
-    let seen : Map[String, Bool] = Map::new()
     for j in 0..<ms.length() {
       let m = ms[j]
       let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
@@ -567,8 +569,8 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       if !ch_has(entry.ids, m) {
         entry.ids.push(m)
       }
-      if !seen.contains(k) {
-        seen.set(k, true)
+      if seen_at.get(k) != Some(pi) {
+        seen_at.set(k, pi)
         entry.backs.push(account.allowance(m, keys_of, words, now, lang, false).0)
         for r in 0..<rts.length() {
           let mut found = false
@@ -600,7 +602,13 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       }
     }
   }
-  let ordered = if ordered_here { sort_model_order(sorted_set(keys), lang) } else { keys }
+  let ordered = if ordered_here {
+    let sk = keys.copy()
+    sk.sort()
+    sort_model_order(sk, lang)
+  } else {
+    keys
+  }
   let out : Array[base_codec::Json] = []
   for i in 0..<ordered.length() {
     let key = ordered[i]
@@ -608,36 +616,32 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       Some(e) => e
       None => continue
     }
-    let (m, spelled) = spellings(key, g.ids)
+    let (m, spelled) = if g.ids.length() == 1 { (g.ids[0], g.ids) } else { spellings(key, g.ids) }
     let window = context_window(windows, spelled)
     // (the runtimes by their best profile's rank, then as they are offered; one not installed here after every one that
     // is, so a chat naming none starts on one that can run)
-    let rts0 = sorted_set(g.runtimes)
-    let rts : Array[String] = []
-    let ranks : Map[String, ModelAccount] = Map::new()
-    for a in 0..<rts0.length() {
-      let r = rts0[a]
-      let best = gather_profiles_of(g, r)[0]
-      ranks.set(r, best)
-      let mut pos = rts.length()
-      while pos > 0 {
-        let prev = rts[pos - 1]
-        let order = model_account_order(ranks.get(prev).unwrap_or(best), best)
-        let gone = uninstalled.has(prev)
-        let c = if gone != uninstalled.has(r) { if gone { 1 } else { -1 } } else if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }
-        if c > 0 {
-          pos -= 1
-        } else {
-          break
+    let rts : Array[String] = if g.runtimes.length() <= 1 { g.runtimes } else {
+      let rts0 = sorted_set(g.runtimes)
+      let sorted_rts : Array[String] = []
+      let ranks : Map[String, ModelAccount] = Map::new()
+      for a in 0..<rts0.length() {
+        let r = rts0[a]
+        let best = gather_profiles_of(g, r)[0]
+        ranks.set(r, best)
+        let mut pos = sorted_rts.length()
+        while pos > 0 {
+          let prev = sorted_rts[pos - 1]
+          let order = model_account_order(ranks.get(prev).unwrap_or(best), best)
+          let gone = uninstalled.has(prev)
+          let after = if gone != uninstalled.has(r) { gone } else { (if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }) > 0 }
+          if after { pos -= 1 } else { break }
         }
+        sorted_rts.push(r)
+        let mut q = sorted_rts.length() - 1
+        while q > pos { sorted_rts[q] = sorted_rts[q - 1]; q -= 1 }
+        sorted_rts[pos] = r
       }
-      rts.push(r)
-      let mut q = rts.length() - 1
-      while q > pos {
-        rts[q] = rts[q - 1]
-        q -= 1
-      }
-      rts[pos] = r
+      sorted_rts
     }
     let mut all_back = true
     let mut spent_min = CH_FOREVER * 10.0
@@ -1073,56 +1077,71 @@ fn station_mark_of(s : Option[ChooseStation], name : String) -> base_codec::Json
 
 /// `sourced`: each option said where its accounts are: `here`, else `borrowed` from the station that shares them.
 pub fn sourced_options(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> Array[base_codec::Json] {
-  let profiles = enabled_profiles_of(overview)
-  // (`byId`: the last profile of that id wins, as a Map built of them does)
-  let by_id : Map[String, base_codec::Json] = Map::new()
-  for q in 0..<profiles.length() {
-    let pid = match cj_string(profiles[q], "id") {
-      Some(s) => s
-      None => ""
-    }
-    by_id.set(pid, profiles[q])
-  }
-  let by_station : Map[String, ChooseStation] = Map::new()
-  for s in 0..<stations.length() {
-    by_station.set(stations[s].id, stations[s])
+  sourced_options_tracked(options, overview, stations, lang).0
+}
+
+/// Same as `sourced_options`, also reporting whether any borrowed option read `stations`.
+pub fn sourced_options_tracked(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> (Array[base_codec::Json], Bool) {
+  let all = all_profiles_of(overview)
+  let mut any_lent = false
+  for q in 0..<all.length() {
+    if !cj_false(all[q], "enabled") && cj_string(cj_at(all[q], "share"), "role") == Some("user") { any_lent = true; break }
   }
   let out : Array[base_codec::Json] = []
+  let here_val = base_codec::json_str("here")
+  if !any_lent {
+    for i in 0..<options.length() { out.push(cj_with(options[i], "availability", here_val)) }
+    return (out, false)
+  }
+  // (`byId`: the last enabled profile of that id wins, as a Map built of them does)
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  for q in 0..<all.length() {
+    if !cj_false(all[q], "enabled") { by_id.set(cj_string(all[q], "id").unwrap_or(""), all[q]) }
+  }
+  let mut by_station : Option[Map[String, ChooseStation]] = None
+  let mut used_stations = false
+  let borrowed_val = base_codec::json_str("borrowed")
   for i in 0..<options.length() {
     let o = options[i]
-    // The first account kept here says `here`; where all are lent, the first one's host lends it (none at all is here).
     let mut local = false
     let mut lent : Option[String] = None
     let accts = cj_fields(cj_at(o, "accounts"))
     for a in 0..<accts.length() {
       let list = cj_arr_of(accts[a].1)
       for b in 0..<list.length() {
-        let share = cj_at(match by_id.get(cj_string(list[b], "id").unwrap_or("")) { Some(found) => found; None => base_codec::Json::Null }, "share")
-        if cj_string(share, "role") != Some("user") {
-          local = true
-          break
-        }
+        let share = cj_at(by_id.get(cj_string(list[b], "id").unwrap_or("")).unwrap_or(base_codec::Json::Null), "share")
+        if cj_string(share, "role") != Some("user") { local = true; break }
         if lent.is_none() { lent = Some(cj_string(share, "host").unwrap_or("")) }
       }
       if local { break }
     }
-    if local || lent.is_none() {
-      out.push(cj_with(o, "availability", base_codec::json_str("here")))
-      continue
+    if local || lent.is_none() { out.push(cj_with(o, "availability", here_val)); continue }
+    let map = match by_station {
+      Some(m) => m
+      None => {
+        let m : Map[String, ChooseStation] = Map::new()
+        for s in 0..<stations.length() { m.set(stations[s].id, stations[s]) }
+        by_station = Some(m)
+        m
+      }
     }
+    used_stations = true
     let host = lent.unwrap_or("")
-    let by = by_station.get(host)
-    let mark = station_mark_of(by, if host.length() > 8 { host.slice(0, 8) } else { host })
-    let name = match cj_string(mark, "name") {
-      Some(n) => n
-      None => ""
+    let mark = station_mark_of(map.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+    let name = cj_string(mark, "name").unwrap_or("")
+    let fs = cj_fields(o).copy()
+    let patch : Array[(String, base_codec::Json)] = [
+      ("availability", borrowed_val), ("from", base_codec::json_str(name)), ("fromStation", mark),
+      ("fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))),
+    ]
+    for p in patch {
+      let mut put = false
+      for fi in 0..<fs.length() { if fs[fi].0 == p.0 { fs[fi] = p; put = true } }
+      if !put { fs.push(p) }
     }
-    let o2 = cj_with(o, "availability", base_codec::json_str("borrowed"))
-    let o3 = cj_with(o2, "from", base_codec::json_str(name))
-    let o4 = cj_with(o3, "fromStation", mark)
-    out.push(cj_with(o4, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))
+    out.push(base_codec::json_obj(fs))
   }
-  out
+  (out, used_stations)
 }
 
 /// `copiesHere`: the shares a station has copies of.

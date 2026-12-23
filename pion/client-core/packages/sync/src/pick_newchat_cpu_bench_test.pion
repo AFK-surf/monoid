@@ -314,16 +314,19 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
   let sm_times : Array[Int64] = []
   let mut sm_n = 0
   let mut sm_hash = ""
+  let mut sm_bytes = 0
   for _r in 0..<rounds {
     let t = clock_monotonic_us()
     let list = present::station_models(ov1, now1, core.lang)
     sm_times.push(clock_monotonic_us() - t)
     sm_n = list.length()
     if sm_hash == "" {
-      sm_hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr(list)).to_bytes())
+      let raw_s = base_codec::json_stringify(base_codec::json_arr(list))
+      sm_bytes = raw_s.to_bytes().length()
+      sm_hash = crypto::sha256_hex(raw_s.to_bytes())
     }
   }
-  pnb_say("1-station-models-cold", sm_times, extra="options=" + sm_n.to_string() + " hash=" + sm_hash)
+  pnb_say("1-station-models-cold", sm_times, extra="options=" + sm_n.to_string() + " bytes=" + sm_bytes.to_string() + " hash=" + sm_hash)
 
   // 2) newChat followed by pick(of="new"): check models_runs & latency
   let nc_then_pick_nc : Array[Int64] = []
@@ -346,8 +349,10 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let r2 = core.choose.models_runs
     match (ev_nc, ev_pk) {
       (Some(protocol::CoreEvent::Value(_, nv, _)), Some(protocol::CoreEvent::Value(_, pv, _))) => if nc_diag == "" {
-        pk_diag = crypto::sha256_hex(base_codec::json_stringify(pv).to_bytes())
-        nc_diag = "hash=" + crypto::sha256_hex(base_codec::json_stringify(nv).to_bytes()) + " st=" + cj_string(present::cj_at(nv, "station"), "id").unwrap_or("none") +
+        let p_s = base_codec::json_stringify(pv)
+        let n_s = base_codec::json_stringify(nv)
+        pk_diag = "bytes=" + p_s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(p_s.to_bytes())
+        nc_diag = "bytes=" + n_s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(n_s.to_bytes()) + " st=" + cj_string(present::cj_at(nv, "station"), "id").unwrap_or("none") +
         " waiting=" + present::cj_true(nv, "waiting").to_string() +
         " blocked=" + cj_string(nv, "blocked").unwrap_or("none") +
         " pool=" + present::cj_num(nv, "autoPoolCount").unwrap_or(-1.0).to_string()
@@ -360,11 +365,93 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     runs_after_pk = r2 - r0
   }
   pnb_say("2a-newchat-cold", nc_then_pick_nc, extra="models_runs=" + runs_after_nc.to_string() + " " + nc_diag)
-  pnb_say("2b-pick-new-after-newchat", nc_then_pick_pk, extra="total_models_runs=" + runs_after_pk.to_string() + " hash=" + pk_diag)
+  pnb_say("2b-pick-new-after-newchat", nc_then_pick_pk, extra="total_models_runs=" + runs_after_pk.to_string() + " " + pk_diag)
+
+  // 2b-tot) end-to-end clear + newChat + pick(of="new") so RC drops are accounted symmetrically
+  let b2_clear_only : Array[Int64] = []
+  let b2_tot_all : Array[Int64] = []
+  for _r in 0..<rounds {
+    let c0 = clock_monotonic_us()
+    core.choose.models_made.clear()
+    core.pick_forget(pick_new_key)
+    let c1 = clock_monotonic_us()
+    let _ = core.evaluate_new_chat_topic(10L, nc_topic)
+    let _ = core.evaluate_pick_topic(11L, pick_new_topic)
+    let c2 = clock_monotonic_us()
+    b2_clear_only.push(c1 - c0)
+    b2_tot_all.push(c2 - c0)
+  }
+  pnb_say("2b-clear-only", b2_clear_only)
+  pnb_say("2b-total-clear+2a+2b", b2_tot_all)
+
+  // 2c) pick(of="new") warm refresh (models_made warm, pick_forget each round)
+  let _ = core.evaluate_pick_topic(12L, pick_new_topic)
+  let pick_new_warm : Array[Int64] = []
+  let mut runs_2c = 0
+  for _r in 0..<rounds {
+    core.pick_forget(pick_new_key)
+    let r0 = core.choose.models_runs
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(12L, pick_new_topic)
+    pick_new_warm.push(clock_monotonic_us() - t)
+    runs_2c = core.choose.models_runs - r0
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let s = base_codec::json_stringify(v)
+        ch_must("bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes()) == pk_diag, "2c warm parity")
+      }
+      _ => panic("pick cpu bench: 2c failed")
+    }
+  }
+  pnb_say("2c-pick-new-warm-refresh", pick_new_warm, extra="models_runs=" + runs_2c.to_string() + " " + pk_diag)
+
+  // 2d) auto-pool partial hit (1 of 15 stations gets a fresh overview each round)
+  let addr2 = pcs_address(2)
+  let ov2_base = pnb_overview(2)
+  let ov2_alt = ov2_base.replace("\"checkedAt\":990000", "\"checkedAt\":990001")
+  let partial_times : Array[Int64] = []
+  let mut runs_2d = 0
+  let mut hash_2d = ""
+  let mut bytes_2d = 0
+  for r in 0..<rounds {
+    ce_send(core, addr2, "overview", if r % 2 == 0 { ov2_alt } else { ov2_base })
+    core.pick_forget(pick_new_key)
+    let r0 = core.choose.models_runs
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(13L, pick_new_topic)
+    partial_times.push(clock_monotonic_us() - t)
+    let runs_r = core.choose.models_runs - r0
+    ch_must(runs_r == 1, "2d partial hit round " + r.to_string() + " expected models_runs=1, got " + runs_r.to_string())
+    runs_2d = runs_r
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let s = base_codec::json_stringify(v)
+        let b = s.to_bytes().length()
+        let h = crypto::sha256_hex(s.to_bytes())
+        ch_must("bytes=" + b.to_string() + " hash=" + h == pk_diag, "2d partial hit round " + r.to_string() + " parity mismatch")
+        if hash_2d == "" { bytes_2d = b; hash_2d = h }
+      }
+      _ => panic("pick cpu bench: 2d failed")
+    }
+  }
+  let ov2_vis = ov2_base.replace("gpt-6-sol", "gpt-6-sol-w201-probe")
+  ce_send(core, addr2, "overview", ov2_vis)
+  core.pick_forget(pick_new_key)
+  match core.evaluate_pick_topic(13L, pick_new_topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let s = base_codec::json_stringify(v)
+      let probe_diag = "bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes())
+      ch_must(probe_diag != pk_diag, "2d visible model update must produce a new hash")
+    }
+    _ => panic("pick cpu bench: 2d visible probe failed")
+  }
+  ce_send(core, addr2, "overview", ov2_base)
+  pnb_say("2d-auto-pool-partial-hit", partial_times, extra="models_runs=" + runs_2d.to_string() + " bytes=" + bytes_2d.to_string() + " hash=" + hash_2d)
 
   // 3a) evaluate_pick_topic(of="session:s1") cold models_made
   let pick_s1_cold : Array[Int64] = []
   let mut pick_s1_hash = ""
+  let mut pick_s1_bytes = 0
   for _r in 0..<rounds {
     core.choose.models_made.clear()
     core.pick_forget(pick_s1_key)
@@ -373,12 +460,14 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     pick_s1_cold.push(clock_monotonic_us() - t)
     match ev {
       Some(protocol::CoreEvent::Value(_, v, _)) => if pick_s1_hash == "" {
-        pick_s1_hash = crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+        let s = base_codec::json_stringify(v)
+        pick_s1_bytes = s.to_bytes().length()
+        pick_s1_hash = crypto::sha256_hex(s.to_bytes())
       }
       _ => panic("pick cpu bench: session:s1 cold failed")
     }
   }
-  pnb_say("3a-pick-s1-cold", pick_s1_cold, extra="hash=" + pick_s1_hash)
+  pnb_say("3a-pick-s1-cold", pick_s1_cold, extra="bytes=" + pick_s1_bytes.to_string() + " hash=" + pick_s1_hash)
 
   // 3b) evaluate_pick_topic(of="session:s1") warm models_made (pick_forget each round)
   let pick_s1_warm : Array[Int64] = []
@@ -392,7 +481,7 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
       _ => panic("pick cpu bench: session:s1 warm failed")
     }
   }
-  pnb_say("3b-pick-s1-warm", pick_s1_warm, extra="hash=" + pick_s1_hash)
+  pnb_say("3b-pick-s1-warm", pick_s1_warm, extra="bytes=" + pick_s1_bytes.to_string() + " hash=" + pick_s1_hash)
 
   // 3c) Stage breakdown for warm evaluate_pick_topic(of="session:s1")
   let st_now : Array[Int64] = []
@@ -464,13 +553,16 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
   let nc_times : Array[Int64] = []
   let nc_shaped : Array[Int64] = []
   let mut nc_hash = ""
+  let mut nc_bytes = 0
   for _r in 0..<rounds {
     let t = clock_monotonic_us()
     let ev = core.evaluate_new_chat_topic(30L, nc_topic)
     nc_warm.push(clock_monotonic_us() - t)
     match ev {
       Some(protocol::CoreEvent::Value(_, v, _)) => if nc_hash == "" {
-        nc_hash = crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+        let s = base_codec::json_stringify(v)
+        nc_bytes = s.to_bytes().length()
+        nc_hash = crypto::sha256_hex(s.to_bytes())
       }
       _ => panic("pick cpu bench: newChat warm failed")
     }
@@ -491,7 +583,7 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
       })
     })
   }
-  pnb_say("4a-newchat-warm", nc_warm, extra="hash=" + nc_hash)
+  pnb_say("4a-newchat-warm", nc_warm, extra="bytes=" + nc_bytes.to_string() + " hash=" + nc_hash)
   pnb_say("4b-stage-choose-new-chat", nc_make)
   pnb_say("4c-stage-present-times-nc", nc_times)
   pnb_say("4d-stage-as-shaped-nc", nc_shaped)
@@ -603,8 +695,9 @@ fn pnb_cold_pick(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : pro
     times.push(clock_monotonic_us() - t)
     let to = dbs.ran.length()
     guard ev is Some(protocol::CoreEvent::Value(_, v, _)) else { panic(name) }
-    let hash = crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
-    extra = "hash=" + hash + " sql=" + (to - from).to_string() + " 038e=" + pcs_asked(dbs, from, to, MBB_PROFILED).to_string() +
+    let raw_s = base_codec::json_stringify(v)
+    let hash = crypto::sha256_hex(raw_s.to_bytes())
+    extra = "bytes=" + raw_s.to_bytes().length().to_string() + " hash=" + hash + " sql=" + (to - from).to_string() + " 038e=" + pcs_asked(dbs, from, to, MBB_PROFILED).to_string() +
     " batch=" + pcs_asked(dbs, from, to, MBB_PARTS).to_string()
   }
   pnb_say(name, times, extra=extra)

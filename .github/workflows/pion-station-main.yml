@@ -1842,23 +1842,69 @@ jobs:
             mesh_native="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
             # Keep socket paths short even when ci-node-tmp cannot use tmpfs.
             if [ -z "$unit_tmp" ]; then unit_tmp="$(mktemp -d /tmp/e2e-XXXXXX)"; fi
-            # Run one suite at a time. Each uses all four cores and the same job deadline.
+            # Run one suite at a time on the same job deadline. Keep CPU/IO budget benchmarks isolated after the parallel batch.
             for i in "${!suites[@]}"; do
               suite=${suites[i]}
-              mkdir "$unit_tmp/$i"
               mapfile -d '' -t suite_args < "$RUNNER_TEMP/$suite.argv"
+              flags=() parallel_files=() serial_files=()
+              for arg in "${suite_args[@]}"; do
+                case "$arg" in
+                  --*) flags+=("$arg") ;;
+                  */extreme-env-budget.test.ts|*/steady-mesh-budget.test.ts|extreme-env-budget.test.ts|steady-mesh-budget.test.ts) serial_files+=("$arg") ;;
+                  *) parallel_files+=("$arg") ;;
+                esac
+              done
+              mkdir "$unit_tmp/$i"
               status=0
-              ${monitor[@]+"${monitor[@]}"} env TMPDIR="$unit_tmp/$i" \
-                STILLFAIL_MB_STATION_BIN="$host_bin" \
-                STILLFAIL_PION_READER="$reader_bin" \
-                STILLFAIL_RUNNER="$runner_bin" \
-                STILLFAIL_MESH_NATIVE="$mesh_native" \
-                STILLFAIL_RESCUE_BIN="$rescue_bin" \
-                bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-                node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
-                "${suite_args[@]}" > "$RUNNER_TEMP/$suite.tap" || status=$?
+              tap="$RUNNER_TEMP/$suite.tap"
+              : > "$tap"
+              run_e2e_batch() {
+                local tmpdir="$1" conc="$2" out="$3"; shift 3
+                ${monitor[@]+"${monitor[@]}"} env TMPDIR="$tmpdir" \
+                  STILLFAIL_MB_STATION_BIN="$host_bin" \
+                  STILLFAIL_PION_READER="$reader_bin" \
+                  STILLFAIL_RUNNER="$runner_bin" \
+                  STILLFAIL_MESH_NATIVE="$mesh_native" \
+                  STILLFAIL_RESCUE_BIN="$rescue_bin" \
+                  bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
+                  node --import "$preload" --test --test-reporter=tap --test-concurrency="$conc" \
+                  ${flags[@]+"${flags[@]}"} "$@" > "$out"
+              }
+              if [ "${#parallel_files[@]}" -gt 0 ]; then
+                run_e2e_batch "$unit_tmp/$i" 4 "$tap" "${parallel_files[@]}" || status=$?
+              fi
+              if [ "$status" -eq 0 ] && [ "${#serial_files[@]}" -gt 0 ]; then
+                mkdir "$unit_tmp/$i-s"
+                serial_tap="$RUNNER_TEMP/$suite.serial.tap"
+                run_e2e_batch "$unit_tmp/$i-s" 1 "$serial_tap" "${serial_files[@]}" || status=$?
+                if [ "${#parallel_files[@]}" -eq 0 ]; then
+                  mv "$serial_tap" "$tap"
+                elif [ "$status" -eq 0 ]; then
+                  node -e '
+                    const fs = require("fs");
+                    const keys = ["tests", "pass", "fail", "cancelled", "skipped", "todo"];
+                    const parse = (p) => {
+                      const t = fs.readFileSync(p, "utf8");
+                      let c = {};
+                      for (const [, k, v] of t.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) (.*)$/gm)) {
+                        if (k === "tests") c = {};
+                        if (/^\d+$/.test(v)) c[k] = Number(v);
+                      }
+                      if (keys.some((k) => !(k in c))) throw new Error("incomplete TAP summary in " + p + ": " + JSON.stringify(c));
+                      return [t, c];
+                    };
+                    const [pt, pc] = parse(process.argv[1]), [st, sc] = parse(process.argv[2]);
+                    const sep = (s) => (s && !s.endsWith("\n") ? "\n" : "");
+                    const tail = keys.map((k) => `# ${k} ${pc[k] + sc[k]}`).join("\n") + "\n";
+                    fs.writeFileSync(process.argv[1], pt + sep(pt) + st + sep(st) + tail);
+                  ' "$tap" "$serial_tap" || status=$?
+                else
+                  cat "$serial_tap" >> "$tap" || true
+                fi
+                rm -f "$serial_tap"
+              fi
               if [ "$status" -eq 0 ]; then
-                verify_suite "e2e:$suite" "$RUNNER_TEMP/$suite.tap" || status=$?
+                verify_suite "e2e:$suite" "$tap" || status=$?
               fi
               echo "$suite status=$status"
               if [ "$rc" -eq 0 ]; then rc=$status; fi

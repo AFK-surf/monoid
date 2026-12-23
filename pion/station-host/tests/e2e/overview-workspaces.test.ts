@@ -5,7 +5,7 @@
 // cores' `Overview` shape (core-shown.ts, conform.ts) with nothing dropped, a disabled Feishu connect that names
 // no way among it. Under scripts/native.ts run (mesh runner), as whole-move-workspaces.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -80,6 +80,7 @@ function throughCore(o: any): { shaped: any; dropped: number } {
   return { shaped: r.ok, dropped: o.connects.length - r.ok.connects.length };
 }
 
+describe("overview workspaces", { concurrency: 2 }, () => {
 test("each member's overview, asked and told on a stream coming back, is of their workspace alone and goes through the core whole", { skip, timeout: 45000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const slack = { id: "s1", kind: "slack", enabled: true, mode: "single-session", bind: { runtime: "claude", profile: "p" }, slack: { appToken: "xapp-1-fixture-app-token", botToken: "xoxb-fixture-bot-token" } };
@@ -197,6 +198,9 @@ test("old v13 store without session_count_meta backfills in background and waits
   // Keep a clean empty v13 template DB (without session_count_*) for sub-cases 3 & 4 below.
   const templateDbPath = join(fresh("v13-tpl"), "stillfail.db");
   copyFileSync(dbPath, templateDbPath);
+  // Run the three independent upgrade-backfill stations in parallel once templateDbPath is ready.
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const runPrimary = async () => {
   const seededRows = new DatabaseSync(dbPath, { timeout: 5000 });
   for (let i = 0; i < 40; i++) {
     seededRows.prepare(
@@ -208,7 +212,6 @@ test("old v13 store without session_count_meta backfills in background and waits
   const holder = new DatabaseSync(dbPath, { timeout: 5000 });
   holder.exec("BEGIN IMMEDIATE");
   const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const cleanupFns: Array<() => void | Promise<void>> = [];
   try {
@@ -456,7 +459,9 @@ test("old v13 store without session_count_meta backfills in background and waits
     await ep.close();
     await station.stop();
   }
+  };
   // 3. P1-2: Permanent worker DDL failure (pre-existing session_count_seen) must fail both parked GET and subsequent GET with 500 (never hang).
+  const runB = async () => {
   const b = stationDir({ language: "en", connects: [] });
   const bMem = { workspace: "w1", workspace_name: "Home", name: "b", peers: [{ id: b.id, name: "b", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
   const pb = await plane(() => ({ ...bMem, workspaces: [] }));
@@ -490,8 +495,10 @@ test("old v13 store without session_count_meta backfills in background and waits
     await epB.close();
     await stationB.stop();
   }
+  };
   // 4. R11 P1: 31 parked GET /overview + concurrent member PUT/DELETE /connects/:id must reserve slot in ConnectsDoor::later
   // so every 503-rejected PUT/DELETE leaves config.json completely untouched (no post-write 503).
+  const runC = async () => {
   const cConnects = ["c1", "c2", "c3", "c4", "c5", "c6"].map((id, idx) => ({
     id,
     type: "slack",
@@ -587,4 +594,7 @@ test("old v13 store without session_count_meta backfills in background and waits
     await epC.close();
     await stationC.stop();
   }
+  };
+  await Promise.all([runPrimary(), runB(), runC()]);
+});
 });

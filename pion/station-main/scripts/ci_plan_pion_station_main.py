@@ -257,7 +257,9 @@ HOST_E2E_ONLY_EXACT = frozenset({
     # (the Hub OPEN contract the client core is held to as well, which hub-streams.test.ts sends the station)
     "pion/client-core/test/fixtures/hub-open.json",
     "pion/station-host/tests/e2e/awake-holder-ends.test.ts",
-    "pion/station-host/tests/e2e/chat-handover-live.test.ts",
+    "pion/station-host/tests/e2e/chat-handover-opener.test.ts",
+    "pion/station-host/tests/e2e/chat-handover-told.test.ts",
+    "pion/station-host/tests/e2e/chat-handover-usage.test.ts",
     "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
     "pion/station-host/tests/e2e/cmft-dispatch.test.ts",
     "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
@@ -1264,6 +1266,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/fonts.py",
     "scripts/front-generation.json",
     "scripts/front-generation.ts",
+    "scripts/g3-timeout.mjs",
     "scripts/gate-rerun-check.hung.json",
     "scripts/gate-rerun-check.mjs",
     "scripts/gate-rerun-check.natives.json",

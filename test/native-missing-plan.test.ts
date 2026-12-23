@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,12 +31,58 @@ const runCases = async (cases: (() => Promise<void>)[]) => {
   for (const result of results) if (result.status === "rejected") throw result.reason;
 };
 
+// Async replacement for spawnSync/execFileSync so describe({ concurrency }) overlaps child processes on one event loop.
+const spawnAsync = (
+  file: string,
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {},
+) =>
+  new Promise<{ status: number | null; stdout: string; stderr: string; error?: Error }>((resolve) => {
+    const child = spawn(file, [...args], {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: [opts.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+      timeout: opts.timeout,
+      killSignal: "SIGKILL",
+    });
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    const finish = (res: { status: number | null; stdout: string; stderr: string; error?: Error }) => {
+      if (done) return;
+      done = true;
+      resolve(res);
+    };
+    child.stdout?.setEncoding("utf8").on("data", (d) => { stdout += d; });
+    child.stderr?.setEncoding("utf8").on("data", (d) => { stderr += d; });
+    child.on("error", (error) => finish({ status: null, stdout, stderr, error }));
+    child.on("close", (status, signal) => finish({
+      status,
+      stdout,
+      stderr,
+      ...(signal && opts.timeout ? { error: new Error(`timeout or killed by ${signal}`) } : {}),
+    }));
+    if (opts.input !== undefined) child.stdin?.end(opts.input);
+  });
+
+const execChecked = async (
+  file: string,
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {},
+): Promise<string> => {
+  const res = await spawnAsync(file, args, opts);
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `${file} ${args.join(" ")} exited ${res.status}: ${res.stderr}`);
+  return res.stdout;
+};
+
 function virtualKey(part: string, target: string, file: string, lock?: string) {
   return key(part, pair([part, target])[1], (paths) => inputsIn({
     root, staged: [[file, "changed"]], dirty: [], hashes: new Map(),
   }, paths)!, lock);
 }
 
+describe("native-missing-plan", { concurrency: 3 }, () => {
 test("only the Windows test archives depend on shell tests and no archive depends on documentation", () => {
   const production = ["shell", "shell-station", "shell-apple", "shell-apple-station"];
   const embedded = ["pion-reader", "station-pion"];
@@ -104,39 +151,39 @@ checksum = "xyz"
   assert.throws(() => wasm(graph.replace("leaf 1 (registry+a)", "missing")), /missing/);
 });
 
-test("a sparse checkout keys browser iroh from the index but a deleted lockfile fails", (t) => {
+test("a sparse checkout keys browser iroh from the index but a deleted lockfile fails", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "native-sparse-lock-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" });
+  const git = (...args: string[]) => execChecked("git", args, { cwd, env });
   const script = "scripts/native.ts", lock = "client/Cargo.lock";
   const args = [script, "key", "iroh-wasm", "wasm32"];
-  const read = () => execFileSync(process.execPath, args, { cwd, env, encoding: "utf8" }).trim();
-  git("init", "-q");
+  const read = async () => (await execChecked(process.execPath, args, { cwd, env })).trim();
+  await git("init", "-q");
   for (const f of [script, lock, "client/Cargo.toml"]) {
     mkdirSync(dirname(join(cwd, f)), { recursive: true });
     writeFileSync(join(cwd, f), readFileSync(join(root, f)));
   }
-  git("add", ".");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "-qm", "fixture");
-  const full = read();
-  git("sparse-checkout", "set", "--cone", "scripts");
+  await git("add", ".");
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "-qm", "fixture");
+  const full = await read();
+  await git("sparse-checkout", "set", "--cone", "scripts");
   assert.ok(!existsSync(join(cwd, lock)));
-  assert.equal(read(), full);
-  git("sparse-checkout", "disable");
+  assert.equal(await read(), full);
+  await git("sparse-checkout", "disable");
   const file = join(cwd, lock);
   writeFileSync(file, readFileSync(file, "utf8").replace(/(name = "mesh-transport"\r?\nversion = ")/, "$&9."));
-  assert.notEqual(read(), full);
+  assert.notEqual(await read(), full);
   rmSync(file);
-  const deleted = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+  const deleted = await spawnAsync(process.execPath, args, { cwd, env });
   assert.notEqual(deleted.status, 0);
   assert.match(deleted.stderr, /ENOENT.*Cargo\.lock/);
 });
 
-test("shell test changes keep Rust checks and run Windows tests in the queue", () => {
+test("shell test changes keep Rust checks and run Windows tests in the queue", async () => {
   for (const file of ["tests.rs", "station_fs_tests.rs"]) for (const event of ["pull_request", "merge_group", "push"]) {
-    const plan = execFileSync("bash", ["scripts/plan.sh"], {
-      cwd: root, encoding: "utf8", input: "client/shell/src/" + file + "\n",
+    const plan = await execChecked("bash", ["scripts/plan.sh"], {
+      cwd: root, input: "client/shell/src/" + file + "\n",
       env: { ...process.env, range: "", GITHUB_EVENT_NAME: event, GITHUB_REF: event === "push" ? "refs/heads/main" : "refs/heads/topic" },
     });
     assert.match(plan, /^check_rust=true$/m);
@@ -215,27 +262,27 @@ test("one part's key asks git of its own paths alone, and is the one off a listi
   }));
 });
 
-test("a listing with changed, new, deleted, staged and ignored files is what git lists of each pathspec", (t) => {
+test("a listing with changed, new, deleted, staged and ignored files is what git lists of each pathspec", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-inputs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // (a git hook running this, pre-push's check, hands it GIT_DIR and the like: kept, they took this repository's
   // commands, native.ts's listings too, to the checkout's own: a commit on its branch, the user in its shared config)
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  const g = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
+  const g = (...args: string[]) => execChecked("git", args, { cwd: dir, env });
   const put = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
-  g("init", "-q");
-  g("config", "user.email", "t@example.com"); g("config", "user.name", "t"); g("config", "commit.gpgsign", "false");
+  await g("init", "-q");
+  await g("config", "user.email", "t@example.com"); await g("config", "user.name", "t"); await g("config", "commit.gpgsign", "false");
   for (const f of ["a.txt", "src/lib.mbt", "src/lib_test.mbt", "src/sub/x_wbtest.mbt", "src/sub/pkg.generated.mbti",
     "src/sub/keep.rs", "src/tests/t.rs", "src/examples/e.rs", "src2/other.txt", "tool/run.mjs", "tool/run.test.mjs",
     "tool/deep/run.test.mjs", "gone.txt", "src/gone.mbt", ".gitignore"]) put(f, f === ".gitignore" ? "*.log\nbuild/\n" : `${f}\n`);
-  g("add", "-A"); g("commit", "-qm", "one");
+  await g("add", "-A"); await g("commit", "-qm", "one");
   put("src/lib.mbt", "changed\n");
   put("src/new.mbt", "new\n");
   put("src/new_test.mbt", "new test\n");
   put("src/sub/deeper/fresh.rs", "fresh\n");
   put("src/debug.log", "ignored\n");
   put("src/build/out.o", "ignored\n");
-  put("src2/staged.txt", "staged\n"); g("add", "src2/staged.txt");
+  put("src2/staged.txt", "staged\n"); await g("add", "src2/staged.txt");
   put("src2/staged.txt", "staged, then changed\n");
   rmSync(join(dir, "gone.txt")); rmSync(join(dir, "src/gone.mbt"));
   const specs = [
@@ -244,7 +291,7 @@ test("a listing with changed, new, deleted, staged and ignored files is what git
     ["src", ":(exclude,glob)src/**/*.rs"], ["tool", ":(exclude,glob)tool/*test.mjs"], ["src/lib.mbt"], ["sr"],
   ];
   // tree and inputsByGit also spawn git. Give them the same hook-free environment.
-  execFileSync(process.execPath, ["--input-type=module", "-e", `
+  await execChecked(process.execPath, ["--input-type=module", "-e", `
     import assert from "node:assert/strict";
     import { tree, inputsIn, inputsByGit } from "./scripts/native.ts";
     const dir = process.argv[1], listed = tree(dir);
@@ -410,7 +457,7 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
   ]);
 });
 
-test("plan.sh triggers station on pion-reader and station-pion production inputs and ignores tests and docs", { skip: process.platform === "win32" }, () => {
+test("plan.sh triggers station on pion-reader and station-pion production inputs and ignores tests and docs", { skip: process.platform === "win32" }, async () => {
   const cases: [string, boolean][] = [
     ["pion/station/TOOLCHAIN", true],
     ["pion/station/pion.toml", true],
@@ -453,11 +500,10 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
   ];
   const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
 while IFS= read -r changed; do decide; echo "$changed $station"; done`;
-  const out = execFileSync("bash", ["-c", script], {
+  const out = (await execChecked("bash", ["-c", script], {
     cwd: root,
     input: cases.map(([p]) => p).join("\n") + "\n",
-    encoding: "utf8",
-  }).trim().split("\n");
+  })).trim().split("\n");
   for (const [i, [path, expected]] of cases.entries()) {
     assert.equal(out[i], `${path} ${expected}`, path);
   }
@@ -470,7 +516,7 @@ while IFS= read -r changed; do decide; echo "$changed $station"; done`;
   );
 });
 
-test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_TOKEN is set", (t) => {
+test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_TOKEN is set", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-status-gql-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const requests = join(dir, "requests"), preload = join(dir, "preload.mjs");
@@ -492,9 +538,8 @@ test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_
       throw new Error('unexpected REST request ' + at);
     };
   `);
-  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "status"], {
+  const run = await spawnAsync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "status"], {
     cwd: root,
-    encoding: "utf8",
     env: {
       ...process.env,
       STILLFAIL_NATIVE_RETRY_MS: "0",
@@ -610,7 +655,7 @@ test("only a successful shell job retries an empty artifact index, twice at most
   }
 });
 
-test("acquire-shell-station.sh skips /artifacts while queued and restores once in_progress", { skip: process.platform === "win32" }, (t) => {
+test("acquire-shell-station.sh skips /artifacts while queued and restores once in_progress", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-shell-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick"), githubEnv = join(dir, "github-env");
@@ -662,9 +707,8 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-shell-station.sh"), "linux-x64", "10"], {
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-shell-station.sh"), "linux-x64", "10"], {
     cwd: root,
-    encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -1105,7 +1149,7 @@ exit 1
   ]);
 });
 
-test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {
+test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "wait-shell-timeout-handoff-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), tickFile = join(dir, "tick");
@@ -1139,7 +1183,7 @@ exit 1
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
   const jobEnd = Math.floor(Date.now() / 1000) + 13;
-  const res = spawnSync("bash", [
+  const res = await spawnAsync("bash", [
     join(root, "scripts/with-timeout.sh"),
     `@${jobEnd - 5}`,
     "bash",
@@ -1147,7 +1191,6 @@ exit 1
     "shell-station:linux-arm64",
   ], {
     cwd: root,
-    encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -1290,7 +1333,7 @@ exit 0
   assert.ok(ghCalls2.every((c) => !c.includes("--clobber")), ghCalls2.join("\n"));
 });
 
-test("acquire-pipeline-natives.sh waits on main until non-runner parts publish", { skip: process.platform === "win32" }, (t) => {
+test("acquire-pipeline-natives.sh waits on main until non-runner parts publish", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-mesh-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), tickFile = join(dir, "tick");
@@ -1311,9 +1354,8 @@ fi
 exec "${realNode}" "$@"
 `);
   chmodSync(join(bin, "node"), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
     cwd: root,
-    encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -1327,7 +1369,7 @@ exec "${realNode}" "$@"
   assert.equal(readFileSync(tickFile, "utf8").trim(), "3");
 });
 
-test("acquire-pipeline-natives.sh builds missing linux-x64 launcher locally on branches without waiting on gh", { skip: process.platform === "win32" }, (t) => {
+test("acquire-pipeline-natives.sh builds missing linux-x64 launcher locally on branches without waiting on gh", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-branch-launcher-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
@@ -1360,9 +1402,8 @@ echo "gh:$*" >> "${logFile}"
 exit 99
 `);
   for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "mesh"], {
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "mesh"], {
     cwd: dir,
-    encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -1383,7 +1424,7 @@ exit 99
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
 });
 
-test("acquire-pipeline-natives.sh builds missing linux-x64 stillfail-cli locally on branches and main without waiting", { skip: process.platform === "win32" }, (t) => {
+test("acquire-pipeline-natives.sh builds missing linux-x64 stillfail-cli locally on branches and main without waiting", { skip: process.platform === "win32" }, async (t) => {
   for (const ref of ["refs/pull/11047/merge", "refs/heads/main"]) {
     const dir = mkdtempSync(join(tmpdir(), "acquire-cli-test-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1405,9 +1446,8 @@ echo "gh:$*" >> "${logFile}"
 exit 99
 `);
     for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
-    const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner", "cli"], {
+    const run = await spawnAsync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner", "cli"], {
       cwd: dir,
-      encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
@@ -1427,7 +1467,7 @@ exit 99
   }
 });
 
-test("Linux runner builds with pinned Pion and Ghostty before polling on branches and main", { skip: process.platform === "win32" }, (t) => {
+test("Linux runner builds with pinned Pion and Ghostty before polling on branches and main", { skip: process.platform === "win32" }, async (t) => {
   for (const ref of ["refs/pull/123/merge", "refs/heads/main"]) {
     const dir = mkdtempSync(join(tmpdir(), "acquire-runner-test-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1452,8 +1492,8 @@ esac
 [[ -z "$PIONC$RUNNER_OPT$ZIG_BIN" && "$1" == linux-x64 ]]
 printf pion > "$2"
 `);
-    const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner"], {
-      cwd: dir, encoding: "utf8", timeout: 10000,
+    const run = await spawnAsync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner"], {
+      cwd: dir, timeout: 10000,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: String(Math.floor(Date.now() / 1000) + 120), GITHUB_REPOSITORY: "test/repo", GITHUB_REF: ref, PIONC: "bad", ZIG_BIN: "bad", RUNNER_OPT: "bad" },
     });
     assert.equal(run.status, 0, run.stderr + run.stdout);
@@ -1466,7 +1506,7 @@ printf pion > "$2"
   }
 });
 
-test("a sparse checkout without runner sources takes the pipeline archive without fetching Ghostty", { skip: process.platform === "win32" }, (t) => {
+test("a sparse checkout without runner sources takes the pipeline archive without fetching Ghostty", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-sparse-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out");
@@ -1493,8 +1533,8 @@ case "$2" in
 esac
 `);
   for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "runner"], {
-    cwd: dir, encoding: "utf8", timeout: 10000,
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "runner"], {
+    cwd: dir, timeout: 10000,
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: String(Math.floor(Date.now() / 1000) + 120), GITHUB_REF: "refs/pull/123/merge", GITHUB_REPOSITORY: "test/repo" },
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
@@ -1504,7 +1544,7 @@ esac
   assert.equal(readFileSync(join(out, archive), "utf8").trim(), "restored");
 });
 
-test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling", { skip: process.platform === "win32" }, (t) => {
+test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
@@ -1534,9 +1574,8 @@ echo "launcher:$1" >> "${logFile}"
 printf launcher > "$2"
 `);
   for (const name of ["node", "uname"]) chmodSync(join(bin, name), 0o755);
-  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher"], {
+  const run = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher"], {
     cwd: dir,
-    encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
@@ -1591,7 +1630,7 @@ test("actionsPaths: GitHub's paths semantics", () => {
 // main-natives-linux.yml publishes every `--linux --mac` part on main when pipeline.yml is queued or superseded; a
 // push that changes any of their inputs must start it, or beta-station waits on natives no one builds (a station-main
 // change once left `wait-natives` waiting 12 minutes). Pure test and doc changes, out of every key, must not start it.
-test("main-natives-linux.yml push paths are exactly the published --linux --mac parts' inputs", () => {
+test("main-natives-linux.yml push paths are exactly the published --linux --mac parts' inputs", async () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const pathsBlock = /paths:\n((?:      (?:- .+|#.*)\n)+)/.exec(yml);
   assert.ok(pathsBlock, "main-natives-linux.yml has on.push.paths");
@@ -1612,7 +1651,7 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
   // Besides the parts' inputs, only what makes their keys or builds them on this workflow.
   const tooling = actionsPaths(["scripts/native.ts", "scripts/mesh-base.ts", ".github/actions/setup-native-linux/**", ".github/workflows/main-natives-linux.yml"]);
-  const listed = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
+  const listed = (await execChecked("git", ["ls-files", "-z"], { cwd: root })).split("\0").filter(Boolean);
   const extra = listed.filter((f) => matches(f) && !inputs.has(f) && !tooling(f));
   assert.deepEqual(extra, [], `main-natives-linux.yml paths start it for files in no key: ${extra.join(", ")}`);
   assert.ok(matches("pion/station-main/packages/station_drivers/src/drivers.pion"));
@@ -1799,7 +1838,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
 // started on a FIFO and ends when released on its own; the natives and the builds are released in the order a case
 // names, each only once some lane started after the one released before it (run_lanes took that end in), everything
 // else as soon as it starts.
-test("pion-station-main station-host-sessions run_lanes holds two compiles at most and starts nothing a failure stopped", { skip: process.platform === "win32" }, () => {
+test("pion-station-main station-host-sessions run_lanes holds two compiles at most and starts nothing a failure stopped", { skip: process.platform === "win32" }, async () => {
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   const start = mainPion.indexOf("\n  station-host-sessions:\n");
   const body = mainPion.slice(start, mainPion.indexOf("\n  station-host-portable:\n", start));
@@ -1810,7 +1849,7 @@ test("pion-station-main station-host-sessions run_lanes holds two compiles at mo
   // order: the natives and builds released in that order; fail: lanes ending 1 (a function's return); exit: lanes
   // whose function calls exit 1; early: the natives' subshell ended (and said so on fd 9) before run_lanes began.
   type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean };
-  const run = ({ order, fail = [], exit = [], early = false }: Case) => {
+  const run = async ({ order, fail = [], exit = [], early = false }: Case) => {
     const dir = mkdtempSync(join(tmpdir(), "run-lanes-"));
     try {
       const end = (n: string) => (exit.includes(n) ? "; exit 1" : "");
@@ -1866,7 +1905,7 @@ launch_slot() { echo "launch $1 $slots" >> "$LOG"; orig_launch_slot "$@"; }
 run_lanes
 echo "rc $rc" >> "$LOG"
 `;
-      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "ignore", "pipe"] });
+      const r = await spawnAsync("bash", ["-c", script], { timeout: 60_000 });
       let events: string[] = [];
       try {
         events = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
@@ -1890,7 +1929,7 @@ echo "rc $rc" >> "$LOG"
   ];
   for (const [c, check] of cases) {
     const name = `${c.early ? "natives first, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
-    const { status, events, stderr } = run(c);
+    const { status, events, stderr } = await run(c);
     const said = `${name} (status ${status}; ${events.join(", ")}; stderr: ${stderr.trim()})`;
     const live = new Set<string>();
     const seen = new Set<string>();
@@ -1925,8 +1964,8 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
   const cache = mkdtempSync(join(tmpdir(), "fetch-many-"));
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const trace = join(cache, "git.jsonl");
-  const run = (...args: string[]) => spawnSync(process.execPath, ["scripts/native.ts", "fetch-many", ...args], {
-    cwd: root, encoding: "utf8",
+  const run = (...args: string[]) => spawnAsync(process.execPath, ["scripts/native.ts", "fetch-many", ...args], {
+    cwd: root,
     env: { ...process.env, STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "offline", GIT_TRACE2_EVENT: trace },
   });
   const listed = tree(root);
@@ -1953,7 +1992,7 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
     assert.ok(!existsSync(log), "reject invalid specs before computing any key");
   }));
   assert.ok(!existsSync(trace), "reject invalid specs before computing any key");
-  const hit = run(...specs);
+  const hit = await run(...specs);
   assert.equal(hit.status, 0, hit.stderr);
   assert.deepEqual(hit.stdout.trim().split("\n"), paths);
   const listings = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line))
@@ -1963,28 +2002,30 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
     ["diff-files", "--name-only", "-z"],
     ["ls-files", "-o", "--exclude-standard", "-z"],
   ]);
-  const miss = run("runner:linux-x64", ...specs, "runner:linux-x64");
+  const miss = await run("runner:linux-x64", ...specs, "runner:linux-x64");
   assert.equal(miss.status, 1);
   assert.match(miss.stderr, /runner:linux-x64: .*is not prebuilt/);
   assert.match(miss.stderr, /could not fetch 1 of 3/);
   assert.equal(miss.stdout, hit.stdout);
 });
 
-test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", () => {
+test("main-natives-linux.yml plan partitions every --linux and --mac part without drops or duplicates", async () => {
   const yml = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const scriptMatch = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(yml);
   assert.ok(scriptMatch, "extracts plan bash script from main-natives-linux.yml");
   const planScript = scriptMatch[1]!
     .replace(/^          /gm, "")
     .replace(/\$\{\{ vars\.MINI1 \}\}/g, "on");
-  const linuxParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root, encoding: "utf8" });
-  const macParts = spawnSync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root, encoding: "utf8" });
+  const [linuxParts, macParts] = await Promise.all([
+    spawnAsync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--linux"], { cwd: root }),
+    spawnAsync(process.execPath, [join(root, "scripts/native.ts"), "parts", "--mac"], { cwd: root }),
+  ]);
   assert.equal(linuxParts.status, 0, linuxParts.stderr);
   assert.equal(macParts.status, 0, macParts.stderr);
   const expected = [...linuxParts.stdout.trim().split(/\s+/), ...macParts.stdout.trim().split(/\s+/)].filter(Boolean);
   assert.ok(expected.length >= 50, `expected >= 50 parts, got ${expected.length}`);
 
-  const runPlan = (missingStdout: string, eventName: string, ghStub = "", sleeps: string[] = []) => {
+  const runPlan = async (missingStdout: string, eventName: string, ghStub = "", sleeps: string[] = []) => {
     const tmp = mkdtempSync(join(tmpdir(), "mn-plan-"));
     try {
       const bin = join(tmp, "bin");
@@ -1999,9 +2040,8 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
       writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho "$*" >> "${sleepLog}"\n`, { mode: 0o755 });
       const outPath = join(tmp, "github_output");
       writeFileSync(outPath, "");
-      const res = spawnSync("bash", ["-c", planScript], {
+      const res = await spawnAsync("bash", ["-c", planScript], {
         cwd: root,
-        encoding: "utf8",
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
@@ -2025,7 +2065,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   };
 
   // Full --linux --mac set on workflow_dispatch: 100% covered, 0 dropped, 0 duplicated, wait-shell labels preserved.
-  const full = runPlan(expected.join("\n") + "\n", "workflow_dispatch");
+  const full = await runPlan(expected.join("\n") + "\n", "workflow_dispatch");
   const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string; slot: string; family: string }>;
   const s2 = JSON.parse(full.readers_matrix!).include as Array<{ parts: string; label: string; target: string; cas_slot: string }>;
   const now = JSON.parse(full.readers_now_matrix!).include as Array<{ parts: string }>;
@@ -2052,7 +2092,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   assert.equal(full.mac_runner, '["self-hosted","quick"]');
 
   // Empty missing list emits valid empty outputs.
-  const empty = runPlan("", "workflow_dispatch");
+  const empty = await runPlan("", "workflow_dispatch");
   assert.equal(empty.matrix, '{"include":[]}');
   assert.equal(empty.readers_now_matrix, '{"include":[]}');
   assert.equal(empty.readers_matrix, '{"include":[]}');
@@ -2060,11 +2100,11 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   assert.equal(empty.missing_mac_station_pion_list, "");
 
   const readers = (matrix: string) => (JSON.parse(matrix).include as { parts: string }[]).map(e => e.parts);
-  const independent = runPlan("mesh:linux-x64\nstation-pion:linux-x64\npion-reader:win32-x64\n", "workflow_dispatch");
+  const independent = await runPlan("mesh:linux-x64\nstation-pion:linux-x64\npion-reader:win32-x64\n", "workflow_dispatch");
   assert.deepEqual(readers(independent.matrix!), ["mesh:linux-x64"]);
   assert.deepEqual(readers(independent.readers_now_matrix!), ["station-pion:linux-x64", "pion-reader:win32-x64"]);
   assert.deepEqual(readers(independent.readers_matrix!), []);
-  const mixed = runPlan("shell-station:linux-x64\nstation-pion:linux-x64\nstation-pion:win32-x64\n", "workflow_dispatch");
+  const mixed = await runPlan("shell-station:linux-x64\nstation-pion:linux-x64\nstation-pion:win32-x64\n", "workflow_dispatch");
   assert.deepEqual(readers(mixed.matrix!), ["shell-station:linux-x64"]);
   assert.deepEqual(readers(mixed.readers_matrix!), ["station-pion:linux-x64"]);
   assert.deepEqual(readers(mixed.readers_now_matrix!), ["station-pion:win32-x64"]);
@@ -2085,7 +2125,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ["schedule", pipeline("in_progress", "completed success")],
     ["push", pipeline("", "in_progress ", "waiting", "999 in_progress ")],
   ] as const) {
-    const skipped = runPlan(missing, event, stub);
+    const skipped = await runPlan(missing, event, stub);
     assert.equal(skipped.matrix, '{"include":[]}');
     assert.equal(skipped.readers_matrix, '{"include":[]}');
     assert.equal(skipped.readers_now_matrix, '{"include":[]}');
@@ -2101,14 +2141,14 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ["push", pipeline("", "", "waiting")],
     ["push", pipeline("in_progress", "queued ", "waiting")],
   ] as const) {
-    const published = runPlan(missing, event, stub);
+    const published = await runPlan(missing, event, stub);
     assert.deepEqual(readers(published.readers_now_matrix!), ["station-pion:linux-x64"]);
     assert.equal(published.missing_mac_station_pion_list, "station-pion:darwin-arm64");
   }
-  runPlan(missing, "push", pipeline("queued", ""), ["2", "2", "2"]);
+  await runPlan(missing, "push", pipeline("queued", ""), ["2", "2", "2"]);
 
   // Schedule stops retrying once the same SHA already has >= 2 failed schedule runs (protects shared Mac runner).
-  const cappedSchedule = runPlan(
+  const cappedSchedule = await runPlan(
     "station-pion:darwin-arm64\n",
     "schedule",
     'case "$*" in *main-natives-linux.yml/runs*) echo "2" ;; *) exit 1 ;; esac',
@@ -2456,7 +2496,7 @@ exec "${process.execPath}" "$@"
   }
 });
 
-test("check-base and check-linux take what changed from plan's range, so a queue's PRs ahead never turn it into range=all", { skip: process.platform === "win32" }, () => {
+test("check-base and check-linux take what changed from plan's range, so a queue's PRs ahead never turn it into range=all", { skip: process.platform === "win32" }, async () => {
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   for (const job of ["check-base", "check-linux"]) {
     const body = new RegExp(`\\n  ${job}:\\n([\\s\\S]*?)\\n  [a-z][a-z0-9-]*:\\n`).exec(yml)?.[1];
@@ -2464,7 +2504,7 @@ test("check-base and check-linux take what changed from plan's range, so a queue
     const block = /^ {10}if \[ "\$range" != all \]; then\n[\s\S]*?^ {10}fi$/m.exec(body!)?.[0];
     assert.ok(block, `${job}: its .github/ escalation block`);
     assert.doesNotMatch(block!, /merge-base/, `${job}: no diff from merge-base origin/main`);
-    const run = (range: string, gitOut: string, gitExit = 0) => {
+    const run = async (range: string, gitOut: string, gitExit = 0) => {
       const tmp = mkdtempSync(join(tmpdir(), "check-range-"));
       try {
         const bin = join(tmp, "bin");
@@ -2473,8 +2513,7 @@ test("check-base and check-linux take what changed from plan's range, so a queue
         writeFileSync(join(tmp, "git-out"), gitOut);
         writeFileSync(join(bin, "git"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${join(tmp, "calls")}"\ncat "${join(tmp, "git-out")}"\nexit "$GIT_EXIT"\n`);
         chmodSync(join(bin, "git"), 0o755);
-        const res = spawnSync("bash", ["-euo", "pipefail", "-c", `range='${range}'\n${block!.replace(/^ {10}/gm, "")}\necho "range=$range"`], {
-          encoding: "utf8",
+        const res = await spawnAsync("bash", ["-euo", "pipefail", "-c", `range='${range}'\n${block!.replace(/^ {10}/gm, "")}\necho "range=$range"`], {
           env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GIT_EXIT: String(gitExit) },
         });
         assert.ifError(res.error);
@@ -2485,36 +2524,36 @@ test("check-base and check-linux take what changed from plan's range, so a queue
       }
     };
     // 1. range=all: git is never asked and the range stays all.
-    const all = run("all", "", 1);
+    const all = await run("all", "", 1);
     assert.deepEqual([all.status, all.out, all.calls], [0, "range=all", []], `${job}: all`);
     // 2. Only product files: the two-dot range alone is diffed and kept.
-    const plain = run("aaa..bbb", "pion/client-core/x.pion\nstation/src/y.ts\n");
+    const plain = await run("aaa..bbb", "pion/client-core/x.pion\nstation/src/y.ts\n");
     assert.deepEqual([plain.status, plain.out, plain.calls], [0, "range=aaa..bbb", ["diff --name-only aaa..bbb"]], `${job}: product files`);
     // 3. Only a workflow the escalation leaves out: kept.
-    const exempt = run("aaa..bbb", ".github/workflows/pion-station-main.yml\n");
+    const exempt = await run("aaa..bbb", ".github/workflows/pion-station-main.yml\n");
     assert.deepEqual([exempt.status, exempt.out], [0, "range=aaa..bbb"], `${job}: exempt workflow`);
     // 4. The pipeline itself (among many lines, so a closed pipe cannot pass for no match): all.
     const many = Array.from({ length: 5000 }, (_, i) => `.github/workflows/pipeline.yml\n.github/x${i}.yml`).join("\n");
-    const ci = run("aaa..bbb", many + "\n");
+    const ci = await run("aaa..bbb", many + "\n");
     assert.deepEqual([ci.status, ci.out], [0, "range=all"], `${job}: pipeline.yml`);
     // 5. git cannot diff the range: the step fails, never runs as if nothing changed.
-    const broken = run("aaa..bbb", "", 128);
+    const broken = await run("aaa..bbb", "", 128);
     assert.notEqual(broken.status, 0, `${job}: a failed diff fails`);
     assert.doesNotMatch(broken.out, /range=/, `${job}: a failed diff runs nothing after it`);
   }
 });
 
-test("station-host reuses a private C driver name only for the same compiler command", (t) => {
-  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+test("CLI reuses a private C driver name only for the same compiler command", async (t) => {
+  const sh = readFileSync(join(root, "pion/cli/scripts/build.sh"), "utf8");
   const dir = mkdtempSync(join(tmpdir(), "station-cc-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // Run the target and wrapper sections without downloading Zig or compiling the host.
-  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
+  // Run the target and wrapper sections without downloading Zig or compiling the CLI.
+  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('# pionc compiles every'));
   const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc'));
-  function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-", sha = "a".repeat(40)) {
+  async function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-") {
     const bin = mkdtempSync(join(dir, "bin-"));
     const work = mkdtempSync(join(dir, prefix));
-    const name = execFileSync("bash", ["-euc", `
+    const name = (await execChecked("bash", ["-euc", `
       ensure_zig() { echo zig; }
       ${targets}
       cc_extra+=("$flag")
@@ -2525,24 +2564,63 @@ test("station-host reuses a private C driver name only for the same compiler com
         test -x "$(command -v "$CC")"
         echo "$CC"
       '
-    `], { encoding: "utf8", env: { ...process.env, root, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
+    `], { env: { ...process.env, root, bin, work, target, flag, hash, CLI_HOST_CC: "0" } })).trim();
     return name;
   }
-  const mac = driver("darwin-arm64");
+  const mac = await driver("darwin-arm64");
   assert.match(mac, /^station-cc-[a-f0-9]{64}$/);
-  assert.equal(driver("darwin-arm64"), mac);
-  assert.equal(driver("darwin-arm64", "shasum"), mac);
-  assert.notEqual(driver("darwin-arm64", "sha256sum", "-Os"), mac);
-  assert.notEqual(driver("darwin-arm64", "sha256sum", "-O2", "build-", "b".repeat(40)), mac);
-  const linux = driver("linux-x64");
+  assert.equal(await driver("darwin-arm64"), mac);
+  assert.equal(await driver("darwin-arm64", "shasum"), mac);
+  assert.notEqual(await driver("darwin-arm64", "sha256sum", "-Os"), mac);
+  const linux = await driver("linux-x64");
   assert.match(linux, /^station-cc-[a-f0-9]{64}$/);
   assert.notEqual(linux, mac);
-  assert.notEqual(linux, driver("linux-arm64"));
-  assert.equal(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), mac);
-  const windows = driver("win32-arm64");
+  assert.notEqual(linux, await driver("linux-arm64"));
+  assert.equal(await driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), mac);
+  const windows = await driver("win32-arm64");
   assert.match(windows, /^station-cc-[a-f0-9]{64}$/);
-  assert.equal(windows, driver("win32-arm64"));
-  assert.notEqual(windows, driver("win32-x64"));
+  assert.equal(await driver("win32-arm64"), windows);
+  assert.notEqual(windows, await driver("win32-x64"));
+});
+
+test("station-host gives pionc the target driver and the pinned revision", () => {
+  const sh = readFileSync(join(root, "pion/station-host/scripts/build.sh"), "utf8");
+  const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
+  const exportCC = sh.split("\n").find((line) => line.startsWith("export CC="));
+  assert.ok(exportCC);
+  function driver(target: string, sha = "a".repeat(40)) {
+    return execFileSync("bash", ["-euc", `
+      ensure_zig() { echo zig; }
+      ${targets}
+      ${exportCC}
+      echo "$CC"
+    `], { encoding: "utf8", env: { ...process.env, target, PION_SHA: sha } }).trim();
+  }
+  assert.match(driver("linux-x64"), /^zig cc -target x86_64-linux-gnu\.2\.28 /);
+  assert.match(driver("win32-arm64"), /^zig cc -target aarch64-windows-gnu /);
+  assert.match(driver("darwin-arm64"), /^cc -arch arm64 /);
+  assert.notEqual(driver("linux-x64"), driver("linux-x64", "b".repeat(40)));
+});
+
+test("station builds reject a manifest for another runtime, linker or target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-provenance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pionc = join(dir, "pionc");
+  const rt = join(dir, "pion_rt.o");
+  writeFileSync(pionc, '#!/bin/sh\ntest "$*" = "provenance --json -- out" && echo "$MANIFEST"\n', { mode: 0o755 });
+  writeFileSync(rt, "runtime");
+  const hash = createHash("sha256").update("runtime").digest("hex");
+  function verify(target: string, linker: string) {
+    const manifest = { target, link: { linker_kind: linker, rt_sha256: hash } };
+    return spawnSync("sh", ["pion/station/scripts/ensure-pionc.sh", "--verify-provenance", "out", "amd64_sysv"], {
+      cwd: root, encoding: "utf8", env: { ...process.env, PIONC: pionc, PION_RT_LIB: rt, MANIFEST: JSON.stringify(manifest) },
+    });
+  }
+  assert.equal(verify("amd64_sysv", "lld").status, 0);
+  assert.match(verify("arm64", "lld").stderr, /target or linker/);
+  assert.match(verify("amd64_sysv", "ld64").stderr, /target or linker/);
+  writeFileSync(rt, "other");
+  assert.match(verify("amd64_sysv", "lld").stderr, /linked runtime/);
 });
 
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {
@@ -2664,7 +2742,7 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
   }
 });
 
-test("wait-shell and acquire-pipeline-natives find the run by PR head and verify the receipt by merge SHA", { skip: process.platform === "win32" }, (t) => {
+test("wait-shell and acquire-pipeline-natives find the run by PR head and verify the receipt by merge SHA", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-head-sha-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin"), out = join(dir, "out"), calls = join(dir, "calls.log");
@@ -2707,9 +2785,8 @@ exit 1
     PIPELINE_HEAD_SHA: "prhead111",
     GH_TOKEN: "test-token",
   };
-  const acq = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
+  const acq = await spawnAsync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "10", out, "mesh"], {
     cwd: root,
-    encoding: "utf8",
     env,
   });
   assert.equal(acq.status, 0, acq.stderr + acq.stdout);
@@ -2734,9 +2811,8 @@ fi
 exit 1
 `);
   chmodSync(join(bin, "gh"), 0o755);
-  const wait = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), "mesh:linux-x64"], {
+  const wait = await spawnAsync("bash", [join(root, "scripts/wait-shell.sh"), "mesh:linux-x64"], {
     cwd: root,
-    encoding: "utf8",
     timeout: 10000,
     env: { ...env, WAIT_SHELL_POLL_SLEEP: "1", WAIT_SHELL_NO_RUN_GRACE: "0" },
   });
@@ -2747,7 +2823,7 @@ exit 1
   assert.doesNotMatch(waitLog, /mergecommit999|&event=push/);
 });
 
-test("pion-station checks out the pipeline merge tree while pion-station-main still pins the PR head", () => {
+test("pion-station checks out the pipeline merge tree while pion-station-main still pins the PR head", async () => {
   const expectedRef = "ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}";
   for (const [name, minCount] of [
     ["pion-station-main.yml", 12],
@@ -2761,9 +2837,9 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
     }
     // Read the same ref for a literal mapping and for the retry's YAML alias.
     const jobs: Record<string, { steps?: { uses?: string; with?: { ref?: string } }[] }> =
-      JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e",
+      JSON.parse(await execChecked("ruby", ["-ryaml", "-rjson", "-e",
         'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true).fetch("jobs"))',
-      ], { input: wf, encoding: "utf8" }));
+      ], { input: wf }));
     let count = 0;
     for (const [job, config] of Object.entries(jobs)) {
       for (const step of config.steps ?? []) {
@@ -2824,22 +2900,6 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
     "pion/cli/scripts/build.sh", "pion/launcher/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh", "pion/updater/scripts/build.sh",
   ]);
   assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 7, "the definition and the six Pion builders' calls");
-});
-
-test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
-  const had = Object.hasOwn(process.env, "PION_TOKEN");
-  const before = process.env.PION_TOKEN;
-  try {
-    process.env.PION_TOKEN = "ghs_secret";
-    const env = rustEnv({ CARGO_TARGET_DIR: "/tmp/t" });
-    assert.equal("PION_TOKEN" in env, false);
-    assert.equal(env.CARGO_TARGET_DIR, "/tmp/t");
-    assert.equal(env.CARGO_INCREMENTAL, "0");
-    assert.equal(process.env.PION_TOKEN, "ghs_secret", "the process keeps its own");
-  } finally {
-    if (had) process.env.PION_TOKEN = before;
-    else delete process.env.PION_TOKEN;
-  }
 });
 
 /// Plan's natives step (pipeline.yml) run on a plan of these flags, with a node that answers every part asked missing:
@@ -3520,12 +3580,12 @@ esac`);
   await runCases(cases);
 });
 
-test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split on macos-26 (MINI1=off), one entry on Mini1", { skip: process.platform === "win32" }, () => {
+test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split on macos-26 (MINI1=off), one entry on Mini1", { skip: process.platform === "win32" }, async () => {
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
   const body = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml)![1]!.replace(/^          /gm, "");
-  const run = (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
+  const run = async (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
     try {
       const bin = join(tmp, "bin");
@@ -3542,8 +3602,8 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
       writeFileSync(join(tmp, "plan"), Object.entries(flags).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
       const out = join(tmp, "out");
       writeFileSync(out, "");
-      const res = spawnSync("bash", ["-euo", "pipefail", "-c", body.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
-        cwd: root, encoding: "utf8",
+      const res = await spawnAsync("bash", ["-euo", "pipefail", "-c", body.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
+        cwd: root,
         env: { ...process.env, MAC_DESKTOP_BUILD: "false", ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
       });
       assert.equal(res.status, 0, res.stderr + res.stdout);
@@ -3558,32 +3618,32 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
   const slots = (kv: Record<string, string>) => (JSON.parse(kv.mac_matrix!).include as Entry[]).map((e) => e.slot).sort();
 
   // main with MINI1=off and every part missing: each heavy Apple part on its own VM, every part once
-  const offMain = run("off", "refs/heads/main", {});
+  const offMain = await run("off", "refs/heads/main", {});
   assert.equal(offMain.natives_mac_runner, '"macos-26"');
   assert.deepEqual(slots(offMain), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
   assert.deepEqual((JSON.parse(offMain.mac_matrix!).include as Entry[]).flatMap((e) => e.parts.split(" ")).sort(), offMain.missing_mac_list!.split(" ").sort());
   assert.equal(offMain.branch_manifests, "");
 
   // the failing main: only the iOS shells missing (client/shell changed)
-  const ios = run("off", "refs/heads/main", {}, "push", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64"]);
+  const ios = await run("off", "refs/heads/main", {}, "push", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64"]);
   assert.deepEqual(slots(ios), ["shell-ios-arm64", "shell-ios-sim-arm64"]);
   assert.equal(ios.natives_mac_manifests, "natives-mac-shell-ios-arm64 natives-mac-shell-ios-sim-arm64");
 
   // main on Mini1: one entry, as before
-  const onMain = run("on", "refs/heads/main", {});
+  const onMain = await run("on", "refs/heads/main", {});
   assert.equal(onMain.natives_mac_runner, '["self-hosted","quick"]');
   assert.deepEqual(slots(onMain), ["default"]);
   assert.equal(onMain.natives_mac_manifests, "natives-mac");
 
   // a queue run with MINI1=off: each entry's manifest in branch_manifests
-  const queue = run("off", "refs/heads/gh-readonly-queue/main/pr-42", { check_mac: "true" }, "merge_group");
+  const queue = await run("off", "refs/heads/gh-readonly-queue/main/pr-42", { check_mac: "true" }, "merge_group");
   assert.deepEqual(slots(queue), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64"]);
   const manifests = queue.branch_manifests!.split(" ");
   for (const m of queue.natives_mac_manifests!.split(" ")) assert.ok(manifests.includes(m), m);
   assert.ok(!manifests.includes("natives-mac") || queue.natives_mac_manifests!.split(" ").includes("natives-mac"));
 
   // a branch with no Mac checks: nothing planned
-  const quiet = run("off", "refs/heads/feat/x", { check_mac: "false" });
+  const quiet = await run("off", "refs/heads/feat/x", { check_mac: "false" });
   assert.equal(quiet.mac_matrix, '{"include":[]}');
   assert.equal(quiet.natives_mac_manifests, "");
   assert.doesNotMatch(quiet.branch_manifests!, /natives-mac(?!-reader|-shell-station|-station-pion)/);
@@ -3591,7 +3651,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
   // main-natives-linux.yml's plan: the same split for publish-mac
   const mn = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const mnScript = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(mn)![1]!.replace(/^          /gm, "");
-  const mnRun = (mini1: string, missing: string[]) => {
+  const mnRun = async (mini1: string, missing: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mn-mac-matrix-"));
     try {
       const bin = join(tmp, "bin");
@@ -3603,8 +3663,8 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
       chmodSync(join(bin, "gh"), 0o755);
       const out = join(tmp, "out");
       writeFileSync(out, "");
-      const res = spawnSync("bash", ["-c", mnScript.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
-        cwd: root, encoding: "utf8",
+      const res = await spawnAsync("bash", ["-c", mnScript.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
+        cwd: root,
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: "AFK-surf/monoid", GITHUB_SHA: "deadbeef" },
       });
       assert.equal(res.status, 0, res.stderr + res.stdout);
@@ -3615,12 +3675,29 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
       rmSync(tmp, { recursive: true, force: true });
     }
   };
-  const mnOff = mnRun("off", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "launcher:darwin-arm64", "pion-reader:darwin-arm64"]);
+  const mnOff = await mnRun("off", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "launcher:darwin-arm64", "pion-reader:darwin-arm64"]);
   assert.deepEqual(slots(mnOff), ["default", "shell-ios-arm64", "shell-ios-sim-arm64"]);
   assert.equal(mnOff.missing_mac_reader_list, "pion-reader:darwin-arm64");
-  assert.deepEqual(slots(mnRun("on", ["shell-apple:ios-arm64", "launcher:darwin-arm64"])), ["default"]);
-  assert.equal(mnRun("off", ["pion-reader:darwin-arm64"]).mac_matrix, '{"include":[]}');
-  assert.equal(mnRun("off", []).mac_matrix, '{"include":[]}');
+  assert.deepEqual(slots(await mnRun("on", ["shell-apple:ios-arm64", "launcher:darwin-arm64"])), ["default"]);
+  assert.equal((await mnRun("off", ["pion-reader:darwin-arm64"])).mac_matrix, '{"include":[]}');
+  assert.equal((await mnRun("off", [])).mac_matrix, '{"include":[]}');
+});
+});
+
+test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
+  const had = Object.hasOwn(process.env, "PION_TOKEN");
+  const before = process.env.PION_TOKEN;
+  try {
+    process.env.PION_TOKEN = "ghs_secret";
+    const env = rustEnv({ CARGO_TARGET_DIR: "/tmp/t" });
+    assert.equal("PION_TOKEN" in env, false);
+    assert.equal(env.CARGO_TARGET_DIR, "/tmp/t");
+    assert.equal(env.CARGO_INCREMENTAL, "0");
+    assert.equal(process.env.PION_TOKEN, "ghs_secret", "the process keeps its own");
+  } finally {
+    if (had) process.env.PION_TOKEN = before;
+    else delete process.env.PION_TOKEN;
+  }
 });
 
 test("check-linux keeps native handoff and bounds history only on explicit planner approval", () => {

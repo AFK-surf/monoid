@@ -70,6 +70,7 @@ const cases: [string, boolean, boolean][] = [
   // (the binaries' keys do not read the test: they come from the release, published by main)
   ["station/side/pion-station-sessions-host-e2e.test.ts", true, false],
   ["station/test/sessions-host-ops.json", true, false],
+  ["scripts/g3-timeout.mjs", true, false],
   // (their own unit tests run in pion-station-main.yml's and pion-station.yml's jobs; their notes run nothing)
   ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false, false],
   ["pion/station/packages/js_json/src/js_json_test.pion", false, false],
@@ -198,7 +199,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const host = check.slice(gateStart, check.indexOf(step) + step.length);
   assert.match(host, /^  if part station && .*touches_but "\$g3_paths" "\$g3_paths_but"; then\n(?: *#.*\n)* *remembered /);
   assert.doesNotMatch(host, /prep station|after station/);
-  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
+  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/g3-timeout\.mjs 120000 -- node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
   assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-reporter=tap --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts > "\$tap"/);
   assert.match(step, /grep -qx "# skipped 0" "\$tap" \|\| \{/);
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
@@ -1109,6 +1110,22 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
       [...readFileSync(join(src, file), "utf8").matchAll(/^test "([^"]+)"/gm)].map((m) => m[1]!));
     assert.equal(names.filter((name) => name.includes(filter!)).length, 1, pkg);
   }
+
+  // Keep macOS host_sessions ext_now fixture list in lockstep between pipeline.yml and macos-pion-cache.yml.
+  const extractExtList = (src: string) => {
+    const m = /ext_now=\$\(\s*find \\\n([\s\S]*?)^\s*-type f -print0/m.exec(src);
+    assert.ok(m, "missing ext_now find block");
+    return m[1]!.split("\n").map((l) => l.replace(/\\\s*$/, "").trim()).filter(Boolean);
+  };
+  const macSessionsJobStart = pipeline.indexOf("\n  station-host-macos-sessions:\n");
+  assert.ok(macSessionsJobStart >= 0, "pipeline.yml has station-host-macos-sessions");
+  const macSessionsJobEnd = pipeline.slice(macSessionsJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
+  const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
+  assert.deepEqual(extractExtList(warmer), extractExtList(macSessionsJob), "ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+  assert.match(warmer, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
+  assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
+  assert.match(warmer, /pion-station-reach-host-sessions-darwin-arm64-v1-\$\{tc_sha\}-\$\{pionc_sha\}/);
+  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v1-\$\{toolchain_rev\}-\$\{pionc_sha\}/);
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");

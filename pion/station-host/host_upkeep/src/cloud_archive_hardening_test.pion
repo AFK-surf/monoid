@@ -122,48 +122,48 @@ fn hr_put_u32_be(buf : Array[Byte], v : Int) -> Unit {
   buf.push((v & 0xFF).to_byte())
 }
 
-fn hr_crc32(data : Array[Byte], start : Int, end : Int) -> Int {
-  let mut crc : Int = -1
-  for i in start..<end {
-    crc = crc ^ (data[i].to_int() & 0xFF)
+fn hr_crc32_table() -> Array[Int] {
+  let table : Array[Int] = []
+  for n in 0..<256 {
+    let mut c = n
     for _ in 0..<8 {
-      if (crc & 1) != 0 {
-        crc = ((crc >> 1) & 0x7FFFFFFF) ^ 0xEDB88320
+      if (c & 1) != 0 {
+        c = ((c >> 1) & 0x7FFFFFFF) ^ 0xEDB88320
       } else {
-        crc = (crc >> 1) & 0x7FFFFFFF
+        c = (c >> 1) & 0x7FFFFFFF
       }
     }
+    table.push(c)
+  }
+  table
+}
+
+fn hr_crc32(table : Array[Int], data : Array[Byte], start : Int, end : Int) -> Int {
+  let mut crc : Int = -1
+  for i in start..<end {
+    let idx = (crc ^ (data[i].to_int() & 0xFF)) & 0xFF
+    crc = table[idx] ^ ((crc >> 8) & 0x00FFFFFF)
   }
   crc ^ -1
 }
 
-fn hr_png_chunk(out : Array[Byte], name : String, payload : Array[Byte]) -> Unit {
+fn hr_png_chunk(table : Array[Int], out : Array[Byte], name : String, payload : Array[Byte]) -> Unit {
   hr_put_u32_be(out, payload.length())
   let start = out.length()
   let nb = name.to_bytes()
   for i in 0..<4 { out.push(nb[i]) }
   for b in payload { out.push(b) }
-  hr_put_u32_be(out, hr_crc32(out, start, out.length()))
+  hr_put_u32_be(out, hr_crc32(table, out, start, out.length()))
 }
 
-fn hr_put_bits(out : Array[Byte], acc : Array[Int], bits : Int, nbits : Int) -> Unit {
-  acc[0] = acc[0] | (bits << acc[1])
-  acc[1] = acc[1] + nbits
-  while acc[1] >= 8 {
-    out.push((acc[0] & 0xFF).to_byte())
-    acc[0] = (acc[0] >> 8) & 0x00FFFFFF
-    acc[1] = acc[1] - 8
-  }
-}
-
-fn hr_put_rev_bits(out : Array[Byte], acc : Array[Int], code : Int, nbits : Int) -> Unit {
+fn hr_rev_bits(code : Int, nbits : Int) -> Int {
   let mut rev = 0
   for i in 0..<nbits {
     if ((code >> (nbits - 1 - i)) & 1) != 0 {
       rev = rev | (1 << i)
     }
   }
-  hr_put_bits(out, acc, rev, nbits)
+  rev
 }
 
 /// Pure-Pion genuine 24-bit RGB PNG generator (`3840x2160` 4K or `1280x720` HD) with size > `bundle_item_max`
@@ -215,38 +215,63 @@ fn hr_synth_png(w : Int, h : Int) -> Bytes {
   // Remaining rows: PNG Up filter (byte 2) followed by `w * 3` zero bytes (exact copy of previous row).
   let tail_rows = h - raw_rows
   if tail_rows > 0 {
-    let acc : Array[Int] = [0, 0]
+    let rev50 = hr_rev_bits(50, 8)
+    let rev48 = hr_rev_bits(48, 8)
+    let rev197 = hr_rev_bits(197, 8)
+    let lit2_0 = rev50 | (rev48 << 8)
+    let stride_mod = stride % 65521
     // BFINAL=1, BTYPE=01 (fixed Huffman) -> 3 bits: 1, 1, 0 = 0b011 = 3.
-    hr_put_bits(idat, acc, 3, 3)
+    let mut acc_bits = 3
+    let mut acc_len = 3
     for _ in 0..<tail_rows {
       // Update Adler-32 for `[2, 0, 0, ..., 0]` (length = stride):
       // `a` increases by 2 once; `b` adds `a_new` `stride` times.
       a = a + 2
       if a >= 65521 { a = a - 65521 }
-      b = (b + a * (stride % 65521)) % 65521
+      b = (b + a * stride_mod) % 65521
       // Literal 2 (fixed Huffman 8-bit code 48 + 2 = 50), then literal 0 (code 48).
-      hr_put_rev_bits(idat, acc, 50, 8)
-      hr_put_rev_bits(idat, acc, 48, 8)
+      acc_bits = acc_bits | (lit2_0 << acc_len)
+      acc_len = acc_len + 16
+      while acc_len >= 8 {
+        idat.push((acc_bits & 0xFF).to_byte())
+        acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+        acc_len = acc_len - 8
+      }
       // Remaining `w * 3 - 1` zeros as (length=258, dist=1) back-references + literal 0 tail.
       let mut z = w * 3 - 1
       while z >= 258 {
         // Symbol 285 (length 258): 8-bit code 192 + (285 - 280) = 197; dist 1: 5-bit code 0.
-        hr_put_rev_bits(idat, acc, 197, 8)
-        hr_put_bits(idat, acc, 0, 5)
+        acc_bits = acc_bits | (rev197 << acc_len)
+        acc_len = acc_len + 13
+        while acc_len >= 8 {
+          idat.push((acc_bits & 0xFF).to_byte())
+          acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+          acc_len = acc_len - 8
+        }
         z = z - 258
       }
       while z > 0 {
-        hr_put_rev_bits(idat, acc, 48, 8)
+        acc_bits = acc_bits | (rev48 << acc_len)
+        acc_len = acc_len + 8
+        idat.push((acc_bits & 0xFF).to_byte())
+        acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+        acc_len = acc_len - 8
         z = z - 1
       }
     }
     // End-of-block symbol 256: 7-bit code 0.
-    hr_put_bits(idat, acc, 0, 7)
-    if acc[1] > 0 {
-      idat.push((acc[0] & 0xFF).to_byte())
+    acc_len = acc_len + 7
+    while acc_len >= 8 {
+      idat.push((acc_bits & 0xFF).to_byte())
+      acc_bits = (acc_bits >> 8) & 0x00FFFFFF
+      acc_len = acc_len - 8
+    }
+    if acc_len > 0 {
+      idat.push((acc_bits & 0xFF).to_byte())
     }
   }
   hr_put_u32_be(idat, (b << 16) | a)
+  let crc_table = hr_crc32_table()
   let out : Array[Byte] = [0x89.to_byte(), 0x50.to_byte(), 0x4E.to_byte(), 0x47.to_byte(), 0x0D.to_byte(), 0x0A.to_byte(), 0x1A.to_byte(), 0x0A.to_byte()]
   let ihdr : Array[Byte] = []
   hr_put_u32_be(ihdr, w)
@@ -256,9 +281,9 @@ fn hr_synth_png(w : Int, h : Int) -> Bytes {
   ihdr.push(0.to_byte())
   ihdr.push(0.to_byte())
   ihdr.push(0.to_byte())
-  hr_png_chunk(out, "IHDR", ihdr)
-  hr_png_chunk(out, "IDAT", idat)
-  hr_png_chunk(out, "IEND", [])
+  hr_png_chunk(crc_table, out, "IHDR", ihdr)
+  hr_png_chunk(crc_table, out, "IDAT", idat)
+  hr_png_chunk(crc_table, out, "IEND", [])
   let res = Bytes::new(out.length())
   for i in 0..<out.length() { res[i] = out[i] }
   res

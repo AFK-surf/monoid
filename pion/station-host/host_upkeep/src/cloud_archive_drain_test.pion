@@ -12,11 +12,28 @@ import "station_sys"
 fn drain_incompressible(n : Int) -> Bytes {
   let out = Bytes::new(n)
   let mut state = 11L
-  for i in 0..<n {
+  let mut i = 0
+  let limit = n - 7
+  while i < limit {
     state = state ^ (state << 13L)
     state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
     state = state ^ (state << 17L)
     out[i] = (state & 0xFFL).to_int().to_byte()
+    out[i + 1] = ((state >> 8L) & 0xFFL).to_int().to_byte()
+    out[i + 2] = ((state >> 16L) & 0xFFL).to_int().to_byte()
+    out[i + 3] = ((state >> 24L) & 0xFFL).to_int().to_byte()
+    out[i + 4] = ((state >> 32L) & 0xFFL).to_int().to_byte()
+    out[i + 5] = ((state >> 40L) & 0xFFL).to_int().to_byte()
+    out[i + 6] = ((state >> 48L) & 0xFFL).to_int().to_byte()
+    out[i + 7] = ((state >> 56L) & 0xFFL).to_int().to_byte()
+    i = i + 8
+  }
+  while i < n {
+    state = state ^ (state << 13L)
+    state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    state = state ^ (state << 17L)
+    out[i] = (state & 0xFFL).to_int().to_byte()
+    i = i + 1
   }
   out
 }
