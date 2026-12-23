@@ -95,6 +95,47 @@ fn recent_feishu_connect(db : sql_db::Db, data : String, session : String) -> St
   ""
 }
 
+/// The Slack connect of `want_ws` another station (or the Hub) serves for a call this station has no bot of its own for,
+/// None where none fits. `bot` names one by its id (with or without its `@origin`) or bot name. With no `bot`: the
+/// chat's own connect from before it moved off this station (the same id with an `@origin` now), else the one bound to
+/// the chat's runtime, else the only one. Several that fit alike are never guessed between.
+fn remote_slack_bot(data : String, bot : String, session_connect : String, session_runtime : String, want_ws : String) -> Result[Option[String], String] {
+  if want_ws == "" { return Ok(None) }
+  let ids : Array[String] = []
+  let named : Array[String] = []
+  let by_id : Array[String] = []
+  let by_name : Array[String] = []
+  let by_runtime : Array[String] = []
+  let wanted = http::ascii_lower(if bot != "" { bot } else { session_connect })
+  match remote_connects_kept(data) {
+    Obj(fs) => for f in fs {
+      let desc = prop(f.1, "described")
+      if field(f.1, "station") == "" || field(desc, "kind") != "slack" || field(desc, "workspace") != want_ws { continue }
+      let name = field(desc, "botName")
+      let id = http::ascii_lower(f.0)
+      if bot != "" && id == wanted { return Ok(Some(f.0)) }
+      ids.push(f.0)
+      named.push(if name != "" { f.0 + " (" + name + ")" } else { f.0 })
+      if wanted != "" && http::ascii_lower(connect_known_of(f.0, "").0) == wanted { by_id.push(f.0) }
+      if bot != "" && name != "" && http::ascii_lower(name) == wanted { by_name.push(f.0) }
+      if session_runtime != "" && field(prop(desc, "bind"), "runtime") == session_runtime { by_runtime.push(f.0) }
+    }
+    _ => ()
+  }
+  if ids.length() == 0 { return Ok(None) }
+  if by_id.length() == 1 { return Ok(Some(by_id[0])) }
+  if bot != "" {
+    if by_id.length() == 0 && by_name.length() == 1 { return Ok(Some(by_name[0])) }
+    if by_id.length() + by_name.length() > 1 {
+      return Err("multiple Slack bots match " + bot + ": pass bot as one of these ids: " + named.join(", "))
+    }
+    return Err("no enabled Slack bot matching " + bot + " in this workspace; bot is one of: " + named.join(", "))
+  }
+  if by_runtime.length() == 1 { return Ok(Some(by_runtime[0])) }
+  if ids.length() == 1 { return Ok(Some(ids[0])) }
+  Err("multiple Slack bots available (" + named.join(", ") + "): pass bot to choose one")
+}
+
 /// The connect a slack_api or feishu_api call goes to, and the station serving it.
 fn resolve_api_connect(
   db : sql_db::Db,
@@ -149,6 +190,31 @@ fn resolve_api_connect(
   match local_res {
     Ok(id) => Ok(ApiConnect::{id,station:"",plane:None})
     Err(e) => {
+      // This station has no such Slack bot (several of its own are for the caller to choose from): one of the
+      // workspace's that another station or the Hub serves. One asked for, or the chat's own under its new id, goes
+      // before the Hub fallback; one only guessed goes after it.
+      let remote : Option[Result[Option[String], String]] = if is_slack && !named && !e.starts_with("multiple Slack bots") {
+        Some(remote_slack_bot(data, bot_arg, session_connect, session_runtime, want_ws))
+      } else {
+        None
+      }
+      let served : Option[Result[ApiConnect, String]] = match remote {
+        Some(Ok(Some(id))) => match remote_api_station(data, id, true, want_ws, is_slack) {
+          Ok(Some(station)) => if plane.is_none() {
+            Some(Err(if station == station_mesh::HUB_PEER { "The workspace Hub is unavailable" } else { "station mesh unavailable" }))
+          } else {
+            Some(Ok(ApiConnect::{id,station,plane}))
+          }
+          Ok(None) => None
+          Err(said) => Some(Err(said))
+        }
+        _ => None
+      }
+      match (served, remote) {
+        (Some(t), Some(Ok(Some(id)))) if bot_arg != "" || connect_known_of(id, "").0 == session_connect => return t
+        (_, Some(Err(said))) if bot_arg != "" => return Err(said)
+        _ => ()
+      }
       // Off-actor Hub fallback: if a named/session connect was removed or disabled locally and this
       // workspace has Hub connectors, defer resolution to `connect_pool` (`run_connect_api_job`) so
       // the sessions actor never blocks on `connect.list`.
@@ -158,6 +224,11 @@ fn resolve_api_connect(
           Some(p) if p.has_hub_connectors() => return Ok(ApiConnect::{id:fallback_id,station:"",plane})
           _ => ()
         }
+      }
+      match (served, remote) {
+        (Some(t), _) => return t
+        (None, Some(Err(said))) => return Err(said)
+        _ => ()
       }
       Err(e)
     }

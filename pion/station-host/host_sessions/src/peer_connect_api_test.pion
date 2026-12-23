@@ -91,7 +91,7 @@ test "a peer station's Slack connect is the call's, never a missing local one" (
     Err(e) => debug_assert(e == "unknown Slack conversation: C9/99.9", "unknown to: " + e)
     Ok(_) => panic("unknown to must fail")
   }
-  // `bot` picks among this station's bots, as before.
+  // `bot` naming none of the workspace's bots calls no other one.
   match pca_resolve(db, data, pca_args([("bot", "nobody")]), true, "sl@st-b") {
     Err(e) => debug_assert(e != "station mesh unavailable", "bot looks here: " + e)
     Ok(t) => debug_assert(t.station == "", "bot is local")
@@ -100,6 +100,47 @@ test "a peer station's Slack connect is the call's, never a missing local one" (
   match pca_resolve(db, data, pca_args([("connect", "hub-sl")]), true, "") {
     Err(e) => debug_assert(e == "The workspace Hub is unavailable", "hub: " + e)
     Ok(_) => panic("no plane must not resolve")
+  }
+  db.close()
+}
+
+fn pca_learn_bot(data : String, local : String, station : String, ws : String, name : String, runtime : String) -> Unit {
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("botName", base_codec::json_str(name)),
+    ("bind", pca_args([("runtime", runtime)])),
+  ])
+  debug_assert(remote_connect_learn(data, local, station, desc).is_ok(), "learn " + local)
+}
+
+test "slack_api finds a bot another station serves by its name, by the chat's id from before it moved, or by runtime" (w : World) {
+  station_sys::set_world(w)
+  let data = pca_dir("bots")
+  let db = pca_db()
+  debug_assert(remote_slack_bot(data, "Nobody", "", "claude", "ws_a") == Ok(None), "none kept")
+  pca_learn_bot(data, "ember@st-b", "st-b", "ws_a", "Claude-Bot", "claude")
+  pca_learn_bot(data, "gem@st-b", "st-b", "ws_a", "Gem-Bot", "agy")
+  pca_learn_bot(data, "far@st-c", "st-c", "ws_b", "Far-Bot", "claude")
+  pca_learn(data, "fs@st-b", "st-b", "feishu", "ws_a")
+  debug_assert(remote_slack_bot(data, "claude-bot", "", "agy", "ws_a") == Ok(Some("ember@st-b")), "by name")
+  debug_assert(remote_slack_bot(data, "gem@st-b", "ember", "claude", "ws_a") == Ok(Some("gem@st-b")), "by whole id")
+  debug_assert(remote_slack_bot(data, "gem", "", "claude", "ws_a") == Ok(Some("gem@st-b")), "by id alone")
+  debug_assert(remote_slack_bot(data, "", "gem", "claude", "ws_a") == Ok(Some("gem@st-b")), "the chat's own, moved")
+  debug_assert(remote_slack_bot(data, "", "chat", "claude", "ws_a") == Ok(Some("ember@st-b")), "bound to the runtime")
+  // Several that fit alike, or one of another workspace or provider, are never picked.
+  match remote_slack_bot(data, "", "chat", "codex", "ws_a") {
+    Err(e) => debug_assert(e.contains("ember@st-b (Claude-Bot)") && e.contains("gem@st-b") && !e.contains("far@st-c") && !e.contains("fs@st-b"), "names them: " + e)
+    Ok(_) => panic("never guessed")
+  }
+  debug_assert(remote_slack_bot(data, "Far-Bot", "", "claude", "ws_a").is_err(), "another workspace's bot")
+  debug_assert(remote_slack_bot(data, "fs", "", "claude", "ws_a").is_err(), "a Feishu connect")
+  // The call reaches the serving station (no mesh here), not this station's config.
+  for args in [pca_args([("bot", "Claude-Bot")]), pca_args([])] {
+    match pca_resolve(db, data, args, true, "ember") {
+      Err(e) => debug_assert(e == "station mesh unavailable", "goes to the peer: " + e)
+      Ok(t) => panic("no plane must not resolve: " + t.id)
+    }
   }
   db.close()
 }
