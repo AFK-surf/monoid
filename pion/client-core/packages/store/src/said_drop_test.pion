@@ -15,7 +15,9 @@ test "entry_edit and said_drop DDL currentness predicates distinguish legacy vs 
   sd_must(!sql_said_drop_current(legacy_drop), "legacy said_drop must not be current")
   sd_must(sql_said_drop_current(sql_said_drop_trigger()), "new said_drop must be current")
 
-  let objs = schema_objects_sql()
-  sd_must(objs.contains("'entry_edit'"), "schema_objects_sql fetches entry_edit DDL")
-  sd_must(objs.contains("'said_drop'"), "schema_objects_sql fetches said_drop DDL")
+  sd_must(schema_object_state("index", "entry", "entry_edit", legacy_edit) == Some("drift"), "legacy entry_edit drifts")
+  sd_must(schema_object_state("index", "entry", "entry_edit", sql_entry_edit_index()) == Some("match"), "current entry_edit matches")
+  sd_must(schema_object_state("trigger", "entry", "said_drop", legacy_drop) == Some("drift"), "legacy said_drop drifts")
+  sd_must(schema_object_state("trigger", "entry", "said_drop", sql_said_drop_trigger()) == Some("match"), "current said_drop matches")
+  sd_must(schema_object_state("table", "chat_unread", "chat_unread", "") == None, "wrong type chat_unread ignored")
 }

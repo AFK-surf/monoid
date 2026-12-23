@@ -10,7 +10,7 @@ import "shell"
 import "sql"
 import "store"
 
-let CTL_SCHEMA_HEAD : String = "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*'"
+let CTL_SCHEMA_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
 let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
@@ -66,8 +66,20 @@ fn ctl_note(read : CtlRead, stmt : String, args : base_codec::Json, res : shell:
     shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
       match r {
         base_codec::Json::Arr(cols) => {
-          let n = match cols[at] { base_codec::Json::Str(t) => t; _ => "" }
-          let v = match cols[at + 1] { base_codec::Json::Str(t) => t; _ => "" }
+          let (n, v) = if at == 0 && (group == "chat_" || group == "log_") {
+            let typ = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+            let tbl = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+            let nm = match cols[2] { base_codec::Json::Str(t) => t; _ => "" }
+            let raw = match cols[3] { base_codec::Json::Str(t) => t; _ => "" }
+            match store::schema_object_state(typ, tbl, nm, raw) {
+              Some(s) => (nm, s)
+              None => continue
+            }
+          } else {
+            let nm = match cols[at] { base_codec::Json::Str(t) => t; _ => "" }
+            let raw_val = match cols[at + 1] { base_codec::Json::Str(t) => t; _ => "" }
+            (nm, raw_val)
+          }
           if group == "chat_" && !names.contains(n) { continue }
           if group == "log_" && !n.starts_with("log_bytes_") && !n.starts_with("entry_preview_") { continue }
           read.bytes += n.to_bytes().length() + v.to_bytes().length()
@@ -179,8 +191,8 @@ test "a current account's open reads chat's and the logs' objects as 'match', as
   let (again, at) = ctl_reopen(s, db, "ctl-steady", asked)
   ctl_must(ctl_ran(s, at, "FROM sqlite_master") == 1, "one shared schema scan")
   ctl_must(asked.chat.asked == 1 && asked.log.asked == 1, "each read once: " + asked.chat.asked.to_string() + " " + asked.log.asked.to_string())
-  ctl_must(asked.chat.places > 20 && asked.chat.places == asked.chat.values, "chat places " + asked.chat.places.to_string() + " values " + asked.chat.values.to_string())
-  ctl_must(asked.log.places > 10 && asked.log.places == asked.log.values, "log places " + asked.log.places.to_string() + " values " + asked.log.values.to_string())
+  ctl_must(asked.chat.places == 0 && asked.chat.values == 0, "chat places " + asked.chat.places.to_string() + " values " + asked.chat.values.to_string())
+  ctl_must(asked.log.places == 0 && asked.log.values == 0, "log places " + asked.log.places.to_string() + " values " + asked.log.values.to_string())
   for n in ctl_chat_names() {
     ctl_must(asked.chat.answers.get(n) == Some("match"), n + ": " + asked.chat.answers.get(n).unwrap_or("(none)"))
   }

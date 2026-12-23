@@ -1,5 +1,4 @@
 import "sql"
-import "base_codec"
 
 fn build_schema_told_clean(groups : Array[Array[(String, String)]]) -> Array[Array[(String, String)]] {
   let out : Array[Array[(String, String)]] = []
@@ -11,54 +10,128 @@ fn build_schema_told_clean(groups : Array[Array[(String, String)]]) -> Array[Arr
   out
 }
 
-fn build_schema_objects_params(clean : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> Array[base_codec::Json] {
-  let params : Array[base_codec::Json] = []
-  for group in clean {
-    for pair in group { params.push(base_codec::json_str(pair.1)) }
-  }
-  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
-  params.push(base_codec::json_str(connect_running_prior_set_ddl()))
-  for pair in spaced_defs { params.push(base_codec::json_str(pair.1)) }
-  params
+fn build_name_set(names : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for name in names { out.set(name, true) }
+  out
 }
 
-fn build_schema_objects_sql(groups : Array[Array[(String, String)]], spaced_defs : Array[(String, String)]) -> String {
-  let told_names : Array[String] = []
+fn build_group_name_set(groups : Array[Array[(String, String)]]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
   for group in groups {
-    for pair in group { told_names.push(pair.0) }
+    for pair in group { out.set(pair.0, true) }
   }
-  let spaced_names : Array[String] = []
-  for pair in spaced_defs { spaced_names.push(pair.0) }
-  let indexes = chat_schema_indexes()
-  let triggers : Array[String] = []
-  for pair in chat_tag_triggers() { triggers.push(pair.0) }
-  // SQLite has a separate namespace for triggers. A trigger with an index's
-  // name cannot stand in for the index, nor can a trigger on another table.
-  let index_names = indexes.copy()
-  for n in ["pending_station", "pending_unlisted", "changing_thread"] { index_names.push(n) }
-  let kinds = " AND (type = 'index' OR name NOT IN (" + sql_names(index_names) + "))" +
-  " AND ((type = 'trigger' AND tbl_name = 'chat') OR name NOT IN (" + sql_names(triggers) + "))" +
-  " AND (type = 'table' OR name <> 'chat_counts')"
-  let told = told_names.length()
-  let spaced_n = spaced_names.length()
-  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' OR name GLOB 'moved_listed*' OR name GLOB 'profile_pace_part*' OR name IN (" + sql_names(told_names) + ") THEN CASE WHEN sql IN (" + sql_marks(told + 1) + ") THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' WHEN name GLOB 'station_*_overview_profiles' AND instr(sql,'DELETE FROM station_overview_profiles ')>0 THEN sql ELSE 'drift' END WHEN name IN (" + sql_names(spaced_names) + ") THEN CASE WHEN sql IN (" + sql_marks(spaced_n) + ") THEN 'match' ELSE sql END WHEN type='index' AND name IN (" + sql_names(indexes) + ") THEN 'present' WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN name = 'entry_person' THEN " + sql_has_all(ENTRY_PERSON_CURRENT) + " WHEN name = 'entry_edit' THEN " + sql_has_all(ENTRY_EDIT_CURRENT) + " WHEN name = 'said_drop' THEN " + sql_has_all(SAID_DROP_CURRENT) + " WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END WHEN name IN ('station_overview_profiles','md_kept','md_kept_used','md_kept_of','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop','chat_opened_named_drop_upd_v2') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*'" + kinds + " UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','" + CHAT_COUNTS_REMAKE + "') UNION ALL SELECT '', 'query_only' FROM pragma_query_only WHERE query_only"
+  out
+}
+
+fn build_pair_sql_set(groups : Array[Array[(String, String)]], extra : String) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for group in groups {
+    for pair in group { out.set(pair.1, true) }
+  }
+  if extra != "" { out.set(extra, true) }
+  out
+}
+
+fn build_schema_index_names() -> Map[String, Bool] {
+  let names = chat_schema_indexes()
+  for n in ["pending_station", "pending_unlisted", "changing_thread"] { names.push(n) }
+  build_name_set(names)
 }
 
 let SCHEMA_TOLD_GROUPS : Array[Array[(String, String)]] = schema_told_groups()
 let SCHEMA_TOLD_CLEAN : Array[Array[(String, String)]] = build_schema_told_clean(SCHEMA_TOLD_GROUPS)
+let SCHEMA_TOLD_NAMES : Map[String, Bool] = build_group_name_set(SCHEMA_TOLD_GROUPS)
+let SCHEMA_CHAT_WS_CLEAN : String = CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")
+let SCHEMA_TOLD_SQL_SET : Map[String, Bool] = build_pair_sql_set(SCHEMA_TOLD_CLEAN, SCHEMA_CHAT_WS_CLEAN)
+let SCHEMA_PRIOR_CONNECT_SET : String = connect_running_prior_set_ddl()
 let SCHEMA_LOG_TRIGGERS : Array[(String, String)] = log_triggers()
 let SCHEMA_TREE_TRIGGERS : Array[(String, String)] = md_kept_triggers()
 let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
-let SCHEMA_OBJECTS_SQL : String = build_schema_objects_sql(SCHEMA_TOLD_GROUPS, SCHEMA_SPACED_DEFS)
-let SCHEMA_OBJECTS_PARAMS : Array[base_codec::Json] = build_schema_objects_params(SCHEMA_TOLD_CLEAN, SCHEMA_SPACED_DEFS)
+let SCHEMA_SPACED_NAMES : Map[String, Bool] = build_group_name_set([SCHEMA_SPACED_DEFS])
+let SCHEMA_SPACED_SQL_SET : Map[String, Bool] = build_pair_sql_set([SCHEMA_SPACED_DEFS], "")
+let SCHEMA_CHAT_INDEX_SET : Map[String, Bool] = build_name_set(chat_schema_indexes())
+let SCHEMA_INDEX_NAME_SET : Map[String, Bool] = build_schema_index_names()
+let SCHEMA_CHAT_TRIGGER_SET : Map[String, Bool] = build_group_name_set([chat_tag_triggers()])
+let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
+  "station_overview_profiles",
+  "md_kept",
+  "md_kept_used",
+  "md_kept_of",
+  "chat_find",
+  "chat_find_recent",
+  "chat_find_gram",
+  "chat_find_put",
+  "chat_find_set",
+  "chat_find_drop",
+  "chat_opened_named_drop_upd_v2",
+])
+let SCHEMA_OBJECTS_SQL : String =
+"SELECT type, tbl_name, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','" +
+CHAT_COUNTS_REMAKE +
+"') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
+"UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
 
-// Check names together. Data-derived tables still check the stored definitions and their backfill markers when all
-// objects are present: SQLite compares each with the statement this core makes (`IF NOT EXISTS` aside, each naming its
-// own object) and answers 'match' for one kept as made, so the cold read returns no trigger bodies but those another
-// reader takes apart (`md_kept`, `chat_find`). Of `schema_told_groups` anything else is 'drift'; of
-// `schema_spaced_defs` its statement, told apart by `spaced` as before (an older core's spacing kept as it made it).
-fn schema_objects_sql() -> String {
+// Check names and stored definitions together with a tiny static query (zero bound params).
+// Classification runs in Pion against prebuilt maps so SQLite does not re-parse a giant CASE/IN query on every open.
+pub fn schema_objects_sql() -> String {
   SCHEMA_OBJECTS_SQL
+}
+
+fn is_schema_told_name(name : String) -> Bool {
+  name.starts_with("session_detail_jobs_") ||
+  name.starts_with("chat_running_counts") ||
+  name.starts_with("chat_ws_counts") ||
+  name == "chat_ws_group" ||
+  name.starts_with("session_connect_") ||
+  name.starts_with("chat_tag_counts") ||
+  name.starts_with("moved_listed") ||
+  name.starts_with("profile_pace_part") ||
+  SCHEMA_TOLD_NAMES.contains(name)
+}
+
+/// Classifies a row from `SCHEMA_OBJECTS_SQL` (`type`, `tbl_name`, `name`, `sql`):
+/// returns `None` for namespace-mismatched `sqlite_master` rows, or `Some(state)` matching
+/// the former SQLite `CASE` projection (`"match"`, `"drift"`, `"prior"`, `"present"`, `"made"`,
+/// `"query_only"`, raw DDL, meta value, or `""`).
+pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_sql : String) -> Option[String] {
+  if typ == "meta" || typ == "made" || typ == "query_only" {
+    return Some(raw_sql)
+  }
+  // SQLite has a separate namespace for triggers. A trigger with an index's
+  // name cannot stand in for the index, nor can a trigger on another table.
+  if typ != "index" && SCHEMA_INDEX_NAME_SET.contains(name) { return None }
+  if !(typ == "trigger" && tbl_name == "chat") && SCHEMA_CHAT_TRIGGER_SET.contains(name) { return None }
+  if typ != "table" && name == "chat_counts" { return None }
+  if is_schema_told_name(name) {
+    if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { return Some("match") }
+    if name == "session_connect_set" && raw_sql == SCHEMA_PRIOR_CONNECT_SET { return Some("prior") }
+    if name.length() >= 26 && name.starts_with("station_") && name.ends_with("_overview_profiles") && raw_sql.contains("DELETE FROM station_overview_profiles ") {
+      return Some(raw_sql)
+    }
+    return Some("drift")
+  }
+  if SCHEMA_SPACED_NAMES.contains(name) {
+    if raw_sql != "" && SCHEMA_SPACED_SQL_SET.contains(raw_sql) { return Some("match") }
+    return Some(raw_sql)
+  }
+  if typ == "index" && SCHEMA_CHAT_INDEX_SET.contains(name) { return Some("present") }
+  if name == "chat_marks" {
+    return Some(if raw_sql.contains("coalesce(led, 0) = 0") { "match" } else { "drift" })
+  }
+  if name == "entry_person" {
+    return Some(if ddl_has_all(raw_sql, ENTRY_PERSON_CURRENT) { "match" } else { "drift" })
+  }
+  if name == "entry_edit" {
+    return Some(if ddl_has_all(raw_sql, ENTRY_EDIT_CURRENT) { "match" } else { "drift" })
+  }
+  if name == "said_drop" {
+    return Some(if ddl_has_all(raw_sql, SAID_DROP_CURRENT) { "match" } else { "drift" })
+  }
+  if name == "station" { return Some("") }
+  if SCHEMA_RAW_SQL_NAMES.contains(name) { return Some(raw_sql) }
+  Some("")
 }
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
@@ -88,13 +161,6 @@ fn sql_names(names : Array[String]) -> String {
   quoted.join(",")
 }
 
-/// SQLite's `instr` for `ddl_has_all`: 'match' where `sql` holds every part, else 'drift'.
-fn sql_has_all(parts : Array[String]) -> String {
-  let asks : Array[String] = []
-  for p in parts { asks.push("instr(sql, '" + p.replace("'", "''") + "') > 0") }
-  "CASE WHEN " + asks.join(" AND ") + " THEN 'match' ELSE 'drift' END"
-}
-
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
   let groups = SCHEMA_TOLD_GROUPS
@@ -106,14 +172,21 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let active = groups[8]
   let active_fill = groups[9]
   let spaced_defs = SCHEMA_SPACED_DEFS
-  match db.all(SCHEMA_OBJECTS_SQL, params=SCHEMA_OBJECTS_PARAMS) {
+  match db.all(SCHEMA_OBJECTS_SQL) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
-        let name = sql::col_text(row, 0)
-        names.set(name, true)
-        let stmt = sql::col_text(row, 1)
-        if stmt != "" || name == CHAT_COUNTS_REMAKE { station_triggers.set(name, stmt) }
+        let typ = sql::col_text(row, 0)
+        let tbl_name = sql::col_text(row, 1)
+        let name = sql::col_text(row, 2)
+        let raw_sql = sql::col_text(row, 3)
+        match schema_object_state(typ, tbl_name, name, raw_sql) {
+          None => ()
+          Some(stmt) => {
+            names.set(name, true)
+            if stmt != "" || name == CHAT_COUNTS_REMAKE { station_triggers.set(name, stmt) }
+          }
+        }
       }
     }
   }

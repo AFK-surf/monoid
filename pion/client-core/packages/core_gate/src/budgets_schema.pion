@@ -162,10 +162,27 @@ fn budget_deferred_backfill(g : Budgets,world : World) -> Result[Unit,String] {
   g.dbs.push(d)
   let gs = d.gs
   let reads : Array[base_codec::Json] = []
-  for item in d.log { if ba_table(item.sql,"transcript") { reads.push(js(item.sql)) } }
-  if g.print { io_println(world,encoded(jobj([("label",js("pre-bot cold open")),("bytes",ji(d.count.bytes)),("transcriptReads",jarr(reads))]))) }
+  let schema_sql = store::schema_objects_sql()
+  let mut schema_calls = 0
+  let mut schema_bytes = 0
+  for item in d.log {
+    if ba_table(item.sql,"transcript") { reads.push(js(item.sql)) }
+    if item.op == "sql.all" && item.sql == schema_sql {
+      schema_calls += 1
+      for row in item.rows {
+        if row is base_codec::Json::Arr(cols) {
+          for col in cols {
+            if col is base_codec::Json::Str(s) { schema_bytes += s.to_bytes().length() }
+          }
+        }
+      }
+    }
+  }
+  if g.print { io_println(world,encoded(jobj([("label",js("pre-bot cold open")),("bytes",ji(d.count.bytes)),("schemaCalls",ji(schema_calls)),("schemaBytes",ji(schema_bytes)),("transcriptReads",jarr(reads))]))) }
   ba_eq(jarr(reads),jarr([]),"no cold transcript scan")?
-  ensure(d.count.bytes < 80000,"cold bytes: "+d.count.bytes.to_string())?
+  ensure(schema_calls == 1,"schema inventory calls: "+schema_calls.to_string())?
+  ensure(d.count.bytes - schema_bytes < 80000,"cold bytes (excluding schema inventory): "+(d.count.bytes-schema_bytes).to_string())?
+  ensure(d.count.bytes < 160000,"cold bytes (total): "+d.count.bytes.to_string())?
   let indexes = "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('said_station_at','said_at','slack_said_at') ORDER BY name"
   let marker = "SELECT value FROM meta WHERE key='slack_said_bot_backfill'"
   ensure(gs.all(indexes,[])?.length() == 0 && !ba_person_ddl(gs)?.contains("$.at"),"large indexes not deferred")?
