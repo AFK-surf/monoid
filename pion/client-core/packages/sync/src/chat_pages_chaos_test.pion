@@ -8,8 +8,6 @@ import "prop"
 import "protocol"
 import "sql"
 
-let CHAOS_PAGES_SEEDS : Int = 25
-
 /// The station's `/events` stream; one opened from `since=` resumes there while the station `resumes`, else says
 /// `missed`.
 fn chaos_pages_stream(st : ChaosStation) -> StationEventStream {
@@ -502,14 +500,46 @@ fn pg_replay(cmds : Array[PgCmd]) -> Option[prop::PropFailure] {
   run.settle()
 }
 
-test "chat pages chaos: paging vs live entries, late pages, stream drops (25 cases)" {
-  prop::check_commands("chat pages chaos", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 1..9)" {
+  prop::check_commands("chat pages chaos", prop::config(9, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }
 
-test "chat pages chaos: held latest page, missed resumes (25 cases)" {
-  prop::check_commands("chat pages chaos held", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 10..17)" {
+  prop::check_commands("chat pages chaos", prop::config(8, max_shrink_steps=150, first_seed=10), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }
 
-test "chat pages chaos: person sends while paging, faults on sends (25 cases)" {
-  prop::check_commands("chat pages chaos sends", prop::config(CHAOS_PAGES_SEEDS, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+test "chat pages chaos: paging vs live entries, late pages, stream drops (seeds 18..25)" {
+  prop::check_commands("chat pages chaos", prop::config(8, max_shrink_steps=150, first_seed=18), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, false, 0, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 1..9)" {
+  prop::check_commands("chat pages chaos held", prop::config(9, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 10..17)" {
+  prop::check_commands("chat pages chaos held", prop::config(8, max_shrink_steps=150, first_seed=10), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: held latest page, missed resumes (seeds 18..25)" {
+  prop::check_commands("chat pages chaos held", prop::config(8, max_shrink_steps=150, first_seed=18), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 40, true, 50, false) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 1..5)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=1), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 6..10)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=6), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 11..15)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=11), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 16..20)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=16), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
+}
+
+test "chat pages chaos: person sends while paging, faults on sends (seeds 21..25)" {
+  prop::check_commands("chat pages chaos sends", prop::config(5, max_shrink_steps=150, first_seed=21), fn(rng : prop::Rng) -> Array[PgCmd] { pg_cmds(rng, 50, rng.chance(0.5), 30, true) }, pg_replay, pg_cmd_show, simplify=Some(pg_cmd_simpler))
 }

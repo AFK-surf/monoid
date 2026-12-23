@@ -317,10 +317,11 @@ test "entry_span on an older database: nothing counted on open, read counted til
   s.dispose()
 }
 
-test "entry.span fills a thread of 200,000 entries under the register's step budget, where counting it whole cannot" {
+test "entry.span fills a thread of 140,000 entries under the register's step budget, where counting it whole cannot" {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  // 140,000 rows exceed both the step budget (~16 VM steps/row -> ~2.24M > 2M MAINT_STEP_STEPS) and steps==40 (81,920).
   let db = es_older(s, "es-long", fn(d : sql::Sql) -> Unit {
-    es_run(d, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 200000) INSERT INTO entry (station, thread, n, json) SELECT 's', 1, n, '{}' FROM r")
+    es_run(d, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 140000) INSERT INTO entry (station, thread, n, json) SELECT 's', 1, n, '{}' FROM r")
     es_run(d, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 2, 1, '{}'), ('t', 1, 5, '{}')")
   })
   let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))

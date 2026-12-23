@@ -17,13 +17,19 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))
-  for i in 0..<500 {
-    let id = "child-" + i.to_string()
-    let session = "s-" + i.to_string()
-    cor_chat(db, "ws/a", id, session, if i < 5 { 0 } else { 1 }, i.to_double(), id, i + 1)
-    targets.push(("ws/a", session))
-  }
-  for i in 0..<400 { cor_chat(db, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'child-'||i, 's-'||i, 'child-'||i, i+1, CASE WHEN i < 5 THEN 0 ELSE 1 END, CAST(i AS REAL), 0, " +
+    "json_object('id', 'child-'||i, 'session', 's-'||i, 'title', 'child-'||i, 'thread', i+1) FROM r"
+  ))
+  for i in 0..<500 { targets.push(("ws/a", "s-" + i.to_string())) }
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 399) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
   // Finish the derived columns before reopening. Otherwise both index
   // hints can be absent while the open defers the remaining rows.
   cor_must(!cor_ok(store::derive_chat_step_in(db, 1000)), "all rows derived")
@@ -46,8 +52,18 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
   }
   cor_ok(reader.exec("BEGIN IMMEDIATE"))
-  for i in 400..<1195 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
-  for i in 0..<500 { cor_chat(reader, "ws/b", "foreign-" + i.to_string(), "s-" + i.to_string(), 0, i.to_double(), "foreign", 7000 + i) }
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(400) UNION ALL SELECT i+1 FROM r WHERE i < 1194) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/b', 'foreign-'||i, 's-'||i, 'foreign', 7000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'foreign-'||i, 'session', 's-'||i, 'title', 'foreign', 'thread', 7000+i) FROM r"
+  ))
   cor_ok(reader.exec("COMMIT"))
   let check = fn(n : Int, scan : Bool, mixed : Bool) -> Unit {
     let group : Array[(String, String)] = []
@@ -126,7 +142,12 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let few : Array[(String, String)] = []
   for i in 0..<8 { few.push(targets[i]) }
   cor_ok(reader.exec("BEGIN IMMEDIATE"))
-  for i in 1195..<4100 { cor_chat(reader, "ws/a", "other-" + i.to_string(), "other", 0, i.to_double(), "more", 1000 + i) }
+  cor_ok(reader.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1195) UNION ALL SELECT i+1 FROM r WHERE i < 4099) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'other-'||i, 'other', 'more', 1000+i, 0, CAST(i AS REAL), 0, " +
+    "json_object('id', 'other-'||i, 'session', 'other', 'title', 'more', 'thread', 1000+i) FROM r"
+  ))
   cor_ok(reader.exec("COMMIT"))
   for n in [16, 40, 80, 127, 128, 500] { check(n, n >= 128, false) }
   cor_must(cor_ok(store::chat_listed_active_matches(reader, few)).length() == 5, "dense station point reads")
@@ -179,11 +200,17 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM r WHERE i < 13499) " +
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) " +
+    "SELECT 'ws/a', 'chat-0123456789abcdef-'||i, " +
+    "CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, " +
+    "'讨论客户端会话列表的加载速度和历史消息归档策略', i+1, CASE WHEN i < 1500 THEN 0 ELSE 1 END, CAST(i AS REAL), 0, " +
+    "json_object('id', 'chat-0123456789abcdef-'||i, 'session', CASE WHEN i%5=0 THEN 's-'||i ELSE 'chat-0123456789abcdef-'||i END, 'title', '讨论客户端会话列表的加载速度和历史消息归档策略', 'thread', i+1) FROM r"
+  ))
   for i in 0..<13500 {
     let id = "chat-0123456789abcdef-" + i.to_string()
-    let title = "讨论客户端会话列表的加载速度和历史消息归档策略"
     let session = if i % 5 == 0 { "s-" + i.to_string() } else { id }
-    cor_chat(db, "ws/a", id, session, if i < 1500 { 0 } else { 1 }, i.to_double(), title, i + 1)
     // Spread the archived lookups across the session index.
     if i < 10 || (i >= 1500 && i < 13300 && i % 20 == 0) { targets.push(("ws/a", session)) }
   }

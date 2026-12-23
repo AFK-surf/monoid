@@ -27,6 +27,7 @@ fn sw_core(rt : effect::Runtime) -> ClientCore {
 /// `n` messages over them (every eleventh with no time, the rest a few hundred times shared), every third with an
 /// entry kept.
 fn sw_seed(core : ClientCore, n : Int) -> Unit {
+  mt_run(core.db, "BEGIN IMMEDIATE")
   for st in [DL_ST, SW_ST2] {
     for th in 1..=20 {
       let doc = if th == 6 {
@@ -68,6 +69,7 @@ fn sw_seed(core : ClientCore, n : Int) -> Unit {
       ])
     }
   }
+  mt_run(core.db, "COMMIT")
   let chats = sql::col_int(mt_rows(core.db, "SELECT count(*) FROM chat WHERE archived = 0 AND thread IS NOT NULL")[0], 0)
   let found = sql::col_int(mt_rows(core.db, "SELECT count(*) FROM said WHERE instr(lower(text), 'deploy') > 0")[0], 0)
   sw_must(chats == 38 && found > 0, "seeded: " + chats.to_string() + " chats, " + found.to_string() + " found")
@@ -140,7 +142,8 @@ fn sw_count(db : sql::Sql, st : String) -> Int {
 test "said walk: on real SQLite the parts find what one statement finds, each bounded, every row read once" {
   let rt = effect::Runtime::new()
   let core = sw_core(rt)
-  sw_seed(core, 1500)
+  // 800 rows keep both stations past 256 (533 + 267 -> 3 + 2 parts) and deploy well above 51 listed hits across all 432 cases.
+  sw_seed(core, 800)
   // Exercise the reverse walk alone for all 432 cases, even on a database that built its indexes at open.
   mt_run(core.db, "DROP INDEX IF EXISTS said_station_at")
   let n1 = sw_count(core.db, DL_ST)

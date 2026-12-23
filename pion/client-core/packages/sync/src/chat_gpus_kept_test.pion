@@ -188,18 +188,19 @@ fn cgk_plain_profile(st : Int, i : Int) -> String {
 }
 
 /// A Colab account with `n` machines, machine `k` serving session `s-<k % 3>` (each third on station `st1`'s chat).
-fn cgk_colab_profile(st : Int, i : Int, n : Int, checked_at : String) -> String {
+fn cgk_colab_profile(st : Int, i : Int, n : Int, checked_at : String, pad : String = "") -> String {
   let ms = StringBuilder::new()
+  let extra = if pad.length() > 0 { ",\"pad\":\"" + pad + "\"" } else { "" }
   for k in 0..<n {
     if k > 0 { ms.write_string(",") }
     let at = if k % 3 == 2 { ",\"station\":\"st1\"" } else { "" }
-    ms.write_string("{\"id\":\"vm-" + st.to_string() + "-" + i.to_string() + "-" + k.to_string() + "\",\"gpu\":\"L4\",\"highRam\":false,\"rateHourly\":4.24,\"pool\":{\"startedAt\":1797100000000,\"chat\":{\"session\":\"s-" + (k % 3).to_string() + "\"" + at + "}}}")
+    ms.write_string("{\"id\":\"vm-" + st.to_string() + "-" + i.to_string() + "-" + k.to_string() + "\",\"gpu\":\"L4\",\"highRam\":false,\"rateHourly\":4.24" + extra + ",\"pool\":{\"startedAt\":1797100000000,\"chat\":{\"session\":\"s-" + (k % 3).to_string() + "\"" + at + "}}}")
   }
   "{\"id\":\"colab-" + st.to_string() + "-" + i.to_string() + "\",\"name\":\"colab-" + i.to_string() + "\",\"email\":\"lin-colab+" + st.to_string() + "-" + i.to_string() + "@example.com\",\"service\":\"google-colab\",\"runtime\":\"colab\",\"runtimes\":[],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"model\":null,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"check\":null,\"login\":null,\"quota\":{\"state\":\"ok\",\"checkedAt\":" + checked_at + ",\"windows\":[],\"machines\":[" + ms.to_string() + "]}}"
 }
 
 /// Station `st`'s overview: `plain` big accounts, and Colab accounts with machines on every other station.
-fn cgk_overview(st : Int, plain : Int, checked_at : String, formerly : Array[String] = [], machines : Int = 4, colab : Option[Bool] = None) -> String {
+fn cgk_overview(st : Int, plain : Int, checked_at : String, formerly : Array[String] = [], machines : Int = 4, colab : Option[Bool] = None, pad : String = "") -> String {
   let ps = StringBuilder::new()
   for i in 0..<plain {
     if i > 0 { ps.write_string(",") }
@@ -208,7 +209,7 @@ fn cgk_overview(st : Int, plain : Int, checked_at : String, formerly : Array[Str
   if colab.unwrap_or(st % 2 == 1) {
     for i in 0..<2 {
       ps.write_string(",")
-      ps.write_string(cgk_colab_profile(st, i, machines, checked_at))
+      ps.write_string(cgk_colab_profile(st, i, machines, checked_at, pad=pad))
     }
   }
   let copies = if formerly.length() > 0 {
@@ -260,7 +261,7 @@ fn cgk_workspace(ws : String, ids : Array[Int]) -> String {
 
 /// `n` stations of `OPS_WS` (`st1`..), and 3 of `CGK_WS2` (`st21`..`st23`), each with `plain` big accounts, the odd
 /// ones (or those of `colab`, where it names any) with two Colab accounts of `machines` machines each.
-fn cgk_rig(n : Int, plain : Int, machines : Int = 4, colab : Array[Int] = []) -> CgkRig {
+fn cgk_rig(n : Int, plain : Int, machines : Int = 4, colab : Array[Int] = [], pad : String = "") -> CgkRig {
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -277,7 +278,7 @@ fn cgk_rig(n : Int, plain : Int, machines : Int = 4, colab : Array[Int] = []) ->
   for i in 1..=n {
     if i > 1 { core.attach_station_transport(addrs[i - 1], fs.transport(), workspace=OPS_WS) }
     let with_colab = if colab.length() > 0 { Some(colab.contains(i)) } else { None }
-    cgk_put(core.db, addrs[i - 1], cgk_overview(i, plain, "1797107500000", machines~, colab=with_colab))
+    cgk_put(core.db, addrs[i - 1], cgk_overview(i, plain, "1797107500000", machines~, colab=with_colab, pad=pad))
   }
   let addrs2 : Array[String] = []
   for i in [21, 22, 23] {
@@ -502,8 +503,13 @@ test "chat_gpus kept: two texts of one length and one CRC-32 are told apart" {
 }
 
 test "chat_gpus kept: the texts kept stay within their budget, and a station whose text is not kept is parsed again as it moves" {
-  // (what is kept of a part is cut to its machines: enough of them to pass the budget)
-  let r = cgk_rig(33, 50, machines=600)
+  // Pad each machine payload with valid JSON text so 5 odd stations (~541 KB each) exceed the 2 MB raw budget without
+  // inflating the object count across 33 x 50 profiles and 1,200 machines per odd station.
+  let pb = StringBuilder::new()
+  let chunk = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  for _ in 0..<900 { pb.write_string(chunk) }
+  let pad = pb.to_string()
+  let r = cgk_rig(9, 2, machines=3, pad=pad)
   let t = cgk_topic(r.addrs[0], "s-2")
   let _ = cgk_eval(r, t, "cold")
   let kept = r.core.chat_gpus_kept
@@ -524,11 +530,11 @@ test "chat_gpus kept: the texts kept stay within their budget, and a station who
   cgk_must(unkept >= 0, "a station past the budget keeps no text")
   let st = unkept + 1
   // (its overview written the same: its text not kept, parsed again)
-  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 50, "1797107500000", machines=600))
+  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 2, "1797107500000", machines=3, pad=pad))
   let same = cgk_eval(r, t, "unkept written the same")
   cgk_must(same.asked == 1 && same.parsed == 1, "a station whose text is not kept is parsed again, got " + cgk_cost(same))
   // (moved: what it says now is said)
-  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 50, "1797107500000", machines=2))
+  cgk_put(r.core.db, r.addrs[unkept], cgk_overview(st, 2, "1797107500000", machines=2, pad=pad))
   let moved = cgk_eval(r, t, "unkept moved")
   cgk_must(moved.parsed == 1 && !moved.said.contains("vm-" + st.to_string() + "-0-2\""), "the move said: " + cgk_cost(moved))
   let _ = cgk_hot(r, t, "kept again")
