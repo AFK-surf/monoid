@@ -95,22 +95,28 @@ class TestPackAndVerify(unittest.TestCase):
     def test_pack_and_verify_all_targets(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for target in ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"):
-                src = root / f"bin-{target}"
-                src.write_bytes(_sample_bin_bytes(target))
-                out = root / f"out-{target}"
-                manifest = mod.pack_native_artifact("station-pion", target, KEY_A, src, out)
-                self.assertEqual(manifest["schema_version"], 1)
-                self.assertEqual(manifest["part"], "station-pion")
-                self.assertEqual(manifest["target"], target)
-                self.assertEqual(manifest["native_key"], KEY_A)
-                self.assertEqual(manifest["asset_name"], f"station-pion-{target}-{KEY_A}.tar.gz")
-                if target.startswith("win32-"):
-                    self.assertEqual((out / "stillfail-station-pion.exe").stat().st_mode, src.stat().st_mode)
-                else:
-                    self.assertEqual(os.stat(out / mod.BIN_NAME).st_mode & 0o777, 0o755)
-                verified = mod.verify_extracted_dir(out, "station-pion", target, KEY_A)
-                self.assertEqual(verified, manifest)
+            for part, bin_base in (
+                ("station-pion", "stillfail-station-pion"),
+                ("pion-reader", "stillfail-pion"),
+                ("updater", "stillfail-updater"),
+            ):
+                for target in ("linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"):
+                    src = root / f"bin-{part}-{target}"
+                    src.write_bytes(_sample_bin_bytes(target))
+                    out = root / f"out-{part}-{target}"
+                    manifest = mod.pack_native_artifact(part, target, KEY_A, src, out)
+                    self.assertEqual(manifest["schema_version"], 1)
+                    self.assertEqual(manifest["part"], part)
+                    self.assertEqual(manifest["target"], target)
+                    self.assertEqual(manifest["native_key"], KEY_A)
+                    self.assertEqual(manifest["asset_name"], f"{part}-{target}-{KEY_A}.tar.gz")
+                    expected_bin = f"{bin_base}.exe" if target.startswith("win32-") else bin_base
+                    if target.startswith("win32-"):
+                        self.assertEqual((out / expected_bin).stat().st_mode, src.stat().st_mode)
+                    else:
+                        self.assertEqual(os.stat(out / expected_bin).st_mode & 0o777, 0o755)
+                    verified = mod.verify_extracted_dir(out, part, target, KEY_A)
+                    self.assertEqual(verified, manifest)
 
     def test_windows_rejects_invalid_pe_and_wrong_machine(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -219,14 +225,86 @@ class TestFetchNativeArtifact(unittest.TestCase):
         self.assertTrue(mod._is_valid_mg_run(run, REPO, path))
         self.assertFalse(mod._is_valid_mg_run(run, REPO, ".github/workflows/pion-station-main.yml"))
 
-    def _build_packed_zip(self, root: Path, target: str, native_key: str) -> Path:
-        src = root / f"src-{target}-{native_key[:6]}"
+    def _build_packed_zip(self, root: Path, target: str, native_key: str, part: str = "station-pion") -> Path:
+        src = root / f"src-{part}-{target}-{native_key[:6]}"
         src.write_bytes(_sample_bin_bytes(target))
-        packed = root / f"packed-{target}-{native_key[:6]}"
-        mod.pack_native_artifact("station-pion", target, native_key, src, packed)
-        zpath = root / f"{target}-{native_key[:6]}.zip"
+        packed = root / f"packed-{part}-{target}-{native_key[:6]}"
+        mod.pack_native_artifact(part, target, native_key, src, packed)
+        zpath = root / f"{part}-{target}-{native_key[:6]}.zip"
         _zip_dir(packed, zpath)
         return zpath
+
+    def test_fetch_pion_reader_and_updater_require_pipeline_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for part, bin_base in (("pion-reader", "stillfail-pion"), ("updater", "stillfail-updater")):
+                for target in ("linux-x64", "linux-arm64", "win32-x64", "win32-arm64"):
+                    zpath = self._build_packed_zip(root, target, KEY_A, part=part)
+                    art_name = mod.artifact_name_for(part, target, KEY_A)
+                    inbox = root / f"inbox-{part}-{target}"
+
+                    def fake_gh_json(api, path, token, deadline, _art=art_name):
+                        if f"/actions/artifacts?name={_art}&per_page=10" in path:
+                            return {
+                                "artifacts": [
+                                    {"id": 20, "name": _art, "expired": False, "archive_download_url": "https://example.invalid/wrong.zip", "workflow_run": {"id": 200}},
+                                    {"id": 21, "name": _art, "expired": False, "archive_download_url": "https://example.invalid/ok.zip", "workflow_run": {"id": 201}},
+                                ]
+                            }
+                        if path.endswith("/actions/runs/200"):
+                            return _make_run(run_id=200, path=".github/workflows/pion-station-main.yml")
+                        if path.endswith("/actions/runs/201"):
+                            return _make_run(run_id=201, path=".github/workflows/pipeline.yml")
+                        raise AssertionError(f"unexpected path: {path}")
+
+                    def fake_download(url, token, out_path, deadline, _zp=zpath):
+                        out_path.write_bytes(_zp.read_bytes())
+
+                    res = mod.fetch_native_artifact(
+                        part=part,
+                        target=target,
+                        native_key=KEY_A,
+                        inbox_dir=inbox,
+                        repo=REPO,
+                        token="tok",
+                        log=lambda _: None,
+                        gh_json_fn=fake_gh_json,
+                        gh_download_fn=fake_download,
+                    )
+                    self.assertEqual(res["hit"], "true")
+                    self.assertEqual(res["run_id"], "201")
+                    expected_asset = f"{part}-{target}-{KEY_A}.tar.gz"
+                    self.assertEqual(res["asset_name"], expected_asset)
+                    with tarfile.open(inbox / expected_asset, "r:gz") as tf:
+                        windows = target.startswith("win32-")
+                        name = f"{bin_base}.exe" if windows else bin_base
+                        self.assertEqual(sorted(m.name for m in tf.getmembers()), ["manifest.json", name])
+                        bin_member = tf.getmember(name)
+                        self.assertEqual(bin_member.mode & 0o777, 0o644 if windows else 0o755)
+                        self.assertEqual(tf.extractfile(bin_member).read(), _sample_bin_bytes(target))
+                        mf_data = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
+                        self.assertEqual(mf_data["part"], part)
+                        self.assertEqual(mf_data["target"], target)
+                        self.assertEqual(mf_data["key"], KEY_A)
+
+                    # Confirm a run from pion-station-main.yml alone is rejected for linux pion-reader/updater.
+                    if target.startswith("linux-"):
+                        res_wrong = mod.fetch_native_artifact(
+                            part=part,
+                            target=target,
+                            native_key=KEY_A,
+                            inbox_dir=root / f"inbox-wrong-{part}-{target}",
+                            repo=REPO,
+                            token="tok",
+                            log=lambda _: None,
+                            gh_json_fn=lambda api, path, tok, dl, _art=art_name: (
+                                {"artifacts": [{"id": 22, "name": _art, "expired": False, "archive_download_url": "https://example.invalid/w.zip", "workflow_run": {"id": 202}}]}
+                                if f"/actions/artifacts?name={_art}&per_page=10" in path
+                                else _make_run(run_id=202, path=".github/workflows/pion-station-main.yml")
+                            ),
+                            gh_download_fn=fake_download,
+                        )
+                        self.assertEqual(res_wrong, {"hit": "false"})
 
     def test_fetch_all_targets_writes_native_ts_compatible_tarball(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -416,6 +494,24 @@ class TestFetchNativeArtifact(unittest.TestCase):
             text = gh_out.read_text(encoding="utf-8")
             self.assertIn(f"artifact_name=mq-native-station-pion-linux-arm64-{KEY_A}", text)
             self.assertIn(f"asset_name=station-pion-linux-arm64-{KEY_A}.tar.gz", text)
+
+            src_win = root / "updater.exe"
+            src_win.write_bytes(_make_pe(0x8664))
+            gh_out_u = root / "gh_out_u.txt"
+            rc_u = mod.main([
+                "pack",
+                "--part", "updater",
+                "--target", "win32-x64",
+                "--native-key", KEY_A,
+                "--bin", str(src_win),
+                "--out-dir", str(root / "out-updater"),
+                "--github-output", str(gh_out_u),
+            ])
+            self.assertEqual(rc_u, 0)
+            u_text = gh_out_u.read_text(encoding="utf-8")
+            self.assertIn(f"artifact_name=mq-native-updater-win32-x64-{KEY_A}", u_text)
+            self.assertIn(f"asset_name=updater-win32-x64-{KEY_A}.tar.gz", u_text)
+            self.assertTrue((root / "out-updater" / "stillfail-updater.exe").is_file())
 
             gh_out2 = root / "gh_out2.txt"
             old_tok = os.environ.pop("GITHUB_TOKEN", None)

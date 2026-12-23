@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Pack and fetch verified merge_group `station-pion` native artifacts.
+"""Pack and fetch verified merge_group native artifacts (`station-pion`, `pion-reader`, `updater`).
 
 Security and correctness invariants:
-  - Content-addressed by `scripts/native.ts key station-pion <target>` (24-hex SHA-256
+  - Content-addressed by `scripts/native.ts key <part> <target>` (24-hex SHA-256
     prefix over all transitive sources, toolchain, and recipe): a matching `native_key`
     is strictly equivalent with zero staleness risk.
   - `fetch` accepts artifacts only from same-repo runs with `event == "merge_group"`,
     `status == "completed"`, and `conclusion == "success"` from the authoritative
-    producer workflow (`pion-station-main.yml` for Linux, `pipeline.yml` for macOS and Windows).
+    producer workflow (`pion-station-main.yml` for Linux `station-pion`, `pipeline.yml`
+    for macOS/Windows `station-pion` and all `pion-reader`/`updater` targets).
   - Both `pack` and `fetch` validate binary header magic and CPU architecture
     (ELF64 LE x86_64/aarch64, Mach-O 64-bit LE arm64 or PE32+ x64/ARM64) and per-file SHA-256 digests
     with zero unexpected files, symlinks, or path traversal.
@@ -38,10 +39,20 @@ import urllib.request
 import zipfile
 
 SCHEMA_VERSION = 1
-SUPPORTED_PARTS = frozenset({"station-pion"})
-BIN_NAME = "stillfail-station-pion"
+PART_BIN_NAMES: dict[str, str] = {
+    "station-pion": "stillfail-station-pion",
+    "pion-reader": "stillfail-pion",
+    "updater": "stillfail-updater",
+}
+SUPPORTED_PARTS = frozenset(PART_BIN_NAMES)
+BIN_NAME = PART_BIN_NAMES["station-pion"]
 KEY24_RE = re.compile(r"^[0-9a-f]{24}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+PIPELINE_SPEC: dict[str, str] = {
+    "workflow_file": "pipeline.yml",
+    "workflow_path": ".github/workflows/pipeline.yml",
+}
 
 TARGET_SPEC: dict[str, dict[str, str]] = {
     "linux-x64": {
@@ -52,23 +63,27 @@ TARGET_SPEC: dict[str, dict[str, str]] = {
         "workflow_file": "pion-station-main.yml",
         "workflow_path": ".github/workflows/pion-station-main.yml",
     },
-    "darwin-arm64": {
-        "workflow_file": "pipeline.yml",
-        "workflow_path": ".github/workflows/pipeline.yml",
-    },
-    "win32-x64": {
-        "workflow_file": "pipeline.yml",
-        "workflow_path": ".github/workflows/pipeline.yml",
-    },
-    "win32-arm64": {
-        "workflow_file": "pipeline.yml",
-        "workflow_path": ".github/workflows/pipeline.yml",
-    },
+    "darwin-arm64": PIPELINE_SPEC,
+    "win32-x64": PIPELINE_SPEC,
+    "win32-arm64": PIPELINE_SPEC,
 }
 
 
-def bin_name_for(target: str) -> str:
-    return BIN_NAME + ".exe" if target.startswith("win32-") else BIN_NAME
+def bin_name_for(target: str, part: str = "station-pion") -> str:
+    if part not in PART_BIN_NAMES:
+        raise ValueError(f"unsupported part: {part!r}")
+    base = PART_BIN_NAMES[part]
+    return base + ".exe" if target.startswith("win32-") else base
+
+
+def producer_spec_for(part: str, target: str) -> dict[str, str]:
+    if part not in SUPPORTED_PARTS:
+        raise ValueError(f"unsupported part: {part!r}")
+    if target not in TARGET_SPEC:
+        raise ValueError(f"unsupported target: {target!r}")
+    if part == "station-pion":
+        return TARGET_SPEC[target]
+    return PIPELINE_SPEC
 
 
 def validate_part_target_key(part: str, target: str, native_key: str) -> None:
@@ -175,7 +190,7 @@ def pack_native_artifact(
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    bin_name = bin_name_for(target)
+    bin_name = bin_name_for(target, part)
     dst_bin = out_dir / bin_name
     shutil.copy2(bin_path, dst_bin)
     if not target.startswith("win32-"):
@@ -225,7 +240,7 @@ def verify_extracted_dir(
     if manifest.get("asset_name") != expected_asset:
         raise ValueError(f"asset_name mismatch: {manifest.get('asset_name')!r} != {expected_asset!r}")
 
-    bin_name = bin_name_for(expected_target)
+    bin_name = bin_name_for(expected_target, expected_part)
     files = manifest.get("files")
     if not isinstance(files, dict) or set(files.keys()) != {bin_name}:
         raise ValueError(f"manifest.json files must contain exactly {bin_name!r}")
@@ -293,7 +308,7 @@ def write_native_inbox_tarball(
     tmp_path = Path(tmp_name)
     try:
         with tarfile.open(tmp_path, "w:gz") as tf:
-            bin_info = tf.gettarinfo(str(bin_path), arcname=bin_name_for(target))
+            bin_info = tf.gettarinfo(str(bin_path), arcname=bin_name_for(target, part))
             bin_info.mode = 0o644 if target.startswith("win32-") else 0o755
             bin_info.uid = 0
             bin_info.gid = 0
@@ -474,7 +489,7 @@ def fetch_native_artifact(
         log("mq-native-reuse: missing GITHUB_REPOSITORY or GITHUB_TOKEN; falling back")
         return {"hit": "false"}
 
-    spec = TARGET_SPEC[target]
+    spec = producer_spec_for(part, target)
     wf_file = spec["workflow_file"]
     wf_path = spec["workflow_path"]
     want_name = artifact_name_for(part, target, native_key)
@@ -531,7 +546,7 @@ def fetch_native_artifact(
             safe_extract_zip(zip_path, extract_dir)
             verify_extracted_dir(extract_dir, part, target, native_key)
             tar_path = write_native_inbox_tarball(
-                extract_dir / bin_name_for(target),
+                extract_dir / bin_name_for(target, part),
                 part=part,
                 target=target,
                 native_key=native_key,
@@ -568,7 +583,7 @@ def _emit_outputs(values: dict[str, str], github_output: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Pack or fetch verified merge_group station-pion native artifacts.")
+    parser = argparse.ArgumentParser(description="Pack or fetch verified merge_group native artifacts (station-pion, pion-reader, updater).")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_pack = sub.add_parser("pack", help="Verify binary magic and pack with manifest.json.")

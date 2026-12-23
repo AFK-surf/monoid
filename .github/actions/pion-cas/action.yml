@@ -21,6 +21,7 @@
 #   - `pion-station-git-v2-<lock-hash>` for station/station-main/station-test-harness slots
 #   - `pion-station-git-host-v2-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
 #     `pion-station-git-v2-` on a cold host cache)
+#   - `pion-updater-git-v1-<lock-hash>` for standalone `updater` slots (seeded from `pion-station-git-v2-`)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
 # manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml`, or for non-empty
@@ -88,9 +89,12 @@ runs:
         case "$SLOT" in
           *station-host-token*) scope=core ;;
           *station-host*|*station-pion*) scope=host ;;
+          natives-updater-*) scope=updater ;;
           natives-*)
             case " ${PARTS:-} " in
               *" station-pion:"*) scope=host ;;
+              *" pion-reader:"*) scope=station ;;
+              *" updater:"*) scope=updater ;;
             esac
             ;;
         esac
@@ -105,12 +109,14 @@ runs:
       run: |
         scope="${SCOPE:-}"
         case "$scope" in
-          host|station|core) ;;
-          *) echo "::error::Check the pion-cas scope output. Expected host, station or core."; exit 1 ;;
+          host|station|core|updater) ;;
+          *) echo "::error::Check the pion-cas scope output. Expected host, station, core or updater."; exit 1 ;;
         esac
         default_max_mb=256
         if [ "$scope" = host ]; then
           default_max_mb=640
+        elif [ "$scope" = updater ]; then
+          default_max_mb=128
         fi
         echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-$default_max_mb}" >> "$GITHUB_ENV"
         hashes=$(node "$GITHUB_ACTION_PATH/hash.mjs" "$scope")
@@ -119,6 +125,10 @@ runs:
           echo "git_prefix=pion-client-core-git-v2-" >> "$GITHUB_OUTPUT"
           echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
           echo "git_key=pion-client-core-git-v2-$locks" >> "$GITHUB_OUTPUT"
+        elif [ "$scope" = updater ]; then
+          echo "git_prefix=pion-updater-git-v1-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-updater-git-v1-$locks" >> "$GITHUB_OUTPUT"
         elif [ "$scope" = host ]; then
           if [ -f pion/station-host/pion.lock ] && [ -f pion/station/TOOLCHAIN ]; then
             host_rev=$(awk '
@@ -215,6 +225,8 @@ runs:
           )
         elif [ "$scope" = host ]; then
           lock_globs=('pion/station-host/pion.lock' 'pion/station-host/**/pion.lock')
+        elif [ "$scope" = updater ]; then
+          lock_globs=('pion/updater/pion.lock' 'pion/updater/**/pion.lock')
         else
           lock_globs=(
             'pion/station/pion.lock' 'pion/station/**/pion.lock'
