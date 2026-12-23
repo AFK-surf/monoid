@@ -94,10 +94,17 @@ if (process.argv[2] === "--batch") {
     /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(\s*console\b/,
     /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
     /memoryMesh|globalAgent|setDefaultResultOrder|HTTP_PROXY|HTTPS_PROXY|NO_PROXY/,
-    /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|dirsync-pair)\.ts["']/,
+    /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|rules-fork-runner|dirsync-pair)\.ts["']/,
     /\bnew\s+Jobs\b/,
   ];
   const REGISTERS_OWN_TESTS = /\b(test|it|describe)\s*\(/;
+  const USES_FORK_POOL = /from\s+["']\.\/(?:lock-fork-pool|rules-fork-runner)\.ts["']/;
+
+  function usesForkPool(file) {
+    const rel = file.replaceAll("\\", "/");
+    if (coreWeighted.has(rel)) return true;
+    try { return USES_FORK_POOL.test(readFileSync(file, "utf8")); } catch { return false; }
+  }
 
   function isPoolSafe(file) {
     const rel = file.replaceAll("\\", "/");
@@ -170,13 +177,29 @@ if (process.argv[2] === "--batch") {
     const numBatches = Math.ceil(poolable.length / batchSize);
     const batches = Array.from({ length: numBatches }, () => []);
     for (let i = 0; i < poolable.length; i++) batches[i % numBatches].push(poolable[i]);
+    const rawCallerWorkers = Number(process.env.LOCK_FORK_WORKERS);
+    const hasCallerWorkers = process.env.LOCK_FORK_WORKERS !== undefined && process.env.LOCK_FORK_WORKERS !== "" && Number.isFinite(rawCallerWorkers) && rawCallerWorkers >= 1;
+    const poolWorkers = hasCallerWorkers ? Math.floor(rawCallerWorkers) : Math.max(1, Math.min(jobs, 2));
+    const poolCost = Math.min(jobs, poolWorkers);
     const heavyIso = isolated.filter((f) => coreWeighted.has(f.replaceAll("\\", "/")) || (listed.get(f.replaceAll("\\", "/")) ?? 0) >= 5);
     const lightIso = isolated.filter((f) => !coreWeighted.has(f.replaceAll("\\", "/")) && (listed.get(f.replaceAll("\\", "/")) ?? 0) < 5);
-    const queue = [...heavyIso.map((f) => [f]), ...batches, ...lightIso.map((f) => [f])];
+    const toItem = (f) => {
+      const multi = usesForkPool(f);
+      return { files: [f], cost: multi ? poolCost : 1, poolWorkers: multi && !hasCallerWorkers ? poolWorkers : null };
+    };
+    // Schedule multi-worker lock-fork-pool files first with slot weight matching LOCK_FORK_WORKERS
+    // so e.g. 4-core runners pack 2 + 1 + 1 = 4 active threads instead of oversubscribing 7-10 threads.
+    const heavyMulti = heavyIso.filter(usesForkPool);
+    const heavySingle = heavyIso.filter((f) => !usesForkPool(f));
+    const queue = [
+      ...heavyMulti.map(toItem),
+      ...heavySingle.map(toItem),
+      ...batches.map((files) => ({ files, cost: 1, poolWorkers: null })),
+      ...lightIso.map(toItem),
+    ];
 
     const fileMs = new Map();
     const active = new Set();
-    let nextIdx = 0;
     let running = 0;
     let seq = 0;
     let stopping = false;
@@ -194,14 +217,19 @@ if (process.argv[2] === "--batch") {
     }
 
     const launch = () => {
-      while (!stopping && running < jobs && nextIdx < queue.length) {
-        const batch = queue[nextIdx++];
+      while (!stopping && queue.length > 0) {
+        const idx = queue.findIndex((item) => running + item.cost <= jobs);
+        if (idx === -1) break;
+        const [item] = queue.splice(idx, 1);
         const timingFile = join(process.env.STILLFAIL_TEST_TMP, `timing-${++seq}.json`);
-        running++;
+        running += item.cost;
+        const childEnv = item.poolWorkers === null
+          ? { ...process.env, STILLFAIL_TEST_BATCH: "1" }
+          : { ...process.env, STILLFAIL_TEST_BATCH: "1", LOCK_FORK_WORKERS: String(item.poolWorkers) };
         const child = spawn(
           process.execPath,
-          ["--import", "./test/setup-env.mjs", "./test/run-files.mjs", "--batch", timingFile, ...batch],
-          { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, STILLFAIL_TEST_BATCH: "1" } },
+          ["--import", "./test/setup-env.mjs", "./test/run-files.mjs", "--batch", timingFile, ...item.files],
+          { stdio: ["ignore", "inherit", "inherit"], env: childEnv },
         );
         active.add(child);
         let settled = false;
@@ -209,14 +237,14 @@ if (process.argv[2] === "--batch") {
           if (settled) return;
           settled = true;
           active.delete(child);
-          running--;
+          running -= item.cost;
           if (failed) process.exitCode = 1;
           try {
             const entries = JSON.parse(readFileSync(timingFile, "utf8"));
             for (const [f, ms] of entries) fileMs.set(f, (fileMs.get(f) ?? 0) + ms);
           } catch {}
           try { rmSync(timingFile, { force: true }); } catch {}
-          if (!stopping && nextIdx < queue.length) launch();
+          if (!stopping && queue.length > 0) launch();
           else if (running === 0) printTiming(fileMs);
         };
         child.on("error", (err) => {
