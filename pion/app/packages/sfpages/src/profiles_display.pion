@@ -63,7 +63,7 @@ fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Arr
       for pair in label_pairs(pm_labels(row)) {
         if "label/" + pair.0 == field { return [("v/" + pair.1, if pair.1 == "true" { pair.0 } else { pair.1 })] }
       }
-      [("", sf::t("web-pages.profiles.manage.unlabelled"))]
+      [("", sf::t("web-pages.profiles.manage.unset"))]
     }
   }
 }

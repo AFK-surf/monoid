@@ -75,7 +75,7 @@ fn label_fields(k : view::View, rows : signals::Signal[Array[LabelRow]], keys_on
         error.set("")
       }, tone=.Ghost) |> ignore
     })
-    sf::button_node(t, fn() { if keys_only { sf::t("web-pages.labels.removeKey") } else { sf::t("web-pages.labels.add") } }, fn() {
+    sf::button_node(t, fn() { sf::t("web-pages.labels.add") }, fn() {
       if rows.untracked().length() >= 64 {
         error.set(sf::t("web-pages.labels.limit"))
         return

@@ -250,12 +250,12 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
   let build_actions = fn(acts : view::View) {
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.bulk.settings") }, fn() {
       let now = signals::untracked(picked)
-      pb_open(editor(now), wide())
+      pb_open(editor(now), wide(), known=fn() { pb_known_labels(rows()) })
     }, tone=.Primary, pad_x=8.0, disabled=blocked) |> ignore
     if core.read_only == "" {
       acts.show(at_once=true, fn() { !picked().is_empty() }, fn(box) {
         sf::button_node(box, fn() { sf::t("web-pages.labels.title") }, fn() {
-          pb_labels(editor(signals::untracked(picked)), direct=wide())
+          pb_labels(editor(signals::untracked(picked)), direct=wide(), known=fn() { pb_known_labels(rows()) })
         }, tone=.Plain, pad_x=6.0, disabled=blocked) |> ignore
       })
     }

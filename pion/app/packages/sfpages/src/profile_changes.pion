@@ -477,7 +477,7 @@ fn pb_panel(edit : ProfileEdit, wide : Bool, title : String, body : (view::View,
   sf::panel_nodes(title, body, from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, foot?=foot)
 }
 
-fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
+fn pb_open(edit : ProfileEdit, wide : Bool, known? : () -> Array[(String, String)]) -> Unit {
   pb_panel(edit, wide, sf::t("web-pages.profiles.bulk.settings"), fn(v, _) {
     let info = signals::computed(fn(_) { collections::arr_map(edit.rows, fn(r) { pb_detail(edit, r) }) })
     pb_section(v, fn(g) {
@@ -493,7 +493,7 @@ fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
       item("cpu", sf::t("web-pages.profiles.bulk.models"), sf::t("web-pages.profiles.modelPolicy"), pb_models_available, fn() { pb_models(edit) })
       item("chats", sf::t("web-pages.profiles.maxConcurrentSessions"), sf::t("web-pages.profiles.bulk.sessions"), fn(d) { profile_max_sessions(settings::field(d, "profile")) }, fn() { pb_limit(edit) })
       if edit.core.read_only == "" {
-        item("list", sf::t("web-pages.labels.title"), sf::t("web-pages.labels.note"), pb_labels_available, fn() { pb_labels(edit) })
+        item("list", sf::t("web-pages.labels.title"), sf::t("web-pages.labels.note"), pb_labels_available, fn() { pb_labels(edit, known?=known) })
       }
       item("sliders", sf::t("web-pages.profiles.bulk.preferences"), sf::t("web-pages.profiles.bulk.prefsNote"), fn(d) { pb_has_prefs(settings::field(d, "profile")) }, fn() { pb_preferences(edit) })
     })
@@ -548,26 +548,59 @@ fn pb_labels_available(d : Option[codec::Json]) -> Bool {
   profile is Some(codec::Json::Object(_)) && !profile_copy(profile) && !settings::strings(d, "cut").contains("labels")
 }
 
+fn pb_label_entry_id(k : String, v : String) -> String {
+  k.length().to_string() + ":" + k + v
+}
+
+fn pb_parse_label_draft(raw : String) -> Option[(String, String)] {
+  let trimmed = utf16::trim(raw, chars=" \t\n")
+  if trimmed == "" { return None }
+  let parts = trimmed.split("=")
+  if parts.length() == 1 { return Some((trimmed, "true")) }
+  let key = utf16::trim(parts[0], chars=" \t\n")
+  let rest : Array[String] = []
+  for i in 1..<parts.length() { rest.push(parts[i]) }
+  let value = utf16::trim(rest.join("="), chars=" \t\n")
+  if key == "" || value == "" { return None }
+  Some((key, value))
+}
+
+fn pb_known_labels(rows : Array[codec::Json]) -> Array[(String, String)] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[(String, String)] = []
+  for r in rows {
+    for pair in label_pairs(pm_labels(r)) {
+      let id = pb_label_entry_id(pair.0, pair.1)
+      if seen.contains(id) { continue }
+      seen.set(id, true)
+      out.push(pair)
+    }
+  }
+  out
+}
+
 // Each account has its own full label map. Never replace it from a partial detail.
-fn pb_label_change(d : Option[codec::Json], mode : Int, input : codec::Json) -> ProfileChange {
+// Value-scoped removals only remove key `k` when its current value matches `v`.
+fn pb_label_ops_change(d : Option[codec::Json], clear_all : Bool, adds : Array[(String, String)], removes : Array[(String, String)]) -> ProfileChange {
   if !pb_labels_available(d) { return .Unconfirmed }
   let current = settings::field(settings::field(d, "profile"), "labels")
   let next = match current {
     Some(codec::Json::Object(m)) => m.copy()
     _ => collections::ordered_map_new()
   }
-  if mode == 2 {
+  if clear_all {
     if next.keys().is_empty() { return .Same }
     return .Put(settings::obj([("labels", codec::Json::Null)]))
   }
   let mut changed = false
-  for pair in label_pairs(Some(input)) {
-    if mode == 1 {
-      if next.get(pair.0) is Some(_) {
-        next.remove(pair.0) |> ignore
-        changed = true
-      }
-    } else if next.get(pair.0) != Some(settings::str(pair.1)) {
+  for pair in removes {
+    if next.get(pair.0) == Some(settings::str(pair.1)) {
+      next.remove(pair.0) |> ignore
+      changed = true
+    }
+  }
+  for pair in adds {
+    if next.get(pair.0) != Some(settings::str(pair.1)) {
       next.set(pair.0, settings::str(pair.1))
       changed = true
     }
@@ -577,105 +610,351 @@ fn pb_label_change(d : Option[codec::Json], mode : Int, input : codec::Json) -> 
   .Put(settings::obj([("labels", if next.keys().is_empty() { codec::Json::Null } else { codec::Json::Object(next) })]))
 }
 
-fn pb_label_options(edit : ProfileEdit, remove : Bool) -> Array[(String, String, Int)] {
+struct LabelPickItem {
+  id : String
+  k : String
+  v : String
+  text : String
+  have : Int
+  total : Int
+  init : Int
+}
+
+fn pb_label_catalog(edit : ProfileEdit, known : Array[(String, String)], created : Array[(String, String)]) -> (Array[LabelPickItem], Bool) {
   let index : Map[String, Int] = Map::new()
-  let out : Array[(String, String, Int)] = []
+  let out : Array[LabelPickItem] = []
+  let mut total = 0
+  let mut any_label = false
   for r in edit.rows {
     let d = pb_detail(edit, r)
     if !pb_labels_available(d) { continue }
-    for pair in label_pairs(settings::field(settings::field(d, "profile"), "labels")) {
-      let value = if remove { "" } else { pair.1 }
-      let id = pair.0.length().to_string() + ":" + pair.0 + value
+    total += 1
+    let pairs = label_pairs(settings::field(settings::field(d, "profile"), "labels"))
+    if !pairs.is_empty() { any_label = true }
+    for pair in pairs {
+      let id = pb_label_entry_id(pair.0, pair.1)
       match index.get(id) {
-        Some(i) => out[i] = (pair.0, value, out[i].2 + 1)
+        Some(i) => {
+          let prev = out[i]
+          out[i] = LabelPickItem::{ ..prev, have: prev.have + 1 }
+        }
         None => {
           index.set(id, out.length())
-          out.push((pair.0, value, 1))
+          out.push(LabelPickItem::{ id, k: pair.0, v: pair.1, text: label_text(pair), have: 1, total: 0, init: 0 })
         }
       }
     }
   }
-  out
+  let add_extra = fn(pair : (String, String)) {
+    let id = pb_label_entry_id(pair.0, pair.1)
+    if index.contains(id) { return }
+    index.set(id, out.length())
+    out.push(LabelPickItem::{ id, k: pair.0, v: pair.1, text: label_text(pair), have: 0, total: 0, init: 0 })
+  }
+  for pair in created { add_extra(pair) }
+  for pair in known { add_extra(pair) }
+  for i in 0..<out.length() {
+    let prev = out[i]
+    let init = if prev.have == 0 { 0 } else if total > 0 && prev.have == total { 2 } else { 1 }
+    out[i] = LabelPickItem::{ ..prev, total, init }
+  }
+  // Keep selected accounts' existing labels above workspace suggestions; sort alphabetically inside each group.
+  let less = fn(a : LabelPickItem, b : LabelPickItem) -> Bool {
+    let a_has = a.init > 0
+    let b_has = b.init > 0
+    if a_has != b_has { return a_has }
+    utf16::to_lower(a.text) < utf16::to_lower(b.text)
+  }
+  for i in 1..<out.length() {
+    let item = out[i]
+    let mut j = i
+    while j > 0 && less(item, out[j - 1]) {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = item
+  }
+  (out, any_label)
 }
 
 fn pb_label_diff(old : Option[codec::Json], next : Option[codec::Json]) -> String {
   let lines : Array[String] = []
   for pair in label_pairs(old) {
     match settings::field(next, pair.0) {
-      None => lines.push(label_text(pair) + " → —")
+      None => lines.push("− " + label_text(pair))
       Some(v) =>
       if v != settings::str(pair.1) {
-        lines.push(pair.0 + ": " + pair.1 + " → " + settings::text(next, pair.0))
+        lines.push(label_text(pair) + " → " + label_text((pair.0, settings::text(next, pair.0))))
       }
     }
   }
   for pair in label_pairs(next) {
     if settings::field(old, pair.0) is None {
-      lines.push(pair.0 + ": — → " + pair.1)
+      lines.push("+ " + label_text(pair))
     }
   }
   lines.join(", ")
 }
 
-fn pb_labels(edit : ProfileEdit, direct? : Bool) -> Unit {
-  let mode = signals::signal(0)
-  let rows = label_rows(None)
-  rows.set([label_draft_row("", "")])
+fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, String)]) -> Unit {
+  let known = match known { Some(f) => f, None => fn() { [] } }
+  let query = ui::Field::new()
+  let raw_query = signals::signal("")
+  let needle = signals::signal("")
+  let clear_all = signals::signal(false)
+  let adds : signals::Signal[Array[(String, String)]] = signals::signal([])
+  let removes : signals::Signal[Array[(String, String)]] = signals::signal([])
+  let created : signals::Signal[Array[(String, String)]] = signals::signal([])
   let error = signals::signal("")
   let title = sf::t("web-pages.labels.title")
-  let input = fn() { label_input(rows.get(), mode.get() == 1) }
+  let has_add = fn(xs : Array[(String, String)], k : String, v : String) -> Bool {
+    collections::arr_iter(xs).any(fn(x) { x.0 == k && x.1 == v })
+  }
+  let has_key = fn(xs : Array[(String, String)], k : String) -> Option[String] {
+    for x in xs { if x.0 == k { return Some(x.1) } }
+    None
+  }
+  let has_remove = fn(xs : Array[(String, String)], k : String, v : String) -> Bool {
+    let target = pb_label_entry_id(k, v)
+    collections::arr_iter(xs).any(fn(x) { pb_label_entry_id(x.0, x.1) == target })
+  }
+  let set_add = fn(k : String, v : String) {
+    let cur_adds = collections::arr_filter(adds.untracked(), fn(x) { x.0 != k })
+    if cur_adds.length() >= 64 { error.set(sf::t("web-pages.labels.limit")); return }
+    cur_adds.push((k, v))
+    adds.set(cur_adds)
+    let id = pb_label_entry_id(k, v)
+    removes.set(collections::arr_filter(removes.untracked(), fn(x) { pb_label_entry_id(x.0, x.1) != id }))
+    error.set("")
+  }
+  let toggle_item = fn(item : LabelPickItem) {
+    clear_all.set(false)
+    error.set("")
+    let cur_adds = adds.untracked()
+    let cur_rems = removes.untracked()
+    let is_add_now = has_add(cur_adds, item.k, item.v)
+    let is_rem_now = has_remove(cur_rems, item.k, item.v)
+    if is_add_now {
+      adds.set(collections::arr_filter(cur_adds, fn(x) { !(x.0 == item.k && x.1 == item.v) }))
+      if item.init == 1 {
+        let next_rems = cur_rems.copy()
+        next_rems.push((item.k, item.v))
+        removes.set(next_rems)
+      }
+      return
+    }
+    if is_rem_now {
+      let id = pb_label_entry_id(item.k, item.v)
+      removes.set(collections::arr_filter(cur_rems, fn(x) { pb_label_entry_id(x.0, x.1) != id }))
+      return
+    }
+    if item.init == 2 {
+      if has_key(cur_adds, item.k) is Some(_) {
+        // Revert pending override on the same key back to unchanged.
+        adds.set(collections::arr_filter(cur_adds, fn(x) { x.0 != item.k }))
+      } else {
+        let next_rems = cur_rems.copy()
+        next_rems.push((item.k, item.v))
+        removes.set(next_rems)
+      }
+      return
+    }
+    set_add(item.k, item.v)
+  }
+  let item_order : Array[String] = []
+  let item_state : Map[String, LabelPickItem] = Map::new()
+  let rev = signals::computed(fn(_) -> String {
+    let (items, has_any) = pb_label_catalog(edit, known(), created.get())
+    item_order.clear()
+    item_state.clear()
+    let parts : Array[String] = [if has_any { "1" } else { "0" }]
+    for it in items {
+      item_order.push(it.id)
+      item_state.set(it.id, it)
+      parts.push(it.id + "|" + it.have.to_string() + "/" + it.total.to_string() + "/" + it.init.to_string())
+    }
+    parts.join("\u{1e}")
+  })
+  let any_label = fn() { rev.get().starts_with("1") }
+  let filtered_items = fn() -> Array[LabelPickItem] {
+    let _ = rev.get()
+    let q = needle.get()
+    let out : Array[LabelPickItem] = []
+    for id in item_order {
+      match item_state.get(id) {
+        Some(it) =>
+        if q == "" || utf16::to_lower(it.text).contains(q) || utf16::to_lower(it.k + "=" + it.v).contains(q) {
+          out.push(it)
+        }
+        None => ()
+      }
+    }
+    out
+  }
+  let filtered_ids = fn() -> Array[String] {
+    collections::arr_map(filtered_items(), fn(it) { it.id })
+  }
+  let draft_create = signals::computed(fn(_) -> Option[(String, String)] {
+    let _ = rev.get()
+    match pb_parse_label_draft(raw_query.get()) {
+      Some((k, v)) => {
+        let id = pb_label_entry_id(k, v)
+        if item_state.contains(id) { None } else { Some((k, v)) }
+      }
+      None => None
+    }
+  })
+  let create_label = fn(pair : (String, String)) {
+    clear_all.set(false)
+    let id = pb_label_entry_id(pair.0, pair.1)
+    let cur_created = created.untracked()
+    if !collections::arr_iter(cur_created).any(fn(x) { pb_label_entry_id(x.0, x.1) == id }) {
+      let next_created = cur_created.copy()
+      next_created.push(pair)
+      created.set(next_created)
+    }
+    set_add(pair.0, pair.1)
+    query.set("")
+    raw_query.set("")
+    needle.set("")
+  }
+  let on_submit = fn() {
+    match signals::untracked(fn() { draft_create.get() }) {
+      Some(pair) => create_label(pair)
+      None => {
+        let q = signals::untracked(fn() { needle.get() })
+        if q == "" { return }
+        let items = signals::untracked(filtered_items)
+        for it in items {
+          if utf16::to_lower(it.text) == q || utf16::to_lower(it.k + "=" + it.v) == q {
+            toggle_item(it)
+            query.set("")
+            raw_query.set("")
+            needle.set("")
+            return
+          }
+        }
+        if items.length() == 1 {
+          toggle_item(items[0])
+          query.set("")
+          raw_query.set("")
+          needle.set("")
+        }
+      }
+    }
+  }
+  let ready = fn() { clear_all.get() || !adds.get().is_empty() || !removes.get().is_empty() }
   pb_edit(edit, title, fn(v) {
-    pb_segments(v, fn() { [sf::t("web-pages.labels.merge"), sf::t("web-pages.profiles.bulk.remove"), sf::t("web-pages.labels.clear")] }, fn() { mode.get() }, fn(i) {
-      if mode.untracked() != i {
-        rows.set(if i == 0 { [label_draft_row("", "")] } else { [] })
-      }
-      mode.set(i)
-      error.set("")
-    }, title)
-    v.pick(at_once=true, fn() { mode.get() }, fn(line, choice) {
-      if choice != 2 {
-        sf::style_node(line, fn() { sf::panel_field_in_node(line) })
-        line.gap(.Is(8.0)) |> ignore
-        let options = signals::computed(fn(_) { pb_label_options(edit, choice == 1) })
-        line.show(at_once=true, fn() { !options.get().is_empty() }, fn(chips) {
-          sf::style_node(chips, fn() { pf_tags() })
-          chips.wraps(.Is(Some(pf_tags_line_gap))) |> ignore
-          chips.each_of(fn() { options.get() }, fn(chip, opt) {
-            let checked = fn() {
-              collections::arr_iter(rows.get()).any(fn(r) { r.key.text() == opt.0 && (choice == 1 || r.value.text() == opt.1) })
+    v.box(fn(sb) {
+      sf::style_node(sb, fn() { sf::panel_field_in_node(sb) })
+      sf::panel_search_input_node(sb, query, fn() { sf::t("web-pages.labels.searchOrCreate") }, edited=fn(s) {
+        let t = utf16::trim(s, chars=" \t\n")
+        raw_query.set(t)
+        needle.set(utf16::to_lower(t))
+        error.set("")
+      }, submitted=fn(_) { on_submit() })
+      |> sf::panel_search_at_hand_node
+    }) |> ignore
+    sf::group_node(v, fn(g) {
+      g.show(at_once=true, fn() { draft_create.get() is Some(_) }, fn(row) {
+        let label_s = fn() {
+          match draft_create.get() {
+            Some(pair) => sf::t("web-pages.labels.create", args=[("label", label_text(pair))])
+            None => ""
+          }
+        }
+        sf::choice_row_node(row, label_s, fn() { false }, compact=true, lead=fn(l) {
+          sf::icon_node(l, "plus", 16.0, .By(fn() { sf::theme().p.accent })) |> ignore
+        }, press=fn() {
+          match signals::untracked(fn() { draft_create.get() }) {
+            Some(pair) => create_label(pair)
+            None => ()
+          }
+        })
+      })
+      g.each(filtered_ids, fn(id) { id }, fn(row, id_sig) {
+        let item_now = fn() -> Option[LabelPickItem] {
+          let _ = rev.get()
+          item_state.get(id_sig.get())
+        }
+        let on = fn() {
+          if clear_all.get() { return false }
+          match item_now() {
+            Some(x) => {
+              let xs = adds.get()
+              if has_add(xs, x.k, x.v) { return true }
+              if has_key(xs, x.k) is Some(_) { return false }
+              x.init == 2 && !has_remove(removes.get(), x.k, x.v)
             }
-            let text = fn() { if choice == 1 { opt.0 + "  " + opt.2.to_string() } else { label_text((opt.0, opt.1)) } }
-            sf::check_chip_node(chip, text, checked, fn(on) {
-              let draft = rows.untracked()
-              error.set("")
-              if !on {
-                rows.set(collections::arr_filter(draft, fn(r) { r.key.text() != opt.0 }))
-                return
-              }
-              for r in draft {
-                if r.key.text() == opt.0 { r.value.set(opt.1); return }
-              }
-              for r in draft {
-                if r.key.text() == "" && r.value.text() == "" { r.key.set(opt.0); r.value.set(opt.1); return }
-              }
-              if draft.length() >= 64 { error.set(sf::t("web-pages.labels.limit")); return }
-              rows.set(collections::arr_concat(draft, [label_draft_row(opt.0, opt.1)]))
-            }, fn(c) { sf::words_node(c, text, fn() { pm_station_words }) |> ignore }) |> ignore
+            None => false
+          }
+        }
+        let mixed = fn() {
+          if clear_all.get() { return false }
+          match item_now() {
+            Some(x) => {
+              let xs = adds.get()
+              if has_key(xs, x.k) is Some(_) { return false }
+              x.init == 1 && !has_remove(removes.get(), x.k, x.v)
+            }
+            None => false
+          }
+        }
+        let status_text = fn() {
+          match item_now() {
+            Some(x) => {
+              if clear_all.get() { return if x.have > 0 { sf::t("web-pages.labels.willRemove") } else { "" } }
+              let xs = adds.get()
+              if has_add(xs, x.k, x.v) { return sf::t("web-pages.labels.willAdd") }
+              if has_remove(removes.get(), x.k, x.v) { return sf::t("web-pages.labels.willRemove") }
+              if has_key(xs, x.k) is Some(_) && x.have > 0 { return sf::t("web-pages.labels.willRemove") }
+              if x.have > 0 && x.total > 0 { x.have.to_string() + "/" + x.total.to_string() } else { "" }
+            }
+            None => ""
+          }
+        }
+        let row_text = fn() {
+          match item_now() {
+            Some(x) => x.text
+            None => ""
+          }
+        }
+        sf::choice_row_node(row, row_text, fn() { false }, compact=true, lead=fn(l) {
+          sf::check_mark_node(l, on, mixed=mixed)
+        }, trail=fn(e) {
+          e.show(at_once=true, fn() { status_text() != "" }, fn(w) {
+            sf::words_node(w, status_text, fn() { sf::theme().rows.note }) |> ignore
           })
+        }, press=fn() {
+          match signals::untracked(item_now) {
+            Some(x) => toggle_item(x)
+            None => ()
+          }
         })
-        label_fields(line, rows, choice == 1, error)
-        line.show(fn() {
-          if input() is Some(_) { return false }
-          let draft = rows.get()
-          if draft.is_empty() { return false }
-          let last = draft[draft.length() - 1]
-          return last.key.text() != "" || (choice != 1 && last.value.text() != "") || draft.length() > 1
-        }, fn(w) {
-          sf::page_said_node(w, fn() { sf::t("web-pages.labels.invalid") }, bad=true)
-        })
-      }
+      })
+      g.show(at_once=true, fn() { filtered_ids().is_empty() && draft_create.get() is None }, fn(row) {
+        let empty_title = fn() {
+          if needle.get() == "" { sf::t("web-pages.labels.newHint") } else { sf::t("web-pages.labels.empty") }
+        }
+        let empty_note = fn() {
+          if needle.get() == "" { "" } else { sf::t("web-pages.labels.newHint") }
+        }
+        sf::panel_row_node(row, empty_title, fn() {}, plain=true, note=empty_note)
+      })
     })
-  }, fn() { mode.get() == 2 || (!rows.get().is_empty() && input() is Some(_)) }, fn(_, d) {
-    pb_label_change(d, mode.get(), if mode.get() == 2 { codec::Json::Null } else { input().unwrap_or(codec::Json::Null) })
+    v.show(at_once=true, fn() { any_label() && (needle.get() == "" || clear_all.get()) }, fn(foot) {
+      sf::style_node(foot, fn() { sf::panel_field_in_node(foot) })
+      foot.row(.Is(true)) |> ignore
+      sf::button_node(foot, fn() { if clear_all.get() { sf::t("web-pages.labels.undoClear") } else { sf::t("web-pages.labels.clearAll") } }, fn() {
+        clear_all.set(!clear_all.untracked())
+        error.set("")
+      }, tone=.Ghost, compact=true, pad_x=6.0) |> ignore
+    })
+    v.show(at_once=true, fn() { error.get() != "" }, fn(e) {
+      sf::style_node(e, fn() { sf::panel_field_in_node(e) })
+      sf::page_said_node(e, fn() { error.get() }, bad=true)
+    })
+  }, ready, fn(_, d) {
+    pb_label_ops_change(d, clear_all.get(), adds.get(), removes.get())
   }, direct?=direct)
 }
