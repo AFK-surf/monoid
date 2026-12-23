@@ -143,6 +143,42 @@ test "FB-223: removed local connect falls back to matching same-workspace Hub co
   }
 }
 
+test "FB-223: a removed connect never becomes a Hub connector of its short id with another fingerprint" (w : World) {
+  station_sys::set_world(w)
+  let row = fn(cid : String, fp : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("connectId", base_codec::json_str(cid)),
+      ("workspace", base_codec::json_str("ws-a")),
+      ("kind", base_codec::json_str("slack")),
+      ("fingerprint", base_codec::json_str(fp)),
+      ("enabled", base_codec::json_bool(true)),
+    ])
+  }
+  let desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-a"))])
+  for c in [([("ops", "fp-2")], ""), ([("ops", "fp-1")], "ops"), ([("ops", "")], "ops"), ([("ops", "fp-2"), ("ops-new", "fp-1")], "ops-new")] {
+    let (rows, want) = c
+    let dir = fb223_dir("short-id")
+    fb223_write_cloud(dir, "station-a", "ws-a")
+    debug_assert(host_upkeep::directory_merge(w, dir, [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)]).is_ok(), "merge directory claim")
+    debug_assert(remote_connect_learn(dir, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+    let hub : Array[base_codec::Json] = []
+    for r in rows { hub.push(row(r.0, r.1)) }
+    let got = match resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "slack", "ops@station-old", hub, allow_replace_peer=true) { Some((cid, _)) => cid; None => "" }
+    debug_assert(got == want, "want " + want + ", got " + got)
+    // This station's own goes the same way.
+    debug_assert(host_upkeep::directory_merge(w, dir, [fb223_removed_claim("ws-a", "ops", "station-a", "slack", "fp-1", 2L)]).is_ok(), "merge this station's claim")
+    let mine = match resolve_hub_fallback_connect(dir, "station-a", "ws-a", "ws-a", "slack", "ops", hub) { Some((cid, _)) => cid; None => "" }
+    debug_assert(mine == want, "its own: want " + want + ", got " + mine)
+    // Nor by the Hub's own connector of that id being kept here, as the directory is taken in.
+    let sync = fb223_dir("short-id-sync")
+    debug_assert(remote_connect_learn(sync, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+    debug_assert(remote_connect_learn(sync, "ops@hub.ws-a", station_mesh::HUB_PEER, desc, wire_id="ops").is_ok(), "the Hub's own")
+    let _ = reconcile_remote_connects_from_claims(sync, "station-a", [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)], hub, home_ws="ws-a")
+    let at = match remote_connect_of(sync, "ops@station-old") { Some((st, _)) => st; None => "" }
+    debug_assert(at == (if want == "" { "station-old" } else { station_mesh::HUB_PEER }), "taken in: " + want + " at " + at)
+  }
+}
+
 // ── 2. Cross-workspace isolation ─────────────────────────────────────────────
 
 test "FB-223: Workspace B Hub connector never hijacks Workspace A missing or local connect" (w : World) {

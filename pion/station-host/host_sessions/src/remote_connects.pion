@@ -416,8 +416,17 @@ fn hub_kind_matches(row_kind : String, want_kind : String) -> Bool {
   hub_kind_norm(row_kind) == hub_kind_norm(want_kind)
 }
 
+/// Whether a live Hub row that has the short id `known_id` of a connect is another connect, as their fingerprints say:
+/// two stations may each name one of their own so. A row of the id the Hub makes of a whole id (`id@origin`) is not.
+fn hub_row_is_other(row : base_codec::Json, local : String, known_id : String, fp : String) -> Bool {
+  let row_fp = field(row, "fingerprint")
+  if local != known_id && field(row, "connectId") == hub_connect_id_for(local) { return false }
+  fp != "" && row_fp != "" && row_fp != fp
+}
+
 /// Matches a live Hub `connect.list` row against `(want_ws, want_kind, local, known_id, fingerprint)`.
-/// Enforces workspace and platform-kind boundaries whenever present on the Hub row.
+/// Enforces workspace and platform-kind boundaries whenever present on the Hub row. A row of its fingerprint goes before
+/// one of its id, and one of another connect's (`hub_row_is_other`) is never taken.
 fn match_hub_connector_row(
   hub_rows : Array[base_codec::Json],
   want_ws : String,
@@ -428,6 +437,7 @@ fn match_hub_connector_row(
 ) -> Option[base_codec::Json] {
   let hid_local = hub_connect_id_for(local)
   let hid_known = hub_connect_id_for(known_id)
+  let mut by_id : Option[base_codec::Json] = None
   for row in hub_rows {
     let cid = field(row, "connectId")
     if !is_hub_connect_id(cid) { continue }
@@ -436,9 +446,10 @@ fn match_hub_connector_row(
     if want_ws != "" && row_ws != "" && row_ws != want_ws { continue }
     if !hub_kind_matches(field(row, "kind"), want_kind) { continue }
     if fp != "" && field(row, "fingerprint") == fp { return Some(row) }
-    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { return Some(row) }
+    if by_id.is_some() || hub_row_is_other(row, local, known_id, fp) { continue }
+    if cid == local || cid == known_id || cid == hid_local || cid == hid_known { by_id = Some(row) }
   }
-  None
+  by_id
 }
 
 /// Matches a live Hub `connect.list` row against a connect's `(local, known_id, fingerprint)` and returns its `connectId`.
@@ -574,7 +585,11 @@ fn reconcile_remote_connects_from_claims(
             } else if removed || holder == station_mesh::HUB_PEER {
               let matched_hub = {
                 let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
-                if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
+                let mut kept_id = if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
+                for row in hub_rows {
+                  if field(row, "connectId") == kept_id && hub_row_is_other(row, local, cid, fp) { kept_id = "" }
+                }
+                kept_id
               }
               if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
                 let updated = base_codec::json_obj([
@@ -796,7 +811,9 @@ fn reconcile_local_connects_against_live_hub(
     if cid == "" { continue }
     let fp = connect_print(kind, prop(c, kind))
     let ws = if field(c, "workspace") != "" { field(c, "workspace") } else { home }
-    let hub_cid = match_hub_connector_id(hub_rows, cid, cid, fp, want_ws=ws, want_kind=kind)
+    // (by its id alone too: one whose token the Hub has since changed must stop here, or both would answer)
+    let by_print = match_hub_connector_id(hub_rows, cid, cid, fp, want_ws=ws, want_kind=kind)
+    let hub_cid = if by_print != "" { by_print } else { match_hub_connector_id(hub_rows, cid, cid, "", want_ws=ws, want_kind=kind) }
     if hub_cid == "" { continue }
     matched.push(cid)
     let described = base_codec::json_obj([

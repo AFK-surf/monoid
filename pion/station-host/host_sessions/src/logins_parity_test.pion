@@ -199,20 +199,20 @@ test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects 
   debug_assert(match station_sys::read_file_strict(p1) { Ok(b) => b.to_string() == "first"; Err(_) => false }, "original file untouched")
   let cfg = "{\"connects\":[{\"id\":\"sl-1\",\"name\":\"Ops Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"claude\"}},{\"id\":\"sl-2\",\"name\":\"Dev Bot\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"bind\":{\"runtime\":\"codex\"}}]}"
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384)
-  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "", "claude", "") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "", "claude") {
     Ok(c) => debug_assert(c.id == "sl-2", "bot name resolved sl-2")
     Err(e) => panic("bot name failed: " + e)
   }
-  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "sl-1", "codex", "") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "dev bot", "sl-1", "codex") {
     Ok(c) => debug_assert(c.id == "sl-2", "a bot asked for goes before the session's own")
     Err(e) => panic("bot name failed: " + e)
   }
-  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "sl-1", "codex", "") {
+  match host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "sl-1", "codex") {
     Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect goes before its runtime's")
     Err(e) => panic("session connect failed: " + e)
   }
   // P2-3: multiple Slack bots with no matching runtime/bot/session MUST error instead of silently picking first.
-  debug_assert(host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "", "grok", "").is_err(), "ambiguous multiple Slack bots must error")
+  debug_assert(host_connects::pick_slack_bot(host_connects::local_slack_bots(dir, "ws1", "ws1"), "", "", "grok").is_err(), "ambiguous multiple Slack bots must error")
 }
 
 test "P2-4 ended_sent allows again/to_code replacement id registration" (w : World) {
