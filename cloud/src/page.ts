@@ -30,6 +30,7 @@ const STYLE = [
   ".or{margin:20px 0 -8px;font-size:13px}",
   ".error{color:var(--red);font-size:13px}",
   ".notice{color:var(--text);font-size:13px}",
+  ".identity{margin:16px 0 0;padding:12px 14px;border:1px solid var(--edge);border-radius:14px;background:var(--field);color:var(--muted);font-size:13px;line-height:1.5;text-align:center}",
   // 重新发送 while another code may not be sent yet (login.ts codePage, `--w` the seconds left): dimmed, the seconds
   // counted down beside it, then as any other link (no script: the page's CSP runs none).
   '@property --s{syntax:"<integer>";inherits:false;initial-value:0}',

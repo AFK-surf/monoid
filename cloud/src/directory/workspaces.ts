@@ -195,6 +195,13 @@ export class DirectoryWorkspaces {
     return row ? { sub: row.sub as string, name: row.name as string, picture: row.picture as string } : null;
   }
 
+  /** Read-only profile and blocked state for scoped identity assertions (never includes email or mutates rows). */
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
+    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture FROM users WHERE sub = ?`, sub);
+    if (!row) return null;
+    return { blocked: Boolean(row.blocked), name: String(row.name ?? ""), picture: String(row.picture ?? "") };
+  }
+
   #accountByEmail(email: string) {
     this.#db.lowerEmails();
     return this.#db.one(

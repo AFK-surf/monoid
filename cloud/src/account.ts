@@ -774,6 +774,13 @@ export class Account extends DurableObject<Env> {
     return this.charge(bucket, requestId) ? true : "limited";
   }
 
+  /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
+  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+    const data = this.data();
+    if (!data) return null;
+    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
+  }
+
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
    * a budget of its own (telemetry, tracing.ts's by sender), so that it uses up none of the account system's. */
   signedIn(claims: Pick<Claims, "sub" | "sid">): boolean {

@@ -21,7 +21,8 @@ export function signedInPage(lang: Lang, app: string | null): Response {
 import { DurableObject } from "cloudflare:workers";
 import { ulid } from "ulid";
 import type { Env } from "./env";
-import { CODE_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, seal, unseal, validRedirect, validSecret, type EmailProof, type Identity, type Tokens } from "./auth";
+import { CODE_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
+import { IDENTITY_TOKEN_TYPE, lookupIdentityClient, signIdentityToken, validIdentityRedirect, type IdentityClient } from "./grants";
 
 type Attempt = {
   redirect: string;
@@ -40,6 +41,9 @@ type Attempt = {
    * Google or Apple; posted: Apple's form_post stored, waiting for the same-site GET with the login cookie. */
   phase: "waiting" | "choosing" | "code" | "started" | "posted" | "callback" | "complete" | "used" | "cancelled";
   device?: boolean;
+  /** Allowlisted third-party identity client (e.g. monoid-link) and its caller-supplied nonce. Kept separate from OIDC `nonce`. */
+  identityClient?: string;
+  identityNonce?: string;
   /** The caller can ask AFK to show the account chooser. */
   afkPrompt?: "select_account";
   /** The selected identity provider. Google is the default. */
@@ -211,9 +215,50 @@ export class LoginAttempt extends DurableObject<Env> {
     return redirect(appleAuthorizeUrl(this.#env, id, attempt.nonce, this.#env.PUBLIC_ORIGIN), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
   }
 
-  async startDevice(id: string, challenge: string, name: string, origin?: string): Promise<Response> {
+  private identityClientOf(attempt: Attempt): IdentityClient | null {
+    return attempt.identityClient ? lookupIdentityClient(attempt.identityClient) : null;
+  }
+
+  private identityNotice(lang: Lang, client: IdentityClient): string {
+    return `<p class="identity">${tr(lang, "cloud.login.identity.notice", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>`;
+  }
+
+  private async issueIdentityResponse(attempt: Attempt): Promise<Response> {
+    const client = this.identityClientOf(attempt);
+    if (!client || !attempt.identityNonce || !validSecret(attempt.identityNonce) || !attempt.identity) {
+      return reply({ error: "invalid_grant" }, 401);
+    }
+    const sub = attempt.identity.sub;
+    const [accountStatus, dirProfile] = await Promise.all([
+      this.env.ACCOUNTS.getByName(sub).identityStatus(),
+      this.env.DIRECTORY.getByName("primary").identityProfile(sub),
+    ]);
+    if (accountStatus?.blocked || dirProfile?.blocked) return reply({ error: "account_blocked" }, 403);
+    const name = dirProfile?.name || accountStatus?.name || attempt.identity.name || "";
+    const picture = dirProfile?.picture || accountStatus?.picture || attempt.identity.picture || "";
+    const signed = await signIdentityToken(this.env, {
+      audience: client.audience,
+      sub,
+      name,
+      picture,
+      nonce: attempt.identityNonce,
+    });
+    return reply({
+      identity_token: signed.identity_token,
+      token_type: IDENTITY_TOKEN_TYPE,
+      audience: signed.audience,
+      expires_at: signed.expires_at,
+      subject: sub,
+      name,
+      picture,
+    });
+  }
+
+  async startDevice(id: string, challenge: string, name: string, origin?: string, identity?: { clientId: string; nonce: string }): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(origin, async () => {
       if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
+      const client = identity ? lookupIdentityClient(identity.clientId) : null;
+      if (identity && (!client || !validSecret(identity.nonce))) return reply({ error: "invalid_login" }, 400);
       if (!validSecret(id) || !validSecret(challenge) || !name.trim() || name.length > 80) return reply({ error: "invalid_login" }, 400);
       const attempt: Attempt = {
         redirect: "",
@@ -227,6 +272,7 @@ export class LoginAttempt extends DurableObject<Env> {
         phase: "waiting",
         device: true,
         origin: this.#env.PUBLIC_ORIGIN,
+        ...(client && identity ? { identityClient: client.id, identityNonce: identity.nonce } : {}),
       };
       this.ctx.storage.kv.put("attempt", attempt);
       await this.ctx.storage.setAlarm(attempt.expires * 1000);
@@ -248,10 +294,14 @@ export class LoginAttempt extends DurableObject<Env> {
         attempt.lang = lang;
         this.ctx.storage.kv.put("attempt", attempt);
         if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
+        const client = this.identityClientOf(attempt);
+        const lead = client
+          ? `<p>${tr(lang, "cloud.login.identity.deviceSigningIn", { name: `<strong>${escape(attempt.name)}</strong>`, client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}`
+          : `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`;
         return devicePage(
           lang,
-          tr(lang, "cloud.login.device.title"),
-          `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p><form method="post"><input type="hidden" name="csrf" value="${browser}"><button class="secondary">${this.continueWith(lang)}</button></form>`,
+          client ? tr(lang, "cloud.login.identity.deviceTitle", { client: client.displayName }) : tr(lang, "cloud.login.device.title"),
+          `${lead}<form method="post"><input type="hidden" name="csrf" value="${browser}"><button class="secondary">${this.continueWith(lang)}</button></form>`,
           cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
           await this.providerSources(),
         );
@@ -273,7 +323,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       if (!attempt?.device || !validSecret(verifier) || (await digest(verifier)) !== attempt.challenge) return reply({ error: "invalid_grant" }, 401);
-      if (attempt.receipt && attempt.identity) {
+      if (attempt.receipt && attempt.identity && !attempt.identityClient) {
         const tokens = (await unseal(this.env, attempt.receipt)) as { refresh_token: string };
         const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).logout(tokens.refresh_token, false);
         if (!result.ok) return result;
@@ -289,7 +339,7 @@ export class LoginAttempt extends DurableObject<Env> {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       if (!attempt?.device || attempt.expires <= nowSeconds() || !validSecret(verifier) || (await digest(verifier)) !== attempt.challenge) return reply({ error: "invalid_grant" }, 401);
       if (attempt.phase === "cancelled") return reply({ error: "login_cancelled" }, 403);
-      if (attempt.phase === "used") return attempt.receipt ? reply(await unseal(this.env, attempt.receipt)) : reply({ error: "invalid_grant" }, 401);
+      if (attempt.phase === "used") return attempt.receipt ? reply(await unsealValue<unknown>(this.env, attempt.receipt)) : reply({ error: "invalid_grant" }, 401);
       if (attempt.phase !== "complete") {
         if ((attempt.nextPoll ?? 0) > nowSeconds()) return limited(3);
         attempt.nextPoll = nowSeconds() + 3;
@@ -297,23 +347,29 @@ export class LoginAttempt extends DurableObject<Env> {
         return reply({ pending: true }, 202);
       }
       if (!attempt.identity || !attempt.sessionId) return reply({ error: "invalid_grant" }, 401);
-      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
+      const result = attempt.identityClient
+        ? await this.issueIdentityResponse(attempt)
+        : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
       if (result.ok) {
-        const tokens = (await result.json()) as Tokens;
-        attempt.receipt = await seal(this.env, tokens, nowSeconds() + REFRESH_RETRY_SEC);
+        const body = await result.json();
+        attempt.receipt = await sealValue(this.env, body, nowSeconds() + REFRESH_RETRY_SEC);
         attempt.phase = "used";
         attempt.expires = nowSeconds() + CODE_TTL_SEC;
         this.ctx.storage.kv.put("attempt", attempt);
         await this.ctx.storage.setAlarm(attempt.expires * 1000);
-        return reply(tokens);
+        return reply(body);
       }
       return result;
     }));
   }
-  async start(id: string, params: { redirect: string; state: string; challenge: string; name: string }, request: Request, provider?: "apple" | "afk"): Promise<Response> {
+  async start(id: string, params: { redirect: string; state: string; challenge: string; name: string }, request: Request, provider?: "apple" | "afk", identity?: { clientId: string; nonce: string }): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
-      if (!validSecret(id) || !validRedirect(this.#env, params.redirect) || !validSecret(params.state) || !validSecret(params.challenge) || params.name.length > 80) return reply({ error: "invalid_login" }, 400);
+      const client = identity ? lookupIdentityClient(identity.clientId) : null;
+      const validTarget = identity
+        ? Boolean(client && validSecret(identity.nonce) && validIdentityRedirect(client, params.redirect))
+        : validRedirect(this.#env, params.redirect);
+      if (!validSecret(id) || !validTarget || !validSecret(params.state) || !validSecret(params.challenge) || params.name.length > 80) return reply({ error: "invalid_login" }, 400);
       const browser = randomSecret();
       const choosing = !provider && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env));
       const attempt: Attempt = {
@@ -326,6 +382,7 @@ export class LoginAttempt extends DurableObject<Env> {
         origin: this.#env.PUBLIC_ORIGIN,
         lang: requestLang(request),
         ...(provider ? { provider } : {}),
+        ...(client && identity ? { identityClient: client.id, identityNonce: identity.nonce } : {}),
       };
       if (provider !== "apple" && new URL(request.url).searchParams.get("prompt") === "select_account") {
         attempt.afkPrompt = "select_account";
@@ -508,7 +565,7 @@ export class LoginAttempt extends DurableObject<Env> {
             // Whom the operator's own OpenID provider lets in joins the workspaces open to it (selfhost/setup.ts), with
             // the role it gives them there (OIDC_ROLE_CLAIM).
             const oidc = identity.sub.startsWith("oi-");
-            if (oidc) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
+            if (oidc && !attempt.identityClient) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
             // An account that signed up with this email (a code sent to it) is this one too.
             const account = await this.env.DIRECTORY.getByName("primary").accountFor(identity.sub, identity.email);
             finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub }, oidc ? undefined : proof);
@@ -532,6 +589,7 @@ export class LoginAttempt extends DurableObject<Env> {
   /** Where the browser goes once the sign-in is done: the client's callback with its state, or the device's page. */
   private finish(attempt: Attempt): URL {
     const finish = new URL(attempt.device ? `${this.#env.PUBLIC_ORIGIN}/v1/auth/device/complete` : attempt.redirect);
+    if (attempt.device && attempt.identityClient) finish.searchParams.set("client", attempt.identityClient);
     finish.searchParams.set("state", attempt.state);
     return finish;
   }
@@ -580,7 +638,12 @@ export class LoginAttempt extends DurableObject<Env> {
   private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string): Promise<Response> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
-    const device = attempt.device ? `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>` : "";
+    const client = this.identityClientOf(attempt);
+    const lead = client
+      ? (attempt.device ? `<p>${tr(lang, "cloud.login.identity.deviceSigningIn", { name: `<strong>${escape(attempt.name)}</strong>`, client: `<strong>${escape(client.displayName)}</strong>` })}</p>` : "") + this.identityNotice(lang, client)
+      : attempt.device
+        ? `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`
+        : "";
     const hasProvider = providerConfigured(this.#env);
     const hasApple = appleConfigured(this.#env);
     const hasMail = mailConfigured(this.env);
@@ -593,8 +656,10 @@ export class LoginAttempt extends DurableObject<Env> {
     ];
     return devicePage(
       lang,
-      tr(lang, attempt.device ? "cloud.login.device.title" : "cloud.login.choose.title"),
-      device +
+      client
+        ? tr(lang, attempt.device ? "cloud.login.identity.deviceTitle" : "cloud.login.identity.title", { client: client.displayName })
+        : tr(lang, attempt.device ? "cloud.login.device.title" : "cloud.login.choose.title"),
+      lead +
         (buttons.length ? `<form class="wide" method="post" action="${action}">${csrf}${buttons.join("")}</form>` : "") +
         (buttons.length && hasMail ? `<p class="or">${tr(lang, "cloud.login.choose.or")}</p>` : "") +
         // With a password, for the accounts set up for it (password.ts): a page of its own behind a quiet link, as the web's
@@ -615,10 +680,12 @@ export class LoginAttempt extends DurableObject<Env> {
   private passwordPage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", wrong = false): Response {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
+    const client = this.identityClientOf(attempt);
     return devicePage(
       lang,
       tr(lang, "cloud.login.password.title"),
-      `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password"><input type="email" name="email" value="${escape(email)}" placeholder="${tr(lang, "cloud.login.email.placeholder")}" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}><input type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}><button>${tr(lang, "cloud.login.password.submit")}</button></form>` +
+      (client ? this.identityNotice(lang, client) : "") +
+        `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password"><input type="email" name="email" value="${escape(email)}" placeholder="${tr(lang, "cloud.login.email.placeholder")}" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}><input type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}><button>${tr(lang, "cloud.login.password.submit")}</button></form>` +
         (wrong ? `<p class="error">${tr(lang, "cloud.login.password.wrong")}</p>` : "") +
         `<p class="links"><button form="back" class="link">${tr(lang, "cloud.login.password.other")}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
@@ -634,11 +701,13 @@ export class LoginAttempt extends DurableObject<Env> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
     const linking = Boolean(attempt.pendingApple);
+    const client = this.identityClientOf(attempt);
     const wait = Math.max(0, Math.min(RESEND_SEC, (attempt.mailSent ?? 0) + RESEND_SEC - nowSeconds()));
     return devicePage(
       lang,
       tr(lang, linking ? "cloud.login.appleLink.title" : "cloud.login.code.title"),
-      `<p>${tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.code.sent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` })}</p>` +
+      (client ? this.identityNotice(lang, client) : "") +
+        `<p>${tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.code.sent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` })}</p>` +
         `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="code"><input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="${tr(lang, "cloud.login.code.placeholder")}" aria-label="${tr(lang, "cloud.login.code.placeholder")}" required autofocus><button>${tr(lang, linking ? "cloud.login.appleLink.submit" : "cloud.login.code.submit")}</button></form>` +
         (error ? `<p class="error">${escape(error)}</p>` : "") +
         (notice ? `<p class="notice" role="status">${notice}</p>` : "") +
@@ -832,6 +901,7 @@ export class LoginAttempt extends DurableObject<Env> {
         return reply({ error: "invalid_grant" }, 401);
       attempt.phase = "used";
       this.ctx.storage.kv.put("attempt", attempt);
+      if (attempt.identityClient) return this.issueIdentityResponse(attempt);
       return this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
     }));
   }
@@ -946,11 +1016,21 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
   const state = url.searchParams.get("state") ?? "";
   const challenge = url.searchParams.get("code_challenge") ?? "";
   const callback = url.searchParams.get("redirect_uri") ?? "";
-  if (!validRedirect(env, callback) || !validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256") return reply({ error: "invalid_login" }, 400);
+  const rawClientId = url.searchParams.get("client_id");
+  const rawNonce = url.searchParams.get("nonce");
+  let identity: { clientId: string; nonce: string } | undefined;
+  if (rawClientId !== null || rawNonce !== null) {
+    const client = lookupIdentityClient(rawClientId);
+    if (!client || !validSecret(rawNonce) || !validIdentityRedirect(client, callback)) return reply({ error: "invalid_login" }, 400);
+    identity = { clientId: client.id, nonce: rawNonce };
+  } else if (!validRedirect(env, callback)) {
+    return reply({ error: "invalid_login" }, 400);
+  }
+  if (!validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256") return reply({ error: "invalid_login" }, 400);
   if (!(await consumeLoginRate(env, request))) return limited();
   const id = randomSecret();
   const name = (url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80);
-  return env.LOGINS.getByName(id).start(id, { redirect: callback, state, challenge, name }, request, provider);
+  return env.LOGINS.getByName(id).start(id, { redirect: callback, state, challenge, name }, request, provider, identity);
 }
 
 export async function consumeLoginRate(env: Env, request: Request): Promise<boolean> {

@@ -277,19 +277,25 @@ export async function verifyToken(env: Env, token: string, type: "access" | "ref
 async function encryptionKey(env: Env) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(`stillfail-refresh-retry\0${env.AUTH_SIGNING_KEY}`)));
 }
-export async function seal(env: Env, value: Tokens, expires: number): Promise<string> {
+export async function sealValue<T>(env: Env, value: T, expires: number): Promise<string> {
   return new EncryptJWT({ value })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setExpirationTime(expires)
     .encrypt(await encryptionKey(env));
 }
-export async function unseal(env: Env, value: string): Promise<Tokens> {
+export async function unsealValue<T>(env: Env, value: string): Promise<T> {
   const { payload } = await jwtDecrypt(value, await encryptionKey(env), {
     keyManagementAlgorithms: ["dir"],
     contentEncryptionAlgorithms: ["A256GCM"],
     currentDate: new Date(clock.now()),
   });
-  return payload.value as Tokens;
+  return payload.value as T;
+}
+export async function seal(env: Env, value: Tokens, expires: number): Promise<string> {
+  return sealValue(env, value, expires);
+}
+export async function unseal(env: Env, value: string): Promise<Tokens> {
+  return unsealValue<Tokens>(env, value);
 }
 
 function mailDomain(raw: string): string | undefined {

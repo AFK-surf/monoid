@@ -308,6 +308,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.accountFor(sub, email);
   }
 
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
+    return this.#workspaces.identityProfile(sub);
+  }
+
   federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
     return this.#workspaces.federatedAccount(issuer, externalSub, email, fallback);
   }

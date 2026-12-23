@@ -8,7 +8,7 @@ import { stationCaps } from "./station-caps";
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
 import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_DEVICES, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, nowSeconds, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, isSupportToken, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -22,7 +22,7 @@ import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, AdminKeyScope, AdminKeyView, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signHubJwtWithSeed, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { serveChangelog, serveFixed } from "./changelog";
 import { changelogFixesNow } from "./admin-isolate";
 import { noteOperatorOnce } from "./admin-noted";
@@ -542,9 +542,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (extension) return extension;
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
-  const claims = await account(bearerToken(request), env, request);
+  const presentedToken = bearerToken(request);
+  if (path === "/v1/auth/identity-token" && (cloudEnterprise().isRestrictedToken?.(presentedToken) || isSupportToken(presentedToken))) return denied();
+  const claims = await account(presentedToken, env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
   let received = 0;
@@ -571,6 +573,26 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : "");
   const role = (): Role => (ROLES.includes(input.role as Role) ? (input.role as Role) : "member");
 
+  if (path === "/v1/auth/identity-token" && method === "POST") {
+    const audience = lookupIdentityAudience(input.audience);
+    const nonce = input.nonce;
+    if (!audience || !validSecret(nonce)) return reply({ error: "invalid_request" }, 400);
+    const profile = await readDirectory(env, (d) => d.identityProfile(sub));
+    if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+    const signed = await signIdentityToken(env, {
+      audience,
+      sub,
+      name: profile?.name || claims.name || "",
+      picture: profile?.picture ?? "",
+      nonce,
+    });
+    return reply({
+      identity_token: signed.identity_token,
+      token_type: IDENTITY_TOKEN_TYPE,
+      audience: signed.audience,
+      expires_at: signed.expires_at,
+    });
+  }
   if (path === "/v1/me" && method === "GET") {
     // (`operator`: whether `/v1/admin/me` would answer this same request (on the console's host, index.ts), so that a device reads the operator's lists only
     // where it is one: every device of everyone asked it at every open of its events socket, the locks' end to end,
