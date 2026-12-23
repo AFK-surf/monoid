@@ -276,6 +276,25 @@ case "$os-$(uname -m)" in
   Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
   *) echo "${say("cloud.install.unsupported", { machine: "$(uname -s) $(uname -m)" })}" >&2; exit 1 ;;
 esac
+# Linux station binaries and Node need glibc 2.28 or newer: check before downloading anything.
+# getconf and ldd name glibc when it is there; musl and other libcs match neither and are left to the download.
+if [ "$os" = Linux ]; then
+  glibc=""
+  if command -v getconf >/dev/null 2>&1; then
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p')
+  fi
+  if [ -z "$glibc" ] && command -v ldd >/dev/null 2>&1; then
+    glibc=$(ldd --version 2>&1 | sed -n '1s/.*[Gg][Ll][Ii][Bb][Cc][^0-9]*\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p;1s/.*GNU libc[^0-9]*\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p' | head -n 1)
+  fi
+  if [ -n "$glibc" ]; then
+    glibc_major=\${glibc%%.*}
+    glibc_minor=\${glibc#*.}
+    if [ "$glibc_major" -lt 2 ] || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 28 ]; }; then
+      echo "${say("cloud.install.glibc.old", { version: "\${glibc}" })}" >&2
+      exit 1
+    fi
+  fi
+fi
 # Windows' Linux (WSL): its PATH carries Windows' own directories (/mnt/c/…), whose programs are not the agents'; its
 # systemd is off unless /etc/wsl.conf turns it on; and it runs only while Windows keeps it up (keep_wsl).
 wsl=""
