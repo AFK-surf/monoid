@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import fs from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -890,6 +891,17 @@ describe("the Codex driver", { concurrency: true }, () => {
   test("an in-flight request lets go when its runner socket closes with the runner pid still alive", async () => {
     const d = driver();
     const p = profile();
+    const sock = join(data, "codex-taken-over.sock");
+    rmSync(sock, { force: true });
+    let accepted = 0;
+    const conns = new Set<Socket>();
+    const server = createServer((conn) => {
+      conns.add(conn);
+      conn.on("close", () => conns.delete(conn));
+      if (++accepted === 1) conn.once("data", () => conn.end());
+      else conn.end();
+    });
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(sock, resolve));
     const info: RunnerInfo = {
       id: "codex-taken-over",
       runner: process.pid,
@@ -898,13 +910,25 @@ describe("the Codex driver", { concurrency: true }, () => {
       startedAt: 0,
       program: "codex",
       args: [],
-      socket: join(data, "no-such.sock"),
+      socket: sock,
     };
     const host = (d as unknown as { holdLeft: (p: Profile, i: RunnerInfo, k: string) => { request: (m: string, x: Json) => Promise<Json>; stopOrphans: () => void } }).holdLeft(p, info, p.id);
     try {
       await assert.rejects(host.request("thread/unsubscribe", { threadId: "t" }), /handed over/);
     } finally {
       host.stopOrphans();
+      for (const c of conns) c.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(sock, { force: true });
+    }
+
+    // A socket that never attached and is not listening ends as runner gone rather than handed over.
+    const goneInfo: RunnerInfo = { ...info, id: "codex-runner-gone", socket: join(data, "no-such.sock") };
+    const goneHost = (d as unknown as { holdLeft: (p: Profile, i: RunnerInfo, k: string) => { request: (m: string, x: Json) => Promise<Json>; stopOrphans: () => void } }).holdLeft(p, goneInfo, p.id);
+    try {
+      await assert.rejects(goneHost.request("thread/unsubscribe", { threadId: "t" }), /runner gone/);
+    } finally {
+      goneHost.stopOrphans();
     }
   });
 

@@ -58,8 +58,8 @@ fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner, acti
   for k in active.keys() {
     if !active_ids.contains(k) {
       let ids : Array[String] = []
-      for rt in ["claude", "agy", "dsh", "devin", "grok", "vibe"] {
-        match warm_runner_id(rt, k) { Some(id) => ids.push(id); None => () }
+      for kind in warm_kinds() {
+        ids.push(station_drivers::runner_id(kind, k))
       }
       active_ids.set(k, ids)
     }
@@ -70,6 +70,12 @@ fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner, acti
     for id in next.keys() {
       cur.set(id, true)
     }
+  })
+}
+
+pub fn StatusProcesses::is_owned_runner(self : StatusProcesses, id : String) -> Bool {
+  self.owned_runners.with_lock(fn(cur) -> Bool {
+    cur.contains(id)
   })
 }
 

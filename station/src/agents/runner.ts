@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, lstat, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { Socket } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { niced } from "../ops/nice.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { platform } from "../platform/index.ts";
@@ -81,20 +81,33 @@ export async function startRunner(data: string, id: string, program: string, arg
   // Lower than the station (ops/nice.ts), the runtime it starts and what that starts too.
   const [command, given] = niced(binary, ["--dir", dir, "--id", id, "--cwd", cwd, ...(pty ? ["--pty", `${pty.cols}x${pty.rows}`] : []), "--", program, ...args]);
   const scoped = agentScopes.start(dir, id, command, given, env);
-  // (its marker beside the runner's files, whose directory the runner would make itself: as it would, 0700)
-  if (scoped.marker !== null) await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined);
+  const key = runnerKey(dir, id);
+  startingRunners.set(key, (startingRunners.get(key) ?? 0) + 1);
   try {
-    if (!wanted()) throw new Error(`runner ${id} not started: the station's agents were let go`);
-    return await runnerStarted(scoped.command, scoped.args, scoped.env, scoped.marker !== null);
-  } catch (error) {
-    // (one that ended without a ready line, or never started, whose scope's shell never ran: started again as before)
-    if (!endedUnready.has(error as Error) || scoped.marker === null || !(await markerMissing(scoped.marker))) throw error;
-    // (asked last, with nothing awaited between it and the spawn: one let go while its marker was looked at is not)
-    if (!wanted()) throw error;
-    agentScopes.fellBack(`runner ${id}`, (error as Error).message);
-    return await runnerStarted(command, given, env, false);
+    while (true) {
+      const sweeping = sweepingRunners.get(key);
+      if (sweeping === undefined) break;
+      await sweeping;
+    }
+    // (its marker beside the runner's files, whose directory the runner would make itself: as it would, 0700)
+    if (scoped.marker !== null) await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    try {
+      if (!wanted()) throw new Error(`runner ${id} not started: the station's agents were let go`);
+      return await runnerStarted(scoped.command, scoped.args, scoped.env, scoped.marker !== null);
+    } catch (error) {
+      // (one that ended without a ready line, or never started, whose scope's shell never ran: started again as before)
+      if (!endedUnready.has(error as Error) || scoped.marker === null || !(await markerMissing(scoped.marker))) throw error;
+      // (asked last, with nothing awaited between it and the spawn: one let go while its marker was looked at is not)
+      if (!wanted()) throw error;
+      agentScopes.fellBack(`runner ${id}`, (error as Error).message);
+      return await runnerStarted(command, given, env, false);
+    } finally {
+      await dropMarker(scoped.marker);
+    }
   } finally {
-    await dropMarker(scoped.marker);
+    const left = (startingRunners.get(key) ?? 1) - 1;
+    if (left <= 0) startingRunners.delete(key);
+    else startingRunners.set(key, left);
   }
 }
 
@@ -218,9 +231,34 @@ export async function liveRunner(info: RunnerInfo): Promise<boolean> {
 }
 
 /// The files kept for a runner, including the station's recorded launch identity and agent scope marker.
-const RUNNER_FILES = [".json", ".out", ".err", ".sock", ".who", ".scope"];
+/// `.json` goes last so a dead runner's metadata stays on disk until its socket and logs are gone.
+const RUNNER_FILES = [".out", ".err", ".sock", ".who", ".scope", ".json"];
 /// A runner's files with no info file beside them this long are left over (one starting writes its info file last).
 export const RUNNER_LEFT_MS = 5 * 60_000;
+
+const runnerKey = (dir: string, id: string) => `${resolve(dir)}\0${id}`;
+/// Runners being started or swept now, by resolved directory and id: `sweepRunners` skips an id being started, and
+/// `startRunner` waits for an in-flight removal of the same id to finish before spawning.
+const startingRunners = new Map<string, number>();
+const sweepingRunners = new Map<string, Promise<void>>();
+
+function parseRunnerFile(text: string): RunnerInfo | null {
+  try {
+    const info = JSON.parse(text) as RunnerInfo;
+    return info !== null && typeof info === "object" && typeof info.runner === "number" ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+export type SweepOptions = {
+  /// Returns true while the station owns or claims runner `id`, so `sweepRunners` skips it.
+  owned?: (id: string) => boolean;
+  /// Test hook called right before acquiring the per-runner sweep lock.
+  beforeRemove?: (id: string) => void | Promise<void>;
+  /// Test hook called while holding the per-runner sweep lock, right before unlinking.
+  duringRemove?: (id: string) => void | Promise<void>;
+};
 
 /// Conservative cap matching `pion/runner/packages/stillfail_runner/src/unix.pion`.
 const MAX_DIRECT_SOCK_BYTES = 96;
@@ -250,44 +288,130 @@ async function unlinkDerivedShortSocket(dir: string, id: string): Promise<void> 
 /// time (`claude-chat_…-<random>`), so nothing ever started again under one of them to clear it: 1.1 GB of them on a
 /// station (2026-11-15). The ids removed. `orphan` ends a runner alive that nobody holds, saying whether it did (the
 /// hub's `endOrphan`: a runner left so went on for good), which then goes with its files.
-export async function sweepRunners(data: string, now: number, orphan?: (info: RunnerInfo) => Promise<boolean>, dir: string = runnersDir(data)): Promise<string[]> {
+export async function sweepRunners(data: string, now: number, orphan?: (info: RunnerInfo) => Promise<boolean>, dir: string = runnersDir(data), options?: SweepOptions): Promise<string[]> {
   let names: string[];
   try {
     names = await readdir(dir);
   } catch {
     return [];
   }
+  const owned = options?.owned;
   const infos = new Set(names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)));
   const gone = new Set<string>();
-  const remove = async (id: string) => {
+  const sweptInfos = new Set<string>();
+  const runUnderSweep = async (key: string, fn: () => Promise<boolean>): Promise<boolean> => {
+    if (startingRunners.has(key) || sweepingRunners.has(key)) return false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    sweepingRunners.set(key, gate);
+    try {
+      return await fn();
+    } finally {
+      sweepingRunners.delete(key);
+      release();
+    }
+  };
+  const unlinkAll = async (id: string) => {
     await unlinkDerivedShortSocket(dir, id);
     for (const ext of RUNNER_FILES) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
-    gone.add(id);
   };
   for (const id of infos) {
-    const text = await readFile(join(dir, `${id}.json`), "utf8").catch(() => null);
-    let info: RunnerInfo | null = null;
-    try {
-      info = text === null ? null : (JSON.parse(text) as RunnerInfo);
-    } catch {}
-    if (info === null || typeof info.runner !== "number") {
+    const key = runnerKey(dir, id);
+    if (startingRunners.has(key) || owned?.(id)) continue;
+    const infoPath = join(dir, `${id}.json`);
+    const text = await readFile(infoPath, "utf8").catch(() => null);
+    if (text === null) continue;
+    const info = parseRunnerFile(text);
+    if (info === null) {
       // One that does not read: left over only once it has stood unchanged a while.
-      const st = await lstat(join(dir, `${id}.json`)).catch(() => null);
-      if (st !== null && now - st.mtimeMs >= RUNNER_LEFT_MS) await remove(id);
+      const st = await lstat(infoPath).catch(() => null);
+      if (st !== null && now - st.mtimeMs >= RUNNER_LEFT_MS) {
+        await options?.beforeRemove?.(id);
+        const removed = await runUnderSweep(key, async () => {
+          if (owned?.(id)) return false;
+          const freshStat = await lstat(infoPath).catch(() => null);
+          if (freshStat === null || now - freshStat.mtimeMs < RUNNER_LEFT_MS) return false;
+          const freshText = await readFile(infoPath, "utf8").catch(() => null);
+          if (freshText === null || parseRunnerFile(freshText) !== null) return false;
+          await options?.duringRemove?.(id);
+          await unlinkAll(id);
+          return true;
+        });
+        if (removed) {
+          gone.add(id);
+          sweptInfos.add(id);
+        }
+      }
       continue;
     }
-    if (!(await liveRunner(info))) await remove(id);
-    else if (orphan !== undefined && !isTerminalRunner(id) && (await orphan(info).catch(() => false))) await remove(id);
+    if (!(await liveRunner(info))) {
+      await options?.beforeRemove?.(id);
+      const removed = await runUnderSweep(key, async () => {
+        if (owned?.(id)) return false;
+        const freshText = await readFile(infoPath, "utf8").catch(() => null);
+        if (freshText === null) return false;
+        const fresh = parseRunnerFile(freshText);
+        if (fresh === null || fresh.runner !== info.runner || fresh.startedAt !== info.startedAt) return false;
+        await options?.duringRemove?.(id);
+        await unlinkAll(id);
+        return true;
+      });
+      if (removed) {
+        gone.add(id);
+        sweptInfos.add(id);
+      }
+    } else if (orphan !== undefined && !isTerminalRunner(id) && !startingRunners.has(key) && !owned?.(id)) {
+      await options?.beforeRemove?.(id);
+      const removed = await runUnderSweep(key, async () => {
+        if (owned?.(id)) return false;
+        const beforeText = await readFile(infoPath, "utf8").catch(() => null);
+        if (beforeText === null) return false;
+        const before = parseRunnerFile(beforeText);
+        if (before === null || before.runner !== info.runner || before.startedAt !== info.startedAt) return false;
+        if (!(await orphan(info).catch(() => false))) return false;
+        const freshText = await readFile(infoPath, "utf8").catch(() => null);
+        if (freshText === null) {
+          await options?.duringRemove?.(id);
+          await rm(join(dir, `${id}.who`), { force: true }).catch(() => undefined);
+          await rm(join(dir, `${id}.scope`), { force: true }).catch(() => undefined);
+          return true;
+        }
+        const fresh = parseRunnerFile(freshText);
+        if (fresh === null || fresh.runner !== info.runner || fresh.startedAt !== info.startedAt) return false;
+        await options?.duringRemove?.(id);
+        await unlinkAll(id);
+        return true;
+      });
+      if (removed) {
+        gone.add(id);
+        sweptInfos.add(id);
+      }
+    }
   }
   for (const name of names) {
     const ext = RUNNER_FILES.find((e) => e !== ".json" && name.endsWith(e)) ?? (name.endsWith(".tmp") ? ".tmp" : null);
     if (ext === null) continue;
     const id = name.slice(0, -ext.length);
-    if (infos.has(id) || gone.has(id)) continue;
-    const st = await lstat(join(dir, name)).catch(() => null);
+    const runner = id.endsWith(".json") ? id.slice(0, -5) : id;
+    if (infos.has(id) || infos.has(runner) || sweptInfos.has(runner)) continue;
+    const key = runnerKey(dir, runner);
+    if (startingRunners.has(key) || owned?.(runner)) continue;
+    const path = join(dir, name);
+    const st = await lstat(path).catch(() => null);
     if (st === null || now - st.mtimeMs < RUNNER_LEFT_MS) continue;
-    await rm(join(dir, name), { force: true }).catch(() => undefined);
-    gone.add(id);
+    await options?.beforeRemove?.(runner);
+    const removed = await runUnderSweep(key, async () => {
+      if (owned?.(runner)) return false;
+      if ((await lstat(join(dir, `${runner}.json`)).catch(() => null)) !== null) return false;
+      const freshStat = await lstat(path).catch(() => null);
+      if (freshStat === null || now - freshStat.mtimeMs < RUNNER_LEFT_MS) return false;
+      await options?.duringRemove?.(runner);
+      await rm(path, { force: true }).catch(() => undefined);
+      return true;
+    });
+    if (removed) gone.add(id);
   }
   if (gone.size > 0) log.info("agents::runner", "runners gone, their files removed", { count: gone.size });
   return [...gone];

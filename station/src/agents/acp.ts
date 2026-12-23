@@ -559,6 +559,12 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     super.detach();
   }
 
+  protected override onTakenOver() {
+    this.#queuedTakeovers.length = 0;
+    this.#stopStall();
+    super.onTakenOver();
+  }
+
   private resendPrompt(previous: string) {
     const text = this.#pendingPrompt;
     this.#pendingPrompt = null;

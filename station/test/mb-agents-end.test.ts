@@ -11,8 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AgentsHost, HostedProcess, type Heard, type HostedOptions } from "../src/agents/mb-agents.ts";
+import { OwnProcessDriver, OwnProcessSession, type Events, type TurnState } from "../src/agents/own-process.ts";
 import { sessionsBinaryAvailable } from "../src/agents/mb-program.ts";
-import type { RunnerInfo } from "../src/agents/runner.ts";
+import { allLeft, type RunnerInfo } from "../src/agents/runner.ts";
+import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { readerSkip } from "./prereq.ts";
 
 /// Looks every 20 ms until `f` holds (a real process answers when the machine lets it: no deadline, as runner.test.ts).
@@ -189,6 +191,211 @@ test("HostedProcess.kill escalates TERM to KILL when exit has not arrived even i
     assert.equal(await p.exited, "SIGKILL");
     assert.equal(ended, "SIGKILL");
     assert.deepEqual(ops, ["signal:TERM", "signal:KILL", "done"]);
+  } finally {
+    await w.end();
+  }
+});
+
+test("a runner socket that fails to open while its runner pid is alive ends as runner gone, not taken over", { skip }, async () => {
+  const data = mkdtempSync(process.platform === "darwin" ? "/tmp/mbm-" : join(tmpdir(), "mbm-"));
+  const host = AgentsHost.where(data);
+  const owner = {};
+  host.use(owner);
+  try {
+    let handed = false;
+    const ended = Promise.withResolvers<string>();
+    const options: HostedOptions = {
+      label: "test",
+      heard: () => {},
+      handed: () => void (handed = true),
+      exit: (said) => ended.resolve(said),
+    };
+    const info: RunnerInfo = { id: "f-missing", runner: process.pid, pid: process.pid, pgid: process.pid, startedAt: 0, program: "fake", args: [], socket: join(data, "missing.sock") };
+    const p = HostedProcess.adopt(host, info, options, null, null);
+    assert.equal(await p.exited, "runner gone");
+    assert.equal(await ended.promise, "runner gone");
+    assert.equal(handed, false, "failed open must not look like a takeover");
+    assert.equal(p.handed(), false);
+  } finally {
+    await host.close(owner);
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("an attached socket whose file is unlinked before close ends as runner gone even if its runner pid is alive", { skip }, async () => {
+  const connected = Promise.withResolvers<Socket>();
+  const sawLine = Promise.withResolvers<void>();
+  const w = await world("mbu", (conn) => {
+    conn.write(out("out", 0, "{}\n"));
+    connected.resolve(conn);
+  });
+  try {
+    let handed = false;
+    const ended = Promise.withResolvers<string>();
+    const options: HostedOptions = {
+      label: "test",
+      kind: "dsh",
+      heard: () => sawLine.resolve(),
+      handed: () => void (handed = true),
+      exit: (said) => ended.resolve(said),
+    };
+    const p = HostedProcess.adopt(w.host, { ...w.info, runner: process.pid }, options, null, null);
+    const conn = await connected.promise;
+    await sawLine.promise;
+    rmSync(w.info.socket, { force: true });
+    conn.end();
+    assert.equal(await p.exited, "runner gone");
+    assert.equal(await ended.promise, "runner gone");
+    assert.equal(handed, false, "a runner with no socket file cannot be taken over");
+  } finally {
+    await w.end();
+  }
+});
+
+class TestOwnSession extends OwnProcessSession<TurnState> {
+  protected heard(_line: string) {}
+  async prompt() {}
+  async steer() { return false; }
+  protected cancel() {}
+  snapshot() { return {}; }
+  askPending(id: string) { return this.waiting.wait(id, () => null); }
+  isClosed() { return this.turn.closed; }
+}
+
+class TestOwnDriver extends OwnProcessDriver<TestOwnSession> {
+  runtime(): "dsh" { return "dsh"; }
+  hosting() { return { kind: "dsh" as const }; }
+  async open(_options: OpenOptions, _events: Events): Promise<TestOwnSession> { throw new Error("unused"); }
+  protected handedOver(_options: OpenOptions, _snapshot: unknown, _info: RunnerInfo, events: Events) {
+    return new TestOwnSession(this, "s1", { busy: true, aborting: false, closed: false }, events);
+  }
+  protected crashed(_options: OpenOptions, _replayed: any, _info: RunnerInfo, events: Events) {
+    return new TestOwnSession(this, "s1", { busy: false, aborting: false, closed: false }, events);
+  }
+  attachForTest(info: RunnerInfo, events: Events, onHeard: () => void): { session: TestOwnSession; proc: HostedProcess } {
+    const session = new TestOwnSession(this, "s1", { busy: true, aborting: false, closed: false }, events);
+    const base = session.hostedOptions("claude s1");
+    const proc = HostedProcess.adopt(this.agents, info, {
+      ...base,
+      heard: (h) => {
+        onHeard();
+        return base.heard(h);
+      },
+    }, session.turnNow(), session.liveNow());
+    session.attach(proc);
+    this.live.add(session);
+    return { session, proc };
+  }
+}
+
+test("an attached socket that closes while its runner pid and socket remain live hands the runner over and cleans up OwnProcessSession", { skip }, async () => {
+  const connected = Promise.withResolvers<Socket>();
+  const sawLine = Promise.withResolvers<void>();
+  const w = await world("mbh", (conn) => {
+    conn.write(out("out", 0, "{}\n"));
+    connected.resolve(conn);
+  });
+  const driver = new TestOwnDriver(join(w.info.socket, ".."), w.host);
+  try {
+    const events: RuntimeEvent[] = [];
+    const { session, proc } = driver.attachForTest({ ...w.info, runner: process.pid }, (e) => events.push(e), () => sawLine.resolve());
+    const pending = session.askPending("req-1");
+    assert.equal(driver.ownedRunners().has(w.info.id), true);
+
+    const conn = await connected.promise;
+    await sawLine.promise;
+    // Socket file stays on disk and runner PID stays alive: simulates another station taking over the connection.
+    conn.end();
+
+    await assert.rejects(pending, /handed over/);
+    assert.equal(proc.handed(), true);
+    assert.equal(proc.hasExited(), false);
+    assert.equal(session.isClosed(), true);
+    assert.equal(driver.ownedRunners().has(w.info.id), false);
+    assert.deepEqual(events.filter((e) => e.type === "turnEnded" || e.type === "closed"), []);
+  } finally {
+    await driver.shutdown();
+    await w.end();
+  }
+});
+
+test("detach during closed socket probe settles cleanly without calling handed or done", { skip }, async () => {
+  const connected = Promise.withResolvers<Socket>();
+  const sawLine = Promise.withResolvers<void>();
+  const ops: string[] = [];
+  const w = await world("mbd", (conn) => {
+    conn.write(out("out", 0, "{}\n"));
+    connected.resolve(conn);
+  }, (_conn, message) => {
+    ops.push(message.op);
+  });
+  try {
+    let handed = false;
+    let ended: string | null = null;
+    const options: HostedOptions = {
+      label: "test",
+      kind: "dsh",
+      heard: () => sawLine.resolve(),
+      handed: () => void (handed = true),
+      exit: (said) => void (ended = said),
+    };
+    const p = HostedProcess.adopt(w.host, { ...w.info, runner: process.pid }, options, null, null);
+    await connected.promise;
+    await sawLine.promise;
+
+    // Begin async listeningSoon probe inside inTurn (matching AgentsHost.#said), then detach synchronously before it resolves.
+    p.inTurn(() => p.closed_());
+    p.detach();
+    await p.drained();
+    await allLeft();
+
+    assert.equal(p.gone, true);
+    assert.equal(handed, false, "detaching process must not run handed()");
+    assert.equal(ended, null, "detaching process must not call exit()");
+    assert.equal(ops.includes("done"), false, "detaching process must not send done");
+  } finally {
+    await w.end();
+  }
+});
+
+test("runner gone close marks gone and stale pre-restart closed is ignored after re-attach", { skip }, async () => {
+  const connected = Promise.withResolvers<Socket>();
+  const sawLine = Promise.withResolvers<void>();
+  const w = await world("mbe2", (conn) => {
+    conn.write(out("out", 0, "{}\n"));
+    connected.resolve(conn);
+  });
+  try {
+    let handed = false;
+    let ended: string | null = null;
+    const options: HostedOptions = {
+      label: "test",
+      kind: "dsh",
+      heard: () => sawLine.resolve(),
+      handed: () => void (handed = true),
+      exit: (said) => void (ended = said),
+    };
+    const p = HostedProcess.adopt(w.host, { ...w.info, runner: process.pid }, options, null, null);
+    await connected.promise;
+    await sawLine.promise;
+
+    // Simulate reader restart calling attached() while an older closed_() from the previous attach epoch runs.
+    const oldEpoch = p.attachEpoch;
+    p.attached();
+    await p.closed_("", oldEpoch);
+    assert.equal(p.gone, false, "stale pre-restart closed must be ignored");
+    assert.equal(p.hasExited(), false);
+    assert.equal(p.handed(), false);
+    assert.equal(ended, null);
+    assert.equal(handed, false);
+
+    // A fresh closed_() for the current epoch when unattached marks both gone and exited.
+    await p.closed_("", p.attachEpoch);
+    assert.equal(await p.exited, "runner gone");
+    assert.equal(p.gone, true, "runner gone close must set gone so reader restart never re-attaches it");
+    assert.equal(p.hasExited(), true);
+    assert.equal(ended, "runner gone");
+    assert.equal(handed, false);
   } finally {
     await w.end();
   }
