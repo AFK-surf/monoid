@@ -1112,7 +1112,7 @@ fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindow
     }
     _ => ()
   }
-  if prefix.is_none() { self.density.sparse = false }
+  if prefix.is_none() { self.density.prepare_full_read(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length()) }
   match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts),prefix~,density=Some(self.density)) {
     sql::SqlResult::Ok(v) => { self.window = Some(v); self.window_gen = self.count_gen; sql::SqlResult::Ok(v) }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -1371,8 +1371,8 @@ pub fn RowsMemo::advance_over_unread(self : RowsMemo, db : sql::Sql, station : S
   if station == "" {
     self.count_commit(None, rows_complete=false)
   } else if legacy != 0 || changed < 0 {
-    self.count_commit(Some((gen_before, gen_after)), rows_complete=false)
-    self.invalidate_station(station)
+    self.count_commit(Some((gen_before, gen_after)), rows_complete=false, touched_station=Some(station))
+    self.invalidate_station(station, keep_row_span=true)
   } else {
     self.advance_live_lists(db, station, gen_before, gen_after, changed, ids, false)
   }

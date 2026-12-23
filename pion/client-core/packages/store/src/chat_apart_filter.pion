@@ -1,0 +1,94 @@
+// Helpers for scoping apart (overlaid) thread/session keys to target stations, checking
+// canonical key format so `CAST(... AS INTEGER)` and `instr(..., char(2) || thread || char(1))`
+// agree exactly, and building `CHAT_COUNTS_APART` without redundant station filtering or empty
+// `UNION ALL` branches.
+
+import "base_codec"
+
+/// Extract the station prefix before the first U+0001 (or `""` if none, matching SQLite
+/// `substr(k, 1, instr(k, char(1)) - 1)`), keeping only keys whose station is in `stations`,
+/// deduplicated in input order.
+pub fn filter_apart_for_stations(keys : Array[String], stations : Map[String, Bool]) -> Array[String] {
+  if keys.length() == 0 || stations.length() == 0 { return [] }
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for key in keys {
+    let idx = key.index_of("\u{1}")
+    let st = if idx > 0 { key.slice(0, idx) } else { "" }
+    if !stations.contains(st) || seen.contains(key) { continue }
+    seen.set(key, true)
+    out.push(key)
+  }
+  out
+}
+
+/// True when no station name contains NUL, U+0001, or U+0002 (so `\x01 || station || \x02 || thread || \x01`
+/// has no interior delimiters and can only match a single exact segment in `keyed_apart`).
+pub fn stations_canonical_apart(stations : Array[String]) -> Bool {
+  for st in stations {
+    if st.contains("\u{0}") || st.contains("\u{1}") || st.contains("\u{2}") { return false }
+  }
+  true
+}
+
+/// True when any apart key contains NUL (U+0000). SQLite string functions and `json_each`
+/// may diverge from `instr` across embedded NUL bytes, so callers fall back to unmodified paths.
+pub fn has_nul_apart_keys(threads : Array[String], sessions : Array[String]) -> Bool {
+  for key in threads { if key.contains("\u{0}") { return true } }
+  for key in sessions { if key.contains("\u{0}") { return true } }
+  false
+}
+
+/// True when every thread key is `<nonempty station>\x01<canonical int64>` and every session key
+/// is `<nonempty station>\x01<nonempty session>`, with neither containing NUL, extra U+0001, or any
+/// U+0002. Guarantees `CAST(suffix AS INTEGER) = c.thread` in `CHAT_COUNTS_APART` matches
+/// `instr(keyed, char(1) || c.station || char(2) || c.thread || char(1))` in `visible_apart`.
+pub fn is_canonical_apart_keys(threads : Array[String], sessions : Array[String]) -> Bool {
+  for key in threads {
+    if key.contains("\u{0}") || key.contains("\u{2}") { return false }
+    let parts = key.split("\u{1}")
+    if parts.length() != 2 || parts[0].length() == 0 || parts[1].length() == 0 { return false }
+    match base_codec::parse_int64_str(parts[1]) {
+      Some(n) if n.to_string() == parts[1] => ()
+      _ => return false
+    }
+  }
+  for key in sessions {
+    if key.contains("\u{0}") || key.contains("\u{2}") { return false }
+    let parts = key.split("\u{1}")
+    if parts.length() != 2 || parts[0].length() == 0 || parts[1].length() == 0 { return false }
+  }
+  true
+}
+
+fn chat_counts_apart_branch(is_session : Bool) -> String {
+  let src = if is_session { "json_each(?9)" } else { "json_each(?8)" }
+  let idx = if is_session { "chat_session" } else { "chat_thread" }
+  let key = if is_session {
+    "AND c.session = substr(k.value, instr(k.value, char(1)) + 1)\n"
+  } else {
+    "AND c.thread = CAST(substr(k.value, instr(k.value, char(1)) + 1) AS INTEGER)\n"
+  }
+  "SELECT CAST(c.rowid AS TEXT), c.station, c.project, (c.state IS 'run'), (CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE coalesce(c.running, 0) = 1 END), coalesce(c.asks = 1, 0), (c.tone IS 'done'), (c.tone IS 'alert'), c.last_active, (CASE WHEN c.state IS NOT NULL OR coalesce(c.asks, 0) = 1 OR c.pinned_at IS NOT NULL OR (c.mine = 1 AND c.unread = 1) THEN 1 ELSE 0 END)\n" +
+  "  FROM " + src + " AS k CROSS JOIN chat AS c INDEXED BY " + idx + "\n" +
+  "  WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1)\n" +
+  "    " + key +
+  "    AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3)\n" +
+  "    AND (?4 = 0 OR c.watched = 1) AND (?7 = 0 OR c.unread = 1)\n" +
+  "    AND (?5 = 0 OR (?5 = 1 AND coalesce(c.project, '') = '') OR (?5 = 2 AND c.project = ?6))"
+}
+
+/// Build `CHAT_COUNTS_APART` omitting the redundant `c.station IN (SELECT value FROM json_each(?1))`
+/// filter (already enforced by `filter_apart_for_stations`) and any empty `UNION ALL` branch,
+/// keeping the exact `?2..?9` parameter slots and SELECT prefix.
+pub fn sql_chat_counts_apart(has_threads : Bool, has_sessions : Bool) -> String {
+  if has_threads && has_sessions {
+    chat_counts_apart_branch(false) + " UNION ALL " + chat_counts_apart_branch(true)
+  } else if has_threads {
+    chat_counts_apart_branch(false)
+  } else if has_sessions {
+    chat_counts_apart_branch(true)
+  } else {
+    ""
+  }
+}

@@ -86,6 +86,10 @@ fn hp_reads(shell : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, In
     if !q.starts_with("SELECT") { continue }
     if q.starts_with("SELECT station, archived, id, pinned_at, last_active, ord FROM (SELECT station, archived, id, pinned_at, last_active, ord, hidden, led") {
       if q.contains(" AND pinned_at IS NULL AND last_active <= ") { after += 1 } else { prefix += 1 }
+    } else if q.contains("SELECT j.value, (SELECT json_group_array(") {
+      prefix += 1
+    } else if q.contains("AND pinned_at IS NULL AND last_active <= ?2 AND (last_active < ?2 OR ord > ?3") {
+      after += 1
     }
     if q.contains("AS j CROSS JOIN chat AS c WHERE c.station = j.value->>0") { top += 1 }
     if q.contains("c.id AS req_id") || q.contains("CROSS JOIN chat_opened_named AS m") { named += 1 }

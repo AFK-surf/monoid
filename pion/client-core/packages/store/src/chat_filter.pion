@@ -496,15 +496,28 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   }
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
   let n = q.limit
-  let apart = q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
+  let apart = has_apart(q)
+  let canonical_apart = match prefix {
+    Some(_) => !apart || (stations_canonical_apart(stations) && is_canonical_apart_keys(q.apart_threads, q.apart_sessions))
+    None => false
+  }
+  let q_win = if canonical_apart && q.apart_threads.length() > 0 {
+    let live : Map[String, Bool] = Map::new()
+    for station in stations { live.set(station, true) }
+    ChatWindowQuery::{ ..q, apart_threads: filter_apart_for_stations(q.apart_threads, live) }
+  } else {
+    q
+  }
+  let apart_win = has_apart(q_win)
+  let sparse_key = window_sparse_key(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length())
   let index = if q.mine { "chat_mine" } else { "chat_recent" }
   // Many stations' rows after the prefix are read on by key in one statement, where the list is not known to be sparse;
   // a few stations merge theirs below, a seek each.
   match prefix {
     Some(rows) if rows.length() > 0 && rows.length() < n && stations.length() > 1 && !window_sparse(density) &&
     !db.indexes_later.contains(index) &&
-    (stations.length() >= 4 || !(complete && !apart && rows.length() < total && stations.length() <= n - rows.length())) =>
-    match visible_after_prefix(db, q, place, stations, rows, if complete && !apart { total } else { -1 }, apart, density) {
+    (stations.length() >= 4 || !(complete && canonical_apart && rows.length() < total && stations.length() <= n - rows.length())) =>
+    match visible_after_prefix(db, q_win, place, stations, rows, if complete && canonical_apart { total } else { -1 }, apart_win, density, sparse_key) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(out)) => return sql::SqlResult::Ok(out)
       sql::SqlResult::Ok(None) => ()
@@ -512,9 +525,9 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     _ => ()
   }
   match prefix {
-    Some(rows) if complete && !apart &&
+    Some(rows) if complete && canonical_apart &&
     rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
-      match merge_visible(db, q, counts, stations, place, rows) {
+      match merge_visible(db, q_win, counts, stations, place, rows) {
         sql::SqlResult::Ok(out) if out.length() == (if total < n { total } else { n }) => return sql::SqlResult::Ok(out)
         _ => ()
       }
@@ -522,23 +535,25 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     _ => ()
   }
   // With exact counts, the input to this sort is already bounded by the window (the rows kept apart among them).
+  // Keep this single-pass path even when apart_n is large: skipping it falls into read_visible_prefix (all=false
+  // with apart), causing a double scan plus merge_visible fallback (34.9k vs 6.3k vm_steps for total=40, apart_n=300).
   if stations.length() > 1 && complete && total <= n {
     let stmt = "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible " +
     "WHERE c.station=k.value AND archived=0 AND coalesce(led,0)=0 AND coalesce(hidden,0)=0" +
-    (if q.mine { " AND (mine=1)=1" } else { "" }) + (if apart { " AND " + visible_apart } else { "" }) +
+    (if q.mine { " AND (mine=1)=1" } else { "" }) + (if apart_win { " AND " + visible_apart } else { "" }) +
     " ORDER BY c.pinned_at DESC,c.last_active DESC,k.key,c.ord,c.id LIMIT ?2"
     let found : Array[ChatWindowRow] = []
     let args = [json_array_param(stations), sql::SqlParam::Int(n)]
-    if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+    if apart_win { args.push(sql::SqlParam::Text(keyed_apart(q_win.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q_win.apart_sessions))) }
     match read_window(db, stmt, args, found) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => return sql::SqlResult::Ok(found)
     }
   }
   if stations.length() > 1 && !db.indexes_later.contains(index) && !sparse_merges(density, stations.length()) {
-    return read_visible_prefix(db, q, counts, stations, place, density, apart, complete, total)
+    return read_visible_prefix(db, q_win, counts, stations, place, density, apart_win, complete, total, sparse_key)
   }
-  merge_visible(db, q, counts, stations, place, [])
+  merge_visible(db, q_win, counts, stations, place, [])
 }
 
 // A prefix of the merged order contains a prefix of each station. Resume each at its own last row.
@@ -940,9 +955,21 @@ pub fn query_chat_overlaid(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult
   if q.stations.length() == 0 || (q.apart_threads.length() == 0 && q.apart_sessions.length() == 0) {
     return sql::SqlResult::Ok(out)
   }
+  let (apart_t, apart_s) = if has_nul_apart_keys(q.apart_threads, q.apart_sessions) {
+    (q.apart_threads, q.apart_sessions)
+  } else {
+    let live : Map[String, Bool] = Map::new()
+    for st in q.stations { live.set(st, true) }
+    let ft = filter_apart_for_stations(q.apart_threads, live)
+    let fs = filter_apart_for_stations(q.apart_sessions, live)
+    if ft.length() == 0 && fs.length() == 0 {
+      return sql::SqlResult::Ok(out)
+    }
+    (ft, fs)
+  }
   let params = [
-    json_array_param(q.apart_threads),
-    json_array_param(q.apart_sessions),
+    json_array_param(apart_t),
+    json_array_param(apart_s),
     json_array_param(q.stations),
     b01(q.mine),
     sql::SqlParam::Int(q.hidden),
@@ -1026,11 +1053,13 @@ fn bucket_params(q : ChatWindowQuery, f : ChatListFilter, workspace : Option[Str
   [selected, b01(q.mine), sql::SqlParam::Int(q.hidden), b01(q.watching), sql::SqlParam::Int(f.project_mode), sql::SqlParam::Text(f.project), b01(f.unread)]
 }
 
-/// The same with the rows read apart (`?8`, `?9`): what `CHAT_COUNTS_APART` reads.
-fn apart_params(q : ChatWindowQuery, args : Array[sql::SqlParam]) -> Array[sql::SqlParam] {
+/// The same with the rows read apart (`?8`, and `?9` when `include_sessions` is true): what `CHAT_COUNTS_APART` reads.
+fn apart_params(q : ChatWindowQuery, args : Array[sql::SqlParam], include_sessions : Bool) -> Array[sql::SqlParam] {
   let out = args.copy()
   out.push(json_array_param(q.apart_threads))
-  out.push(json_array_param(q.apart_sessions))
+  if include_sessions {
+    out.push(json_array_param(q.apart_sessions))
+  }
   out
 }
 
@@ -1055,11 +1084,22 @@ fn chat_count_buckets(db : sql::Sql, q0 : ChatWindowQuery, f : ChatListFilter, p
     return sql::SqlResult::Ok(rows)
   }
   let by_key : Map[String, ChatBucketCount] = Map::new()
-  for row in rows { by_key.set(row.station, row) }
+  let live_stations : Map[String, Bool] = Map::new()
+  for row in rows {
+    by_key.set(row.station, row)
+    live_stations.set(row.station, true)
+  }
   let seen : Map[String, Bool] = Map::new()
   arc_counts_taken(covered, q, f, by_key, seen)
-  if !has_apart(q) { return sql::SqlResult::Ok(rows) }
-  match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
+  let (q_apart, stmt, with_s) = if has_nul_apart_keys(q.apart_threads, q.apart_sessions) {
+    (q, CHAT_COUNTS_APART, true)
+  } else {
+    let apart_t = filter_apart_for_stations(q.apart_threads, live_stations)
+    let apart_s = filter_apart_for_stations(q.apart_sessions, live_stations)
+    if apart_t.length() == 0 && apart_s.length() == 0 { return sql::SqlResult::Ok(rows) }
+    (ChatWindowQuery::{ ..q, apart_threads: apart_t, apart_sessions: apart_s }, sql_chat_counts_apart(apart_t.length() > 0, apart_s.length() > 0), apart_s.length() > 0)
+  }
+  match db.query_each(stmt, apart_params(q_apart, args, with_s), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
     if seen.contains(id) { return true }
     seen.set(id, true)
@@ -1091,11 +1131,25 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
     return sql::SqlResult::Ok(rows)
   }
   let by_key : Map[String, ChatBucketGroup] = Map::new()
-  for row in rows { by_key.set(group_bucket_key(row.station, row.project), row) }
+  let live_stations : Map[String, Bool] = Map::new()
+  for row in rows {
+    by_key.set(group_bucket_key(row.station, row.project), row)
+    live_stations.set(row.station, true)
+  }
+  let (q_apart, stmt, with_s) = if has_nul_apart_keys(q.apart_threads, q.apart_sessions) {
+    (q, CHAT_COUNTS_APART, true)
+  } else {
+    let apart_t = filter_apart_for_stations(q.apart_threads, live_stations)
+    let apart_s = filter_apart_for_stations(q.apart_sessions, live_stations)
+    if apart_t.length() == 0 && apart_s.length() == 0 {
+      return sql::SqlResult::Ok(rows)
+    }
+    (ChatWindowQuery::{ ..q, apart_threads: apart_t, apart_sessions: apart_s }, sql_chat_counts_apart(apart_t.length() > 0, apart_s.length() > 0), apart_s.length() > 0)
+  }
   let seen : Map[String, Bool] = Map::new()
   let seek_need : Map[String, Bool] = Map::new()
   let seek : Map[String, Array[String]] = Map::new()
-  match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
+  match db.query_each(stmt, apart_params(q_apart, args, with_s), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
     if seen.contains(id) { return true }
     seen.set(id, true)
