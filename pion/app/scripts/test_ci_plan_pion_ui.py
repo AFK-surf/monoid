@@ -277,6 +277,18 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(plan_paths([glyphs], event=event)["client_core_contract"], event)
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             self.assertIn("/pion/ui/packages/sf_assets_data", checkouts(fh.read())["pion-client-core-contract"])
+        for other in (
+            "pion/ui/packages/sf_assets_data/pion.toml",
+            "pion/ui/packages/sf_assets_data/src/icon_data.pion",
+            "pion/ui/packages/sf_assets_data/src/font_assets.pion",
+            "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf",
+            "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
+        ):
+            r = plan_paths([other])
+            self.assertFalse(r["client_core_test"], other)
+            self.assertFalse(r["client_core_contract"], other)
+            for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "web_build", "fullstack"):
+                self.assertTrue(r[k], (other, k))
 
     def test_contract_only_paths(self) -> None:
         patterns = load_workflow_paths()
@@ -1746,6 +1758,102 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertTrue(manifest_tests)
         for path in manifest_tests:
             self.assertTrue(visible(path, entries), f"manifest [targets] file missing from web_build checkout: {path}")
+
+    def test_linux_jobs_checkout_excludes_unused_tests_and_e2e(self) -> None:
+        import glob
+        import tomllib
+
+        specs = {
+            "pion-app-sfpages": (True, ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-pages-test": (True, ["pion/app/packages/sfapp_pages_test/src/about_test.pion"], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
+            "pion-app-sfapp-smoke": (True, [
+                "pion/app/packages/stillfail/src/boot_test.pion",
+                "pion/app/packages/sfstorybook/src/story_test.pion",
+                "pion/app/packages/sfapp/src/home_wbtest_test.pion",
+            ], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
+            "pion-app-ui-motion": (True, ["pion/app/packages/sfapp/src/home_wbtest_test.pion"], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
+            "pion-app-pages-motion": (True, ["pion/app/packages/sfapp_pages_test/src/about_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-realsize": (False, [
+                "pion/app/packages/sfapp_realsize/src/realsize_test.pion",
+                "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
+            ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-replay-flows": (False, ["pion/app/packages/sfreplay_flows/src/tapes_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-host-build": (True, [], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-fullstack": (True, ["pion/fullstack/packages/sffullstack/src/stack_test.pion"], [
+                "pion/app/packages/sfapp/src/home_wbtest_test.pion",
+                "pion/station/packages/sessions_actors/src/actors_test.pion",
+                "pion/station-main/packages/station_ops/src/ops_test.pion",
+            ]),
+        }
+        all_checkouts = checkouts(self.text)
+        common_excl = [
+            "pion/client-core/packages/sync/src/chat_test.pion",
+            "pion/base/packages/mesh/src/dial_test.pion",
+            "pion/rules/packages/rules_core/src/rules_test.pion",
+            "pion/ui/packages/sf/src/button_wbtest_test.pion",
+        ]
+        manifest_tests: list[str] = []
+        for pattern in (
+            "pion/app/packages/*/pion.toml",
+            "pion/client-core/packages/*/pion.toml",
+            "pion/ui/packages/*/pion.toml",
+            "pion/base/packages/*/pion.toml",
+            "pion/rules/packages/*/pion.toml",
+        ):
+            for manifest in sorted(glob.glob(os.path.join(REPO_ROOT, pattern))):
+                with open(manifest, "rb") as fh:
+                    data = tomllib.load(fh)
+                pkg_dir = os.path.relpath(os.path.dirname(manifest), REPO_ROOT).replace(os.sep, "/")
+                for rel_file in data.get("targets", {}):
+                    if rel_file.endswith("_test.pion"):
+                        manifest_tests.append(f"{pkg_dir}/{rel_file}")
+        self.assertTrue(manifest_tests)
+        fullstack_dir = os.path.join(REPO_ROOT, "pion/fullstack")
+        fullstack_manifest_tests: list[str] = []
+        if os.path.isdir(fullstack_dir):
+            for manifest in sorted(glob.glob(os.path.join(fullstack_dir, "packages/*/pion.toml"))):
+                with open(manifest, "rb") as fh:
+                    data = tomllib.load(fh)
+                pkg_dir = os.path.relpath(os.path.dirname(manifest), REPO_ROOT).replace(os.sep, "/")
+                for rel_file in data.get("targets", {}):
+                    if rel_file.endswith("_test.pion"):
+                        fullstack_manifest_tests.append(f"{pkg_dir}/{rel_file}")
+            self.assertTrue(fullstack_manifest_tests)
+        else:
+            # pion-ui-check's sparse checkout omits pion/fullstack/**.
+            fullstack_manifest_tests = [
+                f"pion/fullstack/packages/sffullstack/src/{name}_test.pion"
+                for name in ("mention_send", "station_sim", "stack", "journeys", "hub_sim", "contract")
+            ]
+        trace = "pion/app/e2e/traces/agent-reply.trace"
+        for name, (drop_e2e, kept_extra, excl_extra) in specs.items():
+            entries = all_checkouts[name]
+            kept = list(manifest_tests) + kept_extra + (fullstack_manifest_tests if name == "pion-app-fullstack" else [])
+            excl = list(common_excl) + excl_extra
+            if drop_e2e:
+                excl.append(trace)
+            else:
+                kept.append(trace)
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+                rules = os.path.join(tmp, "rules")
+                with open(rules, "w", encoding="utf-8") as f:
+                    f.write("\n".join(entries) + "\n")
+                selected = subprocess.check_output(
+                    ["git", "sparse-checkout", "check-rules", "--no-cone", "--rules-file", rules, "-z"],
+                    input="\0".join(excl + kept) + "\0", text=True, cwd=tmp,
+                )
+            held = set(selected.split("\0"))
+            for path in excl:
+                self.assertNotIn(path, held, (name, path))
+                self.assertFalse(visible(path, entries), (name, path))
+            for path in kept:
+                self.assertIn(path, held, (name, path))
+                self.assertTrue(visible(path, entries), (name, path))
+        # pion-ui-check runs check-hygiene.sh across all *.pion under pion/, so it must keep tests.
+        ui_check_entries = all_checkouts["pion-ui-check"]
+        for path in ("pion/client-core/packages/sync/src/chat_test.pion", "pion/app/packages/sfapp/src/home_wbtest_test.pion", trace):
+            self.assertTrue(visible(path, ui_check_entries), ("pion-ui-check", path))
 
     def test_ci_run_sharded_tests_plans_only_sharded_groups(self) -> None:
         full = {k: k in ("ui_check", "ui_smoke", "ui_suites", "fullstack") for k in ALL_KEYS}

@@ -629,7 +629,11 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
 
         if handled_narrow:
             pass
-        elif p.startswith("pion/ui/packages/sf_assets_data/"):
+        elif p == "pion/ui/packages/sf_assets_data/src/math_glyphs.gz":
+            # Only `math_glyphs.gz` is read by `gen-math-font.mjs` (client_core_test) and
+            # `math-drawing.test.mjs` (client_core_contract); the other files in sf_assets_data
+            # (`icon_data.pion`, `font_assets.pion`, `jetbrains_mono.ttf`, `math_glyphs.pion`,
+            # `pion.toml`) fall through to `pion/ui/` below.
             out["ui_check"] = True
             out["ui_smoke"] = True
             out["ui_suites"] = True
@@ -637,7 +641,6 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
             out["web_build"] = True
             out["client_core_test"] = True
-            # (`math_glyphs.gz`: the table the contract job's math drawing suite holds the core's drawings to)
             out["client_core_contract"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
