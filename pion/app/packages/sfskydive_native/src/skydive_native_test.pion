@@ -189,3 +189,36 @@ test "profile_lease_matches and profile_session_can_start enforce exact binding"
     panic("empty auth_source must allow starting session without profile lease")
   }
 }
+
+test "profile_mic_can_change and profile_should_ignore_helper_session_event enforce lease fence" {
+  if profile_mic_can_change("profile", false, true) {
+    panic("profile mode without matching lease must not enable mic")
+  }
+  if !profile_mic_can_change("profile", false, false) {
+    panic("profile mode without matching lease must still allow muting mic")
+  }
+  if !profile_mic_can_change("profile", true, true) {
+    panic("profile mode with matching lease must allow enabling mic")
+  }
+  if !profile_mic_can_change("profile", true, false) {
+    panic("profile mode with matching lease must allow muting mic")
+  }
+  if !profile_mic_can_change("standalone", false, true) {
+    panic("standalone mode must allow enabling mic without profile lease")
+  }
+  if !profile_mic_can_change("", false, true) {
+    panic("empty auth_source must allow enabling mic without profile lease")
+  }
+  if !profile_should_ignore_helper_session_event("profile", false) {
+    panic("profile mode without matching lease must ignore stale helper session events")
+  }
+  if profile_should_ignore_helper_session_event("profile", true) {
+    panic("profile mode with matching lease must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("standalone", false) {
+    panic("standalone mode must accept helper session events")
+  }
+  if profile_should_ignore_helper_session_event("", false) {
+    panic("empty auth_source must accept helper session events")
+  }
+}

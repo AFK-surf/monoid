@@ -555,6 +555,10 @@ fn handle_helper_line(line : String) -> Unit {
       })
     }
     "snapshot" => {
+      let cur_snap = settings::skydive_state_untracked()
+      if profile_should_ignore_helper_session_event(cur_snap.auth_source, has_matching_profile_lease(cur_snap)) {
+        return
+      }
       let s_gen = settings::number(Some(v), "session_gen").to_int()
       let rev = settings::number(Some(v), "rev").to_int()
       let phase = settings::text(Some(v), "phase")
@@ -611,6 +615,10 @@ fn handle_helper_line(line : String) -> Unit {
       }
     }
     "text_status" => {
+      let cur_status = settings::skydive_state_untracked()
+      if profile_should_ignore_helper_session_event(cur_status.auth_source, has_matching_profile_lease(cur_status)) {
+        return
+      }
       let s_gen = settings::number(Some(v), "session_gen").to_int()
       let id = settings::text(Some(v), "submission_id")
       let status = settings::text(Some(v), "status")
@@ -840,6 +848,7 @@ pub fn install(w : World) -> Unit {
         st.lease_refresh_attempted = false
         st.link
       })
+      with_tracker(fn(tr) { tr.reset(open=settings::skydive_state_untracked().capsule_open, stop=true) })
       match existing {
         Some(l) if !l.is_exited() => {
           // Queue ignore BEFORE request_logout() so the worker's delayed secrets.delete cannot wipe standalone Keychain auth.
@@ -876,9 +885,10 @@ pub fn install(w : World) -> Unit {
           _ => ()
         }
       }
+      with_tracker(fn(tr) { tr.reset(open=settings::skydive_state_untracked().capsule_open, stop=true) })
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{
-          ..s,
+          ..settings::skydive_reset_session_fields(s),
           auth_source: "",
           auth_profile_station: "",
           auth_profile_id: "",
@@ -917,20 +927,30 @@ pub fn install(w : World) -> Unit {
       maybe_refresh_profile_lease(false)
       return send_cmd(start_session_cmd(cur, prompt, false))
     },
-    send_text: fn(text : String) {
+    send_text: fn(text : String) -> Bool {
+      let cur = settings::skydive_state_untracked()
+      if refuse_unleased_profile_start(cur) {
+        return false
+      }
       let id = "sd-" + sd_next_sub_id.fetch_add(1).to_string()
-      with_tracker(fn(tr) { tr.submitted(id, text) })
       match skydive_client::skydive_control_line("send_text", text, id=id) {
-        Some(line) => { let _ = send_cmd(line) }
-        None => ()
+        Some(line) => {
+          if !send_cmd(line) {
+            return false
+          }
+          with_tracker(fn(tr) { tr.submitted(id, text) })
+          true
+        }
+        None => false
       }
     },
     set_mic: fn(on : Bool) -> Bool {
       let cur = settings::skydive_state_untracked()
+      if !profile_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), on) {
+        let _ = refuse_unleased_profile_start(cur)
+        return false
+      }
       if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
-        if refuse_unleased_profile_start(cur) {
-          return false
-        }
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
         maybe_refresh_profile_lease(false)
         return send_cmd(start_session_cmd(cur, "", true))
