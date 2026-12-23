@@ -1052,7 +1052,9 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
           if state == Some("none") || state == Some("failed") {
             match self.restart_old_app(self.personal_dialled()) {
               Some(old) => {
-                base_codec::json_obj_set(fields, "restartAppHintText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)])))
+                if state == Some("none") {
+                  base_codec::json_obj_set(fields, "restartAppHintText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)])))
+                }
                 base_codec::json_obj_set(fields, "restartAppDialogLeadText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)])))
               }
               None => ()

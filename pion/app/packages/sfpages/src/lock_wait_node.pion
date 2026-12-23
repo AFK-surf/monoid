@@ -346,7 +346,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
       PairShows::Asked => {
         let app_hint = fn() { settings::text(me(), "restartAppHintText") }
         let dialog_lead = fn() { settings::text(me(), "restartAppDialogLeadText") }
-        let shows_app_hint = fn() { !settings::flag(me(), "newcomer") && (state() == "none" || state() == "failed") && app_hint() != "" }
+        let shows_app_hint = fn() { !settings::flag(me(), "newcomer") && state() == "none" && app_hint() != "" }
         v.show(fn() { state() == "failed" }, fn(n) {
           sf::words_node(n, fn() { settings::text(pair(), "error") }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.pion@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/lock_wait_node.pion@stillfail")

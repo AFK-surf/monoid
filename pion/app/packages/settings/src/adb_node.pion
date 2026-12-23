@@ -310,7 +310,7 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
         let asked : signals::Signal[Bool] = signals::signal(false)
         sf::waiting_page_node(w, "shield-check", fn() { tr("android-misc.adb.lock.join") }, outside_note, fn(col) {
           col.show(fn() { state() != "" && state() != "done" && !(state() == "none" && app_hint() != "") }, fn(j) { personal_join_node(j, core, p) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
-          col.show(fn() { (state() == "none" || state() == "failed") && app_hint() != "" }, fn(h) {
+          col.show(fn() { state() == "none" && app_hint() != "" }, fn(h) {
             sf::words_node(h, app_hint, fn() { personal_note_centred.then(ui::text_style(color=.WarnInk, weight=.Medium)) }, loc="src/sfapp/settings/adb_node.pion@stillfail")
             .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")
             |> ignore

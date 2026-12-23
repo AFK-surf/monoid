@@ -1385,13 +1385,17 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       t.run_for(ui::move_most_ms)
       let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{state}"
       let words = collections::arr_map(t.words(), fn(x) { x.0 }).join("")
-      if !(words.contains(hint)) { panic(at + ": hint shown on page") }
-      if state == "none" && words.contains(sf::t("android-misc.personal.none.found")) { panic(at + ": none.found replaced by cross-brand hint") }
-      if state == "failed" && !words.contains("配对超时") { panic(at + ": failed error remains visible") }
-      if words.contains(restart_note) { panic(at + ": duplicate restart_note hidden when hint is set") }
-      match (t.find(hint), t.find("发送批准请求")) {
-        (Some((_, hy)), Some((_, ry))) => if hy >= ry { panic(at + ": hint must sit above request button") }
-        _ => panic(at + ": both hint and request button visible")
+      if state == "none" {
+        if !(words.contains(hint)) { panic(at + ": hint shown on page") }
+        if words.contains(sf::t("android-misc.personal.none.found")) { panic(at + ": none.found replaced by cross-brand hint") }
+        if words.contains(restart_note) { panic(at + ": duplicate restart_note hidden when hint is set") }
+        match (t.find(hint), t.find("发送批准请求")) {
+          (Some((_, hy)), Some((_, ry))) => if hy >= ry { panic(at + ": hint must sit above request button") }
+          _ => panic(at + ": both hint and request button visible")
+        }
+      } else {
+        if words.contains(hint) { panic(at + ": hint must not be shown when pair.state == failed") }
+        if !words.contains("配对超时") { panic(at + ": failed error remains visible") }
       }
       let faults = t.audit()
       if !(faults.is_empty()) { panic(at + " page audit: " + faults.join(" | ")) }
