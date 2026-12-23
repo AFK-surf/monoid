@@ -29,7 +29,7 @@ import time
 # A unit's file or directory: <name>-<16 hex>[.<extensions>] (libiroh-….rlib, iroh-….d, ring-…, foo-….dll.a).
 UNIT = re.compile(r".+-([0-9a-f]{16})(?:\.[^/]+)?", re.ASCII)
 HASH = re.compile(r"-([0-9a-f]{16})(?=\.|$)", re.ASCII)
-PART = re.compile(r"shell(-station|-apple-(darwin|ios|ios-sim)-arm64)?|(mesh|rescue)-(linux|win32)-(x64|arm64)")
+PART = re.compile(r"shell(-station|-apple-(station|(darwin|ios|ios-sim)-arm64))?|(mesh|rescue)-(darwin-arm64|(linux|win32)-(x64|arm64))")
 PROFILES = ("release", "release-client")
 KINDS = ("deps", "build", ".fingerprint")
 ARCHIVE = "cargo-cache.tar.zst"

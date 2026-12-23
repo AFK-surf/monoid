@@ -14,6 +14,7 @@ import cargo_mtime
 
 
 APPLE_PARTS = ["shell-apple-" + target for target in ("darwin-arm64", "ios-arm64", "ios-sim-arm64")]
+MAC_EXTRA_PARTS = ["shell-apple-station", "mesh-darwin-arm64", "rescue-darwin-arm64"]
 
 
 def workflow_job(filename, name):
@@ -132,13 +133,13 @@ class CargoCacheTest(unittest.TestCase):
         self.assertEqual(files(), before)
 
     def test_shell_targets_and_the_client_profile(self):
-        for part, profile in [("shell-station", "release"), ("shell", "release-client"), *((p, "release") for p in APPLE_PARTS)]:
+        for part, profile in [("shell-station", "release"), ("shell", "release-client"), *((p, "release") for p in APPLE_PARTS), *((p, "release") for p in MAC_EXTRA_PARTS)]:
             with self.subTest(part=part):
                 root = self.base / "native" / part
                 deps = root / f"aarch64-linux-android/{profile}/deps"
                 deps.mkdir(parents=True)
                 current, old = self.pair("a", deps), self.pair("9", deps)
-                product = deps.parent / "libstillfail_shell.a"
+                product = deps.parent / ("stillfail-rescue" if part.startswith("rescue-") else "libstillfail_mesh.dylib" if part.startswith("mesh-") else "libstillfail_shell.a")
                 product.touch()
                 root.with_suffix(".1.jsonl").write_text(report(artifact(*current), artifact(product)))
                 trim(self.base, part)
@@ -322,46 +323,124 @@ class CargoCacheTest(unittest.TestCase):
         self.assertTrue(self.product.exists())
         self.assertEqual([p.name for p in self.root.parent.iterdir() if p.name.endswith(".tmp")], [])
 
+    def test_part_regex_stays_in_sync_across_cache_mtime_and_native_ts(self):
+        native_ts = (Path(__file__).parent.parent / "scripts/native.ts").read_text()
+        self.assertEqual(cargo_cache.PART.pattern, cargo_mtime.PART.pattern)
+        self.assertIn(f"!/^({cargo_cache.PART.pattern})$/.test(basename(target))", native_ts)
+        for part in (*APPLE_PARTS, *MAC_EXTRA_PARTS, "shell", "shell-station", "mesh-linux-x64", "rescue-win32-arm64"):
+            self.assertIsNotNone(cargo_cache.PART.fullmatch(part), part)
+            self.assertIsNotNone(cargo_mtime.PART.fullmatch(part), part)
+        for bad in ("shell-apple", "shell-apple-linux-x64", "mesh-ios-arm64", "rescue-darwin-x64"):
+            self.assertIsNone(cargo_cache.PART.fullmatch(bad), bad)
+        station_block = native_ts.split('"shell-apple-station": {', 1)[1].split("helper: {", 1)[0]
+        self.assertIn("const fd = cargoReport(target);", station_block)
+        self.assertIn('args.splice(1, 0, "--message-format=json-render-diagnostics");', station_block)
+        self.assertIn("if (fd !== undefined) closeSync(fd);", station_block)
+
     def test_apple_shell_writers_stay_in_sync(self):
-        prefix = "native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
-        key = prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
-        miss = "steps.apple-shell.outputs.cache-hit != 'true'"
+        shell_prefix = "native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        shell_key = shell_prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
+        station_prefix = "native-shell-cargo-v4-darwin-arm64-station-${{ env.RUST_TOOLCHAIN }}-"
+        station_key = station_prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
+        mesh_prefix = "native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        mesh_key = mesh_prefix + "${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
+        rescue_prefix = "native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        rescue_key = rescue_prefix + "${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}"
         for filename, job in [("native-cargo-cache.yml", "warm-mac"), ("pipeline.yml", "natives-mac"),
                               ("main-natives-linux.yml", "publish-mac")]:
             with self.subTest(job=job):
                 body = workflow_job(filename, job)
                 warm = job == "warm-mac"
                 part = "${{ env.CACHE_PART }}" if warm else "${{ matrix.cache_part }}"
-                self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/" + part + "\n          key: " + key), 2)
-                self.assertIn(
-                    "restore-keys: |\n            "
-                    + prefix
-                    + "\n            "
-                    + prefix.replace("-cargo-v4-", "-cargo-v3-")
-                    + "\n            native-mac-cargo-v1-"
-                    + part
-                    + "-",
-                    body,
-                )
+                for key, prefix in [(shell_key, shell_prefix), (mesh_key, mesh_prefix), (rescue_key, rescue_prefix)]:
+                    self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/" + part + "\n          key: " + key), 2)
+                    self.assertIn(
+                        "restore-keys: |\n            "
+                        + prefix
+                        + "\n            "
+                        + prefix.replace("-cargo-v4-", "-cargo-v3-")
+                        + "\n            native-mac-cargo-v1-"
+                        + part
+                        + "-",
+                        body,
+                    )
                 pos = 0
-                for token in ['RUST_TOOLCHAIN="$(rustc --version', 'echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN"',
-                              "key: " + key, "cache-matched-key != ''", "cargo_cache.py unpack", "cargo_mtime.py restore",
-                              'STILLFAIL_CARGO_REPORT: "1"', "node scripts/native.ts build shell-apple" if warm else "node scripts/native.ts ensure",
-                              'cargo_mtime.py record "$CACHE_PART"', 'cargo_cache.py "$CACHE_PART"',
-                              'find "$d" -maxdepth 4', "libstillfail_shell*", "stillfail_shell*", "*.d", "-name incremental",
-                              'cargo_cache.py pack "$CACHE_PART"', "actions/cache/save@v6", "key: " + key]:
+                tokens = ['RUST_TOOLCHAIN="$(rustc --version', 'echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN"',
+                          "key: " + shell_key, "key: " + mesh_key, "key: " + rescue_key,
+                          "cache-matched-key != ''", "cargo_cache.py unpack", "cargo_mtime.py restore",
+                          'STILLFAIL_CARGO_REPORT: "1"', 'node scripts/native.ts build "$PART" "$TARGET"' if warm else "node scripts/native.ts ensure",
+                          'cargo_mtime.py record "$CACHE_PART"', 'cargo_cache.py "$CACHE_PART"',
+                          "libstillfail_shell*", "stillfail_shell*",
+                          'cargo_cache.py pack "$CACHE_PART"', "actions/cache/save@v6"]
+                for token in tokens:
                     pos = body.index(token, pos) + len(token)
+                for clean_tok in ("libstillfail_mesh*", "stillfail_mesh*", "stillfail-rescue*", "-name incremental"):
+                    self.assertIn(clean_tok, body)
                 self.assertIn("github.ref == 'refs/heads/main'", body)
                 if warm:
-                    self.assertIn("target: [darwin-arm64, ios-arm64, ios-sim-arm64]", body)
-                    self.assertIn("CACHE_PART: shell-apple-${{ matrix.target }}", body)
-                    self.assertIn("if: " + miss + '\n        env:\n          STILLFAIL_CARGO_REPORT: "1"', body)
-                    self.assertIn("if: " + miss + "\n        uses: actions/cache/save", body)
+                    self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/shell-apple-station\n          key: " + station_key), 2)
+                    self.assertIn("native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}", body)
+                    self.assertIn("restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-", body)
+                    for sparse in (".github", "scripts", "client", "libs/mesh-transport", "station/native/mesh", "station/native/rescue", "vendor"):
+                        self.assertIn("            " + sparse + "\n", body)
+                    self.assertIn("CACHE_PART: ${{ matrix.cache_part }}", body)
+                    self.assertIn("if: matrix.part == 'shell-apple' && steps.apple-shell.outputs.cache-hit != 'true'\n        uses: actions/cache/save@v6", body)
+                    self.assertIn("if: matrix.part == 'shell-apple-station' && steps.apple-shell-station.outputs.cache-hit != 'true'\n        uses: actions/cache/save@v6", body)
+                    self.assertIn("if: matrix.family == 'mesh' && steps.apple-mesh.outputs.cache-hit != 'true'\n        uses: actions/cache/save@v6", body)
+                    self.assertIn("if: matrix.family == 'rescue' && steps.apple-rescue.outputs.cache-hit != 'true'\n        uses: actions/cache/save@v6", body)
                 else:
-                    self.assertIn("matrix.family != 'client' && matrix.cache_part != ''", body)
-                    self.assertIn("matrix.family == 'client' && matrix.cache_part != '' && steps.build.outcome == 'success' && " + miss, body)
+                    for fam_tok, save_key in [
+                        ("trim-apple-shell", shell_key),
+                        ("trim-apple-mesh", mesh_key),
+                        ("trim-apple-rescue", rescue_key),
+                    ]:
+                        idx = body.index(f"id: {fam_tok}\n")
+                        save_idx = body.index("key: " + save_key, idx)
+                        self.assertLess(body.index('cargo_mtime.py record "$CACHE_PART"', idx), body.index('cargo_cache.py pack "$CACHE_PART"', idx))
+                        self.assertLess(body.index('cargo_cache.py pack "$CACHE_PART"', idx), save_idx)
+                    self.assertIn("if: runner.environment != 'self-hosted' && matrix.cache_part != ''", body)
+                    self.assertIn("matrix.family == 'client' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-shell.outputs.cache-hit != 'true'", body)
+                    self.assertIn("matrix.family == 'mesh' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-mesh.outputs.cache-hit != 'true'", body)
+                    self.assertIn("matrix.family == 'rescue' && matrix.cache_part != '' && steps.build.outcome == 'success' && steps.apple-rescue.outputs.cache-hit != 'true'", body)
                     self.assertIn('[ "$left" -ge 25 ]', body)
                     self.assertIn("steps.build.outcome == 'failure'", body)
+                    self.assertNotIn("id: native-mac-cargo", body)
+
+        for filename, job in [("pipeline.yml", "natives-mac-shell-station"),
+                              ("main-natives-linux.yml", "publish-mac-shell-station")]:
+            with self.subTest(job=job):
+                body = workflow_job(filename, job)
+                self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/shell-apple-station\n          key: " + station_key), 2)
+                self.assertNotIn("shell-apple-darwin-arm64", body)
+                self.assertIn(
+                    "restore-keys: |\n            "
+                    + station_prefix
+                    + "\n            "
+                    + station_prefix.replace("-cargo-v4-", "-cargo-v3-")
+                    + "\n            native-mac-cargo-v1-shell-apple-station-",
+                    body,
+                )
+                self.assertIn('STILLFAIL_CARGO_REPORT: "1"', body)
+                self.assertIn("JOB_END - 45", body)
+                pos = 0
+                for token in ['RUST_TOOLCHAIN="$(rustc --version', "key: " + station_key,
+                              "cargo_cache.py unpack shell-apple-station",
+                              "cargo_mtime.py restore shell-apple-station",
+                              "node scripts/native.ts ensure",
+                              "cargo_mtime.py record shell-apple-station",
+                              "cargo_cache.py shell-apple-station",
+                              "cargo_cache.py pack shell-apple-station",
+                              "key: " + station_key,
+                              "key: native-mac-cargo-v1-shell-apple-station-${{ github.run_id }}-${{ github.run_attempt }}"]:
+                    pos = body.index(token, pos) + len(token)
+
+        reader = workflow_job("pipeline.yml", "natives-mac-reader")
+        self.assertIn("needs: plan", reader)
+        self.assertIn("native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}", reader)
+        self.assertIn("key: " + shell_key.replace("${{ matrix.target }}", "darwin-arm64"), reader)
+        self.assertNotIn("actions/cache/save@v6", reader)
+        self.assertLess(reader.index("cargo_cache.py unpack shell-apple-darwin-arm64"), reader.index("cargo_mtime.py restore shell-apple-darwin-arm64"))
+        self.assertLess(reader.index("cargo_mtime.py restore shell-apple-darwin-arm64"), reader.index("Get or build the Mac's reader"))
 
     def test_launcher_windows_cache_warming_stays_in_sync(self):
         # pipeline.yml's launcher-windows restores in the queue what native-cargo-cache.yml's warm-launcher-windows
@@ -532,7 +611,7 @@ class CargoMtimeTest(unittest.TestCase):
     def test_apple_parts_record_and_restore(self):
         script = Path(__file__).with_name("cargo_mtime.py")
         env = dict(os.environ, CARGO_TARGET_DIR=str(self.native.parent))
-        for part in APPLE_PARTS:
+        for part in (*APPLE_PARTS, *MAC_EXTRA_PARTS):
             with self.subTest(part=part):
                 root = self.native / part
                 root.mkdir()
@@ -807,44 +886,70 @@ class NativeCargoCachePlanTest(unittest.TestCase):
         self.assertIn('needs.plan.outputs.warm_matrix != \'{"include":[]}\'', workflow_job("native-cargo-cache.yml", "warm"))
         self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}", workflow_job("native-cargo-cache.yml", "warm"))
         self.assertIn("needs.plan.outputs.run_launcher_windows == 'true'", workflow_job("native-cargo-cache.yml", "warm-launcher-windows"))
-        self.assertIn("needs.plan.outputs.run_warm_mac == 'true'", workflow_job("native-cargo-cache.yml", "warm-mac"))
+        self.assertIn('needs.plan.outputs.warm_mac_matrix != \'{"include":[]}\'', workflow_job("native-cargo-cache.yml", "warm-mac"))
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.warm_mac_matrix) }}", workflow_job("native-cargo-cache.yml", "warm-mac"))
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             fake_bin = tmp_path / "bin"
             fake_bin.mkdir()
             gh = fake_bin / "gh"
-            gh.write_text(
-                "#!/bin/sh\n"
-                'printf \'{"status":"ahead","files":[{"filename":"station/native/mesh/Cargo.lock"}]}\'\n'
-            )
-            os.chmod(gh, 0o755)
-            out_file = tmp_path / "github_output"
-            env = dict(
-                os.environ,
-                PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
-                EVENT_NAME="push",
-                REPO="AFK-surf/monoid",
-                BEFORE_SHA="1" * 40,
-                AFTER_SHA="2" * 40,
-                GITHUB_OUTPUT=str(out_file),
-            )
-            res = subprocess.run([sys.executable, "-c", self.source], env=env, capture_output=True, text=True, check=True)
-            self.assertIn("slots=['mesh']", res.stderr)
-            kv = dict(line.split("=", 1) for line in out_file.read_text().splitlines())
+            os.chmod(fake_bin, 0o755)
+            def run_for(event, filename=None):
+                if filename is not None:
+                    gh.write_text(
+                        "#!/bin/sh\n"
+                        f'printf \'{{"status":"ahead","files":[{{"filename":"{filename}"}}]}}\'\n'
+                    )
+                    os.chmod(gh, 0o755)
+                out_file = tmp_path / f"github_output_{event}_{len(list(tmp_path.iterdir()))}"
+                env = dict(
+                    os.environ,
+                    PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                    EVENT_NAME=event,
+                    REPO="AFK-surf/monoid",
+                    BEFORE_SHA="1" * 40,
+                    AFTER_SHA="2" * 40,
+                    GITHUB_OUTPUT=str(out_file),
+                )
+                res = subprocess.run([sys.executable, "-c", self.source], env=env, capture_output=True, text=True, check=True)
+                return dict(line.split("=", 1) for line in out_file.read_text().splitlines()), res.stderr
+
+            kv, stderr = run_for("push", "station/native/mesh/Cargo.lock")
+            self.assertIn("slots=['mesh']", stderr)
             self.assertEqual(kv["run_launcher_windows"], "false")
             self.assertEqual(kv["run_warm_mac"], "false")
             matrix = json.loads(kv["warm_matrix"])
             self.assertEqual(len(matrix["include"]), 4)
             self.assertEqual({e["slot"] for e in matrix["include"]}, {"mesh"})
-            # Ensure schedule keeps all 13 Linux entries and both extra jobs enabled.
-            out_sched = tmp_path / "github_output_sched"
-            env_sched = dict(env, EVENT_NAME="schedule", GITHUB_OUTPUT=str(out_sched))
-            subprocess.run([sys.executable, "-c", self.source], env=env_sched, capture_output=True, text=True, check=True)
-            kv_s = dict(line.split("=", 1) for line in out_sched.read_text().splitlines())
+            mac_mesh = json.loads(kv["warm_mac_matrix"])["include"]
+            self.assertEqual([(e["part"], e["target"], e["cache_part"]) for e in mac_mesh], [("mesh", "darwin-arm64", "mesh-darwin-arm64")])
+
+            kv_r, stderr_r = run_for("push", "station/native/rescue/Cargo.lock")
+            self.assertIn("slots=['rescue']", stderr_r)
+            mac_rescue = json.loads(kv_r["warm_mac_matrix"])["include"]
+            self.assertEqual([(e["part"], e["target"], e["cache_part"]) for e in mac_rescue], [("rescue", "darwin-arm64", "rescue-darwin-arm64")])
+
+            kv_c, stderr_c = run_for("push", "client/Cargo.lock")
+            self.assertIn("slots=['shell', 'warm_mac']", stderr_c)
+            self.assertEqual(kv_c["run_warm_mac"], "true")
+            mac_client = json.loads(kv_c["warm_mac_matrix"])["include"]
+            self.assertEqual(
+                [(e["part"], e["target"], e["cache_part"]) for e in mac_client],
+                [
+                    ("shell-apple", "darwin-arm64", "shell-apple-darwin-arm64"),
+                    ("shell-apple", "ios-arm64", "shell-apple-ios-arm64"),
+                    ("shell-apple", "ios-sim-arm64", "shell-apple-ios-sim-arm64"),
+                    ("shell-apple-station", "darwin-arm64", "shell-apple-station"),
+                ],
+            )
+
+            # Ensure schedule keeps all 13 Linux entries, launcher-windows, and all 6 macOS entries enabled.
+            kv_s, _ = run_for("schedule")
             self.assertEqual(kv_s["run_launcher_windows"], "true")
             self.assertEqual(kv_s["run_warm_mac"], "true")
             self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 13)
+            self.assertEqual(len(json.loads(kv_s["warm_mac_matrix"])["include"]), 6)
 
 
 if __name__ == "__main__":

@@ -2610,8 +2610,8 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   const bySlot = Object.fromEntries(full.include.map((e) => [e.slot, e]));
   assert.deepEqual(Object.keys(bySlot).sort(), ["default", "mesh-darwin-arm64", "rescue-darwin-arm64", "shell-darwin-arm64", "shell-ios-arm64", "shell-ios-sim-arm64"]);
   assert.equal(bySlot["default"]!.parts, "launcher:darwin-arm64 runner:darwin-arm64 archive-rs:darwin-arm64 helper:darwin-arm64");
-  assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64"]);
-  assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64"]);
+  assert.deepEqual([bySlot["mesh-darwin-arm64"]!.family, bySlot["mesh-darwin-arm64"]!.lockfile, bySlot["mesh-darwin-arm64"]!.cache_part, bySlot["mesh-darwin-arm64"]!.target], ["mesh", "station/native/mesh/Cargo.lock", "mesh-darwin-arm64", "darwin-arm64"]);
+  assert.deepEqual([bySlot["rescue-darwin-arm64"]!.family, bySlot["rescue-darwin-arm64"]!.lockfile, bySlot["rescue-darwin-arm64"]!.cache_part, bySlot["rescue-darwin-arm64"]!.target], ["rescue", "station/native/rescue/Cargo.lock", "rescue-darwin-arm64", "darwin-arm64"]);
   for (const target of ["darwin-arm64", "ios-arm64", "ios-sim-arm64"]) {
     assert.equal(bySlot[`shell-${target}`]!.target, target);
   }
@@ -2627,7 +2627,7 @@ test("mac-natives-matrix gives each heavy Apple part a VM of its own on macos-26
   assert.equal(one.manifests, "natives-mac");
 });
 
-test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save shell dependencies and partial targets separately on main", () => {
+test("natives-mac and publish-mac run the planned matrix, read crates in the queue, and save shell, mesh, rescue and partial targets separately on main", () => {
   const jobs: [string, string, string][] = [["pipeline.yml", jobBlock(pipeline, "natives-mac"), "natives_mac_runner"], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac"), "mac_runner"]];
   for (const [file, block, runner] of jobs) {
     assert.match(block, /^    timeout-minutes: 5$/m, file);
@@ -2637,14 +2637,24 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
     assert.match(block, /MISSING_MAC: \$\{\{ matrix\.parts \}\}/, file);
     for (const step of ensureSteps(block)) assert.doesNotMatch(step, /missing_mac_list/, `${file}: builds the entry's parts alone`);
     assert.match(block, /contains\(matrix\.parts, 'runner:'\) \|\| contains\(matrix\.parts, 'launcher:'\)/, file);
+    assert.match(block, /if: runner\.environment != 'self-hosted' && matrix\.cache_part != ''/, file);
     // crates by the entry's family and lockfile, client's key shared with natives-mac-shell-station
     assert.match(block, /key: native-cargo-reg-v3-\$\{\{ matrix\.family \}\}-mac-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
-    // the target: restored for heavy parts, saved under a run key only after main's build failed with time left
-    assert.match(block, /actions\/cache\/restore@v6\n        with:\n          path: \$\{\{ runner\.temp \}\}\/target\/native\/\$\{\{ matrix\.cache_part \}\}\n          key: native-mac-cargo-v1-\$\{\{ matrix\.cache_part \}\}-\$\{\{ hashFiles\(matrix\.lockfile\) \}\}/, file);
+    // v4 target caches for shell, mesh and rescue (falling back to v3 and native-mac-cargo-v1)
+    for (const [fam, lock] of [
+      ["shell", "'client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
+      ["mesh", "'station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**'"],
+      ["rescue", "'station/native/rescue/Cargo.lock', 'vendor/**'"],
+    ] as const) {
+      assert.match(block, new RegExp(`key: native-${fam}-cargo-v4-\\$\\{\\{ matrix\\.target \\}\\}-\\$\\{\\{ env\\.RUST_TOOLCHAIN \\}\\}-\\$\\{\\{ hashFiles\\(${lock.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\) \\}\\}`), `${file} ${fam}`);
+    }
+    assert.doesNotMatch(block, /id: native-mac-cargo/, file);
     const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
-    assert.equal(saves.length, 2, `${file}: separate successful and partial target saves`);
+    assert.equal(saves.length, 4, `${file}: separate shell, mesh, rescue and partial target saves`);
     assert.match(saves[0]![1]!, /steps\.trim-apple-shell\.outputs\.save == 'true'/);
-    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
+    assert.match(saves[1]![1]!, /steps\.trim-apple-mesh\.outputs\.save == 'true'/);
+    assert.match(saves[2]![1]!, /steps\.trim-apple-rescue\.outputs\.save == 'true'/);
+    assert.match(saves[3]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
     const budget = block.split(/^(?=      - )/m).find((s) => s.includes("id: cargo-save-budget"))!;
     assert.match(budget, /if: always\(\) && !cancelled\(\) && runner\.environment != 'self-hosted' && github\.ref == 'refs\/heads\/main' && steps\.build\.outcome == 'failure' && matrix\.cache_part != ''/, file);
     assert.match(budget, /left=\$\(\(JOB_END - \$\(date \+%s\)\)\)\n {10}if \[ "\$left" -ge 20 \]/, file);
@@ -2657,6 +2667,27 @@ test("natives-mac and publish-mac run the planned matrix, read crates in the que
       assert.match(step, /id: build/, file);
     }
   }
+
+  // natives-mac-shell-station and publish-mac-shell-station keep an isolated v4 target cache and never cross-fallback to shell-apple-darwin-arm64
+  for (const [file, block] of [["pipeline.yml", jobBlock(pipeline, "natives-mac-shell-station")], ["main-natives-linux.yml", jobBlock(mainNatives, "publish-mac-shell-station")]] as const) {
+    assert.match(block, /key: native-shell-cargo-v4-darwin-arm64-station-\$\{\{ env\.RUST_TOOLCHAIN \}\}-\$\{\{ hashFiles\('client\/Cargo\.lock', 'vendor\/\*\*', 'libs\/mesh-transport\/\*\*'\) \}\}/, file);
+    assert.doesNotMatch(block, /shell-apple-darwin-arm64/, file);
+    assert.match(block, /STILLFAIL_CARGO_REPORT: "1"/, file);
+    assert.match(block, /with-timeout\.sh @\$\(\(JOB_END - 45\)\)/, file);
+    const saves = [...block.matchAll(/^      - (?:id: [\w-]+\n        )?if: (.+)\n(?:        .*\n)*?        uses: actions\/cache\/save@v6/gm)];
+    assert.equal(saves.length, 2, `${file}: shell-station trim and failure saves`);
+    assert.match(saves[0]![1]!, /steps\.trim-apple-shell-station\.outputs\.save == 'true'/);
+    assert.match(saves[1]![1]!, /steps\.cargo-save-budget\.outputs\.save == 'true'/);
+  }
+
+  // natives-mac-reader stays parallel (needs: plan) and restores client registry + darwin-arm64 shell target read-only
+  const reader = jobBlock(pipeline, "natives-mac-reader");
+  assert.deepEqual(needsOf(reader), ["plan"]);
+  assert.match(reader, /key: native-cargo-reg-v3-client-mac-\$\{\{ hashFiles\('client\/Cargo\.lock'\) \}\}/);
+  assert.match(reader, /key: native-shell-cargo-v4-darwin-arm64-\$\{\{ env\.RUST_TOOLCHAIN \}\}-\$\{\{ hashFiles\('client\/Cargo\.lock', 'vendor\/\*\*', 'libs\/mesh-transport\/\*\*'\) \}\}/);
+  assert.match(reader, /python3 \.github\/cargo_cache\.py unpack shell-apple-darwin-arm64/);
+  assert.match(reader, /python3 \.github\/cargo_mtime\.py restore shell-apple-darwin-arm64/);
+  assert.doesNotMatch(reader, /actions\/cache\/save@v6/);
 
   // the queue never writes caches (only restore), the branches and main may write crates
   const natives = jobBlock(pipeline, "natives-mac");
