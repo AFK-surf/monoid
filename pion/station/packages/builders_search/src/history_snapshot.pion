@@ -17,10 +17,92 @@ let NEXT_HISTORY_SNAPSHOT_ID : AtomicInt = AtomicInt::new(0)
 
 // ── Word finder & UTF-16 overlap helpers for `mentions` ──
 
+struct AsciiCiPattern {
+  needle : Bytes
+  len : Int
+  last_idx : Int
+  last_byte : Int
+  shift : Array[Int]
+}
+
 enum WordMatcher {
-  AsciiLower(Array[String])
+  AsciiLower(Array[AsciiCiPattern])
   AlwaysTrue
   Exact(Array[String])
+}
+
+fn ascii_lower_byte(b : Int) -> Int {
+  if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn compile_ascii_ci_pattern(form : String) -> AsciiCiPattern {
+  let needle = jscase::ascii_lower(form).to_bytes()
+  let m = needle.length()
+  let def_shift = if m > 0 { m } else { 1 }
+  let shift : Array[Int] = []
+  for _ in 0..<256 {
+    shift.push(def_shift)
+  }
+  if m >= 2 {
+    let last = m - 1
+    for i in 0..<last {
+      let b = needle[i].to_int() & 0xFF
+      let skip = last - i
+      shift[b] = skip
+      if b >= 97 && b <= 122 {
+        shift[b - 32] = skip
+      }
+    }
+  }
+  let last_idx = if m > 0 { m - 1 } else { 0 }
+  let last_byte = if m > 0 { needle[last_idx].to_int() & 0xFF } else { 0 }
+  AsciiCiPattern::{ needle, len: m, last_idx, last_byte, shift }
+}
+
+/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over `haystack`.
+/// Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other bytes (including `>= 0x80`) exact.
+fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
+  let m = pat.len
+  if m == 0 {
+    return true
+  }
+  let n = haystack.length()
+  if m > n {
+    return false
+  }
+  let last_byte = pat.last_byte
+  if m == 1 {
+    for i in 0..<n {
+      if ascii_lower_byte(haystack.code_unit_at(i)) == last_byte {
+        return true
+      }
+    }
+    return false
+  }
+  let last_idx = pat.last_idx
+  let needle = pat.needle
+  let shift = pat.shift
+  let limit = n - m
+  let mut pos = 0
+  while pos <= limit {
+    let c = haystack.code_unit_at(pos + last_idx)
+    if ascii_lower_byte(c) == last_byte {
+      let mut j = last_idx - 1
+      let mut matched = true
+      while j >= 0 {
+        if ascii_lower_byte(haystack.code_unit_at(pos + j)) != (needle[j].to_int() & 0xFF) {
+          matched = false
+          break
+        }
+        j = j - 1
+      }
+      if matched {
+        return true
+      }
+    }
+    pos = pos + shift[c]
+  }
+  false
 }
 
 fn is_all_ascii_str(s : String) -> Bool {
@@ -38,11 +120,11 @@ fn make_word_matcher(word : String) -> WordMatcher {
   let json_form = host_shim::str_slice_bytes(escaped, 1, escaped.to_bytes().length() - 1)
   let forms = if json_form == word { [word] } else { [word, json_form] }
   if is_all_ascii_str(word) {
-    let lowered : Array[String] = []
+    let pats : Array[AsciiCiPattern] = []
     for i in 0..<forms.length() {
-      lowered.push(jscase::ascii_lower(forms[i]))
+      pats.push(compile_ascii_ci_pattern(forms[i]))
     }
-    return WordMatcher::AsciiLower(lowered)
+    return WordMatcher::AsciiLower(pats)
   }
   if jscase::has_cases(word) {
     return WordMatcher::AlwaysTrue
@@ -50,30 +132,66 @@ fn make_word_matcher(word : String) -> WordMatcher {
   WordMatcher::Exact(forms)
 }
 
-fn matcher_matches_with_lower(m : WordMatcher, text : String, lower : Option[String]) -> (Bool, Option[String]) {
-  match m {
-    WordMatcher::AlwaysTrue => (true, lower)
-    WordMatcher::AsciiLower(forms) => {
-      let t = match lower {
-        Some(v) => v
-        None => jscase::ascii_lower(text)
-      }
-      for i in 0..<forms.length() {
-        if t.contains(forms[i]) {
-          return (true, Some(t))
+fn WordMatcher::max_form_bytes(self : WordMatcher) -> Int {
+  match self {
+    WordMatcher::AlwaysTrue => 0
+    WordMatcher::AsciiLower(pats) => {
+      let mut mx = 0
+      for i in 0..<pats.length() {
+        if pats[i].len > mx {
+          mx = pats[i].len
         }
       }
-      (false, Some(t))
+      mx
+    }
+    WordMatcher::Exact(forms) => {
+      let mut mx = 0
+      for i in 0..<forms.length() {
+        let n = forms[i].length()
+        if n > mx {
+          mx = n
+        }
+      }
+      mx
+    }
+  }
+}
+
+fn matcher_matches(m : WordMatcher, text : String) -> Bool {
+  match m {
+    WordMatcher::AlwaysTrue => true
+    WordMatcher::AsciiLower(pats) => {
+      for i in 0..<pats.length() {
+        if contains_ascii_ci_bmh(text, pats[i]) {
+          return true
+        }
+      }
+      false
     }
     WordMatcher::Exact(forms) => {
       for i in 0..<forms.length() {
         if text.contains(forms[i]) {
-          return (true, lower)
+          return true
         }
       }
-      (false, lower)
+      false
     }
   }
+}
+
+fn utf8_prefix_end(s : String, limit : Int) -> Int {
+  let n = s.length()
+  if limit <= 0 {
+    return 0
+  }
+  if limit >= n {
+    return n
+  }
+  let mut end = limit
+  while end < n && (s.code_unit_at(end) & 0xC0) == 0x80 {
+    end = end + 1
+  }
+  end
 }
 
 fn tail_utf16_units(units : Array[Int], max_units : Int) -> Array[Int] {

@@ -1,0 +1,211 @@
+// End-to-end parity tests for in-process `host_shim::text_*_local` vs `shell_sync("text.*")`
+// (including real `.zst` decompression and lossy UTF-8) and `hist_step_prod` pass-1 + pass-2 `on_text_read`.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn p3a_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-p3a-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn p3a_read_local(path : String, lines : Bool) -> Option[Array[String]] {
+  let id = match host_shim::text_open_local(path, lines) {
+    Some(Ok(Some(v))) => v
+    Some(Ok(None)) => return None
+    Some(Err(e)) => panic("text_open_local err: " + e)
+    None => panic("text_open_local returned None with world set")
+  }
+  let out : Array[String] = []
+  while true {
+    match host_shim::text_next_local(id) {
+      Some(Ok(Some(s))) => out.push(s)
+      Some(Ok(None)) => break
+      Some(Err(e)) => panic("text_next_local err: " + e)
+      None => panic("text_next_local returned None with world set")
+    }
+  }
+  debug_assert(host_shim::text_close_local(id), "first close returns true")
+  debug_assert(host_shim::text_close_local(id), "second close idempotent true")
+  match host_shim::text_next_local(id) {
+    Some(Err(e)) => debug_assert(e.contains("no reader"), "closed handle err: " + e)
+    _ => panic("expected no reader error after close")
+  }
+  Some(out)
+}
+
+fn p3a_read_sync(path : String, lines : Bool) -> Option[Array[String]] {
+  let open_raw = host_shim::shell_sync(
+    "text.open",
+    base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(path)), ("lines", base_codec::json_bool(lines))])),
+  )
+  let id = match base_codec::json_parse(open_raw) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "value") {
+      Some(base_codec::Json::Null) => return None
+      Some(v) =>
+      match base_codec::json_get(v, "id") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => panic("missing id in sync open: " + open_raw)
+      }
+      None => panic("missing value in sync open: " + open_raw)
+    }
+    base_codec::JsonParseResult::Err(e) => panic("bad sync open json: " + e)
+  }
+  let out : Array[String] = []
+  while true {
+    let next_raw = host_shim::shell_sync("text.next", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(id))])))
+    match base_codec::json_parse(next_raw) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "value") {
+        Some(base_codec::Json::Str(s)) => out.push(s)
+        Some(base_codec::Json::Null) => break
+        _ => panic("unexpected sync next value: " + next_raw)
+      }
+      base_codec::JsonParseResult::Err(e) => panic("bad sync next json: " + e)
+    }
+  }
+  let _ = host_shim::shell_sync("text.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(id))])))
+  let _ = host_shim::shell_sync("text.close", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(id))])))
+  Some(out)
+}
+
+fn p3a_assert_same(a : Option[Array[String]], b : Option[Array[String]], label : String) -> Unit {
+  match (a, b) {
+    (None, None) => ()
+    (Some(xs), Some(ys)) => {
+      debug_assert(xs.length() == ys.length(), label + " len mismatch")
+      for i in 0..<xs.length() {
+        debug_assert(xs[i] == ys[i], label + " item " + i.to_string() + " mismatch")
+      }
+    }
+    _ => panic(label + " some/none mismatch")
+  }
+}
+
+test "parity(search-history-local-text): text_*_local matches shell_sync on utf8, lossy, zst, missing, and hist_step_prod pass-1/pass-2" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = p3a_tmp("local")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  // 1. Plain UTF-8
+  let p_utf8 = dir + "/utf8.jsonl"
+  debug_assert(station_sys::write_file_atomic(p_utf8, "{\"msg\":\"Hello 中文 🚀\"}\nline2\ntrailing".to_bytes()), "write utf8")
+  p3a_assert_same(p3a_read_local(p_utf8, true), p3a_read_sync(p_utf8, true), "utf8 lines=true")
+  p3a_assert_same(p3a_read_local(p_utf8, false), p3a_read_sync(p_utf8, false), "utf8 lines=false")
+
+  // 2. Invalid UTF-8 lossy replacement
+  let bad = Bytes::new(8)
+  bad[0] = 65 as Byte
+  bad[1] = 0x80 as Byte
+  bad[2] = 0xE2 as Byte
+  bad[3] = 0x82 as Byte
+  bad[4] = 66 as Byte
+  bad[5] = 10 as Byte
+  bad[6] = 0xFF as Byte
+  bad[7] = 10 as Byte
+  let p_bad = dir + "/bad.bin"
+  debug_assert(station_sys::write_file_atomic(p_bad, bad), "write bad")
+  p3a_assert_same(p3a_read_local(p_bad, true), p3a_read_sync(p_bad, true), "lossy lines=true")
+  p3a_assert_same(p3a_read_local(p_bad, false), p3a_read_sync(p_bad, false), "lossy lines=false")
+
+  // 3. Missing file
+  p3a_assert_same(p3a_read_local(dir + "/missing.jsonl", false), p3a_read_sync(dir + "/missing.jsonl", false), "missing")
+
+  // 4. Real `.zst` fallback via acquired shell
+  let p_zst_base = dir + "/packed.jsonl"
+  let plain_zst = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"compressed 中文 🚀\"}]}}\n"
+  let z_open = host_shim::shell_call_blocking("zstd.stream", "{\"level\":3,\"window\":21}", None)
+  debug_assert(z_open.error.length() == 0, "zstd.stream err: " + z_open.error)
+  let zid = match base_codec::json_parse(z_open.json) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "id") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => panic("zstd.stream missing id: " + z_open.json)
+    }
+    base_codec::JsonParseResult::Err(e) => panic("zstd.stream bad json: " + e)
+  }
+  let z_push = host_shim::shell_call_blocking("zstd.push", "{\"id\":" + zid.to_string() + ",\"finish\":true}", Some(plain_zst.to_bytes()))
+  debug_assert(z_push.error.length() == 0, "zstd.push err: " + z_push.error)
+  let _ = host_shim::shell_call_blocking("zstd.close", "{\"id\":" + zid.to_string() + "}", None)
+  let z_bytes = match z_push.bytes {
+    Some(b) => b
+    None => panic("zstd.push returned no bytes")
+  }
+  debug_assert(station_sys::write_file_atomic(p_zst_base + ".zst", z_bytes), "write zst")
+  let zl = p3a_read_local(p_zst_base, true)
+  let zs = p3a_read_sync(p_zst_base, true)
+  p3a_assert_same(zl, zs, "zst lines=true")
+  debug_assert(match zl { Some(xs) => xs.length() == 1 && xs[0] == plain_zst; None => false }, "zst decoded exact")
+  p3a_assert_same(p3a_read_local(p_zst_base, false), p3a_read_sync(p_zst_base, false), "zst lines=false")
+
+  // 5. Real `hist_step_prod` exercising pass-1 (`lines=false`) and pass-2 (`lines=true`) via `text_*_local`
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}".to_bytes(),
+    ),
+    "write config",
+  )
+  let line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"InProcess Hit 中文\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(prof + "/projects/-w-s/rs-p3a.jsonl", line.to_bytes()), "write transcript")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-p3a','ember','t','claude','cc','/w/s','tok',1,10,'rs-p3a','W');",
+    ).is_ok(),
+    "seed session",
+  )
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let stepper = builders_search::HistoriesStepper::new(dir, "/", ["inprocess", "中文"], asker, 8, 0, host_shim::now_ms())
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let hooks = [0]
+  let on_read = fn() -> Unit { hooks[0] = hooks[0] + 1 }
+  let mut steps = 0
+  let mut final_res = builders_search::HistStepResult::Yielded
+  while true {
+    match builders_search::hist_step_prod(stepper, db, client, finder, false, on_text_read=Some(on_read)) {
+      builders_search::HistStepResult::Yielded => {
+        steps = steps + 1
+        debug_assert(steps <= 16, "hist_step_prod yield loop")
+      }
+      other => {
+        final_res = other
+        break
+      }
+    }
+  }
+  match final_res {
+    builders_search::HistStepResult::Finished(Some(grp)) => {
+      debug_assert(grp.contains("InProcess Hit 中文"), "expected hit in group: " + grp)
+    }
+    builders_search::HistStepResult::Finished(None) => panic("expected hit from hist_step_prod")
+    builders_search::HistStepResult::Failed(e) => panic("hist_step_prod failed: " + e)
+    builders_search::HistStepResult::Yielded => panic("unreachable")
+  }
+  // Pass-1 reads 1 chunk + Pass-2 (`lines=true`) reads 1 chunk + EOF = >= 3 hook invocations.
+  debug_assert(hooks[0] >= 3, "on_text_read must fire for pass-1 and pass-2, got " + hooks[0].to_string())
+  let st = stepper.stats()
+  debug_assert(st.files == 1, "stats.files == 1")
+  debug_assert(st.bytes == line.length().to_int64(), "stats.bytes exact")
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

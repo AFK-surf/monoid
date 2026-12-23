@@ -1,0 +1,141 @@
+// Parity tests for typed `text_open` / `text_next` / `text_close` vs JSON `op_text_*`.
+
+import "base_codec"
+import "fs"
+
+fn tl_read_all_typed(w : World, codec : Codec, path : String, lines : Bool) -> (Option[Int64], Array[String]) {
+  let id = match text_open(w, codec, path, lines) {
+    Ok(Some(v)) => v
+    Ok(None) => return (None, [])
+    Err(e) => panic("text_open failed: " + e)
+  }
+  let out : Array[String] = []
+  while true {
+    match text_next(w, codec, id) {
+      Ok(Some(s)) => out.push(s)
+      Ok(None) => break
+      Err(e) => panic("text_next failed: " + e)
+    }
+  }
+  check(text_next(w, codec, id) is Ok(None), "typed stays at EOF")
+  text_close(w, codec, id)
+  // Repeated close must be idempotent.
+  text_close(w, codec, id)
+  match text_next(w, codec, id) {
+    Err(e) => check(contains(e, "no reader"), "typed closed error: " + e)
+    Ok(_) => panic("typed text_next succeeded after close")
+  }
+  (Some(id), out)
+}
+
+fn tl_read_all_json(w : World, codec : Codec, path : String, lines : Bool) -> (Option[Int64], Array[String]) {
+  let opened = match op_text_open(w, codec, args([("path", jstr(path)), ("lines", base_codec::json_bool(lines))])) {
+    Ok(v) => v
+    Err(e) => panic("op_text_open failed: " + e)
+  }
+  let id = match base_codec::json_get(opened, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => return (None, [])
+  }
+  let out : Array[String] = []
+  while true {
+    match op_text_next(w, codec, args([("id", jint(id))])) {
+      Ok(base_codec::Json::Str(s)) => out.push(s)
+      Ok(base_codec::Json::Null) => break
+      Ok(_) => panic("unexpected op_text_next json")
+      Err(e) => panic("op_text_next failed: " + e)
+    }
+  }
+  check(op_text_next(w, codec, args([("id", jint(id))])) is Ok(base_codec::Json::Null), "json stays at EOF")
+  let _ = op_text_close(w, codec, args([("id", jint(id))]))
+  let _ = op_text_close(w, codec, args([("id", jint(id))]))
+  match op_text_next(w, codec, args([("id", jint(id))])) {
+    Err(e) => check(contains(e, "no reader"), "json closed error: " + e)
+    Ok(_) => panic("json op_text_next succeeded after close")
+  }
+  (Some(id), out)
+}
+
+fn tl_assert_same_parts(a : Array[String], b : Array[String], label : String) -> Unit {
+  check(a.length() == b.length(), label + " part count mismatch")
+  for i in 0..<a.length() {
+    check(a[i] == b[i], label + " part " + i.to_string() + " mismatch")
+  }
+}
+
+test "typed text_open/text_next/text_close match op_text_* across utf8, lossy, zst, missing, and stopped" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+
+  // 1. Plain UTF-8 (lines=true and lines=false)
+  let utf8_path = p(dir, "plain.jsonl")
+  put_file(w, utf8_path, "{\"a\":\"hello 中文 🚀\"}\n{\"b\":2}\nunterminated".to_bytes())
+  let (_, tl_lines) = tl_read_all_typed(w, c, utf8_path, true)
+  let (_, j_lines) = tl_read_all_json(w, c, utf8_path, true)
+  tl_assert_same_parts(tl_lines, j_lines, "utf8 lines=true")
+  check(tl_lines.length() == 1 && tl_lines[0] == "{\"a\":\"hello 中文 🚀\"}\n{\"b\":2}\n", "utf8 lines content")
+
+  let (_, tl_raw) = tl_read_all_typed(w, c, utf8_path, false)
+  let (_, j_raw) = tl_read_all_json(w, c, utf8_path, false)
+  tl_assert_same_parts(tl_raw, j_raw, "utf8 lines=false")
+  check(tl_raw.length() == 1 && tl_raw[0] == "{\"a\":\"hello 中文 🚀\"}\n{\"b\":2}\nunterminated", "utf8 raw content")
+
+  // 2. Invalid UTF-8 lossy replacement
+  let bad_path = p(dir, "bad.bin")
+  let bad_bytes = Bytes::new(14)
+  bad_bytes[0] = 97 as Byte // a
+  bad_bytes[1] = 0x80 as Byte // stray continuation
+  bad_bytes[2] = 0xE4 as Byte // truncated 3-byte lead
+  bad_bytes[3] = 0xB8 as Byte
+  bad_bytes[4] = 98 as Byte // b
+  bad_bytes[5] = 0xC0 as Byte // overlong
+  bad_bytes[6] = 0xAF as Byte
+  bad_bytes[7] = 10 as Byte // \n
+  bad_bytes[8] = 0xE4 as Byte // 中
+  bad_bytes[9] = 0xB8 as Byte
+  bad_bytes[10] = 0xAD as Byte
+  bad_bytes[11] = 0xFF as Byte
+  bad_bytes[12] = 99 as Byte // c
+  bad_bytes[13] = 10 as Byte // \n
+  put_file(w, bad_path, bad_bytes)
+  let (_, tl_bad_l) = tl_read_all_typed(w, c, bad_path, true)
+  let (_, j_bad_l) = tl_read_all_json(w, c, bad_path, true)
+  tl_assert_same_parts(tl_bad_l, j_bad_l, "lossy lines=true")
+  check(tl_bad_l.length() == 1 && tl_bad_l[0] == "a\u{FFFD}\u{FFFD}b\u{FFFD}\u{FFFD}\n中\u{FFFD}c\n", "lossy exact replacement")
+  let (_, tl_bad_r) = tl_read_all_typed(w, c, bad_path, false)
+  let (_, j_bad_r) = tl_read_all_json(w, c, bad_path, false)
+  tl_assert_same_parts(tl_bad_r, j_bad_r, "lossy lines=false")
+
+  // 3. `.zst` fallback (stand-in codec returns 5 bytes at a time)
+  let zst_base = p(dir, "packed")
+  put_file(w, zst_base + ".zst", "alpha\nbeta 中文\ngamma\n".to_bytes())
+  let (_, tl_zst_l) = tl_read_all_typed(w, c, zst_base, true)
+  let (_, j_zst_l) = tl_read_all_json(w, c, zst_base, true)
+  tl_assert_same_parts(tl_zst_l, j_zst_l, "zst lines=true")
+  check(tl_zst_l.length() == 1 && tl_zst_l[0] == "alpha\nbeta 中文\ngamma\n", "zst lines content")
+  let (_, tl_zst_r) = tl_read_all_typed(w, c, zst_base, false)
+  let (_, j_zst_r) = tl_read_all_json(w, c, zst_base, false)
+  tl_assert_same_parts(tl_zst_r, j_zst_r, "zst lines=false")
+
+  // 4. Missing file -> Ok(None)
+  let missing_path = p(dir, "does-not-exist")
+  let (m_id_t, _) = tl_read_all_typed(w, c, missing_path, false)
+  let (m_id_j, _) = tl_read_all_json(w, c, missing_path, false)
+  check(m_id_t.is_none() && m_id_j.is_none(), "missing returns None")
+
+  // 5. Dead codec -> Err(STOPPED)
+  let dead_codec = Codec::{
+    compress: fake_compress,
+    unpack: fake_unpack,
+    open: fake_open,
+    push: fake_push,
+    close: fake_close,
+    alive: fake_dead,
+  }
+  match text_open(w, dead_codec, utf8_path, false) {
+    Err(e) => check(e == STOPPED, "dead codec returns STOPPED: " + e)
+    Ok(_) => panic("dead codec unexpectedly opened reader")
+  }
+
+  let _ = fs::remove_all(w, dir)
+}
