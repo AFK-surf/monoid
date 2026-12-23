@@ -2198,6 +2198,7 @@ jobs:
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       # (pnpm and its store for cold-start-web.mjs's worker host deps: @noble/post-quantum, fzstd, @sqlite.org/sqlite-wasm)
       - uses: ./.github/actions/setup
@@ -4581,6 +4582,7 @@ jobs:
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin

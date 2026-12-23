@@ -111,6 +111,8 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   ':(exclude,glob)pion/client-core/packages/alloc_gate/**'
   ':(exclude,glob)pion/client-core/packages/live_shell_smoke/**'
   ':(exclude,glob)pion/client-core/packages/core_gate/**'
+  ':(exclude,glob)pion/client-core/packages/gate_session/**'
+  ':(exclude,glob)pion/client-core/packages/pc_alloc_gate/**'
   ':(exclude,glob)pion/client-core/packages/sqlite_shell/**')
 # Build and packaging scripts under pion/app/scripts invoked by preview.yml and release builds
 # (excludes CI planners, test runners, and weight files).
