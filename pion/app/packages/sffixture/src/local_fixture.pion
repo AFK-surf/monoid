@@ -2,11 +2,15 @@ import "codec"
 import "collections"
 import "settings"
 import "sfbase"
+import "signals"
 import "ui"
 
 // This device's own space with nobody signed in (sfbase's local_space.pion), over the made-up core's first workspace:
 // `newchat-local` its agents ready, `-none` none on the machine, `-login` Claude Code installed and signed in to
-// nowhere, `-offered` signed in to but on no profile, `-starting` its station not up yet. The made-up core says `ws1`; here every address of it is the space's own.
+// nowhere, `-offered` signed in to but on no profile, `-many` neither Claude Code nor Codex but others installed,
+// `-starting` its station not up yet, `-key` its agents ready on the key set up in the terminal.
+// In `-none` a provider picked on the add page is DeepSeek's key form; added, chats run on it by the station's own MAR.
+// The made-up core says `ws1`; here every address of it is the space's own.
 
 fn local_said_of(v : codec::Json, from : String, to : String) -> codec::Json {
   match v {
@@ -44,16 +48,31 @@ fn local_sessions() -> codec::Json {
   ]))])
 }
 
+/// DeepSeek's key form on a machine with no agent but the station's own (`profileFlow`): what is typed in it.
+fn local_key_flow(key : String) -> codec::Json {
+  let flag = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
+  settings::obj([
+    ("step", settings::str("connect")), ("station", settings::str("ws1/st1")), ("title", settings::str("连接 DeepSeek")), ("hint", settings::str("")), ("method", settings::str("key")),
+    ("tile", settings::obj([("id", settings::str("deepseek")), ("name", settings::str("DeepSeek")), ("kind", settings::str("api-provider")), ("runtime", settings::str("")), ("mark", settings::str("deepseek"))])),
+    ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", settings::str("")), ("protocols", codec::Json::Array([])),
+    ("showKey", codec::Json::True), ("key", settings::str(key)), ("keyLabel", settings::str("API key")), ("canSubmit", flag(key != "")), ("pending", codec::Json::False), ("submitLabel", settings::str("验证并添加")),
+    ("usesLine", settings::str("添加后可用于：Monoid Agent Runtime · 自动决策")),
+  ])
+}
+
 pub fn local_fixture(mode : String) -> sfbase::Source {
   let own = sfbase::local_workspace
   let none = fixture("empty")
   let base = fixture("newchat")
   let made = fn(ws : codec::Json) -> collections::OrderedMap[String, codec::Json] { match local_said_of(ws, own, "ws1") { codec::Json::Object(o) => o; _ => collections::ordered_map_new() } }
+  let picked = signals::signal(false)
+  let typed = signals::signal("")
+  let added = signals::signal(false)
   let login = fn(rt : String, installed : Bool, signed : Bool) -> codec::Json {
     let on = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
-    settings::obj([("runtime", settings::str(rt)), ("installed", on(installed)), ("loggedIn", on(signed)), ("usable", on(signed)), ("offered", codec::Json::False), ("planText", settings::str(""))])
+    settings::obj([("runtime", settings::str(rt)), ("installed", on(installed)), ("loggedIn", on(signed)), ("usable", on(signed)), ("keyed", on(signed && mode == "newchat-local-key")), ("offered", codec::Json::False), ("planText", settings::str(""))])
   }
-  let ready = mode == "newchat-local"
+  let agents = mode == "newchat-local" || mode == "newchat-local-key"
   let account = settings::obj([("sub", settings::str("local")), ("email", settings::str("")), ("name", settings::str(""))])
   sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
@@ -71,21 +90,45 @@ pub fn local_fixture(mode : String) -> sfbase::Source {
         ])]))
         ("newChat", Some(v)) => Some(if mode == "newchat-local-starting" {
           local_put(v, [("stations", codec::Json::Array([])), ("station", codec::Json::Null), ("any", codec::Json::False), ("model", codec::Json::Null), ("runtime", settings::str("")), ("pick", codec::Json::Null)])
-        } else if !ready {
+        } else if !agents && !added.get() {
           local_put(v, [("blocked", settings::str("profile")), ("model", codec::Json::Null), ("runtime", settings::str("")), ("pick", codec::Json::Null)])
+        } else if added.get() {
+          let model = fix_model("deepseek-v4-1-flash")
+          let on = [("model", settings::str("deepseek-v4-1-flash")), ("runtime", settings::str("mar")), ("effort", settings::str("high"))]
+          local_put(v, [("model", model), ("runtime", settings::str("mar")), ("pick", local_put(settings::field(Some(v), "pick").unwrap_or(codec::Json::Null), [("value", settings::obj(on)), ("valueOption", model)]))])
         } else {
           v
         })
+        ("profileFlow", _) if picked.get() => Some(local_key_flow(typed.get()))
         ("stationPart", _) if asked.get("part") == Some(settings::str("machineLogins")) =>
-        Some(codec::Json::Array([login("claude", mode != "newchat-local-none", ready || mode == "newchat-local-offered"), login("codex", ready, ready)]))
+        Some(codec::Json::Array(if mode == "newchat-local-many" {
+          [login("claude", false, false), login("codex", false, false), login("cursor", true, false), login("copilot", true, false), login("grok", true, false)]
+        } else {
+          [login("claude", mode != "newchat-local-none", agents || mode == "newchat-local-offered"), login("codex", agents, agents)]
+        }))
         (_, v) => v
       }
       sfbase::Topic::{ ..t, value: collections::opt_map(value, fn(v) { local_said_of(v, "ws1", own) }) }
     },
     call: fn(name, params, done) {
       if name == "machineSessions.list" {
-        ui::answered_from_outside(fn() { done(Ok(if ready { local_sessions() } else { settings::obj([("sessions", codec::Json::Array([]))]) })) }, told=true)
+        ui::answered_from_outside(fn() { done(Ok(if agents { local_sessions() } else { settings::obj([("sessions", codec::Json::Array([]))]) })) }, told=true)
         return
+      }
+      if mode == "newchat-local-none" {
+        let input = settings::field(Some(params), "input")
+        match name {
+          "profile.flow.edit" => {
+            if settings::text(input, "provider") != "" { picked.set(true) }
+            if settings::field(input, "key") is Some(_) { typed.set(settings::text(input, "key")) }
+          }
+          "profile.flow.submit" => {
+            added.set(true)
+            done(Ok(settings::obj([("id", settings::str("p1"))])))
+            return
+          }
+          _ => ()
+        }
       }
       (base.call)(name, local_said_of(params, own, "ws1"), fn(r) {
         match r { Ok(v) => done(Ok(local_said_of(v, "ws1", own))); Err(e) => done(Err(e)) }

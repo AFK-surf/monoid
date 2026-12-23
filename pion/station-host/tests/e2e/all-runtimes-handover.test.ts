@@ -10,7 +10,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
+import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
 import { Station, Twins, mcp, script, skip, until, type Made } from "./cross-engine-harness.ts";
 
 /// What every fake shares (CommonJS: a fake SDK, an ES module, makes `require` first): its lines logged in

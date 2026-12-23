@@ -375,6 +375,12 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
         Some(r) => taken.push(r)
         None => ()
       }
+    } else {
+      // (one run as the terminal's own command line over ACP says so by its id alone: `machine-cursor`)
+      match cj_string(p, "id") {
+        Some(id) if id.starts_with("machine-") => taken.push(base_codec::json_str(id.slice(8, id.length())))
+        _ => ()
+      }
     }
   }
   let out : Array[base_codec::Json] = []
@@ -409,13 +415,19 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       }
       None => ()
     }
-    let offered = cj_true(l, "loggedIn") && plan.is_some() && !is_taken && !bound
+    // (Claude Code's and Codex's logins say their plan where they are one; the others' say none)
+    let planned = match cj_string(l, "runtime") { Some("claude") | Some("codex") | None => plan.is_some(); _ => true }
+    let offered = cj_true(l, "loggedIn") && planned && !is_taken && !bound
     let plan_text = match plan {
       Some(x) => plan_name(x, cj_string(l, "runtime"))
       None => ""
     }
     if cj_is_obj(l) {
-      out.push(cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text)))
+      // (what its terminal runs on first, host_upkeep terminal_keys.pion; one from before says none: a sign-in)
+      let kinds = cj_arr(l, "kinds")
+      let keyed = kinds.length() > 0 && cj_eq(kinds[0], base_codec::json_str("env"))
+      let said = cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text))
+      out.push(if keyed { cj_with(said, "keyed", base_codec::json_bool(true)) } else { said })
     } else {
       out.push(l)
     }

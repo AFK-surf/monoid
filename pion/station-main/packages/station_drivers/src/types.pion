@@ -238,6 +238,10 @@ pub struct Profile {
   /// The plan a subscription is on (`access.plan`: the Google AI Ultra plan's, ultra.pion), none for its runtime's own.
   pub access_plan : Option[String]
   pub env : Array[(String, String)]
+  /// The command Claude Code asks for its key, as the terminal's own is set up ("" none), and Codex's `-c` settings of
+  /// the terminal's: read as a process starts on the terminal's key, never kept in config.json.
+  pub key_command : String
+  pub terminal_overrides : Array[(String, String)]
   pub borrowed : Bool
   pub share_id : Option[String]
   pub share_host : Option[String]
@@ -277,6 +281,8 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     access_login: false,
     access_plan: None,
     env: [],
+    key_command: "",
+    terminal_overrides: [],
     borrowed: false,
     share_id: None,
     share_host: None,

@@ -68,6 +68,8 @@ fn make_profile(
     access_login: false,
     access_plan: None,
     env: env,
+    key_command: "",
+    terminal_overrides: [],
     borrowed: false,
     share_id: None,
     share_host: None,
@@ -2045,7 +2047,35 @@ test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, a
   let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
   let o_grok = OpenOptions::{ ..test_opts("chat:c-cap-grok", p_grok, "/ws/grok", "http://127.0.0.1:9000/mcp", "tok"), instructions: "rules" }
   match build_grok_launch(o_grok) {
-    Ok(spec) => expect(opt_str_is_some(spec.opening_meta_json), "grok launch carries opening_meta_json")
+    Ok(spec) => {
+      expect(opt_str_is_some(spec.opening_meta_json), "grok launch carries opening_meta_json")
+      for kv in spec.env { expect(kv.0 != "GROK_AUTH_PATH", "grok on a login of its own") }
+    }
+    Err(e) => panic(e)
+  }
+  let said = fn(env : ImmArray[(String, String)], name : String) -> Option[String] {
+    for kv in env { if kv.0 == name { return Some(kv.1) } }
+    None
+  }
+  // On the machine's login: its own home, the login where a terminal's Grok Build keeps it.
+  let o_mach = OpenOptions::{ ..o_grok, profile: Profile::{ ..p_grok, machine: true }, home_dir: "/users/lin", station_env: [] }
+  match build_grok_launch(o_mach) {
+    Ok(spec) => {
+      expect(said(spec.env, "GROK_AUTH_PATH") == Some("/users/lin/.grok/auth.json"), "grok on the machine's login")
+      expect(said(spec.env, "GROK_HOME") == Some("/homes/grok/grok"), "grok's own home")
+    }
+    Err(e) => panic(e)
+  }
+
+  // On the machine's own command line over ACP: its login looked for where the terminal's is.
+  let p_acp = Profile::{ ..make_profile("p-acp", Some(RuntimeKind::Acp), "/homes/acp", true, false, None, AccessKind::Env, "", None, None, [], None), acp: Some(AcpSpec::{ builtin: None, command: "copilot", args: ["--acp"] }) }
+  let o_acp = OpenOptions::{ ..test_opts("chat:c-cap-acp", p_acp, "/ws/acp", "http://127.0.0.1:9000/mcp", "tok"), station_env: [("COPILOT_HOME", "/users/lin/copilot-work"), ("CURSOR_CONFIG_DIR", "/users/lin/cursor-work"), ("SOME_SECRET", "x")] }
+  match build_generic_acp_launch(o_acp) {
+    Ok(spec) => {
+      expect(said(spec.env, "COPILOT_HOME") == Some("/users/lin/copilot-work"), "copilot on another directory's login")
+      expect(said(spec.env, "CURSOR_CONFIG_DIR") == Some("/users/lin/cursor-work"), "cursor on another directory's login")
+      expect(said(spec.env, "SOME_SECRET") is None, "the station's environment given whole")
+    }
     Err(e) => panic(e)
   }
 

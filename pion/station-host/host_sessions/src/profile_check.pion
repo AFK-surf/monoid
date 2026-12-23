@@ -75,42 +75,10 @@ pub fn cursor_login_in(text : String) -> Option[(String, String)] {
 }
 
 /// Parses `kiro-cli whoami --format json` output.
-pub fn kiro_whoami_in(text : String) -> (Bool, String) {
-  match base_codec::json_parse(text.trim()) {
-    Ok(j) => {
-      let email = {
-        let e1 = field(j, "email")
-        if e1 != "" { e1 } else { field(prop(j, "account"), "email") }
-      }
-      let logged = (prop(j, "loggedIn") is Bool(true)) || (prop(j, "authenticated") is Bool(true)) || email != ""
-      (logged, email)
-    }
-    Err(_) => {
-      let lower = station_common::ascii_lower(text)
-      if lower.contains("not logged in") || lower.contains("not authenticated") || lower.contains("sign in") {
-        (false, "")
-      } else {
-        (false, "")
-      }
-    }
-  }
-}
+pub fn kiro_whoami_in(text : String) -> (Bool, String) { host_upkeep::kiro_whoami_in(text) }
 
 /// Whether an Antigravity CLI token file is ready for use (`agents/agy.ts` `agyTokenReady`).
-pub fn agy_token_ready(text : String) -> Bool {
-  match base_codec::json_parse(text) {
-    Ok(j) => {
-      let tok = field(prop(j, "token"), "access_token")
-      if tok == "" { return false }
-      let method = station_common::ascii_lower(field(j, "auth_method"))
-      if method == "company" || method == "enterprise" {
-        return field(j, "project_id") != ""
-      }
-      true
-    }
-    Err(_) => false
-  }
-}
+pub fn agy_token_ready(text : String) -> Bool { host_upkeep::agy_token_ready(text) }
 
 fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String], reason : String = "transient") -> base_codec::Json {
   let listed = match models {
@@ -549,7 +517,8 @@ fn check_profile_into(
   // (`station/src/accounts/index.ts:2615-2641`, `codex_catalog.pion`).
   let state = field(check, "state")
   if (state == "ok" || state == "unknown") && !is_borrowed(profile) && resolved_profile_runtimes(profile).contains("codex") {
-    let codex_subscription = field(prop(profile, "access"), "kind") == "subscription" && field(profile, "runtime") == "codex"
+    // (one on the terminal's key lists what its app-server does, as a sign-in's, where its settings name none)
+    let codex_subscription = field(profile, "runtime") == "codex" && (field(prop(profile, "access"), "kind") == "subscription" || on_terminal_key(profile))
     let prev_codex_revoked = match prev_check { Some(p) => prop(p, "codexRevoked") is Bool(true); None => false }
     if codex_subscription && prev_codex_revoked {
       check = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models_on_codex_err)
@@ -649,7 +618,7 @@ fn check_profile_checked(
   if runtime == "acp" {
     return match generic_probe(w,stop,data,profile,prev_check=prev_check,refresh=recheck) {
       Ok((_,check)) => check
-      Err(detail) => check_result(w,"failed",detail,None,None)
+      Err(detail) => check_result(w,if detail == words.tr("station.profile.signedOut",[]) { "login" } else { "failed" },detail,None,None)
     }
   }
   let pid = field(profile, "id")
@@ -659,6 +628,7 @@ fn check_profile_checked(
   let is_machine = prop(profile, "machine") is Bool(true)
   let is_login = prop(access, "login") is Bool(true)
   let raw_key = field(access, "key").trim()
+  if is_machine { let _ = machine_home_ready(w, runtime, home) }
   let live_http = fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
     let (st, body, _) = profile_http_request(w, stop, data, m, u, h, b, t, profile_id=pid)?
     Ok((st, body))
@@ -797,6 +767,8 @@ fn check_profile_checked(
       "grok" => {
         let env_set : Map[String, String] = Map::new()
         env_set.set("GROK_HOME", home + "/grok")
+        let auth_file = grok_auth_file(w, home, is_machine)
+        if is_machine { env_set.set("GROK_AUTH_PATH", auth_file) }
         env_set.set("GROK_DISABLE_AUTOUPDATER", "1")
         let unset : Array[String] = []
         match apply_pool_egress_to_env_map(w, data, pid, share_id, env_set, pool_borrowed=pool_borrowed, env_unset=Some(unset)) {
@@ -814,7 +786,7 @@ fn check_profile_checked(
               return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
             }
             let models = grok_models_in(text)
-            let email = match disk_json(w, home + "/grok/auth.json") {
+            let email = match disk_json(w, auth_file) {
               Ok(Obj(fs)) => { let mut e = ""; for kv in fs { let v = field(kv.1, "email"); if v != "" { e = v; break } }; e }
               _ => ""
             }
@@ -851,15 +823,12 @@ fn check_profile_checked(
               let _ = fs_mkdir_p(w, home + "/devin")
               let _ = host_upkeep::write_private(home + "/devin/account.json", base_codec::json_stringify(base_codec::json_obj([("email", base_codec::json_str(email))])) + "\n")
             }
-            let models = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, unset, home) {
-              Some((0, ms_out, _)) => {
-                let ms = parse_model_ids(ms_out, false)
-                if ms.length() > 0 { Some(ms) } else { None }
-              }
-              _ => None
+            let listed = match run_status_cmd(w, stop, ["devin", "models", "list", "--format", "json"], env_set, unset, home) {
+              Some((_, said, _)) => said
+              None => ""
             }
             let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
-            return check_result(w, "ok", detail, models, None)
+            return devin_checked(check_result(w, "ok", detail, None, None), listed)
           }
         }
       }
@@ -937,6 +906,20 @@ fn check_profile_checked(
   // fx's own variables: `fx doctor auth` asks its provider whether the credential works (profiles.ts `checkInner`).
   if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, data, profile, home, words) }
 
+  // The key of this machine's terminal: there or not is all a check says of it, and what it can be asked for
+  // (terminal_models.pion).
+  if on_terminal_key(profile) {
+    let key = match host_upkeep::terminal_key(w, stop, runtime) {
+      Some(k) => k
+      None => return check_result(w, "login", words.tr("station.machine.noKey", [("runtime", machine_runtime_label(runtime))]), None, None)
+    }
+    let models = if runtime == "codex" { codex_terminal_models(key) } else {
+      Some(claude_terminal_models(key, fn(headers : Array[(String, String)]) -> Array[String] {
+        match live_http("GET", anthropic_origin(w) + "/v1/models?limit=100", headers, "", 15000) { Ok((200, body)) => parse_model_ids(body, false, sort_ids=false); _ => [] }
+      }))
+    }
+    return check_result(w, "unknown", words.tr("station.machine.keyUsed", []), models, None)
+  }
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
 }
 

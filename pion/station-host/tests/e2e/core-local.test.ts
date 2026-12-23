@@ -3,10 +3,12 @@
 // machine. No cloud, no relay and no mesh: the core's origin answers nothing.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { before, test } from "node:test";
 import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
+import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
 import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
 const LOCAL = "00000000000000000000000000";
@@ -93,6 +95,212 @@ test("the machine's own login is taken up for the app with no account, and its c
   const kept = await core.call(2, "local.give", { station: `${LOCAL}/${s.id}`, workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "lin@example.com", sub: "u1" });
   assert.ok(!kept.error, JSON.stringify(kept));
   assert.deepEqual(config().localTo, { workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "lin@example.com", sub: "u1" }, "kept till that workspace asks");
+  await up.stop();
+});
+
+const script = (dir: string, name: string, text: string) => fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o600 }); };
+
+/// Cursor's own command line, signed in in a terminal: what `status` says, and its agent over ACP.
+const CURSOR = `#!${process.execPath}
+if (process.argv[2] === "status") { console.log("\\n \u2713 Logged in as lin@example.com\\n"); process.exit(0); }
+if (!process.argv.includes("acp")) { console.log("2026.12.01"); process.exit(0); }
+const say = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let tools, to;
+require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined || !m.method) return;
+  if (m.method === "initialize") return say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [] } });
+  if (m.method === "session/new" && !process.argv.includes("--trust")) return say({ id: m.id, error: { code: -32600, message: "Invalid request: Workspace Trust Required" } });
+  if (m.method === "session/new") tools = m.params.mcpServers[0];
+  if (m.method === "session/new") return say({ id: m.id, result: { sessionId: "s1" } });
+  if (m.method !== "session/prompt") return say({ id: m.id, result: {} });
+  // (the last: the station's instructions before the message name the attribute too)
+  to = [...m.params.prompt.map((b) => b.text || "").join("").matchAll(/thread="([^"]+)"/g)].pop()?.[1] ?? to;
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (const h of tools.headers) headers[h.name] = h.value;
+  await fetch(tools.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to, title: "A chat", text: "r-reply from cursor", kind: "all_done", done: "replied" } } }) }).then((r) => r.text());
+  say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "posted" } } } });
+  say({ id: m.id, result: { stopReason: "end_turn" } });
+});
+`;
+
+test("Cursor signed in in a terminal answers with no account and nothing pressed", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  script(cli, "cursor-agent", CURSOR);
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the login taken up", () => config()?.profiles?.length === 1, () => `${JSON.stringify(config())}\n${up.err()}`, 40_000);
+  const [p] = config().profiles;
+  assert.deepEqual([p.id, p.name, p.runtime, p.acp.command, p.localOnly], ["machine-cursor", "Cursor", "acp", "cursor-agent", true]);
+  const st = `${LOCAL}/${s.id}`;
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "acp");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+  const said = () => rows<{ author_kind: string; text: string }>(s.data, "SELECT author_kind, text FROM entries ORDER BY n");
+  await given("the agent's answer", () => said().some((e) => e.author_kind === "agent" && /r-reply/.test(e.text)), () => `${JSON.stringify(said())}\n${up.err()}`, 60_000);
+  await up.stop();
+});
+
+/// Codex as a terminal with a provider of its own runs it: no sign-in, `status` says so, and its app-server says what it
+/// was given in `out`.
+const KEYED_CODEX = `#!${process.execPath}
+if (process.argv.includes("status")) { console.log("Not logged in"); process.exit(1); }
+if (!process.argv.includes("app-server")) { console.log("codex-cli 0.150.0"); process.exit(0); }
+const seen = {};
+for (const k of ["GW_KEY", "STILLFAIL_TERMINAL_HEADER_0", "CODEX_HOME"]) seen[k] = process.env[k] ?? "";
+require("node:fs").writeFileSync(process.env.HOME + "/seen.json", JSON.stringify({ args: process.argv.slice(2), env: seen }));
+setTimeout(() => process.exit(1), 500);
+`;
+
+test("a key set up in a terminal is used with nothing asked, told to the process it starts alone", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  script(cli, "codex", KEYED_CODEX);
+  put(path.join(home, ".codex", "config.toml"), 'model = "gw-model"\nmodel_provider = "gw"\n[model_providers.gw]\nname = "GW"\nbase_url = "http://127.0.0.1:9/v1"\nenv_key = "GW_KEY"\nhttp_headers = { "X-Team" = "fixture-team" }\n');
+  // (exported by the shell's own start file, as a terminal has it; the station was started from no terminal)
+  put(path.join(home, ".profile"), "export GW_KEY=fixture-gw-key\n");
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, SHELL: "/bin/sh", STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the key taken up", () => config()?.profiles?.length === 1, () => `${JSON.stringify(config())}\n${up.err()}`, 40_000);
+  const [p] = config().profiles;
+  assert.deepEqual([p.id, p.access, p.machine, p.localOnly], ["machine-codex", { kind: "env" }, true, true]);
+  const st = `${LOCAL}/${s.id}`;
+  // The page of this device's own space is told each agent's standing, as the station says it, by the real core.
+  core.send({ id: 11, subscribe: { topic: "stationPart", scope: LOCAL, station: st, part: "machineLogins" } });
+  await core.shown(11, (v) => v?.some?.((l: any) => l.runtime === "codex" && l.installed === true && l.loggedIn === true && l.keyed === true));
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "codex");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+  const seen = () => readJson(path.join(home, "seen.json"));
+  await given("its process started", () => seen()?.env, up.err, 60_000);
+  assert.deepEqual([seen().env.GW_KEY, seen().env.STILLFAIL_TERMINAL_HEADER_0], ["fixture-gw-key", "fixture-team"]);
+  assert.ok(seen().args.includes('model_provider="gw"') && seen().args.includes('model_providers.gw.base_url="http://127.0.0.1:9/v1"'), JSON.stringify(seen().args));
+  assert.ok(!JSON.stringify(seen().args).includes("fixture-"), "a secret on its command line");
+  await up.stop();
+  // Read, never copied: no file of the station's holds either.
+  const holding: string[] = [];
+  const look = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, e.name);
+      if (e.isDirectory()) look(at);
+      else if (e.isFile() && /fixture-(gw-key|team)/.test(fs.readFileSync(at, "latin1"))) holding.push(at);
+    }
+  };
+  look(s.data);
+  assert.deepEqual(holding, [], "kept by the station");
+});
+
+/// The station's own agent as its releases carry it (`STILLFAIL_MAR_BIN`), else what it says on the wire, answering in
+/// the chat it was asked in.
+function marOf(): string {
+  if (process.env.STILLFAIL_MAR_BIN) return process.env.STILLFAIL_MAR_BIN;
+  const at = path.join(fresh("mar"), "mar");
+  const act = `async function act(_runtime, url, token, text) {
+  const to = [...String(text).matchAll(/thread=\\\\?"([^"\\\\]+)\\\\?"/g)].pop()[1];
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to, title: "A chat", text: "r-reply", kind: "all_done", done: "replied" } } });
+  await new Promise((done) => require("node:http").request({ ...(url.unix_sock ? { socketPath: url.unix_sock } : { hostname: new URL(url).hostname, port: new URL(url).port }), path: "/mcp", method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer " + token, "content-length": Buffer.byteLength(body) } }, (r) => { r.resume(); r.on("end", done); }).end(body));
+}
+`;
+  script(path.dirname(at), "mar", `#!${process.execPath}\n${act}${MAR_WIRE}`);
+  return at;
+}
+
+test("a key added on a machine with no agent answers on the station's own, nothing installed", { skip, timeout: 120_000 }, async () => {
+  const asked: { url: string; auth: string }[] = [];
+  let turns = 0;
+  const api = http.createServer(async (q, r) => {
+    let body = "";
+    for await (const part of q) body += part;
+    asked.push({ url: `${q.method} ${q.url}`, auth: String(q.headers.authorization ?? "") });
+    if (q.method === "GET") return void r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ id: "gw-model" }] }));
+    const to = [...body.matchAll(/thread=\\?"(CHAT\/[0-9.]+)\\?"/g)].pop()?.[1];
+    const output = to && turns++ === 0
+      ? [{ type: "function_call", name: "call", call_id: "c1", arguments: JSON.stringify({ tool: "stillfail.chat_post", action: "Answer", arguments: { to, title: "A chat", text: "r-reply", kind: "all_done", done: "replied" }, wait: 60 }) }]
+      : [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "done", annotations: [] }] }];
+    r.writeHead(200, { "content-type": "text/event-stream" }).end(`data: ${JSON.stringify({ type: "response.completed", response: { id: "r", output, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+  });
+  await new Promise<void>((ok) => api.listen(0, "127.0.0.1", ok));
+  try {
+    const s = stationDir({ language: "en", profiles: [] });
+    fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+    const up = await launch(s.data, s.app, { PATH: "/usr/bin:/bin", HOME: fresh("home"), STILLFAIL_MAR_BIN: marOf(), STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    const door = () => readJson(path.join(s.data, "run", "app.json"));
+    await given("the local door told", () => door()?.token, up.err);
+    const core = await localCore(fresh("core-data"));
+    assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+    const st = `${LOCAL}/${s.id}`;
+    core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+    await core.shown(12, (v) => v?.station?.station === st && v.blocked === "profile"); // nothing to run on yet
+    // The form as the page fills it in: a provider, what is typed, its one press.
+    const at = { station: st, form: "f" };
+    const endpoint = `http://127.0.0.1:${(api.address() as { port: number }).port}/v1`;
+    assert.ok(!(await core.call(2, "profile.flow.open", { ...at, input: {} })).error);
+    for (const [i, input] of [{ provider: "custom" }, { endpoint }, { protocol: "responses" }, { key: "fixture-key" }].entries())
+      assert.ok(!(await core.call(3 + i, "profile.flow.edit", { ...at, input })).error, JSON.stringify(input));
+    core.send({ id: 11, subscribe: { topic: "profileFlow", ...at } });
+    await core.shown(11, (v) => v?.canSubmit === true && /Monoid Agent Runtime/.test(v.usesLine) && !/Codex|Claude Code/.test(v.usesLine));
+    const added = await core.call(9, "profile.flow.submit", { ...at, input: {} });
+    assert.ok(added.ok?.id, JSON.stringify(added));
+    await core.shown(12, (v) => v?.runtime === "mar" && !v.blocked && !v.problem); // the new chat can start, on the station's own
+    const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+    assert.ok(picked.ok?.key, JSON.stringify(picked));
+    assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+    const said = () => rows<{ author_kind: string; text: string }>(s.data, "SELECT author_kind, text FROM entries ORDER BY n");
+    await given("the agent's answer", () => said().some((e) => e.author_kind === "agent" && e.text === "r-reply"), () => `${JSON.stringify(said())}\n${JSON.stringify(asked)}\n${up.err()}`, 60_000);
+    assert.ok(asked.length > 0 && asked.every((q) => q.auth === "Bearer fixture-key"), JSON.stringify(asked));
+    assert.equal(fs.existsSync(path.join(s.data, "node")), false, "something was installed");
+    await up.stop();
+  } finally {
+    api.close();
+  }
+});
+
+test("every other login a terminal made is taken up, each home on the machine's own", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  for (const name of ["grok", "devin", "agy", "copilot"]) script(cli, name, "#!/bin/sh\necho 1.0.0\n");
+  script(cli, "kiro-cli", `#!/bin/sh\ncase "$1" in whoami) echo '{"email":"lin@example.com"}' ;; *) echo 1.0.0 ;; esac\n`);
+  const kiro = process.platform === "darwin" ? path.join(home, "Library", "Application Support", "kiro-cli") : path.join(home, ".local", "share", "kiro-cli");
+  const agy = JSON.stringify({ token: { access_token: "a", refresh_token: "r" }, auth_method: "consumer" });
+  put(path.join(home, ".grok", "auth.json"), JSON.stringify({ "https://auth.x.ai::c": { key: "k", email: "lin@example.com" } }));
+  put(path.join(home, ".local", "share", "devin", "credentials.toml"), 'windsurf_api_key = "fixture-key"\n');
+  put(path.join(kiro, "data.sqlite3"), "");
+  put(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), agy);
+  put(path.join(home, ".copilot", "config.json"), '// made by copilot\n{"loggedInUsers":[{"host":"https://github.com","login":"lin"}]}');
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the logins taken up", () => config()?.profiles?.length === 5, () => `${JSON.stringify(config())}\n${up.err()}`, 60_000);
+  assert.deepEqual([...config().localLogins].sort(), ["agy", "copilot", "devin", "grok", "kiro"]);
+  assert.ok(config().profiles.every((p: any) => p.localOnly === true), "this machine's own chats' alone");
+  const at = (id: string, ...rest: string[]) => path.join(s.data, "homes", id, ...rest);
+  await given("the homes made", () => fs.existsSync(at("machine-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token")), up.err);
+  assert.equal(fs.readlinkSync(at("machine-devin", "devin", "data", "devin")), path.join(home, ".local", "share", "devin"));
+  assert.equal(fs.readlinkSync(at("machine-kiro", "kiro", "data", "kiro-cli")), kiro);
+  const copy = at("machine-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  assert.equal(fs.readFileSync(copy, "utf8"), agy);
+  assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
   await up.stop();
 });
 

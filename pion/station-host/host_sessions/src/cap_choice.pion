@@ -325,7 +325,7 @@ fn cap_target_ready(
   let ws = text_column(row, "ws")
   if let Some(world) = w {
     if owner.borrow.waits(world, owner, next, rt, ws, local=false) { return SlotWaiting }
-    if rt == "claude" && !profile.borrowed {
+    if takes_local_login(rt) && !profile.borrowed {
       if let Some((dir, machine)) = local_claude_login(world, owner.data, next) {
         match owner.borrow.claude_login(world, owner, next, dir, machine, tui=int_column(row, "tui") == 1L) {
           LoginWaiting => return SlotWaiting

@@ -26,7 +26,7 @@ struct LfRun {
 fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
   let calls : Array[Made] = []
   new_run()
-  let modes = ["newchat-local", "newchat-local-none", "newchat-local-login", "newchat-local-offered"]
+  let modes = ["newchat-local", "newchat-local-none", "newchat-local-login", "newchat-local-offered", "newchat-local-many", "newchat-local-key"]
   let made = collections::arr_map(modes, fn(m) { sffixture::fixture(m) })
   let open = signals::signal(false)
   let now = signals::signal(mode)
@@ -45,7 +45,9 @@ fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
     call: fn(name, params, done) {
       calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
       if name == "local.open" { return }
-      (base.call)(name, params, done)
+      let mut at = 0
+      for i in 0..<modes.length() { if modes[i] == now.untracked() { at = i } }
+      (made[at].call)(name, params, done)
     },
   }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest.mbt:52:11-52:90@stillfail")
@@ -273,6 +275,29 @@ test "an agent signed in to in the terminal that its person took off here is off
   lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "runtime") == "claude", "not used")
 }
 
+test "the agents of the machine are the ways to one: those it has alone, signed in to with their own plan; Claude Code and Codex only where it has none, put there by the same press" {
+  let r = lf_run(lf_door, mode="newchat-local-many")
+  r.opened()
+  for name in ["Cursor", "GitHub Copilot", "Grok Build", "使用 API key"] {
+    lf_expect(r.t.find(name) is Some(_), "not listed: " + name)
+  }
+  for name in ["Claude Code", "Codex", "Kiro", "Devin"] {
+    lf_expect(r.t.find(name) is None, "one the machine has not listed: " + name)
+  }
+  r.t.tap_text("登录 Cursor")
+  r.t.run_for(ui::move_most_ms)
+  lf_expect(r.t.find("登录 Copilot") is None, "still on the new chat")
+  lf_expect(r.asked("software.update").length() == 0, "one there put there again")
+  let none = lf_run(lf_door, mode="newchat-local-none")
+  none.opened()
+  lf_expect(none.t.find("Claude Code") is Some(_) && none.t.find("Codex") is Some(_) && none.t.find("安装") is None, "none to sign in to where there is none")
+  lf_expect(none.asked("software.update").length() == 0, "put there unasked")
+  none.t.tap_text("登录 ChatGPT")
+  none.t.run_for(ui::move_most_ms)
+  let puts = none.asked("software.update")
+  lf_expect(puts.length() == 1 && settings::text(Some(puts[0].params), "id") == "codex", "Codex not put there by the press")
+}
+
 test "signed in, this machine in a workspace and nothing open of its own: the app's station runs as the app opens, an installed one is let be" {
   for case in [
     ("{\"runner\":\"none\",\"bundled\":true,\"workspace\":{\"id\":\"w9\"}}", true),
@@ -295,4 +320,37 @@ test "signed in, this machine in a workspace and nothing open of its own: the ap
     t.frame()
     lf_expect((t.app_told("local_station_act") == ["open"]) == runs, said + ": " + t.app_told("local_station_act").join(","))
   }
+}
+
+test "a key added where there is no agent starts the new chat on the station's own, nothing installed" {
+  let r = lf_run(lf_door, mode="newchat-local-none")
+  r.opened()
+  lf_expect(r.t.find("还没有能用的 agent，登录一个，或填 API key，就能开始") is Some(_), "the key not said beside signing in")
+  r.t.tap_text("使用 API key")
+  r.t.run_for(2.0 * ui::move_most_ms)
+  r.t.tap_text("DeepSeek")
+  r.t.run_for(2.0 * ui::move_most_ms)
+  r.t.click(.TextField, label="验证可用后再添加")
+  r.t.type_text("sk-1")
+  r.t.draw()
+  r.t.tap_text("验证并添加")
+  r.t.run_for(3.0 * ui::move_most_ms)
+  lf_expect(r.asked("profile.flow.submit").length() == 1 && r.asked("software.update").length() == 0, "something installed")
+  lf_expect(r.t.find("想让 agent 做什么？") is Some(_) && r.t.find("使用 API key") is None, "not at a new chat that can start")
+}
+
+test "with nobody signed in the settings open at 通用, no account's row over it" {
+  let r = lf_run(lf_door)
+  r.opened()
+  sfdesk::open_settings()
+  r.t.run_for(2.0 * ui::move_most_ms)
+  lf_expect(sfbase::app.nav.top() == sfbase::Page::Setting(.General), "not at the first page there is")
+  r.t.draw()
+}
+
+test "on a key set up in the terminal the first page says so, and nothing is asked" {
+  let r = lf_run(lf_door, mode="newchat-local-key")
+  r.opened()
+  lf_expect(r.t.find("用你在终端里给") is Some(_), "whose key it is not said")
+  lf_expect(r.t.find("使用 API key") is None, "a key asked for again")
 }

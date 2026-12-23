@@ -337,7 +337,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   match kf {
     Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
-    None => ()
+    None => if opts.profile.key_command != "" { settings_entries.push(("apiKeyHelper", base_codec::json_str(opts.profile.key_command))) }
   }
   match opts.context {
     Some(c) => settings_entries.push(("autoCompactWindow", base_codec::json_int(c)))
@@ -449,6 +449,7 @@ pub fn codex_scrubbed() -> Array[String] {
 pub fn codex_host_args(profile : Profile, sep~ : String = "/", os~ : String = "linux") -> Array[String] {
   let args : Array[String] = ["app-server"]
   let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile), key_file_path=key_file(profile, sep), os=os)
+  for kv in profile.terminal_overrides { overrides.push(kv) }
   for i in 0..<overrides.length() {
     let (k, v) = overrides[i]
     args.push("-c")
@@ -1811,6 +1812,13 @@ pub fn grok_scrubbed() -> Array[String] {
   ]
 }
 
+/// Where Grok Build keeps the login a person made in a terminal (`GROK_AUTH_PATH`, else its home's `auth.json`).
+pub fn grok_machine_auth(get : (String) -> Option[String], home_dir : String, sep : String) -> String {
+  match get("GROK_AUTH_PATH") { Some(p) if p != "" => return p; _ => () }
+  let dir = match get("GROK_HOME") { Some(d) if d != "" => d; _ => nodepath::join(sep, [home_dir, ".grok"]) }
+  nodepath::join(sep, [dir, "auth.json"])
+}
+
 pub fn grok_effort(effort : Option[String]) -> Option[String] {
   match effort {
     Some(e) => if station_common::str_array_contains(["low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
@@ -1858,6 +1866,10 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     ),
   )
   env = env_set(env, "GROK_HOME", nodepath::join(opts.sep, [opts.profile.home, "grok"]))
+  // (one on the machine's login: its own sessions and settings, the login where a terminal's Grok Build keeps it)
+  if opts.profile.machine {
+    env = env_set(env, "GROK_AUTH_PATH", grok_machine_auth(fn(k : String) -> Option[String] { env_get(opts.station_env, k) }, opts.home_dir, opts.sep))
+  }
   env = env_set(env, "GROK_DISABLE_AUTOUPDATER", "1")
   env = env_set_default(env, "GROK_TELEMETRY_ENABLED", "0")
   env = env_set_default(env, "GROK_TELEMETRY_TRACE_UPLOAD", "0")

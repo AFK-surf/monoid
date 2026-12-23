@@ -8,10 +8,11 @@ import "ui"
 import "view"
 
 // The new chat of this device's own space (sfbase's local_space.pion), the app's first screen with no account: the
-// composer, with what is under it said of this machine alone. Its agents ready, its terminal's latest sessions to go on
-// with; none, the ways to one: Claude Code or Codex installed or signed in to, or an API key. What is written and sent
-// before one is there is kept in the composer and goes by itself once it is (new_on_tree's armed send). Nothing here
-// names a station, a Profile, a preset or a workspace: with one machine and one person there is nothing to choose.
+// composer, with what is under it said of this machine alone. Its agents ready, its terminal's latest sessions to go
+// on with; none, the ways to one: each agent the machine has, to sign in to (Claude Code or Codex where it has none,
+// put here by the same press), or an API key. What is written and sent before one is there is kept in the composer and
+// goes by itself once it is (new_on_tree's armed send).
+// Nothing here names a station, a Profile, a preset or a workspace: with one machine and one person there is nothing to choose.
 
 /// What the machine can do now for a new chat.
 
@@ -55,7 +56,7 @@ fn local_first(on : NewOn) -> LocalFirst {
   local_first_of(local_logins(on))
 }
 
-/// Of the machine's Claude Code and Codex as its station reads them (none read yet: none), with no agent to run on.
+/// Of the machine's agents as its station reads them (none read yet: none), with no agent to run on.
 fn local_first_of(logins : Option[Array[codec::Json]]) -> LocalFirst {
   let list = match logins { Some(l) if l.length() > 0 => l; _ => return LocalFirst::Starting }
   // (the station takes a login up once, as it reads it: one still on no profile was taken off by its person, and is
@@ -79,20 +80,13 @@ fn local_first_sub(on : NewOn) -> String {
   match local_first(on) {
     LocalFirst::Starting => sf::t("web-main.local.sub.starting", args=[machine])
     LocalFirst::Failed(_) => sf::t("web-main.local.failed", args=[machine])
-    LocalFirst::NoAgent => sf::t("web-main.local.sub.none", args=[machine])
-    LocalFirst::SignedOut(rt) => sf::t("web-main.local.sub.signIn", args=[("agent", settings::runtime_label(rt))])
+    LocalFirst::NoAgent | LocalFirst::SignedOut(_) => sf::t("web-main.local.sub.none", args=[machine])
     LocalFirst::Offered(rt) => sf::t("web-main.local.sub.offered", args=[machine, ("agent", settings::runtime_label(rt))])
     LocalFirst::Ready => {
       let rt = settings::text((on.view)(), "runtime")
-      let mut own = false
-      for l in local_logins(on).unwrap_or([]) {
-        if settings::text(Some(l), "runtime") == rt && settings::flag(Some(l), "loggedIn") { own = true }
-      }
-      if own {
-        sf::t("web-main.local.sub.login", args=[machine, ("agent", settings::runtime_label(rt))])
-      } else {
-        sf::t("web-main.local.sub.plain", args=[machine])
-      }
+      let own = collections::arr_iter(local_logins(on).unwrap_or([])).filter(fn(l) { settings::text(Some(l), "runtime") == rt && settings::flag(Some(l), "loggedIn") }).to_array()
+      let args = [machine, ("agent", settings::runtime_label(rt))]
+      if own.length() == 0 { sf::t("web-main.local.sub.plain", args=[machine]) } else if settings::flag(Some(own[0]), "keyed") { sf::t("web-main.local.sub.key", args~) } else { sf::t("web-main.local.sub.login", args~) }
     }
   }
 }
@@ -176,7 +170,23 @@ fn local_lead(r : sf::RowScope, make : (view::View) -> Unit) -> Unit {
   })
 }
 
-/// The ways to an agent: the one installed (`signed_out`, "" none) signed in to, the others installed, or a key.
+/// The agents the ways are of: those the machine has, the one to go on with first (`first`, "" none). Claude Code and
+/// Codex only where it has none: one its person never put here is no way of theirs to start.
+fn local_agents_shown(logins : Array[codec::Json], first : String) -> Array[String] {
+  let out : Array[String] = if first == "" { [] } else { [first] }
+  for l in logins {
+    let rt = settings::text(Some(l), "runtime")
+    if rt != "" && settings::flag(Some(l), "installed") && !out.contains(rt) { out.push(rt) }
+  }
+  if out.length() == 0 { ["claude", "codex"] } else { out }
+}
+
+/// What runtime `rt` is signed in to with, as its button says it beside the row's whole name.
+fn local_sign_in_name(rt : String) -> String {
+  match rt { "claude" => "Claude"; "codex" => "ChatGPT"; "copilot" => "Copilot"; "grok" => "Grok"; "agy" => "Google"; _ => settings::runtime_label(rt) }
+}
+
+/// The ways to an agent: those `local_agents_shown` says (`signed_out` first, "" none), or a key.
 fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
   let l = "src/sfpages/local_first.pion@stillfail"
   let installed = fn(rt : String) {
@@ -191,19 +201,26 @@ fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
       match r { Ok(_) => (); Err(e) => (core.say)(settings::error_text(e)) }
     })
   }
-  // (its flow on the profiles' add page: the program installed first where there is none, then signed in to; back here)
-  let begin = fn(provider : String) {
+  // (its flow on the profiles' add page: the program put here first where there is none (`missing`, its runtime), asked
+  // for by this press alone, then signed in to; back here)
+  let begin = fn(provider : String, missing : String) {
     let at = signals::untracked(fn() { on.address() })
     guard at != "" && !signals::untracked(on.going) else { return }
     if provider != "" { add_profile_start.set(at, [("provider", settings::str(provider)), ("method", settings::str("plan"))]) }
+    if missing != "" {
+      let core = on.frame.core
+      (core.call)("software.update", settings::obj([("station", settings::str(at)), ("id", settings::str(missing))]), fn(r) {
+        match r { Ok(_) => (); Err(e) => (core.say)(settings::error_text(e)) }
+      })
+    }
     settings::profile_back_to_new_chat(at)
     sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
   }
   p.box(fn(c) {
     c.width_share(.Is(1.0), loc=l).padding(.Is((0.0, ui::Space::S3.px(), 0.0, 0.0)), loc=l) |> ignore
     sf::group_node(c, fn(g) {
-      let order = if signed_out == "codex" { ["codex", "claude"] } else { ["claude", "codex"] }
-      for rt in order {
+      g.each(fn() { local_agents_shown(local_logins(on).unwrap_or([]), signed_out) }, fn(rt) { rt }, fn(g, each) {
+        let rt = signals::untracked(fn() { each.get() })
         let name = settings::runtime_label(rt)
         sf::row_box_node(g, fn() { name }, fn(r) {
           local_lead(r, fn(m) { sf::provider_logo_node(m, rt, "subscription", pl_logo, "", loc=l) |> ignore })
@@ -219,13 +236,13 @@ fn local_agents_node(p : view::View, on : NewOn, signed_out : String) -> Unit {
                 return
               }
               sf::button_node(b, fn() {
-                if has { sf::t("web-main.local.signIn", args=[("name", if rt == "claude" { "Claude" } else { "Codex" })]) } else { sf::t("web-main.local.install") }
-              }, fn() { begin(if rt == "claude" { "anthropic" } else { "openai" }) }, tone=if rt == signed_out { .Primary } else { .Plain }, compact=true, loc=l) |> ignore
+                sf::t("web-main.local.signIn", args=[("name", local_sign_in_name(rt))])
+              }, fn() { begin(settings::runtime_plan_provider(rt), if has { "" } else { rt }) }, tone=if rt == signed_out { .Primary } else { .Plain }, compact=true, loc=l) |> ignore
             }, loc=l)
           })
         }, loc=l)
-      }
-      sf::row_box_node(g, fn() { sf::t("web-main.local.apiKey") }, press=fn() { begin("") }, fn(r) {
+      }, loc=l)
+      sf::row_box_node(g, fn() { sf::t("web-main.local.apiKey") }, press=fn() { begin("", "") }, fn(r) {
         r.icon("key")
         r.title(cut=true)
         r.note(fn() { sf::t("web-main.local.apiKeyNote") }, cut=true)

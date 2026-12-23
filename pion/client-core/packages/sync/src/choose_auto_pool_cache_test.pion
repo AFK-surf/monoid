@@ -580,8 +580,12 @@ test "R16-4: byte-for-byte SHA-256 parity for single-pass sourced_options and au
       cp_j("{\"model\":\"m-empty\",\"ids\":[\"\",\"m-empty\",\"m-empty-2\"],\"runtimes\":[\"claude\",\"codex\",\"\"],\"efforts\":{\"claude\":[\"\",\"low\",\"low\"],\"codex\":[\"low\",\"\"]},\"contexts\":{\"claude\":[200000]}}"),
     ],
   ]
+  // a station that names no runtime missing keeps the product's order, the reference's
+  let src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: ov, options: [], ix: choose_ov_index(ov) }
   for i in 0..<groups.length() {
-    let merged = auto_merge(groups[i])
+    let pairs : Array[(AutoSource, base_codec::Json)] = []
+    for o in groups[i] { pairs.push((src, o)) }
+    let merged = auto_merge(pairs)
     let got = base_codec::json_stringify(merged)
     let want = base_codec::json_stringify(capc_ref_auto_merge(groups[i]))
     ch_must(got.length() == want.length() && crypto::sha256_hex(got.to_bytes()) == crypto::sha256_hex(want.to_bytes()), "auto_merge parity #" + i.to_string() + ": " + got + " vs " + want)

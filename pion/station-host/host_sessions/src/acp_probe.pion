@@ -67,7 +67,10 @@ fn generic_probe(w : World, stop : host_runtime::CancelToken, data : String, pro
   let launch_env : Map[String,String] = Map::new()
   for kv in spec.env { launch_env.set(kv.0,kv.1) }
   let deadline = clock_monotonic_us() / 1000L + 20000L
-  let (name,opened,caps) = read_acp_probe(w,stop,home,argv,launch_env,deadline,failed)?
+  let (name,opened,caps) = match read_acp_probe(w,stop,home,argv,launch_env,deadline,failed) {
+    Ok(v) => v
+    Err(e) => return Err(if e == ACP_SIGNED_OUT { words.tr("station.profile.signedOut",[]) } else { e })
+  }
   let (models,efforts) = generic_catalog(opened,caps=caps)
   let fields = match check_result(w,"ok",words.tr("station.profile.works",[("n",models.length().to_string())]),Some(models),None) { Obj(fs) => fs; _ => [] }
   if station_drivers::qoder_command(field(prop(profile,"acp"),"builtin")).is_some() {
@@ -144,10 +147,14 @@ fn qoder_profile_catalog(
   fields.push(("modelEffortDefaults",base_codec::json_obj([("acp",base_codec::json_obj(defaults))])))
 }
 
+// What `read_acp_probe` answers for an agent that asks to be signed in first.
+let ACP_SIGNED_OUT : String = "acp: signed out"
+
 fn read_acp_probe(
   w : World, stop : host_runtime::CancelToken, home : String, argv : Array[String],
   launch_env : Map[String,String], deadline : Int64, failed : String,
 ) -> Result[(String,base_codec::Json,base_codec::Json),String] {
+  let signed_out : Array[Bool] = [false]
   let mut answer : Option[(String,base_codec::Json,base_codec::Json)] = None
   let result = host_runtime::with_child(w,argv,proc::SpawnOptions::{..proc::spawn_options(),cwd: home,env_set:launch_env,clear_env:true},fn(child : proc::Child) -> Result[Unit,String] {
     let init = base_codec::json_obj([
@@ -187,6 +194,8 @@ fn read_acp_probe(
               write_line(w,child,fx_walk_ask("open","session/new",base_codec::json_obj([("cwd",base_codec::json_str(home)),("mcpServers",base_codec::json_arr([]))])))?
               opened = true
             } else if id == "open" && opened {
+              // (-32000 is ACP's "authentication required")
+              if prop(prop(frame,"error"),"code") is Num(n,_) && n == -32000.0 { signed_out[0] = true }
               if !(prop(frame,"error") is Null) || field(res,"sessionId") == "" { return Err(failed) }
               answer = Some((name,res,caps))
               return Ok(())
@@ -199,5 +208,5 @@ fn read_acp_probe(
     }
     Err(failed)
   })
-  match (result,answer) { (Ok(_),Some(value)) => Ok(value); _ => Err(failed) }
+  match (result,answer) { (Ok(_),Some(value)) => Ok(value); _ => Err(if signed_out[0] { ACP_SIGNED_OUT } else { failed }) }
 }

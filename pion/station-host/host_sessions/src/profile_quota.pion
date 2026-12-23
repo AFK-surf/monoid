@@ -624,6 +624,8 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
   }
 
   if kind == "subscription" {
+    // (one on the machine's login reads it through its home's link, or the home's own where there is one)
+    if is_machine { let _ = machine_home_ready(w, runtime, home) }
     match runtime {
       "agy" => return agy_quota_probe(w, stop, data, home, prop(profile, "directQuota") is Bool(true), words, now, profile_id=field(profile, "id"))
       "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
@@ -680,9 +682,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         )
       }
       "codex" => {
-        // (the login its app-server uses: one on the machine's login reads it through its home's link, or the home's own
-        // file where there is one, codex_refresh.pion)
-        if is_machine { let _ = codex_machine_login_kept(w, home) }
+        // (the login its app-server uses)
         return codex_quota_with_warm(w, stop, data, profile, home + "/auth.json", words, now)
       }
       _ => ()
@@ -777,12 +777,15 @@ fn grok_billing_result_in(out : String) -> Option[base_codec::Json] {
 
 fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let grok_home = home + "/grok"
-  if !fs_exists(w, grok_home + "/auth.json") {
+  let is_machine = prop(profile, "machine") is Bool(true)
+  let auth_file = grok_auth_file(w, home, is_machine)
+  if !fs_exists(w, auth_file) {
     return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.profile.signedOut", [])), now))
   }
   let reqs = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"_x.ai/billing\",\"params\":{}}\n"
   let env_map : Map[String, String] = Map::new()
   env_map.set("GROK_HOME", grok_home)
+  if is_machine { env_map.set("GROK_AUTH_PATH", auth_file) }
   env_map.set("GROK_DISABLE_AUTOUPDATER", "1")
   let unset : Array[String] = []
   match apply_pool_egress_to_env_map(w, data, field(profile, "id"), field(prop(profile, "share"), "id"), env_map, pool_borrowed=Some(host_upkeep::is_pool_borrowed_profile(profile)), env_unset=Some(unset)) {

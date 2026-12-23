@@ -225,7 +225,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     sfbase::Page::Home => Some(board_home_made(src, tips))
     // (the settings come to beside their list: its first row's page, made once as that page is)
     // (the settings come to beside their list: its first row's page, made once as that page is)
-    .Settings | .Setting(settings::Route::Home) => collections::opt_map(pane_made(src, .Setting(settings_landing), tips), fn(m) { ("settings/" + m.0, m.1) })
+    .Settings | .Setting(settings::Route::Home) => collections::opt_map(pane_made(src, .Setting(signals::untracked(fn() { settings_landing(src) })), tips), fn(m) { ("settings/" + m.0, m.1) })
     .Setting(.About) =>
     made("about", fn(a, core, _here, _stint, frame, width) {
       sfpages::about_node(a, core, on_back=core.pop, frame=frame, width=width)

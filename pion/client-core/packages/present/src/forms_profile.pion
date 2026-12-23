@@ -996,10 +996,18 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     None => false
   }
   set("submitLabel", s(if untried { i18n::tr(lang, "core-views.flow.add") } else { i18n::tr(lang, "core-views.flow.verify_add") }))
-  let uses = match source {
-    Some(src) => fm_uses_of(src, if endpoint.length() > 0 { Some(endpoint) } else { None }, protocol, runtimes)
-    None => []
+  // (those the station can run now, its own MAR among them; with none, what would run it once installed)
+  let uses_on = fn(rts : Array[String]) -> Array[String] {
+    match source {
+      Some(src) => fm_uses_of(src, if endpoint.length() > 0 { Some(endpoint) } else { None }, protocol, rts)
+      None => []
+    }
   }
+  let missing = runtimes_missing(overview, runtimes)
+  let here : Array[String] = []
+  for r in runtimes { if !ch_has(missing, r) { here.push(r) } }
+  let now = uses_on(here)
+  let uses = if now.length() == 0 || (now.length() == 1 && now[0] == "decision") { uses_on(runtimes) } else { now }
   set("usesLine", s(if uses.length() == 0 { i18n::tr(lang, "core-views.flow.uses_none") } else { i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(uses, lang))]) }))
   base_codec::json_obj(fields)
 }

@@ -149,6 +149,8 @@ fn kiro_finish_aside_and_unmark(data_dir : String, gen : Int64, succeeded : Bool
 // is currently active. Holds `KIRO_DIR_STATE` across the check and restore.
 fn kiro_restore_if_idle(home : String) -> Result[Unit, String] {
   let data_dir = kiro_data_dir(home)
+  // (a profile on the machine's login links to the machine's own: nothing there is the station's to put back)
+  if station_sys::readlink(data_dir).is_some() { return Ok(()) }
   KIRO_DIR_STATE.with_lock(fn(book) {
     if book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir) {
       Ok(())

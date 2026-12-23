@@ -223,11 +223,12 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   let cwd = match optional(text_column(c.row,"cwd")) { Some(d) => d; None => text_column(c.row,"workspace") }
   // (a borrowed login's lent for this process by its host first, as a turn's is: borrow.pion, launch.pion `plan`)
   let lent = lent_login(job,c,deadline)?
-  let (external, renews) = if lent.is_some() { (lent, true) } else if c.runtime == "claude" {
+  let (external, renews) = if lent.is_some() { (lent, true) } else if takes_local_login(c.runtime) {
     // (its login renewed first where it lasts less than the hour, as a turn's is: claude_handed.pion)
-    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine,profile_id=profile.id) { Ok(h) => Ok((h.token, h.renews)); Err(e) => Err(e) }; None => match claude_token(w,profile) { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
+    let got = match local_claude_login(w,data,profile.id) { Some((dir,machine)) => match claude_handed_token(w,job.stop,data,dir,machine,profile_id=profile.id) { Ok(h) => Ok((h.token, h.renews)); Err(e) => Err(e) }; None => match if c.runtime == "claude" { claude_token(w,profile) } else { Ok(None) } { Ok(t) => Ok((t, true)); Err(e) => Err(e) } }
     match got { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   } else { (None, true) }
+  let (profile, external) = match keyed_profile(profile_entry_json(w,data,profile.id),profile,external) { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)

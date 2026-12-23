@@ -145,7 +145,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       .Setting(r) => Some(r)
       // (the settings come to: their first row's page, settings_landing)
       // (the settings come to: their first row's page, settings_landing)
-      .Settings => Some(settings_landing)
+      .Settings => Some(settings_landing(src))
       _ => Option::None
     }
   }
@@ -350,9 +350,14 @@ fn settings_back_node(src : sfbase::Source, parent : view::View, band : Bool, at
 
 ///|
 /// The page the settings come to beside their list on a medium or large screen (the stack's root, the gear pressed):
-/// the list's first row's, the account's, as a list's page is the one first in it.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: settings_landing
+/// the list's first row's, as a list's page is the one first in it: the account's, or 通用 in this device's own space,
+/// which has none.
+pub fn settings_landing(src : sfbase::Source) -> settings::Route {
+  match sfbase::workspace_in_view(src).0 {
+    Some(w) if sfbase::local_space_is(w.id) => .General
+    _ => .Me
+  }
+}
 
 ///|
 // moved to 00_init_order.pion: settings_nav_icon

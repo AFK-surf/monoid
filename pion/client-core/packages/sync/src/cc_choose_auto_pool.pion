@@ -215,17 +215,21 @@ fn auto_option_key(o : base_codec::Json) -> String {
   }
 }
 
-fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
+// (a runtime installed on none of the stations comes after every one that is on some: a chat naming none starts on the
+// first, as each station's own options have it)
+fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json {
   let empty_accounts = base_codec::json_obj([])
-  if group.length() == 1 { return j_set_field(group[0], "accounts", empty_accounts) }
+  if group.length() == 1 { return j_set_field(group[0].1, "accounts", empty_accounts) }
   let runs : Array[String] = []
+  let here : Array[String] = []
   let ids : Array[String] = []
   let ids_seen : Map[String, Bool] = Map::new()
   let levels : Map[String, (Array[String], Map[String, Bool])] = Map::new()
   let sizes : Map[String, Array[Double]] = Map::new()
   let mut borrowed = true
   let mut spent = true
-  for o in group {
+  for pair in group {
+    let o = pair.1
     if present::cj_none(present::cj_at(o, "fromStation")) { borrowed = false }
     if !present::cj_is_obj(present::cj_at(o, "spent")) { spent = false }
     for id_v in present::cj_arr(o, "ids") {
@@ -238,14 +242,15 @@ fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
     let ctxs_obj = present::cj_at(o, "contexts")
     for rt_v in present::cj_arr(o, "runtimes") {
       guard rt_v is base_codec::Json::Str(rt) && rt != "" else { continue }
+      if !here.contains(rt) && present::runtime_installed(pair.0.raw, Some(rt)) { here.push(rt) }
       let (es, es_seen) = match levels.get(rt) {
-        Some(pair) => pair
+        Some(kept) => kept
         None => {
           runs.push(rt)
-          let pair : (Array[String], Map[String, Bool]) = ([], Map::new())
-          levels.set(rt, pair)
+          let kept : (Array[String], Map[String, Bool]) = ([], Map::new())
+          levels.set(rt, kept)
           sizes.set(rt, [])
-          pair
+          kept
         }
       }
       for e_v in present::cj_arr(effs_obj, rt) {
@@ -268,7 +273,7 @@ fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
       }
     }
   }
-  let rts = auto_ordered(runs, present::runtime_kinds())
+  let rts = auto_ordered(auto_ordered(runs, present::runtime_kinds()), auto_ordered(here, present::runtime_kinds()))
   let efforts : Array[(String, base_codec::Json)] = []
   let contexts : Array[(String, base_codec::Json)] = []
   for rt in rts {
@@ -281,9 +286,9 @@ fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
     for c in sizes.get(rt).unwrap_or([]) { cs.push(base_codec::json_num(c)) }
     if cs.length() > 0 { contexts.push((rt, base_codec::json_arr(cs))) }
   }
-  let fs = match group[0] {
+  let fs = match group[0].1 {
     base_codec::Json::Obj(xs) => xs
-    _ => return group[0]
+    _ => return group[0].1
   }
   let here_val = base_codec::json_str("here")
   let ids_val = if ids.length() > 0 { present::ch_str_arr(ids) } else { base_codec::Json::Null }
@@ -413,9 +418,7 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
   let options : Array[base_codec::Json] = []
   for key in keys {
     if by_key.get(key) is Some(group) {
-      let entries : Array[base_codec::Json] = []
-      for pair in group { entries.push(pair.1) }
-      options.push(auto_merge(entries))
+      options.push(auto_merge(group))
     }
   }
   self.choose_auto_pool_cache_put(pool_key, minute, raws, models_keys, models_raws, pool_used_stations, stations, options, sources, by_key)
@@ -611,7 +614,7 @@ fn ClientCore::choose_auto_single(self : ClientCore, ws : String, pool : Array[b
   let options : Array[base_codec::Json] = []
   let by_key : Map[String, Array[(AutoSource, base_codec::Json)]] = Map::new()
   for o in src.options {
-    options.push(auto_merge([o]))
+    options.push(auto_merge([(src, o)]))
     by_key.set(auto_option_key(o), [(src, o)])
   }
   let target = self.choose_pick_best([src.row], ws, None, remember=remember)

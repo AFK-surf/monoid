@@ -120,12 +120,16 @@ pub fn acp_env_valid(v : base_codec::Json, allow_removal~ : Bool = false) -> Boo
   }
 }
 
+// Where an agent finds the login a person made in a terminal: its settings' directory (Copilot's and Cursor's by names of
+// their own), and the session's bus its keyring is on.
+let ACP_LOGIN_ENV : Array[String] = ["COPILOT_HOME","CURSOR_CONFIG_DIR","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"]
+
 fn acp_env(opts : OpenOptions) -> Array[(String,String)] {
   let inherited = hermes_inherited_allowlist()
   let mut env : Array[(String,String)] = []
   for kv in clean_env(opts.station_env,opts.agent_env,[]) {
     let upper = ascii_upper(kv.0)
-    if inherited.contains(upper) || (upper.starts_with("LC_") && upper.length() > 3 && acp_env_key(upper)) {
+    if inherited.contains(upper) || ACP_LOGIN_ENV.contains(upper) || (upper.starts_with("LC_") && upper.length() > 3 && acp_env_key(upper)) {
       env = env_set(env,kv.0,kv.1)
     }
   }

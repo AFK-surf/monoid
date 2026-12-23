@@ -390,6 +390,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["usesLine", "String", { doc: "What the profile will be usable for, in words (the line under the page)." }],
     ["signIn", opt("FlowSignIn"), { default: true, doc: "At a plan's connect step: the sign-in to start. Absent while its runtime is to be installed (`install`)." }],
     ["install", opt("RuntimeInstall"), { doc: "At a plan's connect step on a station without the runtime it signs in with: installing it there; the sign-in\nstarts once it is installed. Absent otherwise." }],
+    ["keyInstall", opt("RuntimeInstall"), { doc: "At a key's connect step on a station with none of the runtimes the key runs: the one put there by the press\nthat adds it, as it stands. Absent otherwise, and once it is there." }],
     ["rev", "u32", { default: true, doc: "Monotonic edit revision of this profile flow draft." }],
   ], { doc: "The add-profile pages, as the core keeps them for one device: the picker, how to connect what was picked (a plan or\na key), and the form with what it will be usable for. The views draw it and name what changed (`profile.flow.edit`)." }),
   FlowSignIn: struct([
@@ -832,12 +833,15 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ]),
   MachineLogin: struct([
     ["runtime", "RuntimeKind"],
+    ["installed", opt("bool"), { doc: "Its command line is on the station's machine." }],
+    ["loggedIn", opt("bool"), { doc: "It is signed in there, or set up with a key." }],
+    ["keyed", opt("bool"), { doc: "It runs there on a key the person set up in the terminal, not on a sign-in." }],
     ["email", opt("String"), { said: true }],
     ["planText", "String", { default: true, doc: "Its plan as a name, for its tag (pro: Pro; none: \"\")." }],
     ["usable", "bool", { default: true, doc: "A profile can use it as it is (kept in a file, not only in the keychain)." }],
     ["quota", opt("ProfileQuota"), { doc: "Its allowance, as a profile on it would show (none until read, or when it cannot be)." }],
     ["offered", "bool", { default: true, doc: "Offered for a profile: signed in, on a plan, and no profile on it yet." }],
-  ], { doc: "Who the station machine's own Claude Code or Codex is signed in as (only read: still.fail never takes the login over),\nas the pages that offer it for a profile read it (profile_more.mbt, new_profile.mbt). Whether it is installed and\nsigned in, its plan's id and its line in words are the core's (`offered` and `planText` say what the pages need)." }),
+  ], { doc: "Who the station machine's own Claude Code or Codex is signed in as (only read: still.fail never takes the login over),\nas the pages that offer it for a profile read it (profile_more.mbt, new_profile.mbt), and as this device's own space\nlists its agents (local_first.pion). Its plan's id and its line in words are the core's (`offered` and `planText`\nsay what the pages need)." }),
   StationMachineLogins: struct([
     ["station", "String", { doc: "Its station (address)." }],
     ["stationName", "String", { said: true }],

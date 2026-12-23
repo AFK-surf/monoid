@@ -778,7 +778,9 @@ pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   #|station.machine.alreadyUsed已在使用本机登录已在使用本機登入Already using this machine's sign-inすでにこのマシンのサインインを使用しています이미 이 머신의 로그인을 사용 중입니다
   #|station.machine.inKeychain{text}，登录信息保存在钥匙串中{text}，登入資訊儲存在鑰匙圈中{text}; sign-in stored in keychain{text}（サインイン情報はキーチェーンに保存されています）{text}, 로그인 정보가 키체인에 저장됨
   #|station.machine.inKeychainUnreadable{text}，登录信息在钥匙串中，station 无法读取{text}，登入資訊在鑰匙圈中，station 無法讀取{text}; sign-in is in a keychain the station can't read{text}（サインイン情報は station から読み取れないキーチェーンにあります）{text}, station에서 읽을 수 없는 키체인에 로그인 정보가 있음
+  #|station.machine.keyUsed使用终端里设置的 API key，still.fail 不会检查它是否有效使用終端機裡設定的 API key，still.fail 不會檢查它是否有效Uses the API key set up in the terminal; still.fail doesn't check that it worksターミナルで設定した API キーを使用します。still.fail は有効かどうかを確認しません터미널에 설정한 API 키를 사용합니다. still.fail은 유효한지 확인하지 않습니다
   #|station.machine.keychain本机登录信息保存在 station 无法读取的钥匙串中，需单独登录一次本機登入資訊儲存在 station 無法讀取的鑰匙圈中，需單獨登入一次This machine's sign-in is in a keychain the station can't read; sign in separately onceこのマシンのサインイン情報は station から読み取れないキーチェーンにあるため、別途一度サインインが必要です이 머신의 로그인 정보가 station에서 읽을 수 없는 키체인에 저장되어 있습니다. 별도로 한 번 로그인하세요
+  #|station.machine.noKey本机的终端里找不到 {runtime} 的 API key，请在终端里重新设置，或在这里登录本機的終端機裡找不到 {runtime} 的 API key，請在終端機重新設定，或在這裡登入No API key for {runtime} in this machine's terminal. Set it there again, or sign in hereこのマシンのターミナルに {runtime} の API キーがありません。ターミナルで設定し直すか、ここでサインインしてください이 머신의 터미널에 {runtime} API 키가 없습니다. 터미널에서 다시 설정하거나 여기에서 로그인하세요
   #|station.machine.notInstalled未安装 {name}未安裝 {name}{name} not installed{name} がインストールされていません{name} 미설치
   #|station.machine.notSignedIn本机的 {runtime} 未登录本機的 {runtime} 未登入{runtime} not signed in on this machineこのマシンの {runtime} は未サインインです이 머신의 {runtime} 로그인 안 됨
   #|station.machine.signedIn{name} 已登录{name} 已登入{name} signed in{name} サインイン済み{name} 로그인됨

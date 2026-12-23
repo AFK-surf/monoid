@@ -173,10 +173,10 @@ test "a machine profile is made through adopt_machine_profile alone, by both its
   let body = admin.slice(from, admin.length())
   let end = if body.index_of("\n}\n") >= 0 { body.index_of("\n}\n") } else { body.length() }
   let entry = body.slice(0, end)
-  debug_assert(entry.contains("adopt_machine_profile(w, data, id, runtime, name,"), "the admin's made the one way")
+  debug_assert(entry.contains("adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([]), access_kind=login_kind(login))"), "the admin's made the one way")
   for word in ["mkdir", "symlink", "codex_machine_login_kept", "update_config"] { debug_assert(!entry.contains(word), "the admin's entry: no " + word) }
   let member = cl_text(src + "profiles_pace.pion")
-  debug_assert(member.contains("  adopt_machine_profile(w, data, id, runtime, name, body)\n"), "the member's made the one way")
+  debug_assert(member.contains("  adopt_machine_profile(w, data, id, runtime, name, body, record_local_login~, access_kind=login_kind(login))\n"), "the member's made the one way")
   debug_assert(!member.contains(".stage-"), "no staged home")
 }
 

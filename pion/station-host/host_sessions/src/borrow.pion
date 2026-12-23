@@ -104,7 +104,7 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
   let borrowed = borrows_login(entry)
   let local_mar = runtime == "mar" && !borrowed && host_upkeep::mar_codex_needs_renewal(w,owner.data,entry)
   if !local_mar && !borrowed {
-    if runtime != "claude" || !local { return false }
+    if !takes_local_login(runtime) || !local { return false }
     return match local_claude_login(w,owner.data,profile) { Some((dir,machine)) => self.claude_login(w,owner,profile,dir,machine) is LoginWaiting; None => false }
   }
   if runtime == "copilot" {
@@ -282,7 +282,7 @@ fn Borrowing::is_host_unreachable(self : Borrowing, host : String) -> Bool {
 fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile : String, runtime : String, ws : String, tui~ : Bool = false) -> Result[(Option[String],Bool),String] {
   let entry = profile_entry_json(w,owner.data,profile)
   let borrowed = borrows_login(entry)
-  if runtime == "claude" && !borrowed {
+  if takes_local_login(runtime) && !borrowed {
     match local_claude_login(w,owner.data,profile) {
       Some((dir,machine)) => return match self.claude_login(w,owner,profile,dir,machine,tui=tui) {
         LoginReady(t,renews) => Ok((t,renews))

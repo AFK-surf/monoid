@@ -4346,7 +4346,6 @@ let words_keys : String =
 "web-main.local.folder.other\u{1e}" +
 "web-main.local.held\u{1e}" +
 "web-main.local.heldCancel\u{1e}" +
-"web-main.local.install\u{1e}" +
 "web-main.local.log\u{1e}" +
 "web-main.local.machine.mac\u{1e}" +
 "web-main.local.machine.pc\u{1e}" +
@@ -4354,11 +4353,11 @@ let words_keys : String =
 "web-main.local.signIn\u{1e}" +
 "web-main.local.signInRow\u{1e}" +
 "web-main.local.signInTip\u{1e}" +
+"web-main.local.sub.key\u{1e}" +
 "web-main.local.sub.login\u{1e}" +
 "web-main.local.sub.none\u{1e}" +
 "web-main.local.sub.offered\u{1e}" +
 "web-main.local.sub.plain\u{1e}" +
-"web-main.local.sub.signIn\u{1e}" +
 "web-main.local.sub.starting\u{1e}" +
 "web-main.logins.again\u{1e}" +
 "web-main.logins.againWhat\u{1e}" +
@@ -9792,7 +9791,7 @@ let en_packed : String =
 "With a Claude plan or the Anthropic API\u{1e}" +
 "With a ChatGPT plan or the OpenAI API\u{1e}" +
 "Signed in on this device\u{1e}" +
-"Installed, not signed in yet\u{1e}" +
+"Not signed in yet\u{1e}" +
 "All {n} sessions\u{1e}" +
 "Use an API key\u{1e}" +
 "OpenRouter, DeepSeek or any compatible service\u{1e}" +
@@ -9803,7 +9802,6 @@ let en_packed : String =
 "Another folder…\u{1e}" +
 "Your message is saved and will be sent when an agent is ready\u{1e}" +
 "Don't send\u{1e}" +
-"Install\u{1e}" +
 "View log\u{1e}" +
 "Mac\u{1e}" +
 "computer\u{1e}" +
@@ -9811,11 +9809,11 @@ let en_packed : String =
 "Sign in to {name}\u{1e}" +
 "Sign in to {app}\u{1e}" +
 "Carry on from your phone and other computers\u{1e}" +
+"Runs on this {machine} with the API key you set up for {agent} in the terminal\u{1e}" +
 "Runs on this {machine} with the {agent} you're signed in to\u{1e}" +
-"There's no agent on this {machine} yet. Install one to start.\u{1e}" +
+"No agent on this {machine} is ready yet. Sign in to one, or enter an API key, to start.\u{1e}" +
 "You're signed in to {agent} on this {machine}. You can use it here.\u{1e}" +
 "Runs on this {machine}\u{1e}" +
-"{agent} is installed. Sign in to start.\u{1e}" +
 "Getting this {machine} ready…\u{1e}" +
 "Start again\u{1e}" +
 "Start the login again\u{1e}" +
@@ -15237,7 +15235,7 @@ let ja_packed : String =
 "Claude のプランまたは Anthropic API で利用\u{1e}" +
 "ChatGPT のプランまたは OpenAI API で利用\u{1e}" +
 "このデバイスでログイン済み\u{1e}" +
-"インストール済み、未ログイン\u{1e}" +
+"未ログイン\u{1e}" +
 "すべてのセッション（{n} 件）\u{1e}" +
 "API キーを使う\u{1e}" +
 "OpenRouter、DeepSeek、または互換サービス\u{1e}" +
@@ -15248,7 +15246,6 @@ let ja_packed : String =
 "ほかのフォルダ…\u{1e}" +
 "メッセージを保留しました。agent の準備ができると自動で送信します\u{1e}" +
 "送信しない\u{1e}" +
-"インストール\u{1e}" +
 "ログを見る\u{1e}" +
 "Mac\u{1e}" +
 "コンピュータ\u{1e}" +
@@ -15256,11 +15253,11 @@ let ja_packed : String =
 "{name} にログイン\u{1e}" +
 "{app} にログイン\u{1e}" +
 "スマートフォンやほかのパソコンでも続けられます\u{1e}" +
+"この {machine} で、ターミナルで {agent} に設定した API キーを使って実行します\u{1e}" +
 "この {machine} で、ログイン済みの {agent} を使って実行します\u{1e}" +
-"この {machine} にはまだ agent がありません。インストールすると始められます。\u{1e}" +
+"この {machine} にはまだ使える agent がありません。どれかにログインするか、API キーを入力すると始められます。\u{1e}" +
 "この {machine} では {agent} にログイン済みです。そのまま使えます。\u{1e}" +
 "この {machine} で実行します\u{1e}" +
-"{agent} はインストール済みです。ログインすると始められます。\u{1e}" +
 "この {machine} を準備しています…\u{1e}" +
 "やり直す\u{1e}" +
 "ログインをやり直す\u{1e}" +
@@ -20682,7 +20679,7 @@ let ko_packed : String =
 "Claude 구독 또는 Anthropic API로 사용\u{1e}" +
 "ChatGPT 구독 또는 OpenAI API로 사용\u{1e}" +
 "이 기기에서 로그인됨\u{1e}" +
-"설치됨, 아직 로그인하지 않음\u{1e}" +
+"아직 로그인하지 않음\u{1e}" +
 "전체 세션 {n}개\u{1e}" +
 "API 키 사용\u{1e}" +
 "OpenRouter, DeepSeek 또는 호환 서비스\u{1e}" +
@@ -20693,7 +20690,6 @@ let ko_packed : String =
 "다른 폴더…\u{1e}" +
 "메시지를 보관했습니다. agent가 준비되면 자동으로 전송됩니다\u{1e}" +
 "보내지 않기\u{1e}" +
-"설치\u{1e}" +
 "로그 보기\u{1e}" +
 "Mac\u{1e}" +
 "컴퓨터\u{1e}" +
@@ -20701,11 +20697,11 @@ let ko_packed : String =
 "{name} 로그인\u{1e}" +
 "{app} 로그인\u{1e}" +
 "휴대폰과 다른 컴퓨터에서 이어서 대화하기\u{1e}" +
+"이 {machine}에서 터미널에 설정한 {agent} API 키로 실행합니다\u{1e}" +
 "이 {machine}에서 로그인된 {agent}(으)로 실행합니다\u{1e}" +
-"이 {machine}에 아직 agent가 없습니다. 하나를 설치하면 시작할 수 있습니다.\u{1e}" +
+"이 {machine}에 아직 사용할 수 있는 agent가 없습니다. 하나에 로그인하거나 API 키를 입력하면 시작할 수 있습니다.\u{1e}" +
 "이 {machine}에서 {agent}에 로그인되어 있습니다. 바로 사용할 수 있습니다.\u{1e}" +
 "이 {machine}에서 실행합니다\u{1e}" +
-"{agent}이(가) 설치되어 있습니다. 로그인하면 시작할 수 있습니다.\u{1e}" +
 "이 {machine}을(를) 준비하는 중…\u{1e}" +
 "다시 시작\u{1e}" +
 "로그인 다시 시작\u{1e}" +
@@ -26127,7 +26123,7 @@ let zh_packed : String =
 "用 Claude 订阅或 Anthropic API\u{1e}" +
 "用 ChatGPT 订阅或 OpenAI API\u{1e}" +
 "本机已登录\u{1e}" +
-"已安装，还没有登录账号\u{1e}" +
+"还没有登录\u{1e}" +
 "全部 {n} 个会话\u{1e}" +
 "使用 API key\u{1e}" +
 "OpenRouter、DeepSeek 或任意兼容服务\u{1e}" +
@@ -26138,7 +26134,6 @@ let zh_packed : String =
 "其他文件夹…\u{1e}" +
 "消息已留好，agent 就绪后自动发送\u{1e}" +
 "先不发送\u{1e}" +
-"安装\u{1e}" +
 "查看日志\u{1e}" +
 "Mac\u{1e}" +
 "电脑\u{1e}" +
@@ -26146,11 +26141,11 @@ let zh_packed : String =
 "登录 {name}\u{1e}" +
 "登录 {app}\u{1e}" +
 "在手机和其他电脑上接着聊\u{1e}" +
+"在这台 {machine} 上运行，用你在终端里给 {agent} 设置的 API key\u{1e}" +
 "在这台 {machine} 上运行，用你已登录的 {agent}\u{1e}" +
-"这台 {machine} 上还没有 agent，装一个就能开始\u{1e}" +
+"这台 {machine} 上还没有能用的 agent，登录一个，或填 API key，就能开始\u{1e}" +
 "这台 {machine} 上登录过 {agent}，可以直接用\u{1e}" +
 "在这台 {machine} 上运行\u{1e}" +
-"{agent} 装好了，登录后就能开始\u{1e}" +
 "正在准备这台 {machine}…\u{1e}" +
 "重新发起\u{1e}" +
 "重新发起登录\u{1e}" +
@@ -31572,7 +31567,7 @@ let zh_tw_packed : String =
 "用 Claude 訂閱或 Anthropic API\u{1e}" +
 "用 ChatGPT 訂閱或 OpenAI API\u{1e}" +
 "本機已登入\u{1e}" +
-"已安裝，尚未登入帳號\u{1e}" +
+"尚未登入\u{1e}" +
 "全部 {n} 個工作階段\u{1e}" +
 "使用 API key\u{1e}" +
 "OpenRouter、DeepSeek 或任何相容服務\u{1e}" +
@@ -31583,7 +31578,6 @@ let zh_tw_packed : String =
 "其他資料夾…\u{1e}" +
 "訊息已留好，agent 就緒後自動傳送\u{1e}" +
 "先不傳送\u{1e}" +
-"安裝\u{1e}" +
 "檢視日誌\u{1e}" +
 "Mac\u{1e}" +
 "電腦\u{1e}" +
@@ -31591,11 +31585,11 @@ let zh_tw_packed : String =
 "登入 {name}\u{1e}" +
 "登入 {app}\u{1e}" +
 "在手機和其他電腦上接著聊\u{1e}" +
+"在這台 {machine} 上執行，用你在終端機給 {agent} 設定的 API key\u{1e}" +
 "在這台 {machine} 上執行，用你已登入的 {agent}\u{1e}" +
-"這台 {machine} 上還沒有 agent，裝一個就能開始\u{1e}" +
+"這台 {machine} 上還沒有能用的 agent，登入一個，或填 API key，就能開始\u{1e}" +
 "這台 {machine} 上登入過 {agent}，可以直接使用\u{1e}" +
 "在這台 {machine} 上執行\u{1e}" +
-"{agent} 裝好了，登入後就能開始\u{1e}" +
 "正在準備這台 {machine}…\u{1e}" +
 "重新發起\u{1e}" +
 "重新發起登入\u{1e}" +

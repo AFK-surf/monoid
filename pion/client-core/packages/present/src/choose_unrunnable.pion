@@ -62,6 +62,14 @@ pub fn UninstalledRuntimes::is_empty(self : UninstalledRuntimes) -> Bool {
   self.missing.is_none()
 }
 
+/// Whether `overview.updates` says `runtime` is not installed.
+pub fn UninstalledRuntimes::has(self : UninstalledRuntimes, runtime : String) -> Bool {
+  match self.missing {
+    Some(m) => m.contains(runtime)
+    None => false
+  }
+}
+
 /// Whether model option `o` runs on no installed runtime, using pre-indexed `uninstalled`.
 pub fn option_unrunnable_in(uninstalled : UninstalledRuntimes, o : base_codec::Json) -> Bool {
   let missing = match uninstalled.missing {

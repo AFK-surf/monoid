@@ -338,7 +338,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let local_back = LocalBack::new(w, data)
     let take_logins = fn() -> Unit {
       let ml = match machine_logins { Some(ml) if local_here[0] => ml; _ => return }
-      let made = take_local_logins(w, data, ml.overview_json(w))
+      let logins = ml.overview_json(w)
+      let made = move_local_kinds(w, data, logins)
+      for id in take_local_logins(w, data, logins) { made.push(id) }
       for id in made { profiles.after_machine_made(w, id) }
       if made.length() > 0 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
     }

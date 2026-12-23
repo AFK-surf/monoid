@@ -246,6 +246,11 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
       pwt_json("{\"runtime\":\"codex\",\"machine\":true,\"access\":{\"kind\":\"api-provider\",\"provider\":\"openai\"}}"),
     ),
   ]
+  // (the terminal's own Cursor over ACP: said by its id alone)
+  raw_profiles.push(present::cj_merge(
+    pcs_sub("machine-cursor", "Cursor", "", true),
+    pwt_json("{\"runtime\":\"acp\",\"access\":{\"kind\":\"env\"}}"),
+  ))
   for i in 0..<16 {
     raw_profiles.push(present::cj_merge(
       pcs_sub("p-api-" + i.to_string(), "API " + i.to_string(), "api" + i.to_string() + "@example.com", true),
@@ -256,7 +261,12 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
     pwt_json("{\"runtime\":\"claude\",\"email\":\"LIN@example.com\",\"loggedIn\":true,\"plan\":\"max\"}"),
     pwt_json("{\"runtime\":\"codex\",\"email\":\"free@example.com\",\"loggedIn\":true,\"plan\":\"plus\"}"),
     pwt_json("{\"runtime\":\"claude\",\"email\":\"other@example.com\",\"loggedIn\":true,\"plan\":\"pro\"}"),
+    pwt_json("{\"runtime\":\"cursor\",\"loggedIn\":true}"),
+    pwt_json("{\"runtime\":\"copilot\",\"loggedIn\":true}"),
   ]
+  let offers : Array[Bool] = []
+  for l in present::logins_offered(logins, raw_profiles) { offers.push(present::cj_true(l, "offered")) }
+  pcs_must(offers == [false, false, true, false, true], "what is offered")
   or_patch(core, [
     ("profiles", base_codec::json_arr(raw_profiles)),
     ("machineLogins", base_codec::json_arr(logins)),

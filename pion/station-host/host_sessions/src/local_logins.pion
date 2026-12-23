@@ -2,9 +2,11 @@ import "base_codec"
 import "host_mesh"
 import "host_upkeep"
 import "sql_db"
+import "station_sys"
 
-// This machine's own Claude Code and Codex logins, used by the app here with no account (host_mesh local_member.pion)
-// without its person pressing anything: whoever sits at this machine is whose logins they are.
+// This machine's own logins of Claude Code, Codex and the others host_upkeep reads (`machine_runtimes`), used by the
+// app here with no account (host_mesh local_member.pion) without its person pressing anything: whoever sits at this
+// machine is whose logins they are.
 //
 // A profile made so says `localOnly`: it serves this machine's own chats alone, so a workspace the station joins later
 // never runs on its person's subscription unasked. Pressing 使用此账号 in a workspace is what gives it to that one
@@ -16,6 +18,42 @@ fn kept_local(p : base_codec::Json, at : String) -> Bool {
   at != "" && at != host_mesh::LOCAL_WORKSPACE && prop(p, "localOnly") is Bool(true)
 }
 
+/// Whether a profile running a command of its owner's (ACP) may serve workspace `at`: the station's home one, and this
+/// machine's own space, whose person sits at the machine.
+fn acp_at_home(at : String, home : Option[String]) -> Bool { at == host_mesh::LOCAL_WORKSPACE || home == Some(at) }
+
+/// Whether `viewer` may make, edit or remove such a profile.
+fn acp_managed_by(viewer : host_mesh::Viewer) -> Bool { viewer.manages() && (viewer.home || viewer.workspace == host_mesh::LOCAL_WORKSPACE) }
+
+/// Whether profile `p` is the one on this machine's own login of `runtime` (one over ACP is known by its id alone).
+fn on_machine_login(p : base_codec::Json, runtime : String) -> Bool {
+  (prop(p, "machine") is Bool(true) && field(p, "runtime") == runtime) || field(p, "id") == "machine-" + runtime
+}
+
+/// Where the Grok Build of profile home `home` keeps its login: the machine's own for a profile on it.
+fn grok_auth_file(w : World, home : String, machine : Bool) -> String {
+  if machine { host_upkeep::grok_machine_auth(w) } else { home + "/grok/auth.json" }
+}
+
+/// A machine profile's `home` put on this machine's own login of `runtime`, as every use of it does again: linked where
+/// nothing is there and never changed otherwise (Codex, Devin, Kiro), told where it is as it starts (Grok Build), or
+/// given its copy (Antigravity CLI). Whether it is. Starts nothing, so a sessions actor may ask.
+fn machine_home_ready(w : World, runtime : String, home : String) -> Bool {
+  match runtime {
+    "codex" => codex_machine_login_kept(w, home)
+    "devin" | "kiro" => {
+      let src = match host_upkeep::machine_login_dir(w, runtime) { Some(d) => d; None => return false }
+      machine_dir_linked(src, home + (if runtime == "devin" { "/devin/data" } else { "/kiro/data" }), if runtime == "devin" { "devin" } else { "kiro-cli" })
+    }
+    "agy" => host_upkeep::agy_machine_login_kept(home)
+    _ => station_sys::mkdir_p(home)
+  }
+}
+
+fn machine_dir_linked(src : String, parent : String, name : String) -> Bool {
+  station_sys::mkdir_p(parent) && codex_login_settled(src, parent + "/" + name)
+}
+
 /// The runtimes whose login is to be taken up now: signed in, readable, on no profile and never taken up before.
 fn local_logins_due(cfg : base_codec::Json, logins : Array[base_codec::Json]) -> Array[String] {
   let before = string_items(prop(cfg, "localLogins"))
@@ -25,11 +63,60 @@ fn local_logins_due(cfg : base_codec::Json, logins : Array[base_codec::Json]) ->
     if !(prop(l, "loggedIn") is Bool(true)) || !(prop(l, "usable") is Bool(true)) || before.contains(runtime) { continue }
     let mut used = false
     for p in values(prop(cfg, "profiles")) {
-      if prop(p, "machine") is Bool(true) && field(p, "runtime") == runtime { used = true }
+      if on_machine_login(p, runtime) { used = true }
     }
     if !used { out.push(runtime) }
   }
   out
+}
+
+/// What a profile on `login` runs on: what its terminal does first (host_upkeep's `kinds`; a reading from before says none).
+fn login_kind(login : base_codec::Json) -> String {
+  match string_items(prop(login, "kinds")) { ks if ks.length() > 0 => ks[0]; _ => "subscription" }
+}
+
+/// The `localOnly` machine profiles whose sign-in or key is gone from the terminal while the other is there now, put on
+/// that one: `(id, kind)`. One still there is kept to, whichever the terminal does first, and one given to a workspace is
+/// left as it was given: another's chats never go from a plan to a key by themselves.
+fn local_kinds_moved(cfg : base_codec::Json, logins : Array[base_codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for p in values(prop(cfg, "profiles")) {
+    if !(prop(p, "machine") is Bool(true)) || !(prop(p, "localOnly") is Bool(true)) { continue }
+    for l in logins {
+      if field(l, "runtime") != field(p, "runtime") { continue }
+      let kinds = string_items(prop(l, "kinds"))
+      if kinds.length() > 0 && !kinds.contains(field(prop(p, "access"), "kind")) { out.push((field(p, "id"), kinds[0])) }
+    }
+  }
+  out
+}
+
+/// `local_kinds_moved` written; the profiles put on another.
+fn move_local_kinds(w : World, data : String, logins : Array[base_codec::Json]) -> Array[String] {
+  let moved : Array[String] = []
+  if local_kinds_moved(base_codec::json_obj(read_config_obj(w, data)), logins).length() == 0 { return moved }
+  let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let to = local_kinds_moved(base_codec::json_obj(fs), logins)
+    let next : Array[base_codec::Json] = []
+    for p in values(prop(base_codec::json_obj(fs), "profiles")) {
+      let mut now = p
+      for t in to {
+        match p {
+          Obj(kvs) if field(p, "id") == t.0 => {
+            let mine = kvs.copy()
+            base_codec::json_obj_set(mine, "access", base_codec::json_obj([("kind", base_codec::json_str(t.1))]))
+            now = base_codec::json_obj(mine)
+            moved.push(t.0)
+          }
+          _ => ()
+        }
+      }
+      next.push(now)
+    }
+    if to.length() > 0 { base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next)) }
+    Ok(to.length() > 0)
+  })
+  match kept { Ok(_) => moved; Err(e) => { host_upkeep::station_log_warn(w, "profiles", "this machine's login is not followed", [("error", base_codec::json_str(e))]); [] } }
 }
 
 /// Takes up what is due; the profiles made.
@@ -66,7 +153,7 @@ fn give_local_login(w : World, data : String, runtime : String, ws : String) -> 
     let next : Array[base_codec::Json] = []
     for p in values(prop(base_codec::json_obj(fs), "profiles")) {
       match p {
-        Obj(kvs) if prop(p, "localOnly") is Bool(true) && (runtime == "" || (prop(p, "machine") is Bool(true) && field(p, "runtime") == runtime)) => {
+        Obj(kvs) if prop(p, "localOnly") is Bool(true) && (runtime == "" || on_machine_login(p, runtime)) => {
           given = Some(field(p, "id"))
           let left : Array[(String, base_codec::Json)] = []
           for kv in kvs { if kv.0 != "localOnly" { left.push(kv) } }

@@ -132,7 +132,8 @@ test "run_runtime waits for a cancelled process tree to exit before spawning the
   }
 
   let s1 = "FIFO=\"$1\"; PIDS=\"$2\"; READY=\"$3\"; /bin/sh -c 'cat \"$1\"' _ \"$FIFO\" & CHILD=$!; printf '%s %s\\n' \"$$\" \"$CHILD\" > \"$PIDS\"; printf 'ready\\n' > \"$READY\"; wait \"$CHILD\""
-  let s2 = "PIDS=\"$1\"; OUT=\"$2\"; read OLD_P OLD_C < \"$PIDS\"; alive() { p=\"$1\"; kill -0 \"$p\" 2>/dev/null || return 1; if [ -r \"/proc/$p/stat\" ]; then st=\"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -d' ' -f1)\"; [ \"$st\" = \"Z\" ] && return 1; return 0; fi; st=\"$(ps -o stat= -p \"$p\" 2>/dev/null | tr -d '[:space:]')\"; case \"$st\" in Z*) return 1;; esac; return 0; }; pa=0; ca=0; alive \"$OLD_P\" && pa=1; alive \"$OLD_C\" && ca=1; printf '%s %s\\n' \"$pa\" \"$ca\" > \"$OUT\""
+  // (one gone between the two looks has no state: ended, as a zombie is)
+  let s2 = "PIDS=\"$1\"; OUT=\"$2\"; read OLD_P OLD_C < \"$PIDS\"; alive() { p=\"$1\"; kill -0 \"$p\" 2>/dev/null || return 1; if [ -r \"/proc/$p/stat\" ]; then st=\"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -d' ' -f1)\"; case \"$st\" in Z|'') return 1;; esac; return 0; fi; st=\"$(ps -o stat= -p \"$p\" 2>/dev/null | tr -d '[:space:]')\"; case \"$st\" in Z*|'') return 1;; esac; return 0; }; pa=0; ca=0; alive \"$OLD_P\" && pa=1; alive \"$OLD_C\" && ca=1; printf '%s %s\\n' \"$pa\" \"$ca\" > \"$OUT\""
   let plan1 = How::{ program: "/bin/sh", args: ["-c", s1, "_", fifo, pids, ready_fifo].to_imm(), node: None, no_update: None }
   let plan2 = How::{ program: "/bin/sh", args: ["-c", s2, "_", pids, out].to_imm(), node: None, no_update: None }
 

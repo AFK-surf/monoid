@@ -1,0 +1,112 @@
+//! The models a Devin account lists (`station/src/agents/devin.ts` `devinCatalog` 1:1).
+
+struct DevinCatalog {
+  models : Array[String]
+  // A model's thinking levels, for those that have any.
+  efforts : Array[(String, Array[String])]
+  // Fusion's sidekicks, and each lead model with the places in `sides` it pairs with.
+  sides : Array[String]
+  leads : Array[(String, Array[Int])]
+}
+
+/// What `devin models list --format json` lists, as the station offers it: each family a model at its thinking levels
+/// (swe-2: medium, high, max), the name most of its variants are a level of. Not its variants of another kind
+/// (glm-5-2-1m) or the faster or prioritised ones (-fast, -priority, -lightning: billed apart). Fusion's pairs are apart,
+/// by lead model without its level.
+fn devin_catalog(listed : base_codec::Json) -> DevinCatalog {
+  let out = DevinCatalog::{ models: [], efforts: [], sides: [], leads: [] }
+  let dear = ["-fast", "-priority", "-lightning"]
+  let families = match prop(listed, "families") { Arr(xs) => xs; _ => [] }
+  for family in families {
+    let seen : Array[(String, Option[String])] = []
+    let variants = match prop(family, "variants") { Arr(xs) => xs; _ => [] }
+    for v in variants {
+      let uid = field(v, "model_uid")
+      if uid == "" || devin_any(dear, fn(s) { uid.ends_with(s) }) { continue }
+      if uid.contains("-sidekick-") {
+        if uid.starts_with("fusion-") && !devin_any(dear, fn(s) { uid.contains(s + "-sidekick-") }) {
+          match station_sessions::split_devin_fusion(uid) {
+            Some((lead, side)) => devin_pair(out, lead, side)
+            None => ()
+          }
+        }
+        continue
+      }
+      let mut model = uid
+      let mut level : Option[String] = None
+      for l in station_drivers::agy_levels() {
+        if uid.ends_with("-" + l) {
+          model = uid.slice(0, uid.length() - l.length() - 1)
+          level = Some(l)
+          break
+        }
+      }
+      seen.push((model, level))
+    }
+    let mut best = ""
+    let mut most = 0
+    for s in seen {
+      let mut n = 0
+      for t in seen { if t.0 == s.0 { n += 1 } }
+      if n > most { best = s.0; most = n }
+    }
+    if most == 0 || station_common::str_array_contains(out.models, best) { continue }
+    out.models.push(best)
+    let levels : Array[String] = []
+    for l in station_drivers::agy_levels() {
+      for s in seen {
+        if s.0 == best && s.1.unwrap_or("") == l { levels.push(l); break }
+      }
+    }
+    if levels.length() > 0 { out.efforts.push((best, levels)) }
+  }
+  out
+}
+
+fn devin_any(xs : Array[String], holds : (String) -> Bool) -> Bool {
+  for x in xs { if holds(x) { return true } }
+  false
+}
+
+fn devin_pair(out : DevinCatalog, lead : String, side : String) -> Unit {
+  let mut at = -1
+  for i in 0..<out.sides.length() { if out.sides[i] == side { at = i } }
+  if at < 0 { at = out.sides.length(); out.sides.push(side) }
+  for l in out.leads {
+    if l.0 == lead {
+      for i in l.1 { if i == at { return () } }
+      l.1.push(at)
+      return ()
+    }
+  }
+  out.leads.push((lead, [at]))
+}
+
+/// A Devin check's answer with what the account lists put in it (`accounts/profiles.ts`): its models (none listed: as
+/// it was), their levels as `modelEfforts.devin`, and Fusion's pairs where it has any.
+fn devin_checked(check : base_codec::Json, listed : String) -> base_codec::Json {
+  let catalog = match base_codec::json_parse(listed) { Ok(j) => devin_catalog(j); Err(_) => return check }
+  let fields = match check { Obj(fs) => fs; _ => return check }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields { out.push(f) }
+  if catalog.models.length() > 0 { base_codec::json_obj_set(out, "models", devin_strs(catalog.models)) }
+  let efforts : Array[(String, base_codec::Json)] = []
+  for e in catalog.efforts { efforts.push((e.0, devin_strs(e.1))) }
+  base_codec::json_obj_set(out, "modelEfforts", base_codec::json_obj([("devin", base_codec::json_obj(efforts))]))
+  if catalog.sides.length() > 0 {
+    let leads : Array[(String, base_codec::Json)] = []
+    for l in catalog.leads {
+      let at : Array[base_codec::Json] = []
+      for i in l.1 { at.push(base_codec::json_int(i)) }
+      leads.push((l.0, base_codec::json_arr(at)))
+    }
+    base_codec::json_obj_set(out, "fusion", base_codec::json_obj([("leads", base_codec::json_obj(leads)), ("sides", devin_strs(catalog.sides))]))
+  }
+  base_codec::json_obj(out)
+}
+
+fn devin_strs(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
