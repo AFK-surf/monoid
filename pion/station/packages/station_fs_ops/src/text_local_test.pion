@@ -139,3 +139,161 @@ test "typed text_open/text_next/text_close match op_text_* across utf8, lossy, z
 
   let _ = fs::remove_all(w, dir)
 }
+
+test "text_stat matches text_open resolution order, directory guard, and TextFileStamp::eq" (w : World) {
+  let dir = tmp(w)
+  let plain = p(dir, "both.jsonl")
+  put_file(w, plain, "hello".to_bytes())
+  put_file(w, plain + ".zst", "compressed-placeholder".to_bytes())
+  let st_plain = match text_stat(w, plain) {
+    Some(s) => s
+    None => panic("expected plain stamp")
+  }
+  check(!st_plain.is_zst && st_plain.size == 5L && st_plain.mtime_ms > 0L, "plain preferred over .zst")
+  check(st_plain.eq(st_plain), "stamp self-equality")
+
+  let zst_only = p(dir, "only")
+  put_file(w, zst_only + ".zst", "1234567".to_bytes())
+  let st_zst = match text_stat(w, zst_only) {
+    Some(s) => s
+    None => panic("expected zst stamp")
+  }
+  check(st_zst.is_zst && st_zst.size == 7L && st_zst.mtime_ms > 0L, "zst fallback stamp")
+  check(!st_plain.eq(st_zst), "plain and zst stamps differ")
+
+  // Directory must return None even when a sibling `<dir>.zst` regular file exists.
+  let sub_dir = p(dir, "adir")
+  let _ = fs::create_dir(w, sub_dir)
+  put_file(w, sub_dir + ".zst", "should-not-resolve".to_bytes())
+  check(text_stat(w, sub_dir).is_none(), "directory must return None")
+
+  // Missing file and directory-as-.zst must return None.
+  check(text_stat(w, p(dir, "missing")).is_none(), "missing returns None")
+  let zst_dir = p(dir, "zdir")
+  let _ = fs::create_dir(w, zst_dir + ".zst")
+  check(text_stat(w, zst_dir).is_none(), "zst directory returns None")
+
+  // Modifying content changes stamp equality.
+  put_file(w, plain, "hello world!".to_bytes())
+  let st_plain2 = match text_stat(w, plain) {
+    Some(s) => s
+    None => panic("expected updated plain stamp")
+  }
+  check(!st_plain.eq(st_plain2) && st_plain2.size == 12L, "modified file changes stamp")
+
+  // Field-level inequality checks.
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, is_zst: true }), "is_zst diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, size: st_plain.size + 1L }), "size diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, ino: st_plain.ino + 1L }), "ino diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, mtime_ms: st_plain.mtime_ms + 1L }), "mtime_ms diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, mtime_nsec: st_plain.mtime_nsec + 1 }), "mtime_nsec diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, ctime_ms: st_plain.ctime_ms + 1L }), "ctime_ms diff")
+  check(!st_plain.eq(TextFileStamp::{ ..st_plain, ctime_nsec: st_plain.ctime_nsec + 1 }), "ctime_nsec diff")
+
+  let _ = fs::remove_all(w, dir)
+}
+
+test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zst push errors" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+
+  // 1. Plain invalid UTF-8 read cleanly to exact size -> Some(false) before close, None after close.
+  let bad = Bytes::new(6)
+  bad[0] = 0xFF as Byte
+  bad[1] = 0xFE as Byte
+  bad[2] = 0x80 as Byte
+  bad[3] = 0xC0 as Byte
+  bad[4] = 0xE0 as Byte
+  bad[5] = 0xF5 as Byte
+  let bad_path = p(dir, "bad.bin")
+  put_file(w, bad_path, bad)
+  let id_ok = match text_open(w, c, bad_path, false) {
+    Ok(Some(v)) => v
+    _ => panic("open bad_path failed")
+  }
+  check(text_clean_eof_kind(id_ok).is_none(), "not yet EOF")
+  check(text_next(w, c, id_ok) is Ok(Some(_)), "read lossy chunk")
+  check(text_next(w, c, id_ok) is Ok(None), "reach clean EOF")
+  check(text_clean_eof_kind(id_ok) == Some(false), "clean plain EOF -> Some(false)")
+  text_close(w, c, id_ok)
+  check(text_clean_eof_kind(id_ok).is_none(), "closed plain -> None")
+
+  // 2. Plain invalid UTF-8 with `left > file size` (simulating premature Ok(0) truncation despite lossy 1B->3B inflation) -> None.
+  let f_trunc = match fs::open_read(w, bad_path) {
+    Ok(f) => f
+    Err(e) => panic("open_read bad_path failed: " + ioe(e))
+  }
+  let r_trunc = new_reader(f_trunc, 10L, -1L, false)
+  let id_trunc = NEXT_TEXT.fetch_add(1).to_int64()
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
+    m.set(id_trunc, TextSlot::{ io: Mutex::new(r_trunc), users: 0, removed: false, clean_eof_kind: AtomicInt::new(0) })
+  })
+  match text_next(w, c, id_trunc) {
+    Ok(Some(s)) => check(s.length() == 18, "lossy expanded 6B -> 18B: " + s.length().to_string())
+    _ => panic("expected expanded lossy chunk")
+  }
+  check(text_next(w, c, id_trunc) is Ok(None), "truncated plain still ends with Ok(None)")
+  check(text_clean_eof_kind(id_trunc).is_none(), "truncated invalid-utf8 plain must return None")
+  text_close(w, c, id_trunc)
+
+  // 3. Plain invalid UTF-8 with `too_long` (using per-reader `most`, zero global TEXT_MOST_NOW mutation) -> None.
+  let long_bad = Bytes::new(24)
+  for i in 0..<24 {
+    long_bad[i] = 0xFF as Byte
+  }
+  let long_path = p(dir, "long-bad.bin")
+  put_file(w, long_path, long_bad)
+  let f_long = match fs::open_read(w, long_path) {
+    Ok(f) => f
+    Err(e) => panic("open_read long_path failed: " + ioe(e))
+  }
+  let r_long = TextReader::{ ..new_reader(f_long, 24L, -1L, true), most: 16 }
+  let id_long = NEXT_TEXT.fetch_add(1).to_int64()
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Unit {
+    m.set(id_long, TextSlot::{ io: Mutex::new(r_long), users: 0, removed: false, clean_eof_kind: AtomicInt::new(0) })
+  })
+  check(text_next(w, c, id_long) is Err(_), "too_long returns Err")
+  check(text_clean_eof_kind(id_long).is_none(), "too_long reader must return None")
+  text_close(w, c, id_long)
+
+  // 4. `.zst` clean EOF -> Some(true); `.zst` push error -> None.
+  let zst_base = p(dir, "z")
+  put_file(w, zst_base + ".zst", "abcdefghij".to_bytes())
+  let id_z_ok = match text_open(w, c, zst_base, false) {
+    Ok(Some(v)) => v
+    _ => panic("open zst ok failed")
+  }
+  check(text_next(w, c, id_z_ok) is Ok(Some(_)), "zst ok chunk")
+  check(text_next(w, c, id_z_ok) is Ok(None), "zst ok EOF")
+  check(text_clean_eof_kind(id_z_ok) == Some(true), "clean zst EOF -> Some(true)")
+  text_close(w, c, id_z_ok)
+
+  let push_calls = [0]
+  let fail_codec = Codec::{
+    compress: fake_compress,
+    unpack: fake_unpack,
+    open: fake_open,
+    push: fn(_id : Int64, input : Bytes) -> Result[(Bytes, Bool), String] {
+      push_calls[0] = push_calls[0] + 1
+      if push_calls[0] == 1 {
+        Ok((input.slice(0, if input.length() < 4 { input.length() } else { 4 }), false))
+      } else {
+        Err("zstd corrupt")
+      }
+    },
+    close: fake_close,
+    alive: fake_alive,
+  }
+  let big_zst_base = p(dir, "z-err")
+  put_file(w, big_zst_base + ".zst", Bytes::new(ZSTD_PIECE + 16))
+  let id_z_err = match text_open(w, fail_codec, big_zst_base, false) {
+    Ok(Some(v)) => v
+    _ => panic("open zst err failed")
+  }
+  check(text_next(w, fail_codec, id_z_err) is Ok(Some(_)), "zst partial chunk before error")
+  check(text_next(w, fail_codec, id_z_err) is Ok(None), "zst push error still returns Ok(None)")
+  check(text_clean_eof_kind(id_z_err).is_none(), "failed zst push must return None")
+  text_close(w, fail_codec, id_z_err)
+
+  let _ = fs::remove_all(w, dir)
+}

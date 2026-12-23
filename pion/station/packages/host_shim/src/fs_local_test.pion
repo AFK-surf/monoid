@@ -1,6 +1,9 @@
 // The epoch gate every native call of a run goes through (zstd, an echo): closed, nothing passes it; open, the call
 // runs and is counted only while it does.
 
+import "base_codec"
+import "station_fs_ops"
+
 test "a closed epoch's gate lets no native call through" {
   let ep = new_epoch(7)
   let ran = AtomicInt::new(0)
@@ -89,4 +92,314 @@ test "echoes name their run; other completions are no echo" {
   if echo_run("no operation zstd.x") != None {
     panic("another op")
   }
+}
+
+fn test_fake_codec(_ep : Epoch) -> station_fs_ops::Codec {
+  station_fs_ops::Codec::{
+    compress: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+    unpack: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+    open: fn() -> Result[Int64, String] { Err("unused") },
+    push: fn(_id : Int64, _input : Bytes) -> Result[(Bytes, Bool), String] { Err("unused") },
+    close: fn(_id : Int64) -> Unit { () },
+    alive: fn() -> Bool { true },
+  }
+}
+
+fn test_make_temp_dir(w : World) -> Result[String, String] {
+  let prefix = if station_fs_ops::is_win() { "sf-hs-local-" } else { "/tmp/sf-hs-local-" }
+  for attempt in 0..<256 {
+    let dir = prefix + current_run().to_string() + "-" + attempt.to_string()
+    let mk = station_fs_ops::op_mkdir(
+      w,
+      base_codec::json_obj([
+        ("path", base_codec::json_str(dir)),
+        ("recursive", base_codec::json_bool(false)),
+      ]),
+    )
+    match mk {
+      Ok(_) => return Ok(dir)
+      Err(e) => if !e.starts_with("EEXIST:") { return Err(e) }
+    }
+  }
+  Err("could not create unique temp dir")
+}
+
+fn test_cleanup(w : World, dir : String, prev_world : Option[World], do_resume : Bool, unlock_life : Bool) -> Unit {
+  if do_resume {
+    resume_local()
+  }
+  let _ = station_fs_ops::op_remove(
+    w,
+    base_codec::json_obj([
+      ("path", base_codec::json_str(dir)),
+      ("recursive", base_codec::json_bool(true)),
+    ]),
+  )
+  WORLD.set(prev_world)
+  if unlock_life && !do_resume {
+    LIFE.unlock()
+  }
+}
+
+fn test_fail(w : World, dir : String, prev_world : Option[World], do_resume : Bool, unlock_life : Bool, msg : String) -> Unit {
+  test_cleanup(w, dir, prev_world, do_resume, unlock_life)
+  panic(msg)
+}
+
+test "text_*_local gates world()==None, draining STOPPED/fail-open/close=true, and resume no-reader" (w : World) {
+  let _ = LIFE.lock()
+  let prev_world = world()
+  let ep0 = current_epoch()
+  let dir = match test_make_temp_dir(w) {
+    Ok(d) => d
+    Err(e) => {
+      LIFE.unlock()
+      panic("mkdir failed: " + e)
+    }
+  }
+  let file_path = dir + "/sample.jsonl"
+  let put_res = station_fs_ops::op_write(
+    w,
+    test_fake_codec(ep0),
+    base_codec::json_obj([
+      ("path", base_codec::json_str(file_path)),
+      ("text", base_codec::json_str("hello local\n")),
+      ("syncDir", base_codec::json_bool(false)),
+    ]),
+  )
+  match put_res {
+    Ok(_) => ()
+    Err(e) => test_fail(w, dir, prev_world, false, true, "op_write failed: " + e)
+  }
+
+  // 1. world() == None -> fallback sentinels, LOCAL_TEXT_OPS unchanged.
+  WORLD.set(None)
+  let ops_none = local_text_ops_count()
+  if text_open_local_with(file_path, false, test_fake_codec).is_some() {
+    test_fail(w, dir, prev_world, false, true, "text_open_local must return None when world is unset")
+  }
+  if text_next_local_with(1L, test_fake_codec).is_some() {
+    test_fail(w, dir, prev_world, false, true, "text_next_local must return None when world is unset")
+  }
+  if text_close_local_with(1L, test_fake_codec) {
+    test_fail(w, dir, prev_world, false, true, "text_close_local must return false when world is unset")
+  }
+  if text_stat_local(file_path).is_some() {
+    test_fail(w, dir, prev_world, false, true, "text_stat_local must return None when world is unset")
+  }
+  if text_clean_eof_kind_local(1L).is_some() {
+    test_fail(w, dir, prev_world, false, true, "text_clean_eof_kind_local must return None when world is unset")
+  }
+  if local_text_ops_count() != ops_none {
+    test_fail(w, dir, prev_world, false, true, "local_text_ops_count must not advance when world is unset")
+  }
+
+  // 2. Active world: open reader and confirm text_stat_local sees it.
+  WORLD.set(Some(w))
+  let ops_before_open = local_text_ops_count()
+  let id = match text_open_local_with(file_path, false, test_fake_codec) {
+    Some(Ok(Some(v))) => v
+    _ => {
+      test_fail(w, dir, prev_world, false, true, "expected open reader")
+      0L
+    }
+  }
+  if local_text_ops_count() != ops_before_open + 1 {
+    test_fail(w, dir, prev_world, false, true, "text_open_local must increment local_text_ops_count")
+  }
+  match text_stat_local(file_path) {
+    Some(Some(st)) => if st.is_zst || st.size != 12L {
+      test_fail(w, dir, prev_world, false, true, "unexpected stat for plain file")
+    }
+    _ => test_fail(w, dir, prev_world, false, true, "expected Some(Some(stamp)) with active world")
+  }
+
+  // 3. Draining: open/next return STOPPED, close returns true, stat & clean_eof_kind return None (fail-open),
+  //    and LOCAL_TEXT_OPS does not increment. Close open texts explicitly just like quiesce_local step 3.
+  let draining_ep = TAKING.with_lock(fn(t : Taking) -> Epoch {
+    t.draining = true
+    t.epoch
+  })
+  station_fs_ops::close_all_texts(w, test_fake_codec(draining_ep))
+  let ops_draining = local_text_ops_count()
+  match text_open_local_with(file_path, false, test_fake_codec) {
+    Some(Err(e)) => if e != station_fs_ops::STOPPED {
+      test_fail(w, dir, prev_world, true, false, "expected STOPPED on draining open: " + e)
+    }
+    _ => test_fail(w, dir, prev_world, true, false, "expected Some(Err(STOPPED)) on draining open")
+  }
+  match text_next_local_with(id, test_fake_codec) {
+    Some(Err(e)) => if e != station_fs_ops::STOPPED {
+      test_fail(w, dir, prev_world, true, false, "expected STOPPED on draining next: " + e)
+    }
+    _ => test_fail(w, dir, prev_world, true, false, "expected Some(Err(STOPPED)) on draining next")
+  }
+  if !text_close_local_with(id, test_fake_codec) {
+    test_fail(w, dir, prev_world, true, false, "draining text_close_local must return true")
+  }
+  if text_stat_local(file_path).is_some() {
+    test_fail(w, dir, prev_world, true, false, "draining text_stat_local must return None (fail-open)")
+  }
+  if text_clean_eof_kind_local(id).is_some() {
+    test_fail(w, dir, prev_world, true, false, "draining text_clean_eof_kind_local must return None (fail-open)")
+  }
+  if local_text_ops_count() != ops_draining {
+    test_fail(w, dir, prev_world, true, false, "draining calls must not increment local_text_ops_count")
+  }
+
+  // 4. After resume_local(): prior handle was released so next reports "no reader", stat works again.
+  resume_local()
+  match text_next_local_with(id, test_fake_codec) {
+    Some(Err(e)) => if !e.contains("no reader") {
+      test_fail(w, dir, prev_world, false, false, "expected no reader after resume: " + e)
+    }
+    _ => test_fail(w, dir, prev_world, false, false, "expected Err(no reader) after resume")
+  }
+  match text_stat_local(file_path) {
+    Some(Some(_)) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "expected stat to succeed after resume")
+  }
+  if !text_close_local_with(id, test_fake_codec) {
+    test_fail(w, dir, prev_world, false, false, "text_close_local after resume must return true")
+  }
+
+  // 5. Clean EOF kind controls and swallowed `.zst` push error regression.
+  let plain_id = match text_open_local_with(file_path, false, test_fake_codec) {
+    Some(Ok(Some(v))) => v
+    _ => {
+      test_fail(w, dir, prev_world, false, false, "reopen plain failed")
+      0L
+    }
+  }
+  match text_next_local_with(plain_id, test_fake_codec) {
+    Some(Ok(Some(_))) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "read plain chunk failed")
+  }
+  match text_next_local_with(plain_id, test_fake_codec) {
+    Some(Ok(None)) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "read plain EOF failed")
+  }
+  let ops_before_kind = local_text_ops_count()
+  if text_clean_eof_kind_local(plain_id) != Some(false) {
+    test_fail(w, dir, prev_world, false, false, "clean plain EOF must return Some(false)")
+  }
+  if local_text_ops_count() != ops_before_kind {
+    test_fail(w, dir, prev_world, false, false, "text_clean_eof_kind_local must not increment local_text_ops_count")
+  }
+  let _ = text_close_local_with(plain_id, test_fake_codec)
+  if text_clean_eof_kind_local(plain_id).is_some() {
+    test_fail(w, dir, prev_world, false, false, "closed plain must return None")
+  }
+
+  let zst_ok_base = dir + "/zst-ok.jsonl"
+  let zst_ok_put = station_fs_ops::op_write(
+    w,
+    test_fake_codec(ep0),
+    base_codec::json_obj([
+      ("path", base_codec::json_str(zst_ok_base + ".zst")),
+      ("text", base_codec::json_str("zst payload\n")),
+      ("syncDir", base_codec::json_bool(false)),
+    ]),
+  )
+  match zst_ok_put {
+    Ok(_) => ()
+    Err(e) => test_fail(w, dir, prev_world, false, false, "write zst ok failed: " + e)
+  }
+  let zst_ok_codec = fn(_ep : Epoch) -> station_fs_ops::Codec {
+    station_fs_ops::Codec::{
+      compress: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+      unpack: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+      open: fn() -> Result[Int64, String] { Ok(1L) },
+      push: fn(_id : Int64, input : Bytes) -> Result[(Bytes, Bool), String] { Ok((input, false)) },
+      close: fn(_id : Int64) -> Unit { () },
+      alive: fn() -> Bool { true },
+    }
+  }
+  let zst_ok_id = match text_open_local_with(zst_ok_base, false, zst_ok_codec) {
+    Some(Ok(Some(v))) => v
+    _ => {
+      test_fail(w, dir, prev_world, false, false, "open zst ok failed")
+      0L
+    }
+  }
+  match text_next_local_with(zst_ok_id, zst_ok_codec) {
+    Some(Ok(Some(_))) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "read zst ok chunk failed")
+  }
+  match text_next_local_with(zst_ok_id, zst_ok_codec) {
+    Some(Ok(None)) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "read zst ok EOF failed")
+  }
+  if text_clean_eof_kind_local(zst_ok_id) != Some(true) {
+    test_fail(w, dir, prev_world, false, false, "clean zst EOF must return Some(true)")
+  }
+  let _ = text_close_local_with(zst_ok_id, zst_ok_codec)
+
+  // Write > ZSTD_PIECE (262144B) so `text_next` invokes fake Codec.push at least twice.
+  let zst_err_base = dir + "/zst-err.jsonl"
+  let chunk_sb = StringBuilder::new()
+  let mut line64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  while line64.length() < 4096 {
+    line64 = line64 + line64
+  }
+  for _ in 0..<68 {
+    chunk_sb.write_string(line64)
+  }
+  let zst_err_put = station_fs_ops::op_write(
+    w,
+    test_fake_codec(ep0),
+    base_codec::json_obj([
+      ("path", base_codec::json_str(zst_err_base + ".zst")),
+      ("text", base_codec::json_str(chunk_sb.to_string())),
+      ("syncDir", base_codec::json_bool(false)),
+    ]),
+  )
+  match zst_err_put {
+    Ok(_) => ()
+    Err(e) => test_fail(w, dir, prev_world, false, false, "write zst err failed: " + e)
+  }
+  let push_calls = AtomicInt::new(0)
+  let zst_err_codec = fn(_ep : Epoch) -> station_fs_ops::Codec {
+    station_fs_ops::Codec::{
+      compress: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+      unpack: fn(_input : Bytes) -> Result[Bytes, String] { Err("unused") },
+      open: fn() -> Result[Int64, String] { Ok(2L) },
+      push: fn(_id : Int64, input : Bytes) -> Result[(Bytes, Bool), String] {
+        let n = push_calls.fetch_add(1) + 1
+        if n == 1 {
+          Ok((input.slice(0, 64), false))
+        } else {
+          Err("ENOMEM")
+        }
+      },
+      close: fn(_id : Int64) -> Unit { () },
+      alive: fn() -> Bool { true },
+    }
+  }
+  let zst_err_id = match text_open_local_with(zst_err_base, false, zst_err_codec) {
+    Some(Ok(Some(v))) => v
+    _ => {
+      test_fail(w, dir, prev_world, false, false, "open zst err failed")
+      0L
+    }
+  }
+  match text_next_local_with(zst_err_id, zst_err_codec) {
+    Some(Ok(Some(s))) => if s.length() != 64 {
+      test_fail(w, dir, prev_world, false, false, "expected 64B partial zst chunk before ENOMEM")
+    }
+    _ => test_fail(w, dir, prev_world, false, false, "expected Ok(Some(partial)) on first zst read")
+  }
+  match text_next_local_with(zst_err_id, zst_err_codec) {
+    Some(Ok(None)) => ()
+    _ => test_fail(w, dir, prev_world, false, false, "swallowed ENOMEM must still return Ok(None)")
+  }
+  if push_calls.load() < 2 {
+    test_fail(w, dir, prev_world, false, false, "expected fake push to be called >= 2 times")
+  }
+  if text_clean_eof_kind_local(zst_err_id).is_some() {
+    test_fail(w, dir, prev_world, false, false, "swallowed ENOMEM must yield text_clean_eof_kind_local == None")
+  }
+  let _ = text_close_local_with(zst_err_id, zst_err_codec)
+
+  test_cleanup(w, dir, prev_world, false, false)
 }

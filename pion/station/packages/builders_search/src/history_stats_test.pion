@@ -181,6 +181,9 @@ fn hs_make_fake_driver(
         clock_us[0] = clock_us[0] + 1000L
       }
     },
+    text_stat: None,
+    text_clean_eof_kind: None,
+    wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       clock_us[0] = clock_us[0] + 3000L
       Ok(None)
@@ -343,6 +346,9 @@ test "HistStats deterministically attributes match_us without overlapping driver
     text_close: fn(_id : base_codec::Json) -> Unit {
       clock_us[0] = clock_us[0] + 6000L
     },
+    text_stat: None,
+    text_clean_eof_kind: None,
+    wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
     format_hit: mock_pure_format_hit,
@@ -532,6 +538,9 @@ fn hs_run_collect_exit_case(mode : String) -> Unit {
       }
       close_counts.set(id, prev + 1)
     },
+    text_stat: None,
+    text_clean_eof_kind: None,
+    wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       clock_us[0] = clock_us[0] + 3000L
       if mode == "thread_err" {

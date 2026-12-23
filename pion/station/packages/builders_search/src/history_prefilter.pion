@@ -1,0 +1,480 @@
+// Bounded-memory LRU 3-gram Bloom prefilter for history transcript pass-1 scans.
+//
+// Zero-false-negative invariants:
+// - Streams raw UTF-8 bytes returned by `text_next(lines=false)` with ASCII-only lower folding
+//   (`0x41..0x5A` -> `0x61..0x7A`); bytes `>= 0x80` stay exact so ASCII-CI, JSON escapes, and
+//   CJK UTF-8 are all covered.
+// - Carries the last 2 folded bytes across chunk boundaries so no cross-chunk 3-gram is dropped.
+// - Only rejects a `WordMatcher` when ALL of its OR forms have byte length >= 3, contain no
+//   `U+FFFD` (`0xEF 0xBF 0xBD`, guarding against surrogate-split replacement emitted by
+//   `sanitize_str(ms.tail)`), and miss at least one 3-gram bit. `AlwaysTrue` is never rejected.
+// - Only caches racy-clean files (`size > 0`, `mtime` and `ctime` >= 2s old) after reading to
+//   true `Ok(None)` EOF with identical pre/post `HistFileStamp` (and `bytes_fed >= size` for
+//   plain files).
+
+pub let PREFILTER_MAX_BYTES : Int = 16777216
+
+pub let PREFILTER_MAX_ENTRIES : Int = 4096
+
+pub let PREFILTER_RACY_WINDOW_MS : Int64 = 2000L
+
+pub let PREFILTER_SKIP_YIELD_EVERY : Int = 64
+
+/// File fingerprint matching `station_fs_ops::TextFileStamp` without adding a crate edge to `builders_search`.
+pub struct HistFileStamp {
+  pub is_zst : Bool
+  pub size : Int64
+  pub ino : Int64
+  pub mtime_ms : Int64
+  pub mtime_nsec : Int
+  pub ctime_ms : Int64
+  pub ctime_nsec : Int
+}
+
+pub fn HistFileStamp::eq(self : HistFileStamp, other : HistFileStamp) -> Bool {
+  self.is_zst == other.is_zst &&
+  self.size == other.size &&
+  self.ino == other.ino &&
+  self.mtime_ms == other.mtime_ms &&
+  self.mtime_nsec == other.mtime_nsec &&
+  self.ctime_ms == other.ctime_ms &&
+  self.ctime_nsec == other.ctime_nsec
+}
+
+/// Racy-clean guard: actively written or newly touched files always scan live.
+/// `wall_ms` must be Unix epoch milliseconds (e.g. `host_shim::wall_ms()`), never monotonic time.
+pub fn hist_stamp_is_stable(stamp : HistFileStamp, wall_ms : Int64) -> Bool {
+  stamp.size > 0L &&
+  stamp.mtime_ms > 0L &&
+  wall_ms - stamp.mtime_ms >= PREFILTER_RACY_WINDOW_MS &&
+  (stamp.ctime_ms <= 0L || wall_ms - stamp.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
+}
+
+pub struct HistPrefilterStats {
+  pub hits : Int64
+  pub misses : Int64
+  pub inserts : Int64
+  pub evictions : Int64
+  pub entries : Int
+  pub bytes : Int
+}
+
+fn fold_ascii_byte(b : Int) -> Int {
+  let u = b & 0xFF
+  if u >= 65 && u <= 90 { u + 32 } else { u }
+}
+
+/// Murmur3 fmix32 over a 24-bit folded trigram using unsigned 32-bit arithmetic in `UInt64`.
+fn bloom_hash_a(g : Int) -> Int {
+  let mut x = (g.to_int64().to_uint64() ^ 0x9E3779B9UL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 16)) & 0xFFFFFFFFUL
+  x = (x * 0x85EBCA6BUL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 13)) & 0xFFFFFFFFUL
+  x = (x * 0xC2B2AE35UL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 16)) & 0xFFFFFFFFUL
+  x.to_int()
+}
+
+/// Independent SplitMix32-style finalizer over a 24-bit folded trigram.
+fn bloom_hash_b(g : Int) -> Int {
+  let mut x = (g.to_int64().to_uint64() + 0x7F4A7C15UL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 15)) & 0xFFFFFFFFUL
+  x = (x * 0x2C1B3C6DUL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 12)) & 0xFFFFFFFFUL
+  x = (x * 0x297A2D39UL) & 0xFFFFFFFFUL
+  x = (x ^ (x >> 15)) & 0xFFFFFFFFUL
+  x.to_int()
+}
+
+fn bloom_set_trigram(bits : Bytes, bit_mask : Int, g : Int) -> Unit {
+  let h1 = bloom_hash_a(g) & bit_mask
+  let i1 = h1 >> 3
+  bits[i1] = ((bits[i1].to_int() | (1 << (h1 & 7))) as Byte)
+  let h2 = bloom_hash_b(g) & bit_mask
+  let i2 = h2 >> 3
+  bits[i2] = ((bits[i2].to_int() | (1 << (h2 & 7))) as Byte)
+}
+
+fn bloom_has_trigram(bits : Bytes, bit_mask : Int, g : Int) -> Bool {
+  let h1 = bloom_hash_a(g) & bit_mask
+  if (bits[h1 >> 3].to_int() & (1 << (h1 & 7))) == 0 {
+    return false
+  }
+  let h2 = bloom_hash_b(g) & bit_mask
+  (bits[h2 >> 3].to_int() & (1 << (h2 & 7))) != 0
+}
+
+/// Adaptive bitmap byte length (all power-of-two bit counts):
+/// `< 32 KiB` -> `512 B`, `< 1 MiB` -> `4 KiB`, `>= 1 MiB` -> `8 KiB`.
+fn bloom_byte_len_for_stamp(stamp : HistFileStamp) -> Int {
+  let effective_size = if stamp.is_zst {
+    if stamp.size >= 262144L { 1048576L } else { stamp.size * 4L }
+  } else {
+    stamp.size
+  }
+  if effective_size < 32768L {
+    512
+  } else if effective_size < 1048576L {
+    4096
+  } else {
+    8192
+  }
+}
+
+struct BloomBuilder {
+  bits : Bytes
+  bit_mask : Int
+  mut has_prev : Int
+  mut prev2 : Int
+  mut prev1 : Int
+  mut bytes_fed : Int64
+}
+
+fn BloomBuilder::new(byte_len : Int) -> BloomBuilder {
+  BloomBuilder::{
+    bits: Bytes::new(byte_len),
+    bit_mask: byte_len * 8 - 1,
+    has_prev: 0,
+    prev2: 0,
+    prev1: 0,
+    bytes_fed: 0L,
+  }
+}
+
+fn BloomBuilder::new_for_stamp(stamp : HistFileStamp) -> BloomBuilder {
+  BloomBuilder::new(bloom_byte_len_for_stamp(stamp))
+}
+
+fn BloomBuilder::feed(self : BloomBuilder, text : String) -> Unit {
+  let n = text.length()
+  if n == 0 {
+    return
+  }
+  self.bytes_fed = self.bytes_fed + n.to_int64()
+  let mut i = 0
+  if self.has_prev == 0 && i < n {
+    self.prev2 = fold_ascii_byte(text.code_unit_at(i))
+    self.has_prev = 1
+    i = i + 1
+  }
+  if self.has_prev == 1 && i < n {
+    self.prev1 = fold_ascii_byte(text.code_unit_at(i))
+    self.has_prev = 2
+    i = i + 1
+  }
+  if self.has_prev == 2 && i < n {
+    let mut b0 = self.prev2
+    let mut b1 = self.prev1
+    let mask = self.bit_mask
+    let bits = self.bits
+    while i < n {
+      let b2 = fold_ascii_byte(text.code_unit_at(i))
+      let g = (b0 << 16) | (b1 << 8) | b2
+      bloom_set_trigram(bits, mask, g)
+      b0 = b1
+      b1 = b2
+      i = i + 1
+    }
+    self.prev2 = b0
+    self.prev1 = b1
+  }
+}
+
+fn has_utf8_fffd(b : Bytes) -> Bool {
+  let n = b.length()
+  let mut i = 0
+  while i + 2 < n {
+    if (b[i].to_int() & 0xFF) == 0xEF &&
+    (b[i + 1].to_int() & 0xFF) == 0xBF &&
+    (b[i + 2].to_int() & 0xFF) == 0xBD {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// Returns `true` if `form_bytes` may exist in `bits`, or `false` if definitively absent.
+fn bloom_may_match_bytes(bits : Bytes, bit_mask : Int, form_bytes : Bytes) -> Bool {
+  let n = form_bytes.length()
+  if n < 3 || has_utf8_fffd(form_bytes) {
+    return true
+  }
+  let mut b0 = fold_ascii_byte(form_bytes[0].to_int())
+  let mut b1 = fold_ascii_byte(form_bytes[1].to_int())
+  let mut i = 2
+  while i < n {
+    let b2 = fold_ascii_byte(form_bytes[i].to_int())
+    let g = (b0 << 16) | (b1 << 8) | b2
+    if !bloom_has_trigram(bits, bit_mask, g) {
+      return false
+    }
+    b0 = b1
+    b1 = b2
+    i = i + 1
+  }
+  true
+}
+
+fn bloom_may_match_matcher(bits : Bytes, bit_mask : Int, m : WordMatcher) -> Bool {
+  match m {
+    WordMatcher::AlwaysTrue => true
+    WordMatcher::AsciiLower(pats) => {
+      for i in 0..<pats.length() {
+        if bloom_may_match_bytes(bits, bit_mask, pats[i].needle) {
+          return true
+        }
+      }
+      false
+    }
+    WordMatcher::Exact(forms) => {
+      for i in 0..<forms.length() {
+        if bloom_may_match_bytes(bits, bit_mask, forms[i].to_bytes()) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+/// Zero-false-negative conjunction check across all remaining `WordMatcher`s.
+fn bloom_may_match_all(bits : Bytes, bit_mask : Int, matchers : Array[WordMatcher]) -> Bool {
+  for i in 0..<matchers.length() {
+    if !bloom_may_match_matcher(bits, bit_mask, matchers[i]) {
+      return false
+    }
+  }
+  true
+}
+
+// ── Bounded O(1) LRU Bloom Cache (zero RC cycles via index links) ──
+
+struct BloomLruSlot {
+  mut key : String
+  mut stamp : HistFileStamp
+  mut bits : Bytes
+  mut bit_mask : Int
+  mut byte_len : Int
+  mut prev : Int
+  mut next : Int
+  mut alive : Bool
+}
+
+struct BloomCache {
+  max_bytes : Int
+  max_entries : Int
+  index : Map[String, Int]
+  slots : Array[BloomLruSlot]
+  free_list : Array[Int]
+  mut head : Int
+  mut tail : Int
+  mut count : Int
+  mut total_bytes : Int
+  mut hits : Int64
+  mut misses : Int64
+  mut inserts : Int64
+  mut evictions : Int64
+}
+
+fn empty_hist_stamp() -> HistFileStamp {
+  HistFileStamp::{
+    is_zst: false,
+    size: 0L,
+    ino: 0L,
+    mtime_ms: 0L,
+    mtime_nsec: 0,
+    ctime_ms: 0L,
+    ctime_nsec: 0,
+  }
+}
+
+fn BloomCache::new(max_bytes : Int, max_entries : Int) -> BloomCache {
+  BloomCache::{
+    max_bytes,
+    max_entries,
+    index: Map::new(),
+    slots: [],
+    free_list: [],
+    head: -1,
+    tail: -1,
+    count: 0,
+    total_bytes: 0,
+    hits: 0L,
+    misses: 0L,
+    inserts: 0L,
+    evictions: 0L,
+  }
+}
+
+fn BloomCache::unlink(self : BloomCache, idx : Int) -> Unit {
+  let slot = self.slots[idx]
+  let p = slot.prev
+  let n = slot.next
+  if p >= 0 {
+    self.slots[p].next = n
+  } else {
+    self.head = n
+  }
+  if n >= 0 {
+    self.slots[n].prev = p
+  } else {
+    self.tail = p
+  }
+  slot.prev = -1
+  slot.next = -1
+}
+
+fn BloomCache::push_head(self : BloomCache, idx : Int) -> Unit {
+  let slot = self.slots[idx]
+  slot.prev = -1
+  slot.next = self.head
+  if self.head >= 0 {
+    self.slots[self.head].prev = idx
+  } else {
+    self.tail = idx
+  }
+  self.head = idx
+}
+
+fn BloomCache::remove_idx(self : BloomCache, idx : Int) -> Unit {
+  let slot = self.slots[idx]
+  if !slot.alive {
+    return
+  }
+  self.unlink(idx)
+  let _ = self.index.remove(slot.key)
+  self.total_bytes = self.total_bytes - slot.byte_len
+  self.count = self.count - 1
+  slot.alive = false
+  slot.key = ""
+  slot.bits = Bytes::new(0)
+  slot.bit_mask = 0
+  slot.byte_len = 0
+  self.free_list.push(idx)
+}
+
+fn BloomCache::clear(self : BloomCache) -> Unit {
+  self.index.clear()
+  self.slots.clear()
+  self.free_list.clear()
+  self.head = -1
+  self.tail = -1
+  self.count = 0
+  self.total_bytes = 0
+  self.hits = 0L
+  self.misses = 0L
+  self.inserts = 0L
+  self.evictions = 0L
+}
+
+fn BloomCache::stats(self : BloomCache) -> HistPrefilterStats {
+  HistPrefilterStats::{
+    hits: self.hits,
+    misses: self.misses,
+    inserts: self.inserts,
+    evictions: self.evictions,
+    entries: self.count,
+    bytes: self.total_bytes,
+  }
+}
+
+/// Returns:
+/// - `Some(true)`: cache hit and `!bloom_may_match_all` (definitely absent; caller may skip file).
+/// - `Some(false)`: cache hit and `bloom_may_match_all` (may match; caller scans without rebuilding).
+/// - `None`: cache miss or stale stamp (caller scans and builds bloom if stable).
+fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
+  let idx = match self.index.get(path) {
+    Some(i) => i
+    None => {
+      self.misses = self.misses + 1L
+      return None
+    }
+  }
+  let slot = self.slots[idx]
+  if !slot.stamp.eq(stamp) {
+    self.remove_idx(idx)
+    self.misses = self.misses + 1L
+    return None
+  }
+  if self.head != idx {
+    self.unlink(idx)
+    self.push_head(idx)
+  }
+  self.hits = self.hits + 1L
+  Some(!bloom_may_match_all(slot.bits, slot.bit_mask, matchers))
+}
+
+fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
+  let new_bytes = bb.bits.length()
+  if self.max_entries <= 0 || new_bytes <= 0 || new_bytes > self.max_bytes {
+    return
+  }
+  match self.index.get(path) {
+    Some(existing) => self.remove_idx(existing)
+    None => ()
+  }
+  while self.count >= self.max_entries || self.total_bytes + new_bytes > self.max_bytes {
+    if self.tail < 0 {
+      break
+    }
+    self.remove_idx(self.tail)
+    self.evictions = self.evictions + 1L
+  }
+  let owned_key = own_str(path)
+  let idx = match self.free_list.pop() {
+    Some(free_idx) => {
+      let slot = self.slots[free_idx]
+      slot.key = owned_key
+      slot.stamp = stamp
+      slot.bits = bb.bits
+      slot.bit_mask = bb.bit_mask
+      slot.byte_len = new_bytes
+      slot.prev = -1
+      slot.next = -1
+      slot.alive = true
+      free_idx
+    }
+    None => {
+      let next_idx = self.slots.length()
+      self.slots.push(BloomLruSlot::{
+        key: owned_key,
+        stamp,
+        bits: bb.bits,
+        bit_mask: bb.bit_mask,
+        byte_len: new_bytes,
+        prev: -1,
+        next: -1,
+        alive: true,
+      })
+      next_idx
+    }
+  }
+  self.push_head(idx)
+  self.index.set(owned_key, idx)
+  self.count = self.count + 1
+  self.total_bytes = self.total_bytes + new_bytes
+  self.inserts = self.inserts + 1L
+}
+
+let HISTORY_PREFILTER : Mutex[BloomCache] = Mutex::new(BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES))
+
+pub fn clear_history_prefilter_cache() -> Unit {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit { c.clear() })
+}
+
+pub fn history_prefilter_stats() -> HistPrefilterStats {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> HistPrefilterStats { c.stats() })
+}
+
+fn hist_prefilter_lookup_skip(path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Option[Bool] {
+    c.lookup_skip(path, stamp, matchers)
+  })
+}
+
+fn hist_prefilter_insert(path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
+    c.insert(path, stamp, bb)
+  })
+}

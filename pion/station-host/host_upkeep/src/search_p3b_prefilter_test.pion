@@ -1,0 +1,196 @@
+// End-to-end tests for Wave P3b history 3-gram Bloom prefilter over real `.jsonl` and `.jsonl.zst` files:
+// cold scan populates cache, hot 2nd search skips with stats.files == 0 && stats.bytes == 0 and zero local text ops,
+// real matching words still hit, racy-clean (<2s) never caches, modifications / .zst switches invalidate,
+// and visibility changes fail closed.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn p3b_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-p3b-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn p3b_compress_zst(plain : String) -> Bytes {
+  let z_open = host_shim::shell_call_blocking("zstd.stream", "{\"level\":3,\"window\":21}", None)
+  debug_assert(z_open.error.length() == 0, "zstd.stream err: " + z_open.error)
+  let zid = match base_codec::json_parse(z_open.json) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "id") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => panic("zstd.stream missing id: " + z_open.json)
+    }
+    base_codec::JsonParseResult::Err(e) => panic("zstd.stream bad json: " + e)
+  }
+  let z_push = host_shim::shell_call_blocking("zstd.push", "{\"id\":" + zid.to_string() + ",\"finish\":true}", Some(plain.to_bytes()))
+  debug_assert(z_push.error.length() == 0, "zstd.push err: " + z_push.error)
+  let _ = host_shim::shell_call_blocking("zstd.close", "{\"id\":" + zid.to_string() + "}", None)
+  match z_push.bytes {
+    Some(b) => b
+    None => panic("zstd.push returned no bytes")
+  }
+}
+
+fn p3b_run_hist(
+  db : sql_db::Db,
+  dir : String,
+  words : Array[String],
+  asker : builders_search::Asker,
+  wall_fn : () -> Int64,
+  mutate_after_first_yield : Option[() -> Unit],
+) -> (builders_search::HistStepResult, builders_search::HistStats) {
+  let stepper = builders_search::HistoriesStepper::new(dir, "/", words, asker, 8, 0, host_shim::now_ms())
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let mut steps = 0
+  let mut mutated = false
+  let mut final_res = builders_search::HistStepResult::Yielded
+  while true {
+    match builders_search::hist_step_prod(stepper, db, client, finder, false, wall_override=Some(wall_fn)) {
+      builders_search::HistStepResult::Yielded => {
+        steps = steps + 1
+        if !mutated {
+          mutated = true
+          match mutate_after_first_yield {
+            Some(f) => f()
+            None => ()
+          }
+        }
+        debug_assert(steps <= 64, "hist_step_prod yield loop")
+      }
+      other => {
+        final_res = other
+        break
+      }
+    }
+  }
+  (final_res, stepper.stats())
+}
+
+test "p3b prefilter: real jsonl + zst skip with files==0/bytes==0, racy-clean, invalidation, and visibility error" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = p3b_tmp("prefilter")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}".to_bytes(),
+    ),
+    "write config",
+  )
+  // Capture wall clock BEFORE writing files so the racy-clean test never depends on real elapsed time < 2s.
+  let t_racy = host_shim::wall_ms()
+  let plain_path = prof + "/projects/-w-s/rs-plain.jsonl"
+  let zst_base = prof + "/projects/-w-s/rs-zst.jsonl"
+  let plain_body = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"PlainMarker 中文 🚀\"}]}}\n"
+  let zst_body = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ZstMarker 你好世界\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(plain_path, plain_body.to_bytes()), "write plain")
+  debug_assert(station_sys::write_file_atomic(zst_base + ".zst", p3b_compress_zst(zst_body)), "write zst")
+
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-plain','ember','t','claude','cc','/w/s','tok1',1,20,'rs-plain','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-zst','ember','t','claude','cc','/w/s','tok2',1,10,'rs-zst','W');",
+    ).is_ok(),
+    "seed sessions",
+  )
+
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let racy_wall = fn() -> Int64 { t_racy }
+  let old_wall = fn() -> Int64 { host_shim::wall_ms() + 10000L }
+
+  // 1. Fresh files (<2s racy-clean window) are NOT cached (pinned clock avoids slow-CI flakiness).
+  let (racy1, racy_st1) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, racy_wall, None)
+  debug_assert(racy1 is builders_search::HistStepResult::Finished(None), "racy1 none")
+  debug_assert(racy_st1.files == 2 && racy_st1.bytes > 0L, "racy1 scanned 2 files")
+  let (racy2, racy_st2) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, racy_wall, None)
+  debug_assert(racy2 is builders_search::HistStepResult::Finished(None), "racy2 none")
+  debug_assert(racy_st2.files == 2 && racy_st2.bytes > 0L, "racy2 must still scan fresh files")
+
+  // 2. Cold search with stable wall clock (+10s): scans both `.jsonl` and `.jsonl.zst` and inserts into cache.
+  let pf_before = builders_search::history_prefilter_stats()
+  let (cold_res, cold_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
+  debug_assert(cold_res is builders_search::HistStepResult::Finished(None), "cold none")
+  debug_assert(cold_st.files == 2 && cold_st.bytes == (plain_body.length() + zst_body.length()).to_int64(), "cold scanned both files")
+  let pf_after_cold = builders_search::history_prefilter_stats()
+  debug_assert(pf_after_cold.inserts - pf_before.inserts >= 2L, "cold inserted >= 2 entries")
+
+  // 3. Hot 2nd search skips both files completely: stats.files == 0 && stats.bytes == 0 && 0 local text ops.
+  let ops_before_hot = host_shim::local_text_ops_count()
+  let (hot_res, hot_st) = p3b_run_hist(db, dir, ["absent_p3b_needle_xyz"], asker, old_wall, None)
+  debug_assert(hot_res is builders_search::HistStepResult::Finished(None), "hot none")
+  debug_assert(hot_st.files == 0 && hot_st.bytes == 0L, "hot must skip both .jsonl and .jsonl.zst: files=" + hot_st.files.to_string() + " bytes=" + hot_st.bytes.to_string())
+  debug_assert(host_shim::local_text_ops_count() == ops_before_hot, "hot skip must execute zero text_*_local ops")
+  let pf_after_hot = builders_search::history_prefilter_stats()
+  debug_assert(pf_after_hot.hits - pf_after_cold.hits >= 2L, "hot recorded >= 2 cache hits")
+
+  // 4. Positive searches for real words in `.jsonl` and `.jsonl.zst` still hit accurately.
+  let (hit_plain, _) = p3b_run_hist(db, dir, ["plainmarker", "中文"], asker, old_wall, None)
+  match hit_plain {
+    builders_search::HistStepResult::Finished(Some(g)) => debug_assert(g.contains("PlainMarker 中文 🚀"), "plain hit: " + g)
+    _ => panic("expected plain hit")
+  }
+  let (hit_zst, _) = p3b_run_hist(db, dir, ["zstmarker", "你好世界"], asker, old_wall, None)
+  match hit_zst {
+    builders_search::HistStepResult::Finished(Some(g)) => debug_assert(g.contains("ZstMarker 你好世界"), "zst hit: " + g)
+    _ => panic("expected zst hit")
+  }
+
+  // 5. Modifying the plain file invalidates cache and finds the newly added word.
+  let updated_plain = plain_body + "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"FreshlyEditedToken\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(plain_path, updated_plain.to_bytes()), "rewrite plain")
+  let (hit_new, hit_new_st) = p3b_run_hist(db, dir, ["freshlyeditedtoken"], asker, old_wall, None)
+  match hit_new {
+    builders_search::HistStepResult::Finished(Some(g)) => debug_assert(g.contains("FreshlyEditedToken"), "modified hit: " + g)
+    _ => panic("expected hit after plain file modification")
+  }
+  debug_assert(hit_new_st.files >= 1, "modified plain file must bypass stale bloom")
+
+  // 5b. Replacing `.zst` with plain file invalidates cache via `is_zst` stamp change.
+  let switched_plain = zst_body + "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:02:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"SwitchedPlainToken\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(zst_base, switched_plain.to_bytes()), "write plain over zst base")
+  let (hit_sw, hit_sw_st) = p3b_run_hist(db, dir, ["switchedplaintoken"], asker, old_wall, None)
+  match hit_sw {
+    builders_search::HistStepResult::Finished(Some(g)) => debug_assert(g.contains("SwitchedPlainToken"), "switched hit: " + g)
+    _ => panic("expected hit after .zst -> plain switch")
+  }
+  debug_assert(hit_sw_st.files >= 1, "switched file must bypass stale bloom")
+
+  // 6. Visibility change during hot search fails closed.
+  let (vis_res, _) = p3b_run_hist(
+    db,
+    dir,
+    ["absent_p3b_needle_xyz"],
+    asker,
+    old_wall,
+    Some(fn() -> Unit {
+      let _ = db.exec("UPDATE sessions SET ws='OTHER' WHERE key='s-plain';")
+    }),
+  )
+  match vis_res {
+    builders_search::HistStepResult::Failed(e) => debug_assert(e.contains("session changed"), "expected visibility error: " + e)
+    _ => panic("expected Failed on visibility change during hot search")
+  }
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

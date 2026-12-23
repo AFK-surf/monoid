@@ -1,8 +1,7 @@
-// Adversarial equivalence tests for zero-allocation ASCII-CI BMH matching,
-// minimal UTF-8-aligned cross-chunk boundary matching, and in-process `text_*_local` integration.
+// Adversarial equivalence tests for zero-allocation ASCII-CI BMH matching
+// and minimal UTF-8-aligned cross-chunk boundary matching.
 
 import "base_codec"
-import "js_json"
 import "jscase"
 
 fn hp_expect(cond : Bool, msg : String) -> Unit {
@@ -173,6 +172,9 @@ fn hp_run_chunk_boundary_case(
     text_close: fn(_hid : base_codec::Json) -> Unit {
       closes[0] = closes[0] + 1
     },
+    text_stat: None,
+    text_clean_eof_kind: None,
+    wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
     format_hit: mock_pure_format_hit,
@@ -239,7 +241,16 @@ test "zero-copy boundary matching hits AsciiLower, >64-byte word, and Exact CJK 
   let cp4 = "世界性能测试yy\"}}\n"
   hp_run_chunk_boundary_case("你好世界", cp3, cp4, cp3 + cp4, true, "exact CJK utf8 align")
 
-  // 5. Real >8 MiB single-byte-off chunk boundary (simulating TEXT_PART cut)
+  // 5. Mixed ASCII + emoji at chunk 2 head so `max_bytes` (9) lands inside the second 4-byte emoji (bytes 7..11).
+  let ep_word = "1中🚀2"
+  let ep_matcher = make_word_matcher(ep_word)
+  hp_expect(ep_matcher.max_form_bytes() == 9, "emoji word max_form_bytes == 9")
+  let ep1 = "{\"type\":\"assistant\",\"message\":{\"content\":\"1中"
+  let ep2 = "🚀2ab🚀3\"}}\n"
+  hp_run_chunk_boundary_case(ep_word, ep1, ep2, ep1 + ep2, true, "emoji max_bytes mid-char hit")
+  hp_run_chunk_boundary_case("1中🚀9", ep1, ep2, ep1 + ep2, false, "emoji max_bytes mid-char miss")
+
+  // 6. Real >8 MiB single-byte-off chunk boundary (simulating TEXT_PART cut)
   let pad_sb = StringBuilder::new()
   for _ in 0..<8388590 {
     pad_sb.write_byte(120 as Byte) // 'x'
@@ -247,4 +258,30 @@ test "zero-copy boundary matching hits AsciiLower, >64-byte word, and Exact CJK 
   let big1 = pad_sb.to_string() + "{\"type\":\"assistant\",\"message\":{\"content\":\"BIG_CROSS"
   let big2 = "_NEEDLE_8M\"}}\n"
   hp_run_chunk_boundary_case("big_cross_needle_8m", big1, big2, "{\"type\":\"assistant\",\"message\":{\"content\":\"BIG_CROSS_NEEDLE_8M\"}}\n", true, "8MiB boundary split")
+}
+
+test "utf8_prefix_end aligns every offset inside a中🚀 and BMH first_byte handles pathological b+127a" {
+  let sample = "a中🚀" // 'a' (0..1), '中' (1..4), '🚀' (4..8)
+  let want = [0, 1, 4, 4, 4, 8, 8, 8, 8]
+  for k in 0..<want.length() {
+    let got = utf8_prefix_end(sample, k)
+    hp_expect(got == want[k], "utf8_prefix_end k=" + k.to_string() + " got=" + got.to_string() + " want=" + want[k].to_string())
+  }
+  hp_expect(utf8_prefix_end(sample, -1) == 0, "negative limit clamps to 0")
+  hp_expect(utf8_prefix_end(sample, 99) == 8, "past-end limit clamps to len")
+
+  let psb = StringBuilder::new()
+  psb.write_byte(98 as Byte) // 'b'
+  for _ in 0..<127 {
+    psb.write_byte(97 as Byte) // 'a'
+  }
+  let path_pat = compile_ascii_ci_pattern(psb.to_string())
+  hp_expect(path_pat.first_byte == 98 && path_pat.last_byte == 97 && path_pat.len == 128, "first/last byte metadata")
+  let asb = StringBuilder::new()
+  for _ in 0..<1024 {
+    asb.write_byte(65 as Byte) // 'A'
+  }
+  let only_a = asb.to_string()
+  hp_expect(!contains_ascii_ci_bmh(only_a, path_pat), "b+127a misses all-A haystack")
+  hp_expect(contains_ascii_ci_bmh(only_a + "B" + only_a, path_pat), "b+127a hits when preceded by B")
 }

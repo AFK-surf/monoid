@@ -178,6 +178,7 @@ test "parity(search-history-local-text): text_*_local matches shell_sync on utf8
   let finder = locate::Finder::new(client, "/")
   let hooks = [0]
   let on_read = fn() -> Unit { hooks[0] = hooks[0] + 1 }
+  let ops_before = host_shim::local_text_ops_count()
   let mut steps = 0
   let mut final_res = builders_search::HistStepResult::Yielded
   while true {
@@ -200,8 +201,11 @@ test "parity(search-history-local-text): text_*_local matches shell_sync on utf8
     builders_search::HistStepResult::Failed(e) => panic("hist_step_prod failed: " + e)
     builders_search::HistStepResult::Yielded => panic("unreachable")
   }
-  // Pass-1 reads 1 chunk + Pass-2 (`lines=true`) reads 1 chunk + EOF = >= 3 hook invocations.
-  debug_assert(hooks[0] >= 3, "on_text_read must fire for pass-1 and pass-2, got " + hooks[0].to_string())
+  // Pass-1 reads 1 chunk (immediate hit, no EOF read) + Pass-2 (`lines=true`) reads 1 chunk + EOF = exactly 3 calls.
+  debug_assert(hooks[0] == 3, "on_text_read must fire exactly 3 times for pass-1 and pass-2, got " + hooks[0].to_string())
+  let local_ops_delta = host_shim::local_text_ops_count() - ops_before
+  // Pass-1: open + chunk + close (3); Pass-2: open + chunk + EOF + close (4) = 7 exact calls.
+  debug_assert(local_ops_delta == 7, "hist_step_prod must execute exact 7 text_*_local calls, got " + local_ops_delta.to_string())
   let st = stepper.stats()
   debug_assert(st.files == 1, "stats.files == 1")
   debug_assert(st.bytes == line.length().to_int64(), "stats.bytes exact")
