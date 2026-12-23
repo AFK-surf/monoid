@@ -2369,3 +2369,208 @@ test "an iPhone Duo, upright and on its side: the workspace list keeps none on a
   if pins == 0 { panic("abort: fail at duo_wbtest: no pins in an iPad's workspace list: " + t.semantics_dump()) }
   t.dispose()
 }
+
+// === Duo inbox bell & header tests ===
+
+///|
+fn duo_nav_prominent_walk(found : collections::Cell[Option[Bool]], id : String, j : codec::Json) -> Unit {
+  if found.v is Some(_) {
+    return
+  }
+  match j {
+    codec::Json::Object(m) => {
+      if collections::ordered_map_get_mapkey(m, "id") is Some(codec::Json::String(s)) && s == id && found.v is Option::None {
+        found.v = match collections::ordered_map_get_mapkey(m, "prominent") {
+          Some(codec::Json::True) => Some(true)
+          Some(codec::Json::False) => Some(false)
+          _ => None
+        }
+        return
+      }
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((_, v)) => duo_nav_prominent_walk(found, id, v)
+          None => break
+        }
+      }
+    }
+    codec::Json::Array(xs) => {
+      for x in xs {
+        duo_nav_prominent_walk(found, id, x)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn duo_nav_prominent_of(t : ui::Tester, id : String) -> Option[Bool] {
+  let found : collections::Cell[Option[Bool]] = collections::Cell::{ v: None }
+  duo_nav_prominent_walk(found, id, match codec::parse_json(t.nav_said()) { Ok(x) => x, Err(_) => codec::Json::Null })
+  found.v
+}
+
+///|
+test "Duo inbox bell lights up with bell-fill, prominent, and cleared tab selection across poses and frame rates" {
+  let cases = [
+    (951.0, 669.0, 84.0, "act/attention", 60.0),
+    (669.0, 951.0, 0.0, "lead/attention", 120.0),
+    (466.0, 678.0, 0.0, "lead/attention", 24.0),
+    (951.0, 669.0, 84.0, "act/attention", 7.0),
+  ]
+  for tc in cases {
+    let (w, h, side, bell_id, fps) = tc
+    let t = native_chat(w, h, true, side=side, mode="triage-place")
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell"))) {
+      panic("expected outline bell icon before tap at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(false)) {
+      panic("expected prominent=false bell before tap at fps=" + fps.to_string())
+    }
+    // Tap the Duo bell: inbox becomes active, tab bar selection clears, bell becomes prominent bell-fill, tape opens Side.
+    t.post(hostapi::system_channel, "{\"nav\":\"" + bell_id + "\"}")
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell-fill"))) {
+      panic("expected bell-fill icon while inbox active at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(true)) {
+      panic("expected prominent=true bell while inbox active at fps=" + fps.to_string())
+    }
+    if !t.nav_said().contains("\"selected\":\"\"") {
+      panic("expected cleared tab bar selection while inbox active at fps=" + fps.to_string())
+    }
+    if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+      panic("expected Duo tape on Side after tapping bell at fps=" + fps.to_string())
+    }
+    // Retapping place/chats leaves inbox, restores tab selection, and returns bell to outline non-prominent.
+    t.post(hostapi::system_channel, "{\"nav\":\"place/chats\"}")
+    t.run_for(ui::move_most_ms)
+    if !(nav_icon_of(t, bell_id) == Some(sf::icon_path("bell"))) {
+      panic("expected outline bell icon after returning to chats at fps=" + fps.to_string())
+    }
+    if !(duo_nav_prominent_of(t, bell_id) == Some(false)) {
+      panic("expected prominent=false bell after returning to chats at fps=" + fps.to_string())
+    }
+    if !t.nav_said().contains("\"selected\":\"place/chats\"") {
+      panic("expected place/chats selected after returning at fps=" + fps.to_string())
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "Duo inbox bell saves previous tab stack, closes chat overlays, and slides back to Side without wiping open inbox chat" {
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="triage-place")
+  t.run_for(ui::move_most_ms)
+  // Remember initial chat session under place/chats.
+  let initial_chat = match sfbase::app.nav.top() {
+    .Chat(r) => r.session
+    _ => ""
+  }
+  if initial_chat == "" {
+    panic("expected an open chat under place/chats before tapping bell")
+  }
+  // Switch to s-c2 (distinct from actionable inbox item s-c1) so auto-land and stack restore are provably distinct.
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "修复回放", station_name: "Willow" })
+  t.run_for(ui::move_most_ms)
+  let saved_stack = sfbase::app.nav.pages()
+  // Open chat info popover via real native bar action.
+  t.post(hostapi::system_channel, "{\"nav\":\"page/chat/info\",\"at\":[867,40,84,44]}")
+  t.frames_owed()
+  if !sfdesk::chat_pops_open().0 {
+    panic("expected chat info popover open before tapping bell")
+  }
+  // Tap bell: must save place/chats stack, close chat info overlay, and slide to Side (not stomped by attention_land).
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if sfdesk::chat_pops_open().0 {
+    panic("expected chat info popover closed when entering Duo inbox")
+  }
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+    panic("expected TapePane::Side after tapping bell (attention_land must not stomp it)")
+  }
+  let inbox_pages = sfbase::app.nav.pages()
+  if inbox_pages.length() < 2 || inbox_pages[0] != .Place("attention") {
+    panic("expected inbox stack rooted at Place(attention)")
+  }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == "夜里的备份" && r.session != "s-c2" => ()
+    .Chat(r) => panic("expected inbox auto-land to open first alert chat 夜里的备份, got: " + r.title + " (" + r.session + ")")
+    _ => panic("expected inbox auto-land to open first alert chat beside sidebar")
+  }
+  // Move tape to the open inbox chat page, then retap bell: must slide back to Side without wiping the open inbox chat.
+  let inbox_page_before = sfbase::app.nav.top()
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) {
+    panic("expected TapePane::Page on inbox chat")
+  }
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) {
+    panic("expected retapping bell to slide tape back to Side")
+  }
+  if sfbase::app.nav.top() != inbox_page_before {
+    panic("expected retapping bell to preserve open inbox chat instead of wiping it")
+  }
+  // Tap place/chats: restores the saved chat stack from before entering inbox, with info overlay still closed.
+  t.post(hostapi::system_channel, "{\"nav\":\"place/chats\"}")
+  t.run_for(ui::move_most_ms)
+  let _ = initial_chat
+  if sfbase::app.nav.pages() != saved_stack {
+    panic("expected tapping place/chats from Duo inbox to restore exact saved stack (s-c2)")
+  }
+  if sfdesk::chat_pops_open().0 {
+    panic("expected chat info overlay to stay closed after returning from Duo inbox")
+  }
+  t.dispose()
+}
+
+///|
+test "Duo inbox sidebar header removes double top gap, uses touch-sized icon buttons, and never truncates title" {
+  let poses = [
+    (951.0, 669.0, 84.0, "act/attention"),
+    (669.0, 951.0, 0.0, "lead/attention"),
+    (466.0, 678.0, 0.0, "lead/attention"),
+  ]
+  for pose in poses {
+    let (w, h, side, bell_id) = pose
+    let t = native_chat(w, h, true, side=side, mode="triage-place")
+    t.run_for(ui::move_most_ms)
+    t.post(hostapi::system_channel, "{\"nav\":\"" + bell_id + "\"}")
+    t.run_for(ui::move_most_ms)
+    let title = sf::t("web-main.attention.inboxTitle")
+    match t.find(title) {
+      None => panic("missing Duo inbox title " + title + " at " + w.to_string() + "x" + h.to_string())
+      Some((_, y)) => {
+        // Without desktop band_new_top double gap, title center aligns near card top (~34pt on landscape, ~36pt upright).
+        if y > 46.0 {
+          panic("Duo inbox title too far from card top (double top gap): y=" + y.to_string() + " at " + w.to_string() + "x" + h.to_string())
+        }
+      }
+    }
+    let faults = t.corner_faults()
+    if faults.length() > 0 {
+      panic("Duo inbox corner faults at " + w.to_string() + "x" + h.to_string() + ": " + faults[0])
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "Duo bell with inbox off keeps legacy non-prominent bell icon" {
+  let t = native_chat(951.0, 669.0, true, side=84.0)
+  t.run_for(ui::move_most_ms)
+  t.post(hostapi::system_channel, "{\"nav\":\"act/attention\"}")
+  t.run_for(ui::move_most_ms)
+  if !(duo_nav_prominent_of(t, "act/attention") == Some(false)) {
+    panic("expected legacy Duo bell to stay prominent=false when inbox is off")
+  }
+  if !(nav_icon_of(t, "act/attention") == Some(sf::icon_path("bell"))) {
+    panic("expected legacy Duo bell to keep outline bell icon when inbox is off")
+  }
+  t.dispose()
+}

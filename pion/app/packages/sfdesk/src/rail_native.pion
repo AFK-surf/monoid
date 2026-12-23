@@ -733,9 +733,14 @@ fn rail_nav(src : sfbase::Source, w : sfbase::Workspace, _all : Array[sfbase::Wo
   // (the host knows the overflow tab by its menu: every overflow place plus 设置 a row, the one shown ticked)
   tabs.push(hostapi::NavItem::{ ..more_item, menu: more_rows })
   let at = if sf::native_side() { "act/" } else { "lead/" }
-  // (待处理 a popover over the page, as the bell's: pressed, never chosen; in the column down the side, upright at the
-  // bar's lead, left of the top, on the status bar's row: the user 2026-10-27)
-  tabs.push(hostapi::NavItem::{ ..item(at + "attention", rail_label(src, "attention"), "bell"), dot: bell_lit(src, w) })
+  // (待处理: with inbox_on it is a sidebar place, so light the bell as prominent bell-fill while active and keep
+  // selected="" so the host dims the tab bar; legacy popover stays unlit "bell")
+  let inbox_lit = sfbase::inbox_on(src) && lit == "attention"
+  tabs.push(hostapi::NavItem::{
+    ..item(at + "attention", rail_label(src, "attention"), if inbox_lit { "bell-fill" } else { "bell" }),
+    dot: bell_lit(src, w),
+    prominent: inbox_lit,
+  })
   let selected = tab_of_place(slots.slots(), lit)
   let t = sf::theme()
   let new_item : hostapi::NavItem = hostapi::NavItem::{
@@ -856,7 +861,8 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
     // as the system's tab apps have it: the user, 2026-10-26)
     let slots = native_slots(src, w.id)
     let now = tab_of_place(slots.slots(), lit_place())
-    if (id.starts_with("place/") || id == "settings") && id != now {
+    let inbox_enter = (id == "act/attention" || id == "lead/attention") && sfbase::inbox_on(src) && lit_place() != "attention"
+    if ((id.starts_with("place/") || id == "settings") && id != now) || inbox_enter {
       if now.starts_with("place/") {
         tabs_kept.set(tab_kept_key(w.id, now), sfbase::app.nav.pages())
       }
@@ -956,7 +962,18 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
         }
       }
     } else if id == "act/attention" || id == "lead/attention" {
-      rail_go(c, src, w, "attention")
+      if sfbase::inbox_on(src) {
+        if lit_place() != "attention" {
+          rail_go(c, src, w, "attention")
+          if wide.tape.untracked() && wide.tape_at.untracked() != Side {
+            wide.tape_ask.set(Some(TapePane::Side))
+          }
+        } else if wide.tape.untracked() && wide.tape_at.untracked() != Side {
+          wide.tape_ask.set(Some(TapePane::Side))
+        }
+      } else {
+        rail_go(c, src, w, "attention")
+      }
     }
   }
   cleanup()
