@@ -1677,13 +1677,12 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
       String.raw`\s+other_ensure_specs=\(runner:linux-x64 mesh:linux-x64\)\n`,
       String.raw`\s+\[ "\$NEED_RESCUE" = "true" \] && other_parts\+=\(rescue\) && other_ensure_specs\+=\(rescue:linux-x64\)\n`,
       String.raw`\s+\[ "\$NEED_CLI" = "true" \] && other_parts\+=\(cli\) && other_ensure_specs\+=\(cli:linux-x64\)\n`,
+      String.raw`\s+rm -f "\$RUNNER_TEMP\/acq-other\.log"[^\n]*\n`,
       String.raw`(?:\s+#.*\n)*`,
-      String.raw`\s+\(\n\s+set -euo pipefail\n`,
-      String.raw`\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" "\$\{other_parts\[@\]\}" > "\$RUNNER_TEMP\/acq-other\.log" 2>&1\n`,
-      String.raw`\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n`,
-      String.raw`\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n`,
-      String.raw`\s+node scripts\/native\.ts ensure "\$\{other_ensure_specs\[@\]\}" > "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n`,
-      String.raw`\s+\) & p_other=\$!`,
+      String.raw`\s+nohup setsid env -u GITHUB_ENV bash -c '\n`,
+      String.raw`[\s\S]*?bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$dir\/natives-other" "\$\{parts\[@\]\}" > "\$dir\/acq-other\.log" 2>&1 &&\n`,
+      String.raw`\s+mkdir -p "\$dir\/natives-other" &&\n`,
+      String.raw`\s+STILLFAIL_NATIVE_INBOX="\$dir\/natives-other" node scripts\/native\.ts ensure "\$\{specs\[@\]\}" > "\$dir\/natives-other\.log" 2>&1\n`,
     ].join("")),
   );
 });
@@ -1740,6 +1739,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
   };
   const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep"]);
+  const detachedNatives = new Set(["station-host-rows-parity"]);
   const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token", "station-host-engines", "station-host-rows-parity"]);
   for (const [job, parts] of Object.entries(jobs)) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
@@ -1750,9 +1750,27 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       assert.match(body, /sparse-checkout: \*host-sessions-paths\n        if: steps\.checkout\.outcome != 'success'\n/);
       assert.match(body, /sparse-checkout: &host-sessions-paths \|\n(?: {12}.+\n)* {12}pion\/runner\n/);
     }
-    const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
+    const other = detachedNatives.has(job)
+      ? /\n(\s+)nohup setsid env -u GITHUB_ENV bash -c '\n[\s\S]*?bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$1\/natives-other" [^\n]+ > "\$1\/acq-other\.log" 2>&1 &&\n\s+mkdir -p "\$1\/natives-other" &&\n\s+STILLFAIL_NATIVE_INBOX="\$1\/natives-other" node scripts\/native\.ts ensure ([^>\n]+)> "\$1\/natives-other\.log" 2>&1\n/.exec(body)
+      : /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
-    assert.deepEqual(other[3]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
+    const ensureList = detachedNatives.has(job) ? other[2]! : other[3]!;
+    assert.deepEqual(ensureList.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
+    if (detachedNatives.has(job)) {
+      const startNativesIdx = body.indexOf("id: start-natives\n");
+      const mainStepIdx = body.indexOf("id: rows-parity\n");
+      assert.ok(startNativesIdx >= 0 && startNativesIdx < other.index && other.index < mainStepIdx, `${job}: start-natives launches before main step`);
+      assert.match(body, /if: always\(\) && \(steps\.start-natives\.outcome == 'success'/, `${job}: always() cleans up detached natives`);
+      const mainBody = body.slice(mainStepIdx);
+      assert.doesNotMatch(mainBody, /\b(?:GH|PION)_TOKEN\b/, `${job}: main step receives no tokens`);
+      assert.match(mainBody, /wait_bg acq-other "acquire-pipeline-natives"[\s\S]*?at "natives ready"/, `${job}: waits for acq-other before natives ready`);
+      const readyAt = body.indexOf(`at "natives ready"`);
+      assert.ok(other.index >= 0 && readyAt > other.index, `${job}: natives are waited for after start-natives`);
+      for (const m of body.matchAll(/native\.ts (?:path|file) ([a-z-]+) linux-x64/g)) {
+        assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);
+      }
+      continue;
+    }
     // (the natives' subshell alone gets PION_TOKEN, and only where it may build a CLI or launcher from Pion)
     assert.equal(Boolean(other[2]), parts.includes("cli") || parts.includes("launcher"), `${job}: PION_TOKEN goes to its natives only for a CLI or launcher`);
     // The step's tokens are taken into unexported variables before anything starts, and handed on by name alone.
@@ -1762,12 +1780,23 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     const tokensAt = body.indexOf(expectedTokenLine);
     assert.ok(tokensAt >= 0 && tokensAt < other.index, `${job}: unset tokens before anything starts`);
     if (buildsHost.has(job)) {
-      assert.ok(tokensAt < body.indexOf(" & p_shell=$!"), `${job}: unset tokens before p_shell starts`);
+      const startShell = /id: start-shell\n[\s\S]*?nohup setsid env -u GITHUB_ENV bash -c '[\s\S]*?acquire-shell-station\.sh linux-x64 70/.exec(body);
+      assert.ok(startShell, `${job}: start-shell runs detached with GITHUB_ENV unset`);
+      assert.ok(startShell.index < tokensAt, `${job}: start-shell starts before the main step`);
+      assert.match(body, /if: always\(\) && (?:\()?steps\.start-shell\.outcome == 'success'/, `${job}: always() cleans up detached shell-station acquire`);
     } else {
       assert.doesNotMatch(body, /acquire-shell-station\.sh|shell-station:linux-x64/, `${job}: consumes shared host binary instead of shell-station`);
     }
-    const pnpmAt = body.search(/pnpm --dir /);
-    assert.ok(pnpmAt < 0 || pnpmAt > tokensAt, `${job}: pnpm starts after the tokens are unset`);
+    if (job === "station-host") {
+      const startPnpm = /id: start-pnpm\n        run: \|\n[\s\S]*?nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '\n[\s\S]*?pnpm --dir station install/.exec(body);
+      assert.ok(startPnpm, `${job}: start-pnpm runs detached without GITHUB_ENV or tokens`);
+      assert.ok(startPnpm.index < tokensAt, `${job}: start-pnpm starts before the main step`);
+      assert.match(body, /if: always\(\) && \(steps\.start-shell\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success'\)/, `${job}: always() cleans up detached pnpm install`);
+      assert.doesNotMatch(body.slice(body.indexOf("id: host\n"), tokensAt), /pnpm --dir /, `${job}: main step starts no pnpm before unsetting tokens`);
+    } else {
+      const pnpmAt = body.search(/pnpm --dir /);
+      assert.ok(pnpmAt < 0 || pnpmAt > tokensAt, `${job}: pnpm starts after the tokens are unset`);
+    }
     assert.doesNotMatch(body, /^\s*export GIT_CONFIG/m, `${job}: no git credentials exported in the step's shell`);
     const uses = [...body.matchAll(/\$\{?(?:GH|PION)_TOKEN\b/g)].map((m) => body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!)).trim());
     assert.deepEqual(
