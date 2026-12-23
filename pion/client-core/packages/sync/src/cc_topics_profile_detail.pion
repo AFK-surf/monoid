@@ -328,11 +328,17 @@ fn ClientCore::pd_member_stations(self : ClientCore, roster : PcRoster, rs : PcR
 /// Account `a` of workspace `ws` as shown: its members shown deleted (`profiles_removed(ws)`) deducted by O(1) point
 /// lookups, and when its current representative is among them, picks the highest-ranked surviving member directly from
 /// covering index `pc_account_rank_key` (zero `pc_profile_raw` reads, O(|removed|) bounded); none when every member is gone.
-fn ClientCore::pd_account_shown(self : ClientCore, ws : String, roster : PcRoster, a : store::PcAccount) -> Option[store::PcAccount] {
-  let _ = roster
+fn ClientCore::pd_account_shown(self : ClientCore, ws : String, roster : PcRoster, a : store::PcAccount) -> Result[Option[store::PcAccount], Unit] {
+  let mut any_dirty = false
+  for s in roster.list {
+    if self.overview_readings.has_reachable_dirty(self.db.id, s.address) {
+      any_dirty = true
+      break
+    }
+  }
   let removed = self.profiles_removed(ws)
-  if removed.length() == 0 {
-    return Some(a)
+  if removed.length() == 0 && !any_dirty {
+    return Ok(Some(a))
   }
   let gone_map : Map[String, Bool] = Map::new()
   let mut gone = 0
@@ -357,68 +363,114 @@ fn ClientCore::pd_account_shown(self : ClientCore, ws : String, roster : PcRoste
       _ => ()
     }
   }
-  if gone == 0 {
-    return Some(a)
+  if gone == 0 && !any_dirty {
+    return Ok(Some(a))
   }
   if gone >= a.members {
-    return None
+    return Ok(None)
+  }
+  let mut reselected : Option[(String, String)] = None
+  if any_dirty {
+    let surviving : Array[store::PcMember] = []
+    let mut member_dirty = false
+    match store::pc_members_of_keys(self.db, ws, [a.key]) {
+      sql::SqlResult::Ok(by_key) =>
+      match by_key.get(a.key) {
+        Some(ms) => {
+          for m in ms {
+            if !gone_map.contains(m.address + "\n" + m.pid) {
+              surviving.push(m)
+              if self.overview_readings.has_reachable_dirty(self.db.id, m.address) {
+                member_dirty = true
+              }
+            }
+          }
+        }
+        None => ()
+      }
+      sql::SqlResult::Err(_) => return Err(())
+    }
+    if gone == 0 && !member_dirty {
+      return Ok(Some(a))
+    }
+    if member_dirty && surviving.length() > 0 {
+      match self.pc_account_list(roster, surviving, true, ws=ws) {
+        Ok((stations, list)) if list.length() > 0 => {
+          let (item, _) = present::account_item_ranks(stations, a.key, list, self.lang, self.cloud_origin)
+          let rep_addr = present::cj_string(item, "station").unwrap_or(list[0].0.station)
+          let rep_id = present::account_pid(present::cj_at(item, "profile"))
+          reselected = Some((rep_addr, rep_id))
+        }
+        Ok(_) => ()
+        Err(_) => return Err(())
+      }
+    }
+    if gone == 0 {
+      return match reselected {
+        Some((rep_address, rep_pid)) => Ok(Some(store::PcAccount::{ ..a, rep_address, rep_pid }))
+        None => Ok(Some(a))
+      }
+    }
   }
   let host = match a.host {
     Some((ha, hp)) => if gone_map.contains(ha + "\n" + hp) { None } else { a.host }
     None => None
   }
-  let (rep_address, rep_pid) = if !gone_map.contains(a.rep_address + "\n" + a.rep_pid) {
-    (a.rep_address, a.rep_pid)
-  } else {
-    let need = if gone + 1 < store::PC_PAGE_MOST { gone + 1 } else { store::PC_PAGE_MOST }
-    let mut picked : Option[(String, String)] = None
-    let mut after : Option[(Int, Int, String, String)] = None
-    while picked.is_none() {
-      let page = match store::pc_ranked_members_page(self.db, ws, a.key, after, need) {
-        sql::SqlResult::Ok(ms) => ms
-        sql::SqlResult::Err(_) => break
-      }
-      if page.length() == 0 {
-        break
-      }
-      for r in page {
-        if !gone_map.contains(r.0 + "\n" + r.1) {
-          picked = Some((r.0, r.1))
+  let (rep_address, rep_pid) = match reselected {
+    Some(pair) => pair
+    None => if !gone_map.contains(a.rep_address + "\n" + a.rep_pid) {
+      (a.rep_address, a.rep_pid)
+    } else {
+      let need = if gone + 1 < store::PC_PAGE_MOST { gone + 1 } else { store::PC_PAGE_MOST }
+      let mut picked : Option[(String, String)] = None
+      let mut after : Option[(Int, Int, String, String)] = None
+      while picked.is_none() {
+        let page = match store::pc_ranked_members_page(self.db, ws, a.key, after, need) {
+          sql::SqlResult::Ok(ms) => ms
+          sql::SqlResult::Err(_) => break
+        }
+        if page.length() == 0 {
           break
         }
+        for r in page {
+          if !gone_map.contains(r.0 + "\n" + r.1) {
+            picked = Some((r.0, r.1))
+            break
+          }
+        }
+        if picked.is_some() || page.length() < need {
+          break
+        }
+        let last = page[page.length() - 1]
+        after = Some((last.2, last.3, last.0, last.1))
       }
-      if picked.is_some() || page.length() < need {
-        break
-      }
-      let last = page[page.length() - 1]
-      after = Some((last.2, last.3, last.0, last.1))
-    }
-    match picked {
-      Some(pair) => pair
-      None => {
-        // Fallback if `pc_account_rank` has no rows (e.g. hand-seeded test without `pc_settle`).
-        match store::pc_members_page(self.db, ws, a.key, None, need) {
-          sql::SqlResult::Ok(ms) => {
-            let mut fb : Option[(String, String)] = None
-            for m in ms {
-              if !gone_map.contains(m.address + "\n" + m.pid) {
-                fb = Some((m.address, m.pid))
-                break
+      match picked {
+        Some(pair) => pair
+        None => {
+          // Fallback if `pc_account_rank` has no rows (e.g. hand-seeded test without `pc_settle`).
+          match store::pc_members_page(self.db, ws, a.key, None, need) {
+            sql::SqlResult::Ok(ms) => {
+              let mut fb : Option[(String, String)] = None
+              for m in ms {
+                if !gone_map.contains(m.address + "\n" + m.pid) {
+                  fb = Some((m.address, m.pid))
+                  break
+                }
+              }
+              match fb {
+                Some(pair) => pair
+                None => return Ok(None)
               }
             }
-            match fb {
-              Some(pair) => pair
-              None => return None
-            }
+            sql::SqlResult::Err(_) => return Ok(None)
           }
-          sql::SqlResult::Err(_) => return None
         }
       }
     }
   }
   let members_left = a.members - gone
   let owners_left = if a.owners - gone_owners > 0 { a.owners - gone_owners } else { 0 }
-  Some(store::PcAccount::{ ..a, members: members_left, owners: owners_left, rep_address, rep_pid, host })
+  Ok(Some(store::PcAccount::{ ..a, members: members_left, owners: owners_left, rep_address, rep_pid, host }))
 }
 
 /// Member `m`'s row as its account lists it; none where its profile is not kept.
@@ -656,7 +708,11 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let account = match key {
     Some(k) =>
     match store::pc_account_of(self.db, ws, k) {
-      sql::SqlResult::Ok(Some(a)) => self.pd_account_shown(ws, roster, a)
+      sql::SqlResult::Ok(Some(a)) =>
+      match self.pd_account_shown(ws, roster, a) {
+        Ok(x) => x
+        Err(()) => return Some(protocol::CoreEvent::Value(id, pd_value("stale", []), None))
+      }
       _ => None
     }
     None => None
@@ -805,8 +861,9 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     match store::pc_account_of(self.db, ws, k) {
       sql::SqlResult::Ok(Some(a)) =>
       match self.pd_account_shown(ws, roster, a) {
-        Some(a) => Some((a.rep_address, a.rep_pid))
-        None => None
+        Ok(Some(a)) => Some((a.rep_address, a.rep_pid))
+        Ok(None) => None
+        Err(()) => return Some(protocol::CoreEvent::Value(id, pd_value("stale", []), None))
       }
       _ => asked
     }

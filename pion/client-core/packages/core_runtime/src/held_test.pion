@@ -1363,3 +1363,75 @@ test "core.held samples faults, sched_wait_us and nice before sql::turn_top and 
   held_must(!told2.contains("stillfail.offcpu.minflt") && !told2.contains("stillfail.offcpu.majflt"), told2)
   held_must(!told2.contains("stillfail.offcpu.sched_wait_ms") && !told2.contains("stillfail.offcpu.nice"), told2)
 }
+
+test "core.held aggregates overview, build, profile_diff, pref_write and summary_diff across secondary account slots" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  sqlite.seed_empty_account("account-u-b")
+  let db1 = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open db1: " + e.message)
+  }
+  let db2 = match store::open_account_db(h.sh, "account-u-b") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("open db2: " + e.message)
+  }
+  let dev = signed_in_db(h, db1, false)
+  let slot2_core = sync::ClientCore::new("", "", h.rt, db2, offline_transport(), fn() -> Unit {}, conn_seq=Some(2L))
+  let slot2 = new_slot_runtime_session(dev, db2, slot2_core)
+  dev.slots.others.push(slot2)
+  dev.core.client_reports.enabled = true
+  dev.core.client_reports.on = Some(true)
+  let mk_prof = fn(used : Int) -> base_codec::Json {
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p1")),
+      ("name", base_codec::json_str("Claude 1")),
+      ("share", base_codec::json_obj([("role", base_codec::json_str("user")), ("host", base_codec::json_str("host-1"))])),
+      ("quota", base_codec::json_obj([
+        ("state", base_codec::json_str("ok")),
+        ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(used))])])),
+      ])),
+    ])
+  }
+  let ov = base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Station 1")), ("profiles", base_codec::json_arr([mk_prof(10)]))])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov) }])
+  let _ = dev.core.take_client_spans()
+  let _ = sync::take_overview_writes_all([dev.core, slot2.core])
+  let _ = sync::take_overview_write_builds_all([dev.core, slot2.core])
+  let _ = sync::take_overview_profile_diffs_all([dev.core, slot2.core])
+  let _ = store::take_pref_writes(db1)
+  let _ = store::take_pref_writes(db2)
+  let _ = store::take_session_summary_diffs(db1)
+  let _ = store::take_session_summary_diffs(db2)
+  // Activity ONLY on secondary slot sharing dev.sh
+  let patch = base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([mk_prof(100)]))]))])
+  let _ = slot2.core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(patch) }])
+  store::note_pref_write(db2, "w2", "inboxState", "{}")
+  store::note_session_summary_diff(db2, "title", 120L)
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(dev)
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(dev, None, 1000000L, wake=true)
+  pion_rt_test_set_mono_us(0L)
+  let mut told1 = ""
+  for sp in dev.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told1 = text }
+  }
+  held_must(told1.contains("\"stillfail.overview.write_top\":"), "ov write_top: " + told1)
+  held_must(told1.contains("\"stillfail.overview.write_builds\":"), "ov write_builds: " + told1)
+  held_must(told1.contains("\"stillfail.overview.profile_diff\":\"b:q.win=1\""), "ov profile_diff: " + told1)
+  held_must(told1.contains("\"stillfail.pref.write_top\":\"inboxState=1/14\""), "pref write_top: " + told1)
+  held_must(told1.contains("\"stillfail.session.summary_diff\":\"title=1/120\""), "summary_diff: " + told1)
+  held_must(slot2.core.take_overview_writes() == "" && slot2.core.take_overview_write_builds() == "" && slot2.core.take_overview_profile_diffs() == "", "secondary overview counters cleared")
+  held_must(store::take_pref_writes(db2) == "" && store::take_session_summary_diffs(db2) == "", "secondary db counters cleared")
+  // Overlapping DB buckets across primary and secondary merge and sort by bytes desc, rows desc, key asc
+  store::note_pref_write(db1, "w1", "inboxState", "aa")
+  store::note_pref_write(db2, "w2", "inboxState", "bbbb")
+  store::note_pref_write(db1, "w1", "links", "cccccccc")
+  let merged_pw = merge_db_write_top([db1, db2], store::take_pref_writes)
+  held_must(merged_pw == "inboxState=2/30,links=1/15", "merged pref writes: " + merged_pw)
+  sqlite.dispose()
+}

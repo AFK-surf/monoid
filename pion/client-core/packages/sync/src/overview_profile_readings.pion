@@ -1,7 +1,7 @@
-// Volatile profile quota and `check.checkedAt` readings held in `OverviewReadings` (`overview_readings.pion`).
-// Keeps 100% lossless 1% quota and exact `checkedAt` visibility across every UI view while avoiding SQLite
-// `station_profile` writes, `profile_item`/`profile_row` trigger deletes, and `pc_dirty` rebuilds when no
-// structural, boundary, or GPU-machine field moved.
+// Volatile profile quota, `check.checkedAt`, and `share.reachable` readings held in `OverviewReadings` (`overview_readings.pion`).
+// Keeps 100% lossless 1% quota, exact `checkedAt`, and live `share.reachable` visibility across every UI view while
+// avoiding SQLite `station_profile` writes, `profile_item`/`profile_row` trigger deletes, and `pc_dirty` rebuilds when
+// no structural, boundary, or GPU-machine field moved.
 
 import "base_codec"
 import "present"
@@ -142,14 +142,15 @@ fn pr_windows_volatile_only(old_v : Option[base_codec::Json], new_v : Option[bas
   true
 }
 
-/// Whether a single changed profile slot (`old_p` vs `new_p`) moved strictly in volatile `quota` and/or
-/// `check.checkedAt` without changing any structural, exhaustion-boundary, GPU-machine, or `planText` field.
+/// Whether a single changed profile slot (`old_p` vs `new_p`) moved strictly in volatile `quota`,
+/// `check.checkedAt`, and/or `share.reachable` without changing any structural, exhaustion-boundary, GPU-machine,
+/// or `planText` field.
 fn profile_slot_quota_only(old_p : base_codec::Json, new_p : base_codec::Json) -> Bool {
   let (wf, nf) = match (old_p, new_p) {
     (base_codec::Json::Obj(wf), base_codec::Json::Obj(nf)) => (wf, nf)
     _ => return false
   }
-  if !pr_obj_same_except(wf, nf, ["quota", "check"]) { return false }
+  if !pr_obj_same_except(wf, nf, ["quota", "check", "share"]) { return false }
   let old_c = base_codec::json_obj_get(wf, "check")
   let new_c = base_codec::json_obj_get(nf, "check")
   if old_c.is_some() != new_c.is_some() { return false }
@@ -172,6 +173,20 @@ fn profile_slot_quota_only(old_p : base_codec::Json, new_p : base_codec::Json) -
     base_codec::json_obj_get(ocf, "reauthAt") is Some(base_codec::Json::Num(_, _)) ||
     base_codec::json_obj_get(wf, "reauthAt") is Some(base_codec::Json::Num(_, _)) {
       return false
+    }
+  }
+  let old_s = base_codec::json_obj_get(wf, "share")
+  let new_s = base_codec::json_obj_get(nf, "share")
+  if old_s.is_some() != new_s.is_some() { return false }
+  if old_s.is_some() && !opt_json_equal(old_s, new_s) {
+    let (osf, nsf) = match (old_s, new_s) {
+      (Some(base_codec::Json::Obj(osf)), Some(base_codec::Json::Obj(nsf))) => (osf, nsf)
+      _ => return false
+    }
+    if !pr_obj_same_except(osf, nsf, ["reachable"]) { return false }
+    match (base_codec::json_obj_get(osf, "reachable"), base_codec::json_obj_get(nsf, "reachable")) {
+      (Some(base_codec::Json::Bool(_)), Some(base_codec::Json::Bool(_))) => ()
+      _ => return false
     }
   }
   let old_q = base_codec::json_obj_get(wf, "quota")
@@ -306,6 +321,7 @@ pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
   self.writes.clear()
   self.build_writes.clear()
   self.profile_diffs.clear()
+  self.reachable_dirty.clear()
   if self.profile_slots.length() > 0 || self.station_profiles_rev.length() > 0 {
     self.profile_slots.clear()
     self.station_profiles_rev.clear()
@@ -397,11 +413,153 @@ fn OverviewReadings::update_profile_slots(
 }
 
 fn OverviewReadings::drop_profile_slots(self : OverviewReadings, owns : (String) -> Bool) -> Unit {
+  for st in self.reachable_dirty.keys() {
+    if owns(st) {
+      self.reachable_dirty.remove(st)
+    }
+  }
   for st in self.profile_slots.keys() {
     if owns(st) {
       self.profile_slots.remove(st)
       self.bump_station_profiles_rev(st)
     }
+  }
+}
+
+fn profile_share_reachable(p : base_codec::Json) -> Option[Bool] {
+  match base_codec::json_get(p, "share") {
+    Some(base_codec::Json::Obj(sf)) =>
+    match base_codec::json_obj_get(sf, "reachable") {
+      Some(base_codec::Json::Bool(b)) => Some(b)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+pub fn OverviewReadings::has_reachable_dirty(self : OverviewReadings, db_id : Int, station : String) -> Bool {
+  self.db_id == db_id && self.reachable_dirty.contains(station)
+}
+
+fn OverviewReadings::copy_reachable_dirty(self : OverviewReadings, db_id : Int, station : String) -> Option[Map[String, Bool]] {
+  if self.db_id != db_id {
+    return None
+  }
+  match self.reachable_dirty.get(station) {
+    Some(m) if m.length() > 0 => {
+      let out : Map[String, Bool] = Map::new()
+      for k in m.keys() {
+        out.set(k, true)
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn OverviewReadings::restore_reachable_dirty(self : OverviewReadings, db_id : Int, station : String, saved : Option[Map[String, Bool]]) -> Unit {
+  self.sync_db(db_id)
+  match saved {
+    Some(m) if m.length() > 0 => {
+      let out : Map[String, Bool] = Map::new()
+      for k in m.keys() {
+        out.set(k, true)
+      }
+      self.reachable_dirty.set(station, out)
+    }
+    _ => self.reachable_dirty.remove(station)
+  }
+}
+
+/// Recompute `reachable_dirty[station]` against the committed disk baseline (in-memory `rd.kept` first, single
+/// `station_profile` read fallback on cold start only when a held slot carries a boolean `share.reachable`).
+fn StationEvents::sync_reachable_dirty(self : StationEvents) -> Unit {
+  if self.rd.held.db_id != self.db.id {
+    return
+  }
+  let held_map = match self.rd.held.profile_slots.get(self.station) {
+    Some(m) if m.length() > 0 => m
+    _ => {
+      self.rd.held.reachable_dirty.remove(self.station)
+      return
+    }
+  }
+  let mut any_reach = false
+  for pid in held_map.keys() {
+    match held_map.get(pid) {
+      Some(hp) if profile_share_reachable(hp).is_some() => { any_reach = true; break }
+      _ => ()
+    }
+  }
+  if !any_reach {
+    self.rd.held.reachable_dirty.remove(self.station)
+    return
+  }
+  let mut disk_map : Option[Map[String, Option[Bool]]] = None
+  match self.rd.kept {
+    Some((id, at, fs)) if id == self.db.id && at == store::station_overview_row_gen_sync(self.db, self.station) =>
+    match base_codec::json_obj_get(fs, "profiles") {
+      Some(base_codec::Json::Arr(kps)) => {
+        let m : Map[String, Option[Bool]] = Map::new()
+        for kp in kps {
+          match profile_id(kp) {
+            Some(pid) => m.set(pid, profile_share_reachable(kp))
+            None => ()
+          }
+        }
+        disk_map = Some(m)
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  if disk_map.is_none() && !self.db.is_closed() {
+    let m : Map[String, Option[Bool]] = Map::new()
+    match self.db.query_each("SELECT json FROM station_profile WHERE address = ?", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+      match base_codec::json_parse(r.col_text(0)) {
+        base_codec::JsonParseResult::Ok(kp) =>
+        match profile_id(kp) {
+          Some(pid) => m.set(pid, profile_share_reachable(kp))
+          None => ()
+        }
+        _ => ()
+      }
+      true
+    }) {
+      sql::SqlResult::Ok(_) if m.length() > 0 => disk_map = Some(m)
+      _ => ()
+    }
+  }
+  let next_dirty : Map[String, Bool] = Map::new()
+  match disk_map {
+    Some(dm) => {
+      for pid in held_map.keys() {
+        match held_map.get(pid) {
+          Some(hp) => {
+            let hr = profile_share_reachable(hp)
+            let kr = dm.get(pid).unwrap_or(None)
+            if hr != kr {
+              next_dirty.set(pid, true)
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    // Fail closed when disk baseline cannot be read (e.g., closed DB or legacy unsplit row without `rd.kept`).
+    None => {
+      for pid in held_map.keys() {
+        match held_map.get(pid) {
+          Some(hp) if profile_share_reachable(hp).is_some() => next_dirty.set(pid, true)
+          _ => ()
+        }
+      }
+    }
+  }
+  if next_dirty.length() == 0 {
+    self.rd.held.reachable_dirty.remove(self.station)
+  } else {
+    self.rd.held.reachable_dirty.set(self.station, next_dirty)
   }
 }
 
@@ -473,8 +631,8 @@ pub fn OverviewReadings::profile_of(self : OverviewReadings, db_id : Int, statio
   }
 }
 
-/// Overlay only `held.quota` and `held.check.checkedAt` onto `base`, leaving all other fields untouched so
-/// partial projections never inherit unrelated fields from raw profiles.
+/// Overlay only `held.quota`, `held.check.checkedAt`, and `held.share.reachable` onto `base`, leaving all other
+/// fields untouched so partial projections never inherit unrelated fields from raw profiles.
 fn profile_reading_overlay(base : base_codec::Json, held : base_codec::Json) -> base_codec::Json {
   let (bf, hf) = match (base, held) {
     (base_codec::Json::Obj(bf), base_codec::Json::Obj(hf)) => (bf, hf)
@@ -500,7 +658,23 @@ fn profile_reading_overlay(base : base_codec::Json, held : base_codec::Json) -> 
     }
     _ => None
   }
-  if next_quota.is_none() && next_check.is_none() {
+  let next_share : Option[base_codec::Json] = match (base_codec::json_obj_get(bf, "share"), base_codec::json_obj_get(hf, "share")) {
+    (Some(base_codec::Json::Obj(bsf)), Some(base_codec::Json::Obj(hsf))) =>
+    match base_codec::json_obj_get(hsf, "reachable") {
+      Some(base_codec::Json::Bool(hr)) =>
+      match base_codec::json_obj_get(bsf, "reachable") {
+        Some(base_codec::Json::Bool(br)) if br == hr => None
+        _ => {
+          let sf = bsf.copy()
+          base_codec::json_obj_set(sf, "reachable", base_codec::Json::Bool(hr))
+          Some(base_codec::json_obj(sf))
+        }
+      }
+      _ => None
+    }
+    _ => None
+  }
+  if next_quota.is_none() && next_check.is_none() && next_share.is_none() {
     return base
   }
   let out = bf.copy()
@@ -510,6 +684,10 @@ fn profile_reading_overlay(base : base_codec::Json, held : base_codec::Json) -> 
   }
   match next_check {
     Some(hc) => base_codec::json_obj_set(out, "check", hc)
+    None => ()
+  }
+  match next_share {
+    Some(hs) => base_codec::json_obj_set(out, "share", hs)
     None => ()
   }
   base_codec::json_obj(out)
@@ -672,11 +850,10 @@ pub fn ClientCore::overview_profile_readings_changed(self : ClientCore, st : Str
       let part = topic_text(t, "part")
       return part.length() == 0 || part == "profiles"
     }
-    if t.name == "profileDetail" {
-      let tst = topic_text(t, "station")
-      return scope_matches(t) && (tst.length() == 0 || tst == st)
+    if t.name == "profileDetail" || t.name == "profilePlaces" {
+      return scope_matches(t)
     }
-    if t.name == "profiles" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "usage" || t.name == "fleet" {
+    if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "newChat" || t.name == "usage" || t.name == "fleet" {
       return scope_matches(t)
     }
     false

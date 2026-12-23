@@ -36,6 +36,7 @@ pub struct OverviewReadings {
   mut db_id : Int
   by : Map[String, Array[(String, base_codec::Json)]]
   profile_slots : Map[String, Map[String, base_codec::Json]]
+  reachable_dirty : Map[String, Map[String, Bool]]
   mut profiles_rev : Int64
   mut profiles_epoch : Int64
   station_profiles_rev : Map[String, Int64]
@@ -45,7 +46,7 @@ pub struct OverviewReadings {
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
@@ -65,6 +66,7 @@ pub struct StationReadings {
   mut on_changed : (String, Bool, Bool, Bool, Bool) -> Unit
   mut on_profiles_changed : (String) -> Unit
   mut before : Option[Array[(String, base_codec::Json)]]
+  mut before_reachable_dirty : Option[Map[String, Bool]]
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
   mut kept : Option[(Int, Int64, Array[(String, base_codec::Json)])]
@@ -100,7 +102,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, told_connects: false, told_updates: false, told_profiles: false, told_other: false, on_changed: fn(_st : String, _counts : Bool, _running : Bool, _connects : Bool, _updates : Bool) -> Unit {}, on_profiles_changed: fn(_st : String) -> Unit {}, before: None, before_reachable_dirty: None, pc_reloaded: false, kept: None, kept_base: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -238,7 +240,12 @@ fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String,
   } else {
     self.by.set(station, fields)
   }
-  self.update_profile_slots(station, old_profiles, readings_key(fields, "profiles"))
+  let next_profiles = readings_key(fields, "profiles")
+  match next_profiles {
+    Some(base_codec::Json::Arr(_)) => ()
+    _ => self.reachable_dirty.remove(station)
+  }
+  self.update_profile_slots(station, old_profiles, next_profiles)
 }
 
 fn OverviewReadings::note_write(self : OverviewReadings, db_id : Int, mode : String, moved : Option[Map[String, Option[base_codec::Json]]]) -> Unit {
@@ -345,6 +352,24 @@ fn profile_check_subtag(k : String) -> String {
   }
 }
 
+fn profile_share_subtag(k : String) -> String {
+  match k {
+    "reachable" => "s.reach"
+    "allow" => "s.allow"
+    "allowAuto" => "s.auto"
+    "hostOff" => "s.off"
+    "pausable" => "s.pause"
+    "users" => "s.users"
+    "host" => "s.host"
+    "role" => "s.role"
+    "pool" | "poolName" | "poolId" => "s.pool"
+    "origin" => "s.orig"
+    "id" => "s.id"
+    "borrowed" => "s.borr"
+    _ => "s.oth"
+  }
+}
+
 fn profile_top_tag(k : String) -> String {
   match k {
     "share" => "share"
@@ -367,6 +392,24 @@ fn profile_top_tag(k : String) -> String {
     "defaults" => "defaults"
     _ => "oth"
   }
+}
+
+fn obj_has_dup_key(fs : Array[(String, base_codec::Json)]) -> Bool {
+  if fs.length() <= 24 {
+    for i in 0..<fs.length() {
+      let k = fs[i].0
+      for j in 0..<i {
+        if fs[j].0 == k { return true }
+      }
+    }
+    return false
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for f in fs {
+    if seen.contains(f.0) { return true }
+    seen.set(f.0, true)
+  }
+  false
 }
 
 fn collect_obj_subtags(
@@ -406,18 +449,39 @@ fn profile_diff_label(old_p : base_codec::Json, new_p : base_codec::Json) -> Str
     if k == "quota" {
       match (ov, nv) {
         (Some(base_codec::Json::Obj(ofs)), Some(base_codec::Json::Obj(nfs))) =>
-        collect_obj_subtags(ofs, nfs, profile_quota_subtag, tags)
+        if obj_has_dup_key(ofs) || obj_has_dup_key(nfs) {
+          tags.set("q.shape", true)
+        } else {
+          collect_obj_subtags(ofs, nfs, profile_quota_subtag, tags)
+        }
         _ => tags.set("q.shape", true)
       }
     } else if k == "check" {
       match (ov, nv) {
         (Some(base_codec::Json::Obj(ofs)), Some(base_codec::Json::Obj(nfs))) =>
-        collect_obj_subtags(ofs, nfs, profile_check_subtag, tags)
+        if obj_has_dup_key(ofs) || obj_has_dup_key(nfs) {
+          tags.set("c.shape", true)
+        } else {
+          collect_obj_subtags(ofs, nfs, profile_check_subtag, tags)
+        }
         _ => tags.set("c.shape", true)
+      }
+    } else if k == "share" {
+      match (ov, nv) {
+        (Some(base_codec::Json::Obj(ofs)), Some(base_codec::Json::Obj(nfs))) =>
+        if obj_has_dup_key(ofs) || obj_has_dup_key(nfs) {
+          tags.set("s.shape", true)
+        } else {
+          collect_obj_subtags(ofs, nfs, profile_share_subtag, tags)
+        }
+        _ => tags.set("s.shape", true)
       }
     } else {
       tags.set(profile_top_tag(k), true)
     }
+  }
+  if obj_has_dup_key(old_fs) || obj_has_dup_key(new_fs) {
+    tags.set("shape", true)
   }
   for f in old_fs {
     check_key(f.0, Some(f.1), base_codec::json_obj_get(new_fs, f.0))
@@ -646,6 +710,119 @@ pub fn ClientCore::take_overview_profile_diffs(self : ClientCore) -> String {
   self.overview_readings.take_profile_diffs()
 }
 
+fn dedup_cores(cores : Array[ClientCore]) -> Array[ClientCore] {
+  let uniq : Array[ClientCore] = []
+  for c in cores {
+    let mut seen = false
+    for u in uniq {
+      if physical_equal(u, c) { seen = true; break }
+    }
+    if !seen { uniq.push(c) }
+  }
+  uniq
+}
+
+fn cap_bucket_32(contains : Bool, len : Int, has_other : Bool, bucket : String) -> String {
+  if contains || len < 31 || (len == 31 && has_other) { bucket } else { "other" }
+}
+
+/// Drain and merge `overview.writes` across unique active cores (32-bucket `"other"` cap, Top-6).
+pub fn take_overview_writes_all(cores : Array[ClientCore]) -> String {
+  if cores.length() == 0 { return "" }
+  let uniq = dedup_cores(cores)
+  if uniq.length() == 1 { return uniq[0].take_overview_writes() }
+  let merged : Map[String, Int] = Map::new()
+  for c in uniq {
+    let m = c.overview_readings.writes
+    for k in m.keys() {
+      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
+      merged.set(bk, merged.get(bk).unwrap_or(0) + m.get(k).unwrap_or(0))
+    }
+    m.clear()
+  }
+  if merged.length() == 0 { return "" }
+  let xs : Array[(String, Int)] = []
+  for k in merged.keys() { xs.push((k, merged.get(k).unwrap_or(0))) }
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
+      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) {
+    out.push(xs[i].0 + "=" + xs[i].1.to_string())
+  }
+  out.join(",")
+}
+
+/// Drain and merge `overview.build_writes` across unique active cores (32-bucket `"other"` cap, Top-6).
+pub fn take_overview_write_builds_all(cores : Array[ClientCore]) -> String {
+  if cores.length() == 0 { return "" }
+  let uniq = dedup_cores(cores)
+  if uniq.length() == 1 { return uniq[0].take_overview_write_builds() }
+  let merged : Map[String, (Int, Int, Int)] = Map::new()
+  for c in uniq {
+    let m = c.overview_readings.build_writes
+    for k in m.keys() {
+      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
+      let cur = merged.get(bk).unwrap_or((0, 0, 0))
+      let v = m.get(k).unwrap_or((0, 0, 0))
+      merged.set(bk, (cur.0 + v.0, cur.1 + v.1, cur.2 + v.2))
+    }
+    m.clear()
+  }
+  if merged.length() == 0 { return "" }
+  let xs : Array[(String, Int, Int, Int)] = []
+  for k in merged.keys() {
+    let v = merged.get(k).unwrap_or((0, 0, 0))
+    xs.push((k, v.0, v.1, v.2))
+  }
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && (xs[j].2 > xs[j - 1].2 ||
+      (xs[j].2 == xs[j - 1].2 && xs[j].1 > xs[j - 1].1) ||
+      (xs[j].2 == xs[j - 1].2 && xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
+      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) {
+    out.push(xs[i].0 + "=" + xs[i].1.to_string() + "/" + xs[i].2.to_string() + "/" + xs[i].3.to_string())
+  }
+  out.join(",")
+}
+
+/// Drain and merge `overview.profile_diffs` across unique active cores (32-bucket `"other"` cap, Top-8).
+pub fn take_overview_profile_diffs_all(cores : Array[ClientCore]) -> String {
+  if cores.length() == 0 { return "" }
+  let uniq = dedup_cores(cores)
+  if uniq.length() == 1 { return uniq[0].take_overview_profile_diffs() }
+  let merged : Map[String, Int] = Map::new()
+  for c in uniq {
+    let m = c.overview_readings.profile_diffs
+    for k in m.keys() {
+      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
+      merged.set(bk, merged.get(bk).unwrap_or(0) + m.get(k).unwrap_or(0))
+    }
+    m.clear()
+  }
+  if merged.length() == 0 { return "" }
+  let xs : Array[(String, Int)] = []
+  for k in merged.keys() { xs.push((k, merged.get(k).unwrap_or(0))) }
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
+      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<(if xs.length() < 8 { xs.length() } else { 8 }) {
+    out.push(xs[i].0 + "=" + xs[i].1.to_string())
+  }
+  out.join(",")
+}
+
 /// What is held of the stations `owns` says let go of (a workspace let go of, a station gone).
 pub fn OverviewReadings::drop_stations(self : OverviewReadings, owns : (String) -> Bool) -> Unit {
   for st in self.by.keys() {
@@ -813,6 +990,7 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
 /// put back where it is rolled back (what held them is never changed in place: kept as it is).
 fn StationEvents::readings_batch_begun(self : StationEvents) -> Unit {
   self.rd.before = Some(self.rd.held.of(self.db.id, self.station))
+  self.rd.before_reachable_dirty = self.rd.held.copy_reachable_dirty(self.db.id, self.station)
 }
 
 /// Its readings let go of: by a write of the overview whole (`flushed`: said by that write), else by an overview told
@@ -838,6 +1016,7 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
       Some(held) => self.rd.held.put(self.db.id, self.station, held)
       None => ()
     }
+    self.rd.held.restore_reachable_dirty(self.db.id, self.station, self.rd.before_reachable_dirty)
   }
   let now = self.rd.held.of(self.db.id, self.station)
   self.rd.told_counts = match self.rd.before {
@@ -857,6 +1036,9 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
       _ => true
     }
     None => true
+  }
+  if committed && self.rd.told_profiles {
+    self.sync_reachable_dirty()
   }
   self.rd.told_other = match self.rd.before {
     Some(held) => {
@@ -882,6 +1064,7 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
     None => true
   }
   self.rd.before = None
+  self.rd.before_reachable_dirty = None
 }
 fn updates_station_progress_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Bool {
   match (was, now) {
