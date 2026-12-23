@@ -603,3 +603,57 @@ test "winter_snow_sound_keeps_a_queue_ahead_and_plays_out_before_it_stops" {
   ws_check(!s.live && fed("audio bytes=0") == 1, "over once, its queue played out")
   ws_check(n > 60 && n < 240, "dying away within two seconds: \{n} frames")
 }
+
+test "winter_snow_hat_snaps_still_when_reduced_motion_turns_on" {
+  sfbase::christmas_recap_feature.set(true)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(90.0)), loc=ws_loc).margin(.Is((40.0, 80.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "hat-rm-test", radius=24.0, hat=fn() { true })
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=900.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let rest_due = tree.due_count()
+  let hx = 40.0 - ws_hat_out + ws_hat_w * 0.5
+  let hy = 80.0 - ws_hat_up + sf::drawable_height("snow_hat", ws_hat_w) * 0.5
+  // 1. Hover starts the hat's tip/swing ways.
+  t.move_to(hx, hy)
+  t.draw()
+  ws_check(tree.due_count() > rest_due, "hover starts hat motion")
+  // 2. Turning reduced motion on mid-hover cancels the ways and snaps the hat still.
+  t.set_reduce_motion(true)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "reduced motion cancels hat motion mid-hover")
+  // 3. Moving off and back on while reduced motion is on starts nothing.
+  t.move_to(800.0, 350.0)
+  t.draw()
+  t.move_to(hx, hy)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "no hat motion while reduced motion is on")
+  // 4. Turning reduced motion back off while outside does not flick the hat.
+  t.move_to(800.0, 350.0)
+  t.draw()
+  t.set_reduce_motion(false)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "turning reduced motion off outside does not flick the hat")
+  // 5. Turning reduced motion on during the return swing also cancels it.
+  t.move_to(hx, hy)
+  t.draw()
+  t.move_to(800.0, 350.0)
+  t.draw()
+  ws_check(tree.due_count() > rest_due, "leaving hat starts return swing")
+  t.set_reduce_motion(true)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "reduced motion cancels return swing")
+  t.set_reduce_motion(false)
+  sfbase::christmas_recap_feature.set(false)
+}

@@ -957,7 +957,7 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
 ///|
 /// Whether a new chat's composer in a column `w` wide is wide enough for winter snow's Santa hat on its corner.
 fn new_hat_fits(w : Double) -> Bool {
-  composer_width(w) >= 660.0
+  w >= 660.0
 }
 
 ///|

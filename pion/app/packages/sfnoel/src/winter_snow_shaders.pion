@@ -341,16 +341,16 @@ fn ws_frost_shader_src() -> String {
   "  frost_col += vec3(spark, spark, spark) * 0.9;\n" +
   "  frost_a = min(1.0, frost_a + spark * 0.6);\n" +
   "  float glint = clr * (1.0 - clr) * 4.0 * smoothstep(0.02, 0.2, m);\n" +
-  "  vec3 gl_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
+  "  vec3 glint_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
   "  if (u1.w > 0.5) {\n" +
   "    vec3 blurred = invar_tex1(lu).rgb;\n" +
   "    vec3 covered = frost_col + blurred * (1.0 - frost_a);\n" +
-  "    vec3 out_col = covered * frost + gl_c * glint * 0.32;\n" +
+  "    vec3 out_col = covered * frost + glint_c * glint * 0.32;\n" +
   "    float out_a = min(1.0, frost + glint * 0.24);\n" +
   "    return vec4(out_col, out_a) * cov;\n" +
   "  }\n" +
   "  float thin = mix(1.0, (0.18 + 0.56 * rim) * 0.62, reduced);\n" +
-  "  vec3 out_col = (frost_col * frost + gl_c * glint * 0.32) * thin;\n" +
+  "  vec3 out_col = (frost_col * frost + glint_c * glint * 0.32) * thin;\n" +
   "  float out_a = min(1.0, frost_a * frost + glint * 0.24) * thin;\n" +
   "  return vec4(out_col, out_a) * cov;\n" +
   "}\n"

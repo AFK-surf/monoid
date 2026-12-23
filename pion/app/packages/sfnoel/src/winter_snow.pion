@@ -942,9 +942,16 @@ fn ws_hat_node(v : view::View, shown : () -> Bool) -> Unit {
     .points(.Is(false))
     .presses(.Is(false))
     |> ignore
-    h.reacts(fn() { h.pointer_within() && !ui::reduced_motion() }, fn(on) {
+    h.reacts(fn() { ui::reduced_motion() }, fn(reduced) {
+      if reduced {
+        tip.put(0.0, loc=ws_loc)
+        swing.put(0.0, loc=ws_loc)
+      }
+    }, at_start=false)
+    h.reacts(fn() { h.pointer_within() }, fn(over) {
+      guard !signals::untracked(ui::reduced_motion) else { return }
       let loose = motion::spring(ratio=0.18, stiffness=95.0, threshold=0.003)
-      if on {
+      if over {
         tip.go(h, ws_hat_tip, motion::spring(ratio=0.5, stiffness=260.0, threshold=0.001), loc=ws_loc)
         swing.go(h, 0.0, loose, velocity=-ws_hat_flick * 12.0, loc=ws_loc)
       } else {
