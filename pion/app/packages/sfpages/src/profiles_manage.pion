@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "settings"
-import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -186,24 +185,26 @@ fn pm_item_same(a : (String, PmTableItem), b : (String, PmTableItem)) -> Bool {
 }
 
 ///|
-/// Groups rows by provider in first-seen order, matching the sidebar and profile list.
-fn pm_grouped_rows(base : Array[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+/// First occurrence sets group order. Sorting never moves a group.
+fn pm_grouped_rows(base : Array[codec::Json], field~ : String = "provider", sts~ : Array[codec::Json] = []) -> Array[(String, String, Array[codec::Json])] {
   let groups : Array[(String, String, Array[codec::Json])] = []
+  let index : Map[String, Int] = Map::new()
   for r in base {
-    let g = settings::text(Some(r), "group")
-    let mut at = None
-    for i in 0..<groups.length() {
-      if groups[i].0 == g {
-        at = Some(i)
-        break
+    let (id, title) = pm_values(r, field, sts)[0]
+    match index.get(id) {
+      Some(i) => groups[i].2.push(r)
+      None => {
+        index.set(id, groups.length())
+        groups.push((id, title, [r]))
       }
     }
-    match at {
-      Some(i) => groups[i].2.push(r)
-      None => groups.push((g, settings::text(Some(r), "groupTitle"), [r]))
-    }
   }
-  groups
+  let non_empty : Array[(String, String, Array[codec::Json])] = []
+  let empty : Array[(String, String, Array[codec::Json])] = []
+  for g in groups {
+    if g.0 == "" { empty.push(g) } else { non_empty.push(g) }
+  }
+  collections::arr_concat(non_empty, empty)
 }
 
 ///|
@@ -447,10 +448,14 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     Option::None => sf::TipLayer::new(fn() { Some(v) })
   }
   let batch = ProfilesBatch::new()
-  let status_filter : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let share_filter : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
-  let group_filter : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-  let station_filter : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let query = ui::Field::new()
+  let filters : signals::Signal[Array[PmFilter]] = signals::signal([])
+  let grouping = signals::signal("")
+  let collapsed : signals::Signal[Array[String]] = signals::signal([])
+  let station_col = signals::signal(only == "")
+  let labels_col = signals::signal(true)
+  let anchor = signals::ref_new("")
+  let reset = fn() { query.set(""); filters.set([]) }
   let sort_state : signals::Signal[Option[sf::TableSort]] = signals::signal(Option::None)
   let loading_key : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let pending_edit : signals::Ref[Option[(sfbase::PressWait, sfbase::TopicLease)]] = signals::ref_new(Option::None)
@@ -549,32 +554,14 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     ws_at_build.v = ws
     cancel_pending()
     batch.clear()
-    status_filter.set(0)
-    share_filter.set(0)
-    group_filter.set("")
-    station_filter.set("")
+    reset()
+    grouping.set("")
+    collapsed.set([])
+    anchor.v = ""
     sort_state.set(Option::None)
   }, at_start=false)
   // Cancel pending single-row edit if wide sidebar switches away from Manage.
   v.reacts(active, fn(on) { if !on { cancel_pending() } }, at_start=false)
-  // Auto-reset station filter if the filtered station disappears from the workspace list.
-  if only == "" {
-    v.reacts(stations_list, fn(sts) {
-      let cur = signals::untracked(fn() { station_filter.get() })
-      if cur != "" {
-        let mut listed = false
-        for s in sts {
-          if settings::text(Some(s), "station") == cur {
-            listed = true
-            break
-          }
-        }
-        if !listed {
-          station_filter.set("")
-        }
-      }
-    })
-  }
   // Demotion handling: cancel pending edit, clear selection, and pop non-place stack pages.
   v.reacts(fn() { manages_state() == Some(false) }, fn(no) {
     if no {
@@ -677,67 +664,53 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }
   }, same=jsons_same, loc="src/sfpages/profiles_manage.pion@stillfail")
   let all_rows = fn() { all_rows_now.get() }
-  let filtered_rows_now = signals::computed(fn(_) {
-    let stf = status_filter.get()
-    let shf = share_filter.get()
-    let gf = group_filter.get()
-    let sf = if only == "" { station_filter.get() } else { "" }
-    collections::arr_filter(all_rows(), fn(r) {
-      (sf == "" || settings::text(Some(r), "station") == sf) &&
-      (gf == "" || settings::text(Some(r), "group") == gf) &&
-      pm_matches_status(r, stf) &&
-      pm_matches_share(r, shf)
-    })
-  }, same=jsons_same, loc="src/sfpages/profiles_manage.pion@stillfail")
-  let group_choices = fn() -> Array[(String, String)] {
-    let out : Array[(String, String)] = []
-    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    for r in all_rows() {
-      let g = settings::text(Some(r), "group")
-      let gt = settings::text(Some(r), "groupTitle")
-      if g != "" && !collections::ordered_map_contains_mapkey(seen, g) {
-        seen.set(g, true)
-        out.push((g, if gt != "" { gt } else { g }))
-      }
-    }
-    out
+  if only == "" {
+    v.reacts(stations_list, fn(sts) {
+      let old = filters.untracked()
+      let keep = collections::arr_filter(old, fn(f) {
+        f.field != "station" || collections::arr_iter(sts).any(fn(st) { settings::text(Some(st), "station") == f.value })
+      })
+      if keep != old { filters.set(keep) }
+    }, at_start=false)
   }
-  v.reacts(all_rows, fn(_) {
-    let cur = signals::untracked(fn() { group_filter.get() })
-    if cur != "" {
-      let mut listed = false
-      for x in signals::untracked(group_choices) {
-        if x.0 == cur {
-          listed = true
-          break
-        }
-      }
-      if !listed {
-        group_filter.set("")
-      }
-    }
+  v.reacts(all_rows, fn(rows) {
+    let old = filters.untracked()
+    let keep = collections::arr_filter(old, fn(f) {
+      f.field != "provider" || collections::arr_iter(rows).any(fn(r) { settings::text(Some(r), "group") == f.value })
+    })
+    if keep != old { filters.set(keep) }
   }, at_start=false)
+  let filtered_rows_now = signals::computed(fn(_) {
+    let q = utf16::to_lower(utf16::trim(query.text(), chars=" \t\n"))
+    let fs = filters.get()
+    let sts = stations_list()
+    collections::arr_filter(all_rows(), fn(r) { pm_matches(r, q, fs, sts) })
+  }, same=jsons_same)
   let filtered_rows = fn() { filtered_rows_now.get() }
-  let group_by_provider_now = signals::computed(fn(_) { settings::pref(core, "profileProviderGroups") != "off" }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_manage.pion@stillfail")
-  let group_by_provider = fn() { group_by_provider_now.get() }
-  let grouped_rows_now = signals::computed(fn(_) { pm_grouped_rows(filtered_rows()) }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  let group_field = fn() {
+    if grouping.get() != "" { grouping.get() } else if settings::pref(core, "profileProviderGroups") == "off" { "none" } else { "provider" }
+  }
+  let grouped_rows_now = signals::computed(fn(_) { pm_grouped_rows(filtered_rows()) })
+  let display_groups = signals::computed(fn(_) {
+    match group_field() {
+      "provider" => grouped_rows_now.get()
+      "none" => [("", "", filtered_rows())]
+      field => pm_grouped_rows(filtered_rows(), field=field, sts=stations_list())
+    }
+  })
   let table_groups_now = signals::computed(fn(_) {
     match sort_state.get() {
-      Option::None => if group_by_provider() { grouped_rows_now.get() } else { [("", "", filtered_rows())] }
+      None => display_groups.get()
       Some(sort) => {
         let sts = if sort.col == "station" { stations_list() } else { [] }
-        if group_by_provider() {
-          collections::arr_map(grouped_rows_now.get(), fn(grp) { (grp.0, grp.1, pm_sorted_rows(grp.2, sort, sts)) })
-        } else {
-          [("", "", pm_sorted_rows(filtered_rows(), sort, sts))]
-        }
+        collections::arr_map(display_groups.get(), fn(grp) { (grp.0, grp.1, pm_sorted_rows(grp.2, sort, sts)) })
       }
     }
-  }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  })
   let sorted_rows_now = signals::computed(fn(_) {
     let out : Array[codec::Json] = []
     for grp in table_groups_now.get() {
-      out.extend(grp.2)
+      if !collapsed.get().contains("g/" + grp.0) { out.extend(grp.2) }
 
     }
     out
@@ -781,6 +754,61 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       batch.choose(r, to)
     }
   }
+  let choose = fn(row : codec::Json, on : Bool) {
+    let key = pb_key(row)
+    if (ui::key_modifiers() & ui::mod_shift_key) != 0 && anchor.v != "" {
+      let visible = signals::untracked(visible_selectable)
+      let mut start = -1
+      let mut end = -1
+      for i, r in visible {
+        if pb_key(r) == anchor.v { start = i }
+        if pb_key(r) == key { end = i }
+      }
+      if start >= 0 && end >= 0 {
+        for i, r in visible {
+          if (start <= i && i <= end) || (end <= i && i <= start) { batch.choose(r, on) }
+        }
+        return
+      }
+    }
+    anchor.v = key
+    batch.choose(row, on)
+  }
+  v.on_key(fn(k) {
+    if !still_here() || sf::presenting() || ui::field_focused_here_node(v) || batch.busy.untracked() { return false }
+    if k.code == ui::key_of_char('a') && (k.mods == ui::mod_cmd || k.mods == ui::mod_ctrl) { on_toggle_all(true); return true }
+    if k.mods == 0 && k.code == ui::key_escape && has_selected() { batch.clear(); anchor.v = ""; return true }
+    if k.mods == 0 && k.code == ui::key_of_char('/') { query.focus(); return true }
+    false
+  }) |> ignore
+  let group_header = fn(g : view::View, key : () -> String) {
+    let group = fn() {
+      for grp in table_groups_now.get() {
+        if "g/" + grp.0 == key() { return grp }
+      }
+      ("", "", [])
+    }
+    let members = fn() {
+      let sts = stations_list()
+      collections::arr_filter(group().2, fn(r) { can_select_row(r, stations=sts) })
+    }
+    let title = fn() { group().1 + "  " + group().2.length().to_string() }
+    g.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(6.0)) |> ignore
+    sf::check_node_of(g, fn() {
+      let rows = members()
+      !rows.is_empty() && !collections::arr_iter(rows).any(fn(r) { !batch.picked(pb_key(r)) })
+    }, fn(on) {
+      for row in signals::untracked(members) { batch.choose(row, on) }
+      if on && collapsed.untracked().contains(key()) { collapsed.set(collections::arr_filter(collapsed.untracked(), fn(x) { x != key() })) }
+    }, title, disabled=fn() { batch.busy.get() || members().is_empty() }) |> ignore
+    g.pick(at_once=true, fn() { collapsed.get().contains(key()) }, fn(b, closed) {
+      sf::button_node(b, title, fn() {
+        let k = key()
+        let old = collapsed.untracked()
+        collapsed.set(if closed { collections::arr_filter(old, fn(x) { x != k }) } else { collections::arr_concat(old, [k]) })
+      }, tone=.Ghost, compact=true, icon=if closed { "chevron-right" } else { "chevron-down" }) |> ignore
+    })
+  }
   let master_disabled = fn() { batch.busy.get() || visible_selectable().is_empty() }
   let whitelist_empty = fn() {
     match stations_topic().value {
@@ -802,7 +830,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     if !whitelist_empty() {
       return false
     }
-    if share_filter.get() == 2 {
+    if collections::arr_iter(filters.get()).any(fn(f) { f.field == "sharing" && f.value == "auto" && !f.exclude }) {
       return true
     }
     for r in all_rows() {
@@ -851,6 +879,7 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         if gt != "" {
           raw.push(("g/" + g, .PmGroup(gt, .CardBetween, first_group)))
         }
+        if collapsed.get().contains("g/" + g) { grp_idx += 1; continue }
         for i, item in grp_rows {
           let first_in_group = i == 0 && (gt != "" || first_group)
           let provider = settings::text(Some(item.1), "group")
@@ -941,131 +970,192 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
   }
   let build_controls = fn(b : view::View, narrow : Bool) {
+    let toggle = fn(filter : PmFilter) {
+      let old = filters.untracked()
+      let keep = collections::arr_filter(old, fn(f) { f.field != filter.field || f.value != filter.value })
+      if !old.contains(filter) { keep.push(filter) }
+      filters.set(keep)
+    }
+    let has_filter_key = fn(field : String, value : String) -> Bool {
+      collections::arr_iter(filters.get()).any(fn(f) { f.field == field && f.value == value })
+    }
+    let flip_filter = fn(field : String, value : String) {
+      let next : Array[PmFilter] = []
+      for f in filters.untracked() {
+        if f.field == field && f.value == value {
+          let ex = !f.exclude
+          let title = if field == "labels" && value == "" {
+            if ex { sf::t("web-pages.profiles.manage.labelled") } else { sf::t("web-pages.profiles.manage.unlabelled") }
+          } else {
+            f.title
+          }
+          next.push(PmFilter::{ ..f, exclude: ex, title })
+        } else {
+          next.push(f)
+        }
+      }
+      filters.set(next)
+    }
+    let remove_filter = fn(field : String, value : String) {
+      filters.set(collections::arr_filter(filters.untracked(), fn(f) { f.field != field || f.value != value }))
+    }
+    let build_field_choices = fn(field : String, replace_value : Option[String]) -> Array[Option[sf::MenuItem]] {
+      let choices : Array[Option[sf::MenuItem]] = []
+      let pick_item = fn(next : PmFilter) {
+        match replace_value {
+          Some(old_val) => {
+            let out : Array[PmFilter] = []
+            let mut replaced = false
+            for cur in filters.untracked() {
+              if cur.field == field && cur.value == old_val {
+                if !replaced {
+                  out.push(PmFilter::{ ..next, exclude: cur.exclude })
+                  replaced = true
+                }
+              } else if cur.field == field && cur.value == next.value {
+                ()
+              } else {
+                out.push(cur)
+              }
+            }
+            filters.set(out)
+          }
+          None => toggle(next)
+        }
+      }
+      if field == "labels" {
+        if replace_value is None {
+          let labelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.labelled"), exclude: true }
+          let unlabelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.unlabelled"), exclude: false }
+          choices.push(Some(sf::menu_item_of(labelled.title, fn() { toggle(labelled) }, checked=filters.get().contains(labelled))))
+          choices.push(Some(sf::menu_item_of(unlabelled.title, fn() { toggle(unlabelled) }, checked=filters.get().contains(unlabelled))))
+        }
+        let (standalone, groups) = pm_label_sections(all_rows())
+        let has_label_items = !standalone.is_empty() || !groups.is_empty()
+        if replace_value is None && has_label_items { choices.push(None) }
+        for pair in standalone {
+          let entry_id = pb_label_entry_id(pair.0, pair.1)
+          let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
+          choices.push(Some(sf::menu_item_of(pair.0, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
+        }
+        if !standalone.is_empty() && !groups.is_empty() { choices.push(None) }
+        for gi, group in groups {
+          if gi > 0 { choices.push(None) }
+          choices.push(Some(sf::menu_item_of(group.0, fn() {}, heading=true)))
+          for pair in group.1 {
+            let entry_id = pb_label_entry_id(pair.0, pair.1)
+            let f = PmFilter::{ field: "labels", value: entry_id, title: label_text(pair), exclude: false }
+            choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=if replace_value is Some(ov) { ov == entry_id } else { has_filter_key("labels", entry_id) })))
+          }
+        }
+        return choices
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let sts = stations_list()
+      let add = fn(pair : (String, String)) {
+        if seen.contains(pair.0) { return }
+        seen.set(pair.0, true)
+        let f = PmFilter::{ field, value: pair.0, title: pair.1, exclude: false }
+        let active = match replace_value {
+          Some(ov) => ov == pair.0
+          None => has_filter_key(field, pair.0)
+        }
+        choices.push(Some(sf::menu_item_of(pair.1, fn() { pick_item(f) }, checked=active)))
+      }
+      if field == "station" {
+        for st in sts { add((settings::text(Some(st), "station"), settings::text(Some(st), "name"))) }
+      }
+      if field == "sharing" {
+        add(("auto", sf::t("web-pages.profiles.sharing.filter.whitelist")))
+        add(("manual", sf::t("web-pages.profiles.sharing.filter.custom")))
+        add(("off", sf::t("web-pages.profiles.sharing.filter.unshared")))
+        add(("pool", profile_pool_label()))
+      }
+      for row in all_rows() {
+        for pair in pm_values(row, field, sts) { add(pair) }
+      }
+      choices
+    }
+    let build_filter_pills = fn(row : view::View) {
+      row.each(fn() { filters.get() }, fn(f) { f.field + "\u{1e}" + f.value }, fn(chip, f_sig) {
+        pm_filter_pill_node(
+          chip,
+          fn() { f_sig.get() },
+          fn() {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            flip_filter(cur.field, cur.value)
+          },
+          fn(at) {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            sf::menu(build_field_choices(cur.field, Some(cur.value)), from=sf::Beside::Node(at))
+          },
+          fn() {
+            let cur = signals::untracked(fn() { f_sig.get() })
+            remove_filter(cur.field, cur.value)
+          },
+        )
+      })
+    }
     b.box(fn(bar) {
       sf::style_node(bar, fn() { if narrow { pm_narrow_controls_bar() } else { pm_controls_bar() } }, loc="src/sfpages/profiles_manage.pion@stillfail")
       bar.wraps(.Is(Some(8.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-      let bar_moves = motion::moves_for(bar, fn() {
-        (station_filter.get(), group_filter.get(), status_filter.get(), share_filter.get())
+      bar.box(fn(search) {
+        search.width(.Is(Some(if narrow { 150.0 } else { 220.0 }))).min_width(.Is(Some(0.0))) |> ignore
+        sf::input_node(search, query, placeholder=sf::t("web-pages.profiles.manage.search")) |> ignore
+      }) |> ignore
+      pm_menu_button(bar, fn() { sf::t("web-pages.profiles.manage.filter") }, fn() {
+        let menu : Array[Option[sf::MenuItem]] = []
+        for field in ["station", "provider", "status", "sharing", "plan", "labels"] {
+          if only != "" && field == "station" { continue }
+          menu.push(Some(sf::menu_submenu_of(pm_field_title(field), fn() { build_field_choices(field, None) })))
+        }
+        menu
       })
-      if only == "" {
-        bar.box(fn(st_wrap) {
-          bar_moves.moves_with(st_wrap)
-          st_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-          let st_lbl = fn() {
-            let sf = station_filter.get()
-            if sf == "" {
-              sf::t("web-pages.profiles.manage.allStations")
-            } else {
-              pm_station_name(stations_list(), sf)
-            }
+      pm_menu_button(bar, fn() { sf::t("web-pages.profiles.manage.display") }, fn() {
+        let menu : Array[Option[sf::MenuItem]] = []
+        menu.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.groupBy"), fn() {}, heading=true)))
+        let add = fn(id : String, title : String) {
+          menu.push(Some(sf::menu_item_of(title, fn() {
+            collapsed.set([])
+            grouping.set(id)
+            if id == "provider" || id == "none" { settings::set_pref(core, "profileProviderGroups", if id == "none" { "off" } else { "" }) }
+          }, checked=group_field() == id)))
+        }
+        for field in ["provider", "station", "sharing", "status", "plan", "none"] { add(field, pm_field_title(field)) }
+        let seen : Map[String, Bool] = Map::new()
+        for row in all_rows() {
+          for pair in label_pairs(pm_labels(row)) {
+            if seen.contains(pair.0) { continue }
+            seen.set(pair.0, true)
+            add("label/" + pair.0, pm_field_title("labels") + " / " + pair.0)
           }
-          sf::action_box_node(st_wrap, st_lbl, fn(at) {
-            let cur = signals::untracked(fn() { station_filter.get() })
-            let sts = signals::untracked(stations_list)
-            let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allStations"), fn() { station_filter.set("") }, checked=cur == ""),)]
-            for s in sts {
-              let addr = settings::text(Some(s), "station")
-              let sname = settings::text(Some(s), "name")
-              if addr != "" && sname != "" {
-                items.push(Some(sf::menu_item_of(sname, fn() { station_filter.set(addr) }, checked=cur == addr),))
-              }
-            }
-            sf::menu(items, from=sf::Beside::Node(at))
-          }, fn(btn) {
-            sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
-            sf::hover_ground_node(btn)
-            sf::words_node(btn, st_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-            sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-          }, loc="src/sfpages/profiles_manage.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        |> ignore
+        }
+        if !narrow {
+          menu.push(None)
+          menu.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.columns"), fn() {}, heading=true)))
+          menu.push(Some(sf::menu_item_of(pm_field_title("labels"), fn() { labels_col.set(!labels_col.untracked()) }, checked=labels_col.get())))
+          if only == "" { menu.push(Some(sf::menu_item_of(pm_field_title("station"), fn() { station_col.set(!station_col.untracked()) }, checked=station_col.get()))) }
+        }
+        menu
+      })
+      if !narrow {
+        build_filter_pills(bar)
       }
-      bar.box(fn(grp_wrap) {
-        bar_moves.moves_with(grp_wrap)
-        grp_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        let grp_lbl = fn() {
-          let gf = group_filter.get()
-          if gf == "" {
-            sf::t("web-pages.profiles.manage.allTypes")
-          } else {
-            match collections::arr_iter(group_choices()).find_first(fn(x) { x.0 == gf }) {
-              Some((_, t)) => t
-              None => gf
-            }
-          }
-        }
-        sf::action_box_node(grp_wrap, grp_lbl, fn(at) {
-          let cur = signals::untracked(fn() { group_filter.get() })
-          let choices = signals::untracked(group_choices)
-          let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allTypes"), fn() { group_filter.set("") }, checked=cur == ""),)]
-          for g in choices {
-            let (gk, gt) = g
-            items.push(Some(sf::menu_item_of(gt, fn() { group_filter.set(gk) }, checked=cur == gk)))
-          }
-          sf::menu(items, from=sf::Beside::Node(at))
-        }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
-          sf::hover_ground_node(btn)
-          sf::words_node(btn, grp_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-          sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/profiles_manage.pion@stillfail")
-      |> ignore
-      bar.box(fn(flt_wrap) {
-        bar_moves.moves_with(flt_wrap)
-        flt_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        let flt_lbl = fn() {
-          match status_filter.get() {
-            1 => sf::t("web-pages.profiles.manage.statusOk")
-            2 => sf::t("web-pages.profiles.manage.statusIssue")
-            _ => sf::t("web-pages.profiles.manage.allStatus")
-          }
-        }
-        sf::action_box_node(flt_wrap, flt_lbl, fn(at) {
-          let cur = signals::untracked(fn() { status_filter.get() })
-          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allStatus"), fn() { status_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.statusOk"), fn() { status_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.statusIssue"), fn() { status_filter.set(2) }, checked=cur == 2),)], from=sf::Beside::Node(at))
-        }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
-          sf::hover_ground_node(btn)
-          sf::words_node(btn, flt_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-          sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/profiles_manage.pion@stillfail")
-      |> ignore
-      bar.box(fn(sh_wrap) {
-        bar_moves.moves_with(sh_wrap)
-        sh_wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        let sh_lbl = fn() {
-          match share_filter.get() {
-            1 => sf::t("web-pages.profiles.sharing.filter.unshared")
-            2 => sf::t("web-pages.profiles.sharing.filter.whitelist")
-            3 => sf::t("web-pages.profiles.sharing.filter.custom")
-            4 => profile_pool_label()
-            _ => sf::t("web-pages.profiles.manage.allSharing")
-          }
-        }
-        sf::action_box_node(sh_wrap, sh_lbl, fn(at) {
-          let cur = signals::untracked(fn() { share_filter.get() })
-          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allSharing"), fn() { share_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.unshared"), fn() { share_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.whitelist"), fn() { share_filter.set(2) }, checked=cur == 2),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.custom"), fn() { share_filter.set(3) }, checked=cur == 3),), Some(sf::menu_item_of(profile_pool_label(), fn() { share_filter.set(4) }, checked=cur == 4),)], from=sf::Beside::Node(at))
-        }, fn(btn) {
-          sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
-          sf::hover_ground_node(btn)
-          sf::words_node(btn, sh_lbl, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-          sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-        }, loc="src/sfpages/profiles_manage.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/profiles_manage.pion@stillfail")
-      |> ignore
-      let label = fn() { sf::t("web-pages.profiles.manage.groupByProvider") }
-      let group_chip = sf::check_chip_node(bar, label, group_by_provider, fn(on) { settings::set_pref(core, "profileProviderGroups", if on { "" } else { "off" }) }, fn(chip) { sf::words_node(chip, label, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore }, loc="src/sfpages/profiles_manage.pion@stillfail")
-      group_chip.min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-      bar_moves.moves_with(group_chip)
+      bar.show(at_once=true, fn() { if narrow { filters.get().is_empty() && query.text() != "" } else { !filters.get().is_empty() || query.text() != "" } }, fn(clear) {
+        sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
+      })
       pb_results(bar, here, all_rows, stations_list, batch, still_here, core.say)
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
+    if narrow {
+      // Animate the active-filter strip as a column child so adding/removing filters smoothly
+      // pushes rows below instead of snapping 40pt in one frame when the toolbar row wraps.
+      b.show(fn() { !filters.get().is_empty() }, fn(strip) {
+        strip.row(.Is(true)).width_share(.Is(1.0)).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)).padding(.Is((4.0, 0.0, 0.0, 8.0))).wraps(.Is(Some(8.0))) |> ignore
+        build_filter_pills(strip)
+        sf::button_node(strip, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
+      }, loc="src/sfpages/profiles_manage.pion@stillfail")
+    }
   }
   let build_whitelist_hint = fn(b : view::View) {
     sf::group_node(b, fn(g) {
@@ -1126,8 +1216,8 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
                 // Single table-level `by_room` drives responsive column widths and floating dock `end_room` via `By` bindings.
                 area.by_room(fn(tw, room) {
                   tw.grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-                  let st_w = fn() -> Option[Double] { Some(if room.width() >= 760.0 { 112.0 } else { 76.0 }) }
-                  let status_w = fn() -> Option[Double] { Some(if room.width() >= 760.0 { 244.0 } else { 200.0 }) }
+                  let st_w = fn() -> Option[Double] { Some(if labels_col.get() { 84.0 } else if room.width() >= 760.0 { 112.0 } else { 76.0 }) }
+                  let status_w = fn() -> Option[Double] { Some(if labels_col.get() { 184.0 } else if room.width() >= 760.0 { 244.0 } else { 200.0 }) }
                   let share_w = fn() -> Option[Double] { Some(120.0) }
                   let dock_end_room = fn() -> Double {
                     if !has_selected() {
@@ -1143,41 +1233,39 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
                       _ => 0.0
                     }
                   }
-                  sf::data_table_node(tw, surface=.Card, fn(dt) {
-                    dt.head(fn(h) {
-                      h.lead(fn(l) {
-                        sf::check_node_of(l, all_selected, on_toggle_all, fn() {
-                          if all_selected() {
-                            sf::t("web-pages.profiles.batch.none")
-                          } else {
-                            sf::t("web-pages.profiles.batch.all")
-                          }
-                        }, disabled=master_disabled, loc="src/sfpages/profiles_manage.pion@stillfail")
-                        |> ignore
-                      })
-                      h.col(fn() { sf::t("web-pages.profiles.account") }, sort_key="account", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
-                      if only == "" {
-                        h.col(fn() { sf::t("web-pages.connect.station") }, width=st_w, sort_key="station", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
-                      }
-                      h.col(fn() { sf::t("web-pages.profiles.manage.statusCol") }, width=status_w, sort_key="status", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
-                      h.col(fn() { sf::t("web-pages.profiles.sharing.column") }, width=share_w, align=.End, sort_key="sharing", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
-                    })
-                    dt.group_header(fn(k) { k.starts_with("g/") }, fn(g, k_fn) {
-                      let title = fn() {
-                        match table_items.get(k_fn()) {
-                          Option::Some((_, PmGroup(t, _, _))) => t
-                          _ => ""
+                  tw.pick(at_once=true, fn() { (station_col.get(), labels_col.get() && room.width() >= 760.0, labels_col.get() && room.width() < 760.0) }, fn(host, cols) {
+                    host.grow(.Is(1.0)).shrink(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+                    sf::data_table_node(host, surface=.Card, fn(dt) {
+                      dt.head(fn(h) {
+                        h.lead(fn(l) {
+                          sf::check_node_of(l, all_selected, on_toggle_all, fn() {
+                            if all_selected() {
+                              sf::t("web-pages.profiles.batch.none")
+                            } else {
+                              sf::t("web-pages.profiles.batch.all")
+                            }
+                          }, disabled=master_disabled, loc="src/sfpages/profiles_manage.pion@stillfail")
+                          |> ignore
+                        })
+                        h.col(fn() { sf::t("web-pages.profiles.account") }, sort_key="account", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
+                        if cols.1 { h.col(fn() { pm_field_title("labels") }, width=fn() { Some(112.0) }) }
+                        if cols.0 {
+                          h.col(fn() { sf::t("web-pages.connect.station") }, width=st_w, sort_key="station", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
                         }
-                      }
-                      sf::words_node(g, title, fn() { sf::theme().chat_list.heading_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-                    })
-                    dt.virtual_rows(fn() { table_items.keys() }, fn(tr, k) {
-                      pm_wide_table_row(tr, core, only == "", table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
-                    }, est=48.0, reused=fn(_) { Some(0) }, make_reused=fn(tr, _, key) {
-                      pm_wide_table_row(tr, core, only == "", table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
-                    }, end_room=dock_end_room, loc="src/sfpages/profiles_manage.pion@stillfail")
-                  }, loc="src/sfpages/profiles_manage.pion@stillfail")
-                  |> ignore
+                        h.col(fn() { sf::t("web-pages.profiles.manage.statusCol") }, width=status_w, sort_key="status", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
+                        h.col(fn() { sf::t("web-pages.profiles.sharing.column") }, width=share_w, align=.End, sort_key="sharing", sort=fn() { sort_state.get() }, on_sort=on_sort, loc="src/sfpages/profiles_manage.pion@stillfail")
+                      })
+                      dt.group_header(fn(k) { k.starts_with("g/") }, fn(g, k_fn) {
+                        group_header(g, k_fn)
+                      })
+                      dt.virtual_rows(fn() { table_items.keys() }, fn(tr, k) {
+                        pm_wide_table_row(tr, core, choose, cols.1, cols.2, cols.0, table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
+                      }, est=48.0, reused=fn(_) { Some(0) }, make_reused=fn(tr, _, key) {
+                        pm_wide_table_row(tr, core, choose, cols.1, cols.2, cols.0, table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips, st_w, status_w, share_w)
+                      }, end_room=dock_end_room, loc="src/sfpages/profiles_manage.pion@stillfail")
+                    }, loc="src/sfpages/profiles_manage.pion@stillfail")
+                    |> ignore
+                  })
                 }, loc="src/sfpages/profiles_manage.pion@stillfail")
                 .grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
                 .shrink(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1233,9 +1321,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
         "table-head" =>
         pm_narrow_head_block(b, all_selected, on_toggle_all, master_disabled, sort_state, on_sort)
         k if k.starts_with("g/") =>
-        pm_narrow_group_block(b, table_items, fn() { k })
+        pm_narrow_group_block(b, group_header, table_items, fn() { k })
         k if k.starts_with("r/") =>
-        pm_narrow_row_block(b, core, only == "", table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips)
+        pm_narrow_row_block(b, core, choose, only == "", table_items, group_quotas, fn() { k }, batch, stations_list, open_single_policy, loading_key, tips)
         _ => ()
       }
     }, reused=fn(k) {
@@ -1248,9 +1336,9 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       }
     }, make_reused=fn(b, kind, key) {
       if kind == 1 {
-        pm_narrow_group_block(b, table_items, key)
+        pm_narrow_group_block(b, group_header, table_items, key)
       } else {
-        pm_narrow_row_block(b, core, only == "", table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips)
+        pm_narrow_row_block(b, core, choose, only == "", table_items, group_quotas, key, batch, stations_list, open_single_policy, loading_key, tips)
       }
     })
   }, on_back=on_back, frame=framed, width?=width, max_width=920.0, loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1365,7 +1453,7 @@ fn pm_narrow_check_top(v : view::View, pad : Double) -> Double {
 
 ///|
 /// Wide virtualized `data_table_node` row (reused across keys via reactive `key()`).
-fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_col : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer, st_w : () -> Option[Double], status_w : () -> Option[Double], share_w : () -> Option[Double]) -> Unit {
+fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, choose : (codec::Json, Bool) -> Unit, labels_col : Bool, inline_labels : Bool, show_station_col : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer, st_w : () -> Option[Double], status_w : () -> Option[Double], share_w : () -> Option[Double]) -> Unit {
   let last : signals::Ref[Option[(codec::Json, String)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match table_items.get(key()) {
@@ -1420,7 +1508,7 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
   let toggle_pick = fn() {
     let k = signals::untracked(row_key)
     if signals::untracked(selectable) && !signals::untracked(fn() { batch.busy.get() }) {
-      if signals::untracked(row_val) is Some(r) { batch.choose(r, !signals::untracked(fn() { batch.picked(k) })) }
+      if signals::untracked(row_val) is Some(r) { choose(r, !signals::untracked(fn() { batch.picked(k) })) }
     }
   }
   tr.view().lines_up(.By(fn() { Some(if multi_line() { .Start } else { .Middle }) }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1429,7 +1517,7 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
     let cb = sf::check_node_of(l, fn() { batch.picked(row_key()) }, fn(on) {
       let k = signals::untracked(row_key)
       if signals::untracked(selectable) && !batch.busy.get() {
-        if signals::untracked(row_val) is Some(r) { batch.choose(r, on) }
+        if signals::untracked(row_val) is Some(r) { choose(r, on) }
       }
     }, name, disabled=fn() { !selectable() || batch.busy.get() }, loc="src/sfpages/profiles_manage.pion@stillfail")
     cb.margin(.By(fn() { if multi_line() { (0.0, pm_first_line_top(cb, 10.0), 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1476,12 +1564,14 @@ fn pm_wide_table_row(tr : sf::DataTableRow, core : settings::Core, show_station_
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
       |> ignore
+      if inline_labels { pm_label_chips(txt, row_val) }
       txt.show(has_why, fn(nt) {
         sf::words_node(nt, why_text, fn() { sf::theme().rows.note }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/profiles_manage.pion@stillfail")
+  if labels_col { tr.cell(width=fn() { Some(112.0) }, fn(c) { pm_label_chips(c, row_val) }) }
   // Col 2: Station (workspace mode only)
   if show_station_col {
     tr.cell(width=st_w, fn(c) {
@@ -1584,14 +1674,13 @@ fn pm_narrow_head_block(b : view::View, all_selected : () -> Bool, on_toggle_all
 
 ///|
 /// Narrow group subheader block inside the table card (reused across `"g/..."` keys).
-fn pm_narrow_group_block(b : view::View, table_items : signals::KeyedList[String, (String, PmTableItem)], key : () -> String) -> Unit {
+fn pm_narrow_group_block(b : view::View, header : (view::View, () -> String) -> Unit, table_items : signals::KeyedList[String, (String, PmTableItem)], key : () -> String) -> Unit {
   let info = signals::computed(fn(_) {
     match table_items.get(key()) {
       Option::Some((_, PmGroup(t, _, fg))) => (t, fg)
       _ => ("", true)
     }
   }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }, loc="src/sfpages/profiles_manage.pion@stillfail")
-  let title = fn() { info.get().0 }
   let first_group = fn() { info.get().1 }
   b.grow(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
   let inset = ui::Space::S3_5.px()
@@ -1605,7 +1694,7 @@ fn pm_narrow_group_block(b : view::View, table_items : signals::KeyedList[String
       .width_share(.Is(1.0), loc="src/sfpages/profiles_manage.pion@stillfail")
       .padding(.By(fn() { (inset, if first_group() { 12.0 } else { 14.0 }, inset, 4.0) }), loc="src/sfpages/profiles_manage.pion@stillfail")
       |> ignore
-      sf::words_node(row, title, fn() { sf::theme().chat_list.heading_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+      header(row, key)
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/profiles_manage.pion@stillfail")
@@ -1615,7 +1704,7 @@ fn pm_narrow_group_block(b : view::View, table_items : signals::KeyedList[String
 /// Narrow virtualized table row block: fixed two-column header line `[checkbox] [icon + name] [共享 >]` (never wraps
 /// the right action button below the account name) with station/status metadata and group-aligned quota capsules
 /// flush-left under the provider mark and crisp hairline separators between sibling rows.
-fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer) -> Unit {
+fn pm_narrow_row_block(b : view::View, core : settings::Core, choose : (codec::Json, Bool) -> Unit, show_station : Bool, table_items : signals::KeyedList[String, (String, PmTableItem)], group_quotas : signals::KeyedList[String, (String, Array[Option[codec::Json]])], key : () -> String, batch : ProfilesBatch, stations : () -> Array[codec::Json], on_edit_one : (codec::Json) -> Unit, loading_key : signals::Signal[String], tips : sf::TipLayer) -> Unit {
   let last : signals::Ref[Option[(codec::Json, sf::CardPiece, Bool, String)]] = signals::ref_new(Option::None)
   let now = signals::computed(fn(_) {
     match table_items.get(key()) {
@@ -1689,7 +1778,7 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
   let toggle_pick = fn() {
     let k = signals::untracked(row_key)
     if signals::untracked(selectable) && !signals::untracked(fn() { batch.busy.get() }) {
-      if signals::untracked(row_val) is Some(r) { batch.choose(r, !signals::untracked(fn() { batch.picked(k) })) }
+      if signals::untracked(row_val) is Some(r) { choose(r, !signals::untracked(fn() { batch.picked(k) })) }
     }
   }
   let inset = ui::Space::S3_5.px()
@@ -1705,7 +1794,7 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
       let cb = sf::check_node_of(row, fn() { batch.picked(row_key()) }, fn(on) {
         let k = signals::untracked(row_key)
         if signals::untracked(selectable) && !batch.busy.get() {
-          if signals::untracked(row_val) is Some(r) { batch.choose(r, on) }
+          if signals::untracked(row_val) is Some(r) { choose(r, on) }
         }
       }, name, disabled=fn() { !selectable() || batch.busy.get() }, loc="src/sfpages/profiles_manage.pion@stillfail")
       cb.margin(.By(fn() { (0.0, pm_narrow_check_top(cb, 4.0), 0.0, 0.0) }), loc="src/sfpages/profiles_manage.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
@@ -1762,6 +1851,7 @@ fn pm_narrow_row_block(b : view::View, core : settings::Core, show_station : Boo
           pm_build_share_action(head_row, core, row_val, row_key, name, shareable, batch, on_edit_one, loading_key, compact=true)
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
         |> ignore
+        pm_label_chips(col, row_val)
         // Line 2: station name and/or non-chip status, flush-left under the provider mark (separate nodes, no `·`).
         if show_station {
           col.box(fn(meta) {

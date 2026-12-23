@@ -4,6 +4,10 @@
 // printed by the test). Counted 2026-11-11 on the values of client/core-ts/test/real-size.ts; the chats' screens and
 // those a mode puts a sheet or panel up on counted again that day, once the workspace was held as a device holds it (a
 // chat asked `compact`, the sheet or panel reading the real values too).
+// Raised once, 2026-12-23 (#15212): compact single-row narrow toolbar (search + filter + display) frees viewport
+// height and pulls an extra virtualized row into phone profiles-manage, alongside group checkboxes/counts and
+// label-chip slots (1037/747/158 -> 1120/807/184); wide profiles-manage profiles/down fell 105 -> 84 bindings and
+// (18, 97, 111, 14, 0, 0) -> (13, 80, 92, 11, 0, 0).
 // Raised once, 2026-12-18: Home's list the Arc sidebar's alone (its folders' headings and the pinned at its top, in
 // place of the list by time): a wide window's sidebar, beside every page, measures the folders' names it shows (the
 // most frame's words up 10 to 20), its rows and blocks fewer.

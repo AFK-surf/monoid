@@ -6395,14 +6395,22 @@ let words_keys : String =
 "web-pages.jobs.none\u{1e}" +
 "web-pages.jobs.title\u{1e}" +
 "web-pages.labels.add\u{1e}" +
+"web-pages.labels.addOption\u{1e}" +
+"web-pages.labels.apply\u{1e}" +
+"web-pages.labels.applyPlain\u{1e}" +
 "web-pages.labels.clear\u{1e}" +
+"web-pages.labels.create\u{1e}" +
+"web-pages.labels.empty\u{1e}" +
 "web-pages.labels.invalid\u{1e}" +
 "web-pages.labels.key\u{1e}" +
 "web-pages.labels.limit\u{1e}" +
 "web-pages.labels.local\u{1e}" +
-"web-pages.labels.merge\u{1e}" +
+"web-pages.labels.newGroup\u{1e}" +
 "web-pages.labels.note\u{1e}" +
+"web-pages.labels.search\u{1e}" +
+"web-pages.labels.showMore\u{1e}" +
 "web-pages.labels.title\u{1e}" +
+"web-pages.labels.undo\u{1e}" +
 "web-pages.labels.upgrade\u{1e}" +
 "web-pages.labels.value\u{1e}" +
 "web-pages.localStation.disk\u{1e}" +
@@ -6801,12 +6809,19 @@ let words_keys : String =
 "web-pages.profiles.manage.allStations\u{1e}" +
 "web-pages.profiles.manage.allStatus\u{1e}" +
 "web-pages.profiles.manage.allTypes\u{1e}" +
+"web-pages.profiles.manage.columns\u{1e}" +
 "web-pages.profiles.manage.delete\u{1e}" +
 "web-pages.profiles.manage.deleteBody\u{1e}" +
 "web-pages.profiles.manage.deleteBodySkip\u{1e}" +
 "web-pages.profiles.manage.deleteDone\u{1e}" +
 "web-pages.profiles.manage.deleteTitle\u{1e}" +
+"web-pages.profiles.manage.display\u{1e}" +
+"web-pages.profiles.manage.filter\u{1e}" +
+"web-pages.profiles.manage.groupBy\u{1e}" +
 "web-pages.profiles.manage.groupByProvider\u{1e}" +
+"web-pages.profiles.manage.is\u{1e}" +
+"web-pages.profiles.manage.isNot\u{1e}" +
+"web-pages.profiles.manage.labelled\u{1e}" +
 "web-pages.profiles.manage.more\u{1e}" +
 "web-pages.profiles.manage.moveAction\u{1e}" +
 "web-pages.profiles.manage.moveConfirmBody\u{1e}" +
@@ -6819,13 +6834,21 @@ let words_keys : String =
 "web-pages.profiles.manage.moveSkip\u{1e}" +
 "web-pages.profiles.manage.moveTitle\u{1e}" +
 "web-pages.profiles.manage.moveTo\u{1e}" +
+"web-pages.profiles.manage.noGroup\u{1e}" +
+"web-pages.profiles.manage.noPlan\u{1e}" +
+"web-pages.profiles.manage.plan\u{1e}" +
+"web-pages.profiles.manage.provider\u{1e}" +
 "web-pages.profiles.manage.refreshDone\u{1e}" +
+"web-pages.profiles.manage.reset\u{1e}" +
+"web-pages.profiles.manage.search\u{1e}" +
 "web-pages.profiles.manage.singleUnavailable\u{1e}" +
 "web-pages.profiles.manage.skipShare\u{1e}" +
 "web-pages.profiles.manage.stationGone\u{1e}" +
 "web-pages.profiles.manage.statusCol\u{1e}" +
 "web-pages.profiles.manage.statusIssue\u{1e}" +
 "web-pages.profiles.manage.statusOk\u{1e}" +
+"web-pages.profiles.manage.unlabelled\u{1e}" +
+"web-pages.profiles.manage.unset\u{1e}" +
 "web-pages.profiles.manual\u{1e}" +
 "web-pages.profiles.manualDisabledCount\u{1e}" +
 "web-pages.profiles.manualDisabledSection\u{1e}" +
@@ -11891,16 +11914,24 @@ let en_packed : String =
 "Nothing is running in the background\u{1e}" +
 "Background jobs\u{1e}" +
 "Add label\u{1e}" +
+"New option\u{1e}" +
+"Apply ({n})\u{1e}" +
+"Apply\u{1e}" +
 "Clear all\u{1e}" +
-"Enter a unique key for each label.\u{1e}" +
-"Key\u{1e}" +
+"Create \"{label}\"\u{1e}" +
+"No matching labels\u{1e}" +
+"Enter a unique label name.\u{1e}" +
+"Label\u{1e}" +
 "Use up to 64 labels.\u{1e}" +
 "Only admins of the home workspace can edit labels.\u{1e}" +
-"Add or update\u{1e}" +
-"Add, update or remove labels by key.\u{1e}" +
+"New group \"{label}\"\u{1e}" +
+"Add or remove labels across selected accounts\u{1e}" +
+"Search or add label\u{1e}" +
+"Show remaining changes ({n})\u{1e}" +
 "Labels\u{1e}" +
+"Undo\u{1e}" +
 "Update this station to edit labels.\u{1e}" +
-"Value (blank means true)\u{1e}" +
+"Value (optional)\u{1e}" +
 "There is not enough disk space to install the station. Free up some space, then try again.\u{1e}" +
 "The install did not finish (the installer exited with {code}). Open the log to see why, then try again.\u{1e}" +
 "The network failed while downloading the station: {said}. Check your network or proxy settings, then try again.\u{1e}" +
@@ -12297,12 +12328,19 @@ let en_packed : String =
 "All stations\u{1e}" +
 "All statuses\u{1e}" +
 "All types\u{1e}" +
+"Columns\u{1e}" +
 "Delete\u{1e}" +
 "Permanently deletes {n} accounts: {list}. This can't be undone.\u{1f}Permanently deletes 1 account: {list}. This can't be undone.\u{1e}" +
 "Permanently deletes {n} accounts (skipping {skip} machine-hosted): {list}. This can't be undone.\u{1f}Permanently deletes 1 account (skipping {skip} machine-hosted): {list}. This can't be undone.\u{1e}" +
 "Deleted {n} accounts\u{1f}Deleted 1 account\u{1e}" +
 "Delete accounts\u{1e}" +
+"Display\u{1e}" +
+"Filter\u{1e}" +
+"Group by\u{1e}" +
 "Group by provider\u{1e}" +
+"is\u{1e}" +
+"is not\u{1e}" +
+"Labelled\u{1e}" +
 "More actions\u{1e}" +
 "Move\u{1e}" +
 "These accounts will be hosted on {station} after moving.\u{1e}" +
@@ -12315,13 +12353,21 @@ let en_packed : String =
 "{n} selected accounts can't be moved (machine login or unsupported station) and will be skipped.\u{1f}1 selected account can't be moved (machine login or unsupported station) and will be skipped.\u{1e}" +
 "Move to station\u{1e}" +
 "Move\u{1e}" +
+"No grouping\u{1e}" +
+"No plan\u{1e}" +
+"Plan\u{1e}" +
+"Provider\u{1e}" +
 "Refreshed status & quota for {n} accounts\u{1f}Refreshed status & quota for 1 account\u{1e}" +
+"Reset\u{1e}" +
+"Search accounts\u{1e}" +
 "Couldn't load the latest sharing settings for this account. Try again.\u{1e}" +
 "Applies to {ok}, skipping {skip} that can't be shared\u{1f}Applies to {ok}, skipping 1 that can't be shared\u{1e}" +
 "This station is no longer in the workspace\u{1e}" +
 "Status\u{1e}" +
 "Needs attention\u{1e}" +
 "Healthy\u{1e}" +
+"Unlabelled\u{1e}" +
+"Unset\u{1e}" +
 "Or sign in manually on the server\u{1e}" +
 "Manually disabled ({n})\u{1e}" +
 "Manually disabled\u{1e}" +
@@ -17375,16 +17421,24 @@ let ja_packed : String =
 "実行中のバックグラウンドジョブはありません\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
 "ラベルを追加\u{1e}" +
+"新しい値\u{1e}" +
+"適用 ({n})\u{1e}" +
+"適用\u{1e}" +
 "すべて削除\u{1e}" +
-"空欄や重複のないキーを入力してください。\u{1e}" +
-"キー\u{1e}" +
+"「{label}」を作成\u{1e}" +
+"一致するラベルはありません\u{1e}" +
+"ラベル名は空または重複できません。\u{1e}" +
+"ラベル名\u{1e}" +
 "ラベルは 64 個までです。\u{1e}" +
 "ホーム workspace の管理者のみ編集できます。\u{1e}" +
-"追加・更新\u{1e}" +
-"キーを指定してラベルを追加、更新、削除します。\u{1e}" +
+"グループ「{label}」を作成\u{1e}" +
+"選択したアカウントのラベルを一括で追加・削除\u{1e}" +
+"検索または追加\u{1e}" +
+"残りの変更を表示（{n} 件）\u{1e}" +
 "ラベル\u{1e}" +
+"元に戻す\u{1e}" +
 "ラベルを編集するには station を更新してください。\u{1e}" +
-"値（空欄は true）\u{1e}" +
+"値（任意）\u{1e}" +
 "ディスク容量が足りず、station をインストールできませんでした。空き容量を確保してから再試行してください。\u{1e}" +
 "インストールが完了しませんでした（インストーラーの終了コード {code}）。ログで原因を確認してから再試行してください。\u{1e}" +
 "station のダウンロード中にネットワークエラーが発生しました：{said}。ネットワークまたはプロキシの設定を確認してから再試行してください。\u{1e}" +
@@ -17781,12 +17835,19 @@ let ja_packed : String =
 "すべての station\u{1e}" +
 "すべてのステータス\u{1e}" +
 "すべての種類\u{1e}" +
+"表示する列\u{1e}" +
 "削除\u{1e}" +
 "次の {n} 件のアカウントを完全に削除します：{list}。この操作は取り消せません。\u{1f}次の 1 件のアカウントを完全に削除します：{list}。この操作は取り消せません。\u{1e}" +
 "次の {n} 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。\u{1f}次の 1 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。\u{1e}" +
 "{n} 件のアカウントを削除しました\u{1f}1 件のアカウントを削除しました\u{1e}" +
 "アカウントを削除\u{1e}" +
+"表示\u{1e}" +
+"絞り込み\u{1e}" +
+"グループ化\u{1e}" +
 "プロバイダー別にグループ化\u{1e}" +
+"一致\u{1e}" +
+"除外\u{1e}" +
+"ラベルあり\u{1e}" +
 "その他の操作\u{1e}" +
 "移動\u{1e}" +
 "移動後、これらのアカウントは {station} でホストされます。\u{1e}" +
@@ -17799,13 +17860,21 @@ let ja_packed : String =
 "選択したアカウントのうち {n} 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。\u{1f}選択したアカウントのうち 1 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。\u{1e}" +
 "別の station に移動\u{1e}" +
 "移動\u{1e}" +
+"グループ化しない\u{1e}" +
+"プランなし\u{1e}" +
+"プラン\u{1e}" +
+"プロバイダー\u{1e}" +
 "{n} 件のアカウントのステータスと利用枠を更新しました\u{1f}1 件のアカウントのステータスと利用枠を更新しました\u{1e}" +
+"リセット\u{1e}" +
+"アカウントを検索\u{1e}" +
 "このアカウントの最新の共有設定を読み込めませんでした。もう一度お試しください\u{1e}" +
 "{ok} 件のアカウントに適用し、共有非対応の {skip} 件をスキップします\u{1f}{ok} 件のアカウントに適用し、共有非対応の 1 件をスキップします\u{1e}" +
 "この station はワークスペースから削除されています\u{1e}" +
 "ステータス\u{1e}" +
 "要確認\u{1e}" +
 "正常\u{1e}" +
+"ラベルなし\u{1e}" +
+"未設定\u{1e}" +
 "サーバー上で手動サインインすることもできます\u{1e}" +
 "手動で無効化、{n} 件\u{1e}" +
 "手動で無効化\u{1e}" +
@@ -22859,16 +22928,24 @@ let ko_packed : String =
 "실행 중인 백그라운드 작업이 없습니다\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "라벨 추가\u{1e}" +
+"새 항목\u{1e}" +
+"적용 ({n})\u{1e}" +
+"적용\u{1e}" +
 "모두 지우기\u{1e}" +
-"키는 비워 두거나 중복할 수 없습니다.\u{1e}" +
-"키\u{1e}" +
+"\"{label}\" 만들기\u{1e}" +
+"일치하는 라벨 없음\u{1e}" +
+"라벨 이름은 비어 있거나 중복될 수 없습니다.\u{1e}" +
+"라벨 이름\u{1e}" +
 "라벨은 최대 64개까지 추가할 수 있습니다.\u{1e}" +
 "홈 workspace 관리자만 편집할 수 있습니다.\u{1e}" +
-"추가 / 업데이트\u{1e}" +
-"키별로 라벨을 추가, 업데이트 또는 삭제합니다.\u{1e}" +
+"\"{label}\" 그룹 만들기\u{1e}" +
+"선택한 계정의 라벨을 일괄 추가하거나 제거\u{1e}" +
+"검색 또는 추가\u{1e}" +
+"남은 변경 사항 {n}개 보기\u{1e}" +
 "라벨\u{1e}" +
+"되돌리기\u{1e}" +
 "라벨을 편집하려면 station을 업데이트하세요.\u{1e}" +
-"값 (비우면 true)\u{1e}" +
+"값(선택)\u{1e}" +
 "디스크 공간이 부족해 station을 설치하지 못했습니다. 공간을 확보한 뒤 다시 시도하세요.\u{1e}" +
 "설치가 완료되지 않았습니다(설치 프로그램 종료 코드 {code}). 로그를 열어 원인을 확인한 뒤 다시 시도하세요.\u{1e}" +
 "station을 다운로드하는 중 네트워크 오류가 발생했습니다: {said}. 네트워크 또는 프록시 설정을 확인한 뒤 다시 시도하세요.\u{1e}" +
@@ -23265,12 +23342,19 @@ let ko_packed : String =
 "모든 station\u{1e}" +
 "모든 상태\u{1e}" +
 "모든 유형\u{1e}" +
+"표시할 열\u{1e}" +
 "삭제\u{1e}" +
 "계정 {n}개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다.\u{1f}계정 1개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
 "계정 {n}개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다.\u{1f}계정 1개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
 "계정 {n}개 삭제됨\u{1f}계정 1개 삭제됨\u{1e}" +
 "계정 삭제\u{1e}" +
+"보기\u{1e}" +
+"필터\u{1e}" +
+"그룹 기준\u{1e}" +
 "제공업체별로 그룹화\u{1e}" +
+"일치\u{1e}" +
+"제외\u{1e}" +
+"라벨 있음\u{1e}" +
 "추가 작업\u{1e}" +
 "이동\u{1e}" +
 "이동 후 이 계정들은 {station}에서 호스팅됩니다.\u{1e}" +
@@ -23283,13 +23367,21 @@ let ko_packed : String =
 "선택한 계정 중 {n}개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다.\u{1f}선택한 계정 중 1개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다.\u{1e}" +
 "다른 station으로 이동\u{1e}" +
 "이동\u{1e}" +
+"그룹 없음\u{1e}" +
+"요금제 없음\u{1e}" +
+"요금제\u{1e}" +
+"제공업체\u{1e}" +
 "계정 {n}개의 상태 및 한도 새로고침됨\u{1f}계정 1개의 상태 및 한도 새로고침됨\u{1e}" +
+"재설정\u{1e}" +
+"계정 검색\u{1e}" +
 "이 계정의 최신 공유 설정을 불러올 수 없습니다. 잠시 후 다시 시도하세요.\u{1e}" +
 "계정 {ok}개에 적용되며, 공유를 지원하지 않는 {skip}개는 건너뜁니다\u{1f}계정 {ok}개에 적용되며, 공유를 지원하지 않는 1개는 건너뜁니다\u{1e}" +
 "이 station은 더 이상 워크스페이스에 없습니다\u{1e}" +
 "상태\u{1e}" +
 "확인 필요\u{1e}" +
 "정상\u{1e}" +
+"라벨 없음\u{1e}" +
+"미설정\u{1e}" +
 "서버에서 직접 수동으로 로그인할 수도 있습니다\u{1e}" +
 "수동 비활성화 ({n})\u{1e}" +
 "수동 비활성화\u{1e}" +
@@ -28343,16 +28435,24 @@ let zh_packed : String =
 "现在没有运行中的后台任务\u{1e}" +
 "后台任务\u{1e}" +
 "添加标签\u{1e}" +
+"新选项\u{1e}" +
+"应用 ({n})\u{1e}" +
+"应用\u{1e}" +
 "清空\u{1e}" +
-"键不能为空或重复。\u{1e}" +
-"键\u{1e}" +
+"新建标签 \"{label}\"\u{1e}" +
+"没有匹配的标签\u{1e}" +
+"标签名不能为空或重复。\u{1e}" +
+"标签名\u{1e}" +
 "最多添加 64 个标签。\u{1e}" +
 "仅所属 workspace 的管理员可编辑。\u{1e}" +
-"添加 / 更新\u{1e}" +
-"按键添加、更新或移除标签。\u{1e}" +
+"新建分组 \"{label}\"\u{1e}" +
+"批量添加或移除账号标签\u{1e}" +
+"搜索或新建\u{1e}" +
+"查看剩余 {n} 项更改\u{1e}" +
 "标签\u{1e}" +
+"撤销\u{1e}" +
 "更新此 station 后即可编辑标签。\u{1e}" +
-"值（留空为 true）\u{1e}" +
+"值（可选）\u{1e}" +
 "磁盘空间不够，station 没能装好。腾出空间后重试。\u{1e}" +
 "安装没有完成（安装程序退出码 {code}）。可以打开日志查看原因，再重试。\u{1e}" +
 "下载 station 时网络出错：{said}。检查网络或代理设置后重试。\u{1e}" +
@@ -28749,12 +28849,19 @@ let zh_packed : String =
 "全部 station\u{1e}" +
 "全部状态\u{1e}" +
 "全部类型\u{1e}" +
+"显示列\u{1e}" +
 "删除\u{1e}" +
 "将永久删除以下账号（共 {n} 个）：{list}。此操作不可撤销。\u{1f}将永久删除以下账号（共 1 个）：{list}。此操作不可撤销。\u{1e}" +
 "将永久删除以下 {n} 个账号，并跳过 {skip} 个本机登录：{list}。此操作不可撤销。\u{1f}将永久删除以下 1 个账号，并跳过 {skip} 个本机登录：{list}。此操作不可撤销。\u{1e}" +
 "已删除 {n} 个账号\u{1f}已删除 1 个账号\u{1e}" +
 "删除账号\u{1e}" +
+"显示\u{1e}" +
+"筛选\u{1e}" +
+"分组依据\u{1e}" +
 "按服务商分组\u{1e}" +
+"是\u{1e}" +
+"不是\u{1e}" +
+"已打标\u{1e}" +
 "更多操作\u{1e}" +
 "迁移\u{1e}" +
 "迁移后这些账号将由 {station} 托管。\u{1e}" +
@@ -28767,13 +28874,21 @@ let zh_packed : String =
 "已勾选的账号中有 {n} 个无法迁移（本机登录或所在 station 不支持），将自动跳过。\u{1f}已勾选的账号中有 1 个无法迁移（本机登录或所在 station 不支持），将自动跳过。\u{1e}" +
 "迁移到其他 station\u{1e}" +
 "迁移\u{1e}" +
+"无分组\u{1e}" +
+"无套餐\u{1e}" +
+"套餐\u{1e}" +
+"服务商\u{1e}" +
 "已刷新 {n} 个账号的状态与额度\u{1f}已刷新 1 个账号的状态与额度\u{1e}" +
+"重置\u{1e}" +
+"搜索账号\u{1e}" +
 "未能读取该账号的最新共享设置，请稍后重试\u{1e}" +
 "将更新 {ok} 个账号，跳过 {skip} 个（不支持共享）\u{1f}将更新 {ok} 个账号，跳过 1 个（不支持共享）\u{1e}" +
 "该 station 已从工作区移除\u{1e}" +
 "状态\u{1e}" +
 "需关注\u{1e}" +
 "正常\u{1e}" +
+"未打标\u{1e}" +
+"未设置\u{1e}" +
 "也可以在服务器上手动登录\u{1e}" +
 "手动停用，{n} 个账号\u{1e}" +
 "手动停用\u{1e}" +
@@ -33827,16 +33942,24 @@ let zh_tw_packed : String =
 "目前沒有執行中的背景任務\u{1e}" +
 "背景任務\u{1e}" +
 "新增標籤\u{1e}" +
+"新選項\u{1e}" +
+"套用 ({n})\u{1e}" +
+"套用\u{1e}" +
 "清空\u{1e}" +
-"鍵不可空白或重複。\u{1e}" +
-"鍵\u{1e}" +
+"新增標籤 \"{label}\"\u{1e}" +
+"沒有符合的標籤\u{1e}" +
+"標籤名不能為空或重複。\u{1e}" +
+"標籤名\u{1e}" +
 "最多新增 64 個標籤。\u{1e}" +
 "僅所屬 workspace 的管理員可編輯。\u{1e}" +
-"新增 / 更新\u{1e}" +
-"按鍵新增、更新或移除標籤。\u{1e}" +
+"新增群組 \"{label}\"\u{1e}" +
+"批次新增或移除帳號標籤\u{1e}" +
+"搜尋或新增\u{1e}" +
+"查看剩餘 {n} 項變更\u{1e}" +
 "標籤\u{1e}" +
+"復原\u{1e}" +
 "更新此 station 後即可編輯標籤。\u{1e}" +
-"值（留空為 true）\u{1e}" +
+"值（可選）\u{1e}" +
 "磁碟空間不足，station 沒能裝好。騰出空間後重試。\u{1e}" +
 "安裝沒有完成（安裝程式結束碼 {code}）。可以開啟日誌查看原因，再重試。\u{1e}" +
 "下載 station 時網路出錯：{said}。檢查網路或代理設定後重試。\u{1e}" +
@@ -34233,12 +34356,19 @@ let zh_tw_packed : String =
 "全部 station\u{1e}" +
 "全部狀態\u{1e}" +
 "全部類型\u{1e}" +
+"顯示欄位\u{1e}" +
 "刪除\u{1e}" +
 "將永久刪除以下帳號（共 {n} 個）：{list}。此操作無法復原。\u{1f}將永久刪除以下帳號（共 1 個）：{list}。此操作無法復原。\u{1e}" +
 "將永久刪除以下 {n} 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。\u{1f}將永久刪除以下 1 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。\u{1e}" +
 "已刪除 {n} 個帳號\u{1f}已刪除 1 個帳號\u{1e}" +
 "刪除帳號\u{1e}" +
+"顯示\u{1e}" +
+"篩選\u{1e}" +
+"分組依據\u{1e}" +
 "依服務供應商分組\u{1e}" +
+"是\u{1e}" +
+"不是\u{1e}" +
+"已加標籤\u{1e}" +
 "更多操作\u{1e}" +
 "遷移\u{1e}" +
 "遷移後這些帳號將由 {station} 託管。\u{1e}" +
@@ -34251,13 +34381,21 @@ let zh_tw_packed : String =
 "已勾選的帳號中有 {n} 個無法遷移（本機登入或所在 station 不支援），將自動略過。\u{1f}已勾選的帳號中有 1 個無法遷移（本機登入或所在 station 不支援），將自動略過。\u{1e}" +
 "遷移到其他 station\u{1e}" +
 "遷移\u{1e}" +
+"不分組\u{1e}" +
+"無方案\u{1e}" +
+"方案\u{1e}" +
+"服務商\u{1e}" +
 "已重新整理 {n} 個帳號的狀態與額度\u{1f}已重新整理 1 個帳號的狀態與額度\u{1e}" +
+"重設\u{1e}" +
+"搜尋帳號\u{1e}" +
 "未能讀取該帳號的最新共享設定，請稍後重試\u{1e}" +
 "將更新 {ok} 個帳號，略過 {skip} 個（不支援共享）\u{1f}將更新 {ok} 個帳號，略過 1 個（不支援共享）\u{1e}" +
 "該 station 已從工作區移除\u{1e}" +
 "狀態\u{1e}" +
 "需關注\u{1e}" +
 "正常\u{1e}" +
+"未加標籤\u{1e}" +
+"未設定\u{1e}" +
 "也可以在伺服器上手動登入\u{1e}" +
 "手動停用，{n} 個帳號\u{1e}" +
 "手動停用\u{1e}" +

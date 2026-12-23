@@ -1,0 +1,263 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+#derive(Eq)
+struct PmFilter {
+  field : String
+  value : String
+  title : String
+  exclude : Bool
+}
+
+fn pm_field_title(field : String) -> String {
+  match field {
+    "station" => sf::t("web-pages.connect.station")
+    "provider" => sf::t("web-pages.profiles.manage.provider")
+    "status" => sf::t("web-pages.profiles.manage.statusCol")
+    "sharing" => sf::t("web-pages.profiles.sharing.column")
+    "plan" => sf::t("web-pages.profiles.manage.plan")
+    "none" => sf::t("web-pages.profiles.manage.noGroup")
+    _ => sf::t("web-pages.labels.title")
+  }
+}
+
+fn pm_labels(row : codec::Json) -> Option[codec::Json] {
+  settings::field(settings::field(Some(row), "profile"), "labels")
+}
+
+fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Array[(String, String)] {
+  let ev = Some(row)
+  match field {
+    "provider" => {
+      let id = settings::text(ev, "group")
+      let name = settings::text(ev, "groupTitle")
+      [(id, if name == "" { id } else { name })]
+    }
+    "station" => {
+      let id = pb_station(row)
+      [(id, pm_station_name(sts, id))]
+    }
+    "plan" => {
+      let plan = settings::text(settings::field(ev, "profile"), "planText")
+      [(plan, if plan == "" { sf::t("web-pages.profiles.manage.noPlan") } else { plan })]
+    }
+    "status" => if pm_row_has_issue(row) { [("issue", sf::t("web-pages.profiles.manage.statusIssue"))] } else { [("ok", sf::t("web-pages.profiles.manage.statusOk"))] }
+    "sharing" => {
+      if pm_matches_share(row, 4) { return [("pool", profile_pool_label())] }
+      if pm_matches_share(row, 2) { return [("auto", sf::t("web-pages.profiles.sharing.filter.whitelist"))] }
+      if pm_matches_share(row, 3) { return [("manual", sf::t("web-pages.profiles.sharing.filter.custom"))] }
+      [("off", sf::t("web-pages.profiles.sharing.filter.unshared"))]
+    }
+    "labels" => {
+      let pairs = label_pairs(pm_labels(row))
+      if pairs.is_empty() { return [("", sf::t("web-pages.profiles.manage.unlabelled"))] }
+      collections::arr_map(pairs, fn(p) { (p.0.length().to_string() + ":" + p.0 + p.1, label_text(p)) })
+    }
+    _ => {
+      for pair in label_pairs(pm_labels(row)) {
+        if "label/" + pair.0 == field { return [("v/" + pair.1, if pair.1 == "true" { pair.0 } else { pair.1 })] }
+      }
+      [("", sf::t("web-pages.profiles.manage.unset"))]
+    }
+  }
+}
+
+fn pm_matches(row : codec::Json, query : String, filters : Array[PmFilter], sts : Array[codec::Json]) -> Bool {
+  if query != "" {
+    let p = settings::field(Some(row), "profile")
+    let hay = [settings::text(Some(row), "title"), settings::text(p, "name"), settings::text(p, "email"), pm_station_name(sts, pb_station(row))]
+    for pair in label_pairs(pm_labels(row)) {
+      hay.push(pair.0 + "=" + pair.1)
+      if pair.1 != "true" {
+        hay.push(pair.0 + ": " + pair.1)
+        hay.push(pair.0 + ":" + pair.1)
+      }
+    }
+    if !collections::arr_iter(hay).any(fn(x) { utf16::to_lower(x).contains(query) }) { return false }
+  }
+  if filters.is_empty() { return true }
+  for field in ["station", "provider", "status", "sharing", "plan", "labels"] {
+    let mut has_include = false
+    let mut included = false
+    for f in filters {
+      if f.field != field { continue }
+      let hit = collections::arr_iter(pm_values(row, field, sts)).any(fn(x) { x.0 == f.value })
+      if f.exclude {
+        if hit { return false }
+      } else {
+        has_include = true
+        if hit { included = true }
+      }
+    }
+    if has_include && !included { return false }
+  }
+  true
+}
+
+fn pm_filter_parts(f : PmFilter) -> (String, String, String) {
+  if f.field == "labels" {
+    if f.value == "" {
+      return (sf::t("web-pages.labels.title"), "", if f.exclude { sf::t("web-pages.profiles.manage.labelled") } else { sf::t("web-pages.profiles.manage.unlabelled") })
+    }
+    let op = if f.exclude { sf::t("web-pages.profiles.manage.isNot") } else { sf::t("web-pages.profiles.manage.is") }
+    let idx = f.title.index_of(": ")
+    if idx >= 0 {
+      let k = utf16::slice(f.title, 0, idx)
+      let v = utf16::slice(f.title, idx + 2, f.title.length())
+      return (k, op, v)
+    } else {
+      return (sf::t("web-pages.labels.title"), op, f.title)
+    }
+  }
+  let op = if f.exclude { sf::t("web-pages.profiles.manage.isNot") } else { sf::t("web-pages.profiles.manage.is") }
+  let display_val = if f.field == "sharing" && f.value == "pool" { profile_pool_label() } else { f.title }
+  (pm_field_title(f.field), op, display_val)
+}
+
+fn pm_filter_pill_node(parent : view::View, f_now : () -> PmFilter, on_flip : () -> Unit, on_pick : (view::View) -> Unit, on_remove : () -> Unit) -> Unit {
+  let pill_h = sf::button_height()
+  let pill_r = fn() { sf::look_corner(10.0) }
+  let sep = fn(r : view::View) {
+    r.box(fn(d) {
+      d.width(.Is(Some(sf::rule_w))).height(.Is(Some(pill_h))).shrink(.Is(0.0)).ground(.By(fn() { sf::rule_color() })) |> ignore
+    }) |> ignore
+  }
+  let parts = fn() { pm_filter_parts(f_now()) }
+  let seg_style = fn() { ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=false) }
+  let key_style = fn() { ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=false) }
+  parent.box(fn(pill) {
+    pill
+    .row(.Is(true))
+    .height(.Is(Some(pill_h)))
+    .lines_up(.Is(Some(.Middle)))
+    .radius(.By(pill_r))
+    .clips(.Is(true))
+    .ground(.By(fn() {
+      let t = sf::theme()
+      if t.dark { t.p.raised } else { t.p.canvas }
+    }))
+    .edge(.By(fn() { (1.0, sf::theme().p.line_strong) }))
+    |> ignore
+    // Segment 1: property / label group name
+    pill.box(fn(kbox) {
+      kbox.row(.Is(true)).height(.Is(Some(pill_h))).padding(.Is((9.0, 0.0, 8.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+      sf::words_node(kbox, fn() { parts().0 }, key_style) |> ignore
+    }) |> ignore
+    sep(pill)
+    // Segment 2: clickable operator (is <-> is not) for valued filters
+    pill.show(at_once=true, fn() { parts().1 != "" }, fn(opw) {
+      opw.row(.Is(true)).height(.Is(Some(pill_h))).lines_up(.Is(Some(.Middle))) |> ignore
+      sf::action_box_node(opw, fn() { parts().1 }, fn(_) { on_flip() }, fn(btn) {
+        btn.row(.Is(true)).height(.Is(Some(pill_h))).padding(.Is((8.0, 0.0, 8.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        btn.radius(.By(pill_r)) |> ignore
+        sf::hover_ground_node(btn)
+        sf::words_node(btn, fn() { parts().1 }, key_style) |> ignore
+      }) |> ignore
+      sep(opw)
+    })
+    // Segment 3: clickable value (flips labelled <-> unlabelled, or opens field picker to change value)
+    sf::action_box_node(pill, fn() { parts().2 }, fn(at) {
+      if signals::untracked(fn() { f_now().field == "labels" && f_now().value == "" }) {
+        on_flip()
+      } else {
+        on_pick(at)
+      }
+    }, fn(btn) {
+      btn.row(.Is(true)).height(.Is(Some(pill_h))).padding(.Is((8.0, 0.0, 9.0, 0.0))).gap(.Is(6.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      btn.radius(.By(pill_r)) |> ignore
+      sf::hover_ground_node(btn)
+      btn.show(at_once=true, fn() {
+        let f = f_now()
+        f.field == "labels" && f.value != ""
+      }, fn(db) {
+        pb_label_dot_node(db, fn() {
+          let f = f_now()
+          let idx = f.title.index_of(": ")
+          if idx >= 0 { utf16::slice(f.title, 0, idx) } else { f.title }
+        }, size=6.0)
+      })
+      sf::words_node(btn, fn() { parts().2 }, seg_style) |> ignore
+    }) |> ignore
+    sep(pill)
+    // Segment 4: remove button (tight optical end inset)
+    sf::action_box_node(pill, fn() { sf::t("common.delete") }, fn(_) { on_remove() }, fn(btn) {
+      btn.row(.Is(true)).width(.Is(Some(24.0))).height(.Is(Some(pill_h))).lines_up(.Is(Some(.Middle))).justify(.Middle) |> ignore
+      btn.radius(.By(pill_r)) |> ignore
+      sf::hover_ground_node(btn)
+      pb_invar_icon_node(btn, "close", 12.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+    }) |> ignore
+  }) |> ignore
+}
+
+fn pm_menu_button(bar : view::View, title : () -> String, items : () -> Array[Option[sf::MenuItem]]) -> Unit {
+  sf::action_box_node(bar, title, fn(at) { sf::menu(items(), from=sf::Beside::Node(at)) }, fn(btn) {
+    sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+    sf::hover_ground_node(btn)
+    sf::words_node(btn, title, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+    pb_invar_icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+  }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+}
+
+fn pm_label_chips(v : view::View, row : () -> Option[codec::Json]) -> Unit {
+  let pairs = fn() { label_pairs(settings::field(settings::field(row(), "profile"), "labels")) }
+  v.show(at_once=true, fn() { !pairs().is_empty() }, fn(line) {
+    sf::style_node(line, fn() { pf_tags() })
+    line.min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
+    line.box(fn(tag) {
+      sf::tag_node(tag, fn() { let xs = pairs(); if xs.is_empty() { "" } else { label_text(xs[0]) } })
+    }) |> ignore
+    line.show(at_once=true, fn() { pairs().length() > 1 }, fn(more) {
+      sf::tag_node(more, fn() { "+" + (pairs().length() - 1).to_string() })
+    })
+  })
+}
+
+fn pm_label_sections(rows : Array[codec::Json]) -> (Array[(String, String)], Array[(String, Array[(String, String)])]) {
+  let seen : Map[String, Bool] = Map::new()
+  let by_key : Map[String, Array[String]] = Map::new()
+  let has_val : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  for row in rows {
+    for pair in label_pairs(pm_labels(row)) {
+      let id = pb_label_entry_id(pair.0, pair.1)
+      if seen.contains(id) { continue }
+      seen.set(id, true)
+      if !by_key.contains(pair.0) {
+        keys.push(pair.0)
+        by_key.set(pair.0, [])
+      }
+      if let Some(vs) = by_key.get(pair.0) { vs.push(pair.1) }
+      if pair.1 != "true" { has_val.set(pair.0, true) }
+    }
+  }
+  let less_str = fn(a : String, b : String) -> Bool { utf16::to_lower(a) < utf16::to_lower(b) }
+  for i in 1..<keys.length() {
+    let k = keys[i]
+    let mut j = i
+    while j > 0 && less_str(k, keys[j - 1]) { keys[j] = keys[j - 1]; j -= 1 }
+    keys[j] = k
+  }
+  let standalone : Array[(String, String)] = []
+  let groups : Array[(String, Array[(String, String)])] = []
+  for k in keys {
+    let vs = by_key.get(k).unwrap_or([])
+    for i in 1..<vs.length() {
+      let v = vs[i]
+      let mut j = i
+      while j > 0 && less_str(v, vs[j - 1]) { vs[j] = vs[j - 1]; j -= 1 }
+      vs[j] = v
+    }
+    if has_val.contains(k) {
+      groups.push((k, collections::arr_map(vs, fn(v) { (k, v) })))
+    } else {
+      standalone.push((k, "true"))
+    }
+  }
+  (standalone, groups)
+}

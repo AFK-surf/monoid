@@ -20,6 +20,12 @@ fn pil_answers(core : ClientCore) -> String {
     _ => panic("no profiles")
   }
   pir_must(present::cj_arr(list, "items").length() > 0, "nonempty profiles")
+  let mut labeled = 0
+  for item in present::cj_arr(list, "items") {
+    let labels = present::cj_at(present::cj_at(item, "profile"), "labels")
+    if present::cj_string(labels, "team") == Some("alpha") { labeled += 1 }
+  }
+  pir_must(labeled == 1, "profiles topic preserves labels once")
   let whole = core.profiles_whole_items(OPS_WS)
   pir_must(whole.length() > 0, "nonempty whole")
   base_codec::json_stringify(base_codec::json_arr([list, pow_value(core), base_codec::json_arr(whole)]))
@@ -31,7 +37,7 @@ test "profile_item_listed_only migrates v6 slots and preserves topics, bindings 
   core.lang = "en"
   let db = core.db
   let profiles = [
-    pow_profile(1, 0, 30, 1000L),
+    present::cj_with(pow_profile(1, 0, 30, 1000L), "labels", pwt_json("{\"team\":\"alpha\"}")),
     present::cj_with(pow_profile(1, 1, 50, 1000L), "machine", base_codec::json_bool(true)),
     pwt_json("{\"id\":\"c\",\"name\":\"C\",\"runtime\":\"claude\",\"service\":\"colab\",\"access\":{\"kind\":\"service\"},\"sharedFrom\":\"host\",\"serves\":true}"),
     pwt_json("{\"id\":\"x\",\"name\":\"X\",\"access\":{\"kind\":\"unknown\"},\"machine\":false}"),
@@ -52,9 +58,10 @@ test "profile_item_listed_only migrates v6 slots and preserves topics, bindings 
   }
   core.clear_profile_rows_memos()
   let fresh = pil_parts(db, pil_compact)
-  pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE key='pion/1/en/accounts-v7'") == 1, "new key")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE key='pion/1/en/accounts-v8'") == 1, "new key")
   pir_must(pir_count(db, "SELECT count(*) FROM profile_item") == profiles.length(), "no orphan slots")
-  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE key='pion/1/en/accounts-v7' AND json_remove(row,'$.listed')='{}'") == profiles.length(), "only listed")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE key='pion/1/en/accounts-v8' AND json_remove(row,'$.listed')='{}'") == profiles.length(), "only listed")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE json_extract(row,'$.listed.labels.team')='alpha'") == 1, "labels survive the compact rebuild")
   let bindings = present::cj_arr(old[0].1, "machineProfileBindings")
   pir_must(bindings.length() == profiles.length(), "legacy bindings")
   for parts in [fresh, pil_parts(db, pil_compact)] {

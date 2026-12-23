@@ -1468,7 +1468,18 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     // fixture_profiles.mbt)
     // (the accounts a row each and `profile` one whole, of the accounts whole the made-up cores describe: the settings'
     // fixture_profiles.mbt)
-    "profiles" => settings::profiles_rows(settings::profiles_of_stations(value, wholes()))
+    "profiles" => {
+      let rows = settings::profiles_rows(settings::profiles_of_stations(value, wholes()))
+      if f.mode == "profiles-manage" {
+        for row in settings::items(rows, "items") {
+          if settings::field(Some(row), "profile") is Some(codec::Json::Object(profile)) {
+            let key = settings::text(Some(row), "station") + "#" + settings::text(settings::field(Some(row), "profile"), "id")
+            if f.profile_labels.get(key) is Some(labels) { profile.set("labels", labels) }
+          }
+        }
+      }
+      rows
+    }
     "profile" =>
     settings::profile_said(fixture_topic_inner(f, "profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(settings::text(Some(codec::Json::Object(params)), "scope")))]; collections::ordered_map_from_array(pairs) })), params)
     // (an account's bounded page and where it may be used, of the account whole and its station's page)
@@ -2806,7 +2817,13 @@ fn f_language(f : Fixture) -> String {
 fn made_fixture(mode : String) -> Fixture {
   Fixture::{
     station_labels: settings::obj([("vip", settings::str("true")), ("pool", settings::str("edge-a"))]),
-    profile_labels: collections::ordered_map_from_array([("ws1/st1#cc", settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))]))]),
+    profile_labels: collections::ordered_map_from_array([
+      ("ws1/st1#cc", settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))])),
+      ("ws1/st1#cc2", settings::obj([("team", settings::str("alpha")), ("vip", settings::str("true"))])),
+      ("ws1/st1#cc3", settings::obj([("team", settings::str("alpha"))])),
+      ("ws1/st1#cc4", settings::obj([("region", settings::str("us-east"))])),
+      ("ws1/st1#cc5", settings::obj([("team", settings::str("beta"))])),
+    ]),
     device_approved: false,
     mode: if mode == "" { "home" } else { mode },
     workspace: "ws1",

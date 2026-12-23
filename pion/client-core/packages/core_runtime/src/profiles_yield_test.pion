@@ -199,7 +199,7 @@ test "profiles_yield replacing an id across slots releases the original slot" {
 fn py_mixed(batches : Array[Array[base_codec::Json]]) -> PfFix {
   let f = py_open(batches=batches)
   store::kept_for_language(f.sess.db, f.sess.core.lang)
-  py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v7',profiled_rev,'' FROM station_part_profiles WHERE address <> '" + pf_address(1) + "'")
+  py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v8',profiled_rev,'' FROM station_part_profiles WHERE address <> '" + pf_address(1) + "'")
   pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_row WHERE rows=''") == 9, "one missing station and nine kept")
   batches.clear()
   f

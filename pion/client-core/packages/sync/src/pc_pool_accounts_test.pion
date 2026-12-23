@@ -328,7 +328,7 @@ test "stale accounts-v3 rows are rebuilt when profiles falls back before the ind
     params=[base_codec::json_str(DL_ST)],
   ))
   ppa_must(stored.length() == 1, "the fallback read must keep one replacement row")
-  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v7", "the replacement row must use accounts-v7")
+  ppa_must(sql::col_text(stored[0], 0) == "pion/1/zh/accounts-v8", "the replacement row must use accounts-v8")
   ppa_must(sql::col_text(stored[0], 1) == "pool" && sql::col_text(stored[0], 2) == "AFK Pool", "the replacement row must retain both pool fields")
 }
 
@@ -408,14 +408,14 @@ test "a pc_view kept by pc-v2 is made again, its seed saying where a pool turned
     Some(r) => r
     None => panic("missing roster")
   }
-  ppa_must(roster.sig != old_sig, "pc-v3's signature must differ from pc-v2's")
+  ppa_must(roster.sig != old_sig, "pc-v4's signature must differ from pc-v2's")
   ppa_must(core.pc_standing(OPS_WS, roster) == "stale", "a pc-v2 pc_view must be stale")
 
   rt.advance(10)
   let _ = rt.run_ready()
 
   ppa_must(core.pc_standing(OPS_WS, roster) == "fresh", "made again to fresh")
-  let win = ppa_value(core.pw_profiles_window(10L, ppa_window(), OPS_WS), "window after pc-v3 rebuild")
+  let win = ppa_value(core.pw_profiles_window(10L, ppa_window(), OPS_WS), "window after pc-v4 rebuild")
   let row = match ppa_find(win, "pool:sh-pool-1") {
     Some(r) => r
     None => panic("the pool's row wanted")

@@ -619,7 +619,7 @@ fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> 
 /// (`account` too: which account of its address it is, `wp_account`).
 let WP_ROW_FIELDS : Array[String] = [
   "id", "name", "email", "account", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves",
-  "workspaces", "machine", "providerMark", "usesText", "kindText", "planText", "priority", "reauthAt", "quota", "shareable",
+  "workspaces", "machine", "providerMark", "usesText", "kindText", "planText", "priority", "reauthAt", "quota", "shareable", "labels",
 ]
 
 /// `picked`: the fields `keys` of `v` it has, in that order.

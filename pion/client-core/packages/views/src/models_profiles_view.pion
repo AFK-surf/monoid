@@ -32,6 +32,7 @@ let profile_row_fields_mpv : Array[String] = [
   "usesText",
   "kindText",
   "planText",
+  "labels",
   "quota",
 ]
 
@@ -282,6 +283,10 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
     ("kindText", base_codec::json_str(j_str(raw, "kindText"))),
     ("planText", base_codec::json_str(j_str(raw, "planText"))),
   ]
+  match base_codec::json_get(raw, "labels") {
+    Some(base_codec::Json::Obj(fields)) if fields.length() > 0 => out.push(("labels", base_codec::json_obj(fields)))
+    _ => ()
+  }
   push_opt_str(out, "runtime", j_opt_str(raw, "runtime"))
   push_opt_str(out, "service", j_opt_str(raw, "service"))
   push_opt_str(out, "providerMark", j_opt_str(raw, "providerMark"))

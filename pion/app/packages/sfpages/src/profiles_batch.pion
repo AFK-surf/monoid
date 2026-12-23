@@ -250,8 +250,23 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
   let build_actions = fn(acts : view::View) {
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.bulk.settings") }, fn() {
       let now = signals::untracked(picked)
-      pb_open(editor(now), wide())
-    }, tone=.Primary, icon="sliders", disabled=blocked) |> ignore
+      pb_open(editor(now), wide(), known=fn() { pb_known_labels(rows()) })
+    }, tone=.Primary, pad_x=8.0, disabled=blocked) |> ignore
+    if core.read_only == "" {
+      let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let btn = sf::button_node(acts, fn() { sf::t("web-pages.labels.title") }, fn() {
+        let from = if wide() {
+          match btn_ref.v {
+            Some(v) => sf::Anchor::Node(v)
+            None => sf::Anchor::Unanchored
+          }
+        } else {
+          sf::Anchor::Unanchored
+        }
+        pb_labels(editor(signals::untracked(picked)), direct=wide(), from=from, known=fn() { pb_known_labels(rows()) })
+      }, tone=.Plain, pad_x=6.0, disabled=blocked)
+      btn_ref.v = Some(btn)
+    }
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.actionShare") }, fn() {
       let all_p = signals::untracked(picked)
       let sh = collections::arr_filter(all_p, can_share_row)
@@ -265,7 +280,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         let edit = editor(all_p)
         pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), adjust=fn() { pb_adjust(edit) }, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
-    }, tone=.Plain, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Plain, pad_x=6.0, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     acts.show(at_once=true, wide, fn(box) {
       sf::button_node(box, fn() { sf::t("web-pages.profiles.refresh") }, refresh, tone=.Plain, disabled=blocked) |> ignore
@@ -297,13 +312,21 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
   }
   let roomy = fn() {
     let w = match width { Some(get) => get(); None => 390.0 }
-    w >= 360.0 * ui::font_scale() && (wide() || (outside() == 0 && offline() == 0 && all.get().length() < 100))
+    // Single-row phone dock disables action wrapping so roomy transitions cannot bounce mid-animation;
+    // keep the threshold at each locale's real single-row width (with margin for 2-digit counts).
+    let min_w = match sf::language() {
+      "zh" | "zh-TW" => 384.0
+      "ko" => 396.0
+      "ja" => 404.0
+      _ => 420.0
+    }
+    w >= min_w * ui::font_scale() && (wide() || (outside() == 0 && offline() == 0 && all.get().length() < 100))
   }
   f.reacts(fn() { (roomy(), outside(), offline(), all.get().length(), batch.include_hidden.get()) }, at_start=false, fn(_) {
     if !wide() { f.resizes(across=true, loc="src/sfpages/profiles_batch.pion@stillfail") |> ignore }
   }) |> ignore
   f.pick(roomy, fn(root, single) {
-    root.row(.Is(single)).lines_up(.Is(if single { Some(.Middle) } else { None })).gap(.Is(pb_gap)) |> ignore
+    root.row(.Is(single)).lines_up(.Is(if single { Some(.Start) } else { None })).gap(.Is(pb_gap)) |> ignore
     root.box(fn(head) {
       head.row(.Is(true)).lines_up(.Is(Some(.Middle))).gap(.Is(pb_gap)).shrink(.Is(0.0)) |> ignore
       let clear = fn() { sf::t("web-pages.profiles.sharing.clear") }
@@ -352,7 +375,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       acts
       .row(.Is(true), loc="src/sfpages/profiles_batch.pion@stillfail")
       .lies_along(.Is(if single { .Start } else { .Between }))
-      .wraps(.Is(Some(pb_gap)), loc="src/sfpages/profiles_batch.pion@stillfail")
+      .wraps(.Is(if single { Option::None } else { Some(pb_gap) }), loc="src/sfpages/profiles_batch.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/profiles_batch.pion@stillfail")
       .gap(.Is(pb_gap), loc="src/sfpages/profiles_batch.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/profiles_batch.pion@stillfail")

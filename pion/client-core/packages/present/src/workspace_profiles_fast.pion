@@ -119,6 +119,8 @@ fn profile_listed_row_fast(shown : base_codec::Json, lang : String, index : Opti
       continue
     }
     match (key, x) {
+      ("labels", base_codec::Json::Obj(xs)) if xs.length() > 0 => out.push((key, x))
+      ("labels", _) => ()
       ("workspaces", base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
       ("trouble", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["title", "action"], c))))
       ("access", base_codec::Json::Obj(_)) => out.push((key, base_codec::json_obj(wp_shown_fields(x, ["kind", "key", "provider", "service", "endpoint", "protocol", "login"], c))))
