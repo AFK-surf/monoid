@@ -243,19 +243,38 @@ fn profiles_quota_only(was : Option[base_codec::Json], next : base_codec::Json) 
   true
 }
 
-/// Reset per-database reading maps when `db_id` changes, bumping `profiles_rev` if any profile slots were dropped.
+/// Clear all in-memory readings and per-station revisions, bumping `profiles_rev` and `profiles_epoch` if any profile
+/// slots or per-station revisions were present.
+pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
+  self.by.clear()
+  self.writes.clear()
+  self.build_writes.clear()
+  self.profile_diffs.clear()
+  if self.profile_slots.length() > 0 || self.station_profiles_rev.length() > 0 {
+    self.profile_slots.clear()
+    self.station_profiles_rev.clear()
+    self.profiles_rev += 1L
+    self.profiles_epoch += 1L
+  }
+}
+
+/// Reset per-database reading maps when `db_id` changes, bumping `profiles_rev` and `profiles_epoch` if any profile
+/// slots or per-station revisions were dropped.
 fn OverviewReadings::sync_db(self : OverviewReadings, db_id : Int) -> Unit {
   if self.db_id != db_id {
-    self.by.clear()
-    self.writes.clear()
-    self.build_writes.clear()
-    self.profile_diffs.clear()
-    if self.profile_slots.length() > 0 {
-      self.profile_slots.clear()
-      self.profiles_rev += 1L
-    }
+    self.clear_all()
     self.db_id = db_id
   }
+}
+
+/// Advance the monotonic profile revision for `station`.
+fn OverviewReadings::bump_station_profiles_rev(self : OverviewReadings, station : String) -> Unit {
+  self.profiles_rev += 1L
+  if self.station_profiles_rev.length() >= 512 && !self.station_profiles_rev.contains(station) {
+    self.profiles_epoch += 1L
+    self.station_profiles_rev.clear()
+  }
+  self.station_profiles_rev.set(station, self.profiles_rev)
 }
 
 /// Maintain `profile_slots[station]` and bump `profiles_rev` whenever `profiles` readings change.
@@ -289,7 +308,7 @@ fn OverviewReadings::update_profile_slots(
               for u in updates {
                 existing.set(u.0, u.1)
               }
-              self.profiles_rev += 1L
+              self.bump_station_profiles_rev(station)
               return
             }
           }
@@ -303,33 +322,31 @@ fn OverviewReadings::update_profile_slots(
           }
         }
         self.profile_slots.set(station, next_map)
-        self.profiles_rev += 1L
+        self.bump_station_profiles_rev(station)
       }
       _ => {
         if self.profile_slots.contains(station) {
           self.profile_slots.remove(station)
-          self.profiles_rev += 1L
+          self.bump_station_profiles_rev(station)
         }
       }
     }
     None => {
       if self.profile_slots.contains(station) {
         self.profile_slots.remove(station)
-        self.profiles_rev += 1L
+        self.bump_station_profiles_rev(station)
       }
     }
   }
 }
 
 fn OverviewReadings::drop_profile_slots(self : OverviewReadings, owns : (String) -> Bool) -> Unit {
-  let mut dropped = false
   for st in self.profile_slots.keys() {
     if owns(st) {
       self.profile_slots.remove(st)
-      dropped = true
+      self.bump_station_profiles_rev(st)
     }
   }
-  if dropped { self.profiles_rev += 1L }
 }
 
 pub fn OverviewReadings::has_any_profiles(self : OverviewReadings, db_id : Int) -> Bool {
@@ -343,6 +360,51 @@ pub fn OverviewReadings::has_station_profiles(self : OverviewReadings, db_id : I
 pub fn OverviewReadings::profiles_rev_of(self : OverviewReadings, db_id : Int) -> Int64 {
   self.sync_db(db_id)
   self.profiles_rev
+}
+
+pub fn OverviewReadings::station_profiles_rev_of(self : OverviewReadings, db_id : Int, station : String) -> Int64 {
+  self.sync_db(db_id)
+  self.station_profiles_rev.get(station).unwrap_or(0L)
+}
+
+pub fn OverviewReadings::station_profiles_stamp_of(self : OverviewReadings, db_id : Int, station : String) -> (Int64, Int64) {
+  self.sync_db(db_id)
+  (self.profiles_epoch, self.station_profiles_rev.get(station).unwrap_or(0L))
+}
+
+/// Monotonic `(epoch, sum)` profile revision scoped to workspace `ws` (or aggregate when `ws` is empty), including
+/// any non-local `extra_stations` listed by that workspace's view.
+pub fn OverviewReadings::workspace_profiles_rev_of(
+  self : OverviewReadings,
+  db_id : Int,
+  ws : String,
+  extra_stations : Array[String],
+) -> (Int64, Int64) {
+  self.sync_db(db_id)
+  if ws.length() == 0 {
+    return (self.profiles_epoch, self.profiles_rev)
+  }
+  if self.station_profiles_rev.length() == 0 {
+    return (self.profiles_epoch, 0L)
+  }
+  let prefix = ws + "/"
+  let mut sum = 0L
+  for st in self.station_profiles_rev.keys() {
+    if st.starts_with(prefix) || st == ws {
+      sum += self.station_profiles_rev.get(st).unwrap_or(0L)
+    }
+  }
+  if extra_stations.length() > 0 {
+    let seen : Map[String, Bool] = Map::new()
+    for st in extra_stations {
+      if st.length() == 0 || st.starts_with(prefix) || st == ws || seen.contains(st) {
+        continue
+      }
+      seen.set(st, true)
+      sum += self.station_profiles_rev.get(st).unwrap_or(0L)
+    }
+  }
+  (self.profiles_epoch, sum)
 }
 
 pub fn OverviewReadings::profile_of(self : OverviewReadings, db_id : Int, station : String, pid : String) -> Option[base_codec::Json] {

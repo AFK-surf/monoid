@@ -462,7 +462,15 @@ fn ClientCore::pw_note_making(self : ClientCore, ws : String, keys : Array[Strin
 /// What the list whole is made under (`ident`: its database, roster, language, origin), the making it is of, and both
 /// (`stamp`): a list whole of another stamp is not the list now.
 fn ClientCore::pw_stamp(self : ClientCore, ws : String, roster : PcRoster) -> (String, Int, String) {
-  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin + "\u{1}" + self.overview_readings.profiles_rev_of(self.db.id).to_string()
+  let roster_addrs : Array[String] = if ws.length() > 0 && self.overview_readings.db_id == self.db.id && (self.overview_readings.profile_slots.length() > 0 || self.overview_readings.station_profiles_rev.length() > 0) {
+    let xs : Array[String] = []
+    for s in roster.list { xs.push(s.address) }
+    xs
+  } else {
+    []
+  }
+  let rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, roster_addrs)
+  let ident = self.db.id.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin + "\u{1}" + rev.0.to_string() + ":" + rev.1.to_string()
   let made = self.pc.made.get(ws).unwrap_or(0)
   (ident, made, made.to_string() + "\u{1}" + ident)
 }

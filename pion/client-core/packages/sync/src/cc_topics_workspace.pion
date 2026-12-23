@@ -492,7 +492,7 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
 /// is; others, the list made again, each account's item that came out the same kept as it was (`pr_same_items`).
 struct ProfileRowsKept {
   mut db_gen : (Int64, Int64, Int64, Int64)
-  mut profiles_rev : Int64
+  mut profiles_rev : (Int64, Int64)
   lang : String
   origin : String
   scope_ok : Bool
@@ -756,7 +756,14 @@ fn ClientCore::profile_rows_cached(
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
   let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
   let db_gen = self.profile_rows_db_gen()
-  let profiles_rev = self.overview_readings.profiles_rev_of(self.db.id)
+  let info_addrs : Array[String] = if ws.length() > 0 && self.overview_readings.db_id == self.db.id && (self.overview_readings.profile_slots.length() > 0 || self.overview_readings.station_profiles_rev.length() > 0) {
+    let xs : Array[String] = []
+    for s in infos { xs.push(s.address) }
+    xs
+  } else {
+    []
+  }
+  let profiles_rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, info_addrs)
   // (the authGen it is read under: the workspace's own, the aggregate's where it is of every workspace)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
   // (as made last, of the same language, origin and authorization: the one its items are kept of)

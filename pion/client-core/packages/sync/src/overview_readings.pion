@@ -37,13 +37,15 @@ pub struct OverviewReadings {
   by : Map[String, Array[(String, base_codec::Json)]]
   profile_slots : Map[String, Map[String, base_codec::Json]]
   mut profiles_rev : Int64
+  mut profiles_epoch : Int64
+  station_profiles_rev : Map[String, Int64]
   writes : Map[String, Int]
   build_writes : Map[String, (Int, Int, Int)]
   profile_diffs : Map[String, Int]
 }
 
 pub fn OverviewReadings::new() -> OverviewReadings {
-  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), profiles_rev: 0L, writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
+  OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new() }
 }
 
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0

@@ -1399,7 +1399,15 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   let minute = now / 60000L
   let key = addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
   match self.choose.models_made.get(key) {
-    Some(m) if m.minute == minute && m.lang == self.lang && (physical_equal(m.raw, raw) || json_text_same(m.raw, raw)) => return (m.list, key)
+    Some(m) if m.minute == minute && m.lang == self.lang => {
+      if physical_equal(m.raw, raw) {
+        return (m.list, key)
+      }
+      if json_text_same(m.raw, raw) {
+        self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, lang: m.lang, list: m.list })
+        return (m.list, key)
+      }
+    }
     _ => ()
   }
   self.choose.models_made.remove(key)
