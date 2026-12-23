@@ -32,13 +32,97 @@ const executableSoon = async (p: string) => {
   const st = await stat(p).catch(() => null);
   return st !== null && st.isFile() && (st.mode & 0o111) !== 0;
 };
+export type MacBrowserCandidate = { name: string; binary: string; bundleId: string };
+
+/// Chromium-family browsers checked on macOS, best first before default-browser demotion.
+export const MAC_BROWSER_CANDIDATES: readonly MacBrowserCandidate[] = [
+  { name: "Google Chrome for Testing", binary: "Google Chrome for Testing", bundleId: "com.google.chrome.for.testing" },
+  { name: "Google Chrome", binary: "Google Chrome", bundleId: "com.google.chrome" },
+  { name: "Chromium", binary: "Chromium", bundleId: "org.chromium.chromium" },
+  { name: "Google Chrome Beta", binary: "Google Chrome Beta", bundleId: "com.google.chrome.beta" },
+  { name: "Google Chrome Dev", binary: "Google Chrome Dev", bundleId: "com.google.chrome.dev" },
+  { name: "Google Chrome Canary", binary: "Google Chrome Canary", bundleId: "com.google.chrome.canary" },
+  { name: "Microsoft Edge", binary: "Microsoft Edge", bundleId: "com.microsoft.edgemac" },
+];
+
+/// Bundle identifier of a macOS Chromium candidate executable path, or null when unrecognized.
+export function macBrowserBundleIdOf(binaryPath: string): string | null {
+  const lower = binaryPath.toLowerCase();
+  for (const c of MAC_BROWSER_CANDIDATES) {
+    if (lower.endsWith(`/${c.name.toLowerCase()}.app/contents/macos/${c.binary.toLowerCase()}`)) return c.bundleId;
+  }
+  return null;
+}
+
+/// Parses `plutil -convert json -o -` output of `com.apple.launchservices.secure.plist` for the default `https` (else
+/// `http`) handler bundle identifier, lowercased.
+export function parseMacDefaultBrowserBundleId(raw: string): string | null {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const handlers = (doc as { LSHandlers?: unknown } | null)?.LSHandlers;
+  if (!Array.isArray(handlers)) return null;
+  const pick = (scheme: string): string | null => {
+    let bestRole: string | null = null;
+    let bestDate = Number.NEGATIVE_INFINITY;
+    for (const item of handlers) {
+      if (item === null || typeof item !== "object") continue;
+      const h = item as Record<string, unknown>;
+      if (typeof h.LSHandlerURLScheme !== "string" || h.LSHandlerURLScheme.toLowerCase() !== scheme) continue;
+      const roleRaw =
+        typeof h.LSHandlerRoleAll === "string" && h.LSHandlerRoleAll.trim() !== ""
+          ? h.LSHandlerRoleAll
+          : typeof h.LSHandlerRoleViewer === "string"
+            ? h.LSHandlerRoleViewer
+            : "";
+      const role = roleRaw.trim().toLowerCase();
+      if (role === "") continue;
+      const mod = typeof h.LSHandlerModificationDate === "number" && Number.isFinite(h.LSHandlerModificationDate) ? h.LSHandlerModificationDate : Number.NEGATIVE_INFINITY;
+      if (bestRole === null || mod >= bestDate) {
+        bestRole = role;
+        bestDate = mod;
+      }
+    }
+    return bestRole;
+  };
+  return pick("https") ?? pick("http");
+}
+
+/// Places macOS Chromium browsers whose bundle identifier differs from the person's default web browser ahead of it,
+/// keeping the default browser as a fallback when it is the only one installed.
+export function orderMacBrowserPaths(paths: readonly string[], defaultBundleId: string | null): string[] {
+  const want = defaultBundleId?.trim().toLowerCase() ?? "";
+  if (want === "") return [...paths];
+  const nonDefault: string[] = [];
+  const sameAsDefault: string[] = [];
+  for (const p of paths) {
+    if (macBrowserBundleIdOf(p) === want) sameAsDefault.push(p);
+    else nonDefault.push(p);
+  }
+  return [...nonDefault, ...sameAsDefault];
+}
+
+async function macDefaultBrowserBundleId(env: Env): Promise<string | null> {
+  if (!MACOS || !env.HOME) return null;
+  const plist = join(env.HOME, "Library", "Preferences", "com.apple.LaunchServices", "com.apple.launchservices.secure.plist");
+  try {
+    const { stdout } = await run("/usr/bin/plutil", ["-convert", "json", "-o", "-", plist], { timeout: 2000, maxBuffer: 4 << 20 });
+    return parseMacDefaultBrowserBundleId(stdout);
+  } catch {
+    return null;
+  }
+}
+
 /// Where a Chrome may be (Platform.browsers), best first: macOS's apps, the machine's then the user's; elsewhere the
 /// commands on PATH (`onPath`: where one is found, none where it is not) and Google's own place.
 function browserPlaces<T>(env: Env, onPath: (name: string) => T): (string | T)[] {
   const home = env.HOME ?? "";
   const apps = (name: string, binary: string) => [`/Applications/${name}.app/Contents/MacOS/${binary}`, join(home, "Applications", `${name}.app`, "Contents", "MacOS", binary)];
   return MACOS
-    ? [...apps("Google Chrome", "Google Chrome"), ...apps("Chromium", "Chromium"), ...apps("Microsoft Edge", "Microsoft Edge")]
+    ? MAC_BROWSER_CANDIDATES.flatMap((c) => apps(c.name, c.binary))
     : [
         ...["google-chrome-stable", "google-chrome"].map(onPath),
         "/opt/google/chrome/chrome",
@@ -891,8 +975,12 @@ export const unix: Platform = {
   async browsersSoon(env) {
     const onPath = async (name: string) => (await unix.findCommandSoon(name, env))?.onPath ?? null;
     const found = (await Promise.all(browserPlaces(env, onPath))).flatMap((p) => p ?? []);
-    const there = await Promise.all([...new Set(found)].map(async (p) => ({ p, is: await executableSoon(p) })));
-    return there.flatMap(({ p, is }) => (is ? [p] : []));
+    const [there, defaultBundle] = await Promise.all([
+      Promise.all([...new Set(found)].map(async (p) => ({ p, is: await executableSoon(p) }))),
+      MACOS ? macDefaultBrowserBundleId(env) : Promise.resolve(null),
+    ]);
+    const existing = there.flatMap(({ p, is }) => (is ? [p] : []));
+    return MACOS ? orderMacBrowserPaths(existing, defaultBundle) : existing;
   },
   hasDisplay: (env) => MACOS || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY),
   async chromeProfilePids(profile) {

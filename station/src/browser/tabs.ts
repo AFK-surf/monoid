@@ -7,7 +7,7 @@ import type { ClipType, ScreenSource, ScreenView, Screens, ViewOptions } from ".
 import { wall } from "../ops/fibers.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
 import type { Owners } from "./owners.ts";
-import { addressOrSearch, siteOfBrowserUrl } from "./url.ts";
+import { addressOrSearch, BLANK_PAGE, siteOfBrowserUrl } from "./url.ts";
 import { TabView, viewportOf } from "./view.ts";
 
 /// `session`: the session that opened it, when known.
@@ -66,6 +66,10 @@ export type TabsParts = {
   screenPrefix?: string;
   /// Whether a tab just come is among the screens (none: every one not of an isolated context).
   publish?: (targetId: string) => boolean;
+  /// macOS headless external-link guard: intercepts unsolicited default-context URLs before publication.
+  onExternalTarget?: (event: "created" | "changed" | "destroyed", info: TargetSnapshot | string) => "forwarded" | "pending" | undefined;
+  /// Called after a tab is destroyed or a view ends so the browser can tighten an idle deadline when empty.
+  onStateChanged?: () => void;
 };
 
 /// Chrome tells of a tab's new address, not of its title, which the page sets after (Chrome 155): the titles are read
@@ -73,6 +77,14 @@ export type TabsParts = {
 const TITLES_AFTER_MS = [1000, 5000];
 /// How long a tab just created is waited for (`arrived`).
 const ARRIVE_MS = 3000;
+
+/// Untouched default startup placeholder pages opened by headless Chrome (for example `about:blank` or
+/// `chrome://newtab/` on Chrome 158): they do not represent active work for empty-idle shutdown.
+function isStartupPlaceholderUrl(raw: string | undefined): boolean {
+  if (!raw) return true;
+  const u = raw.trim().toLowerCase();
+  return u === "" || u === BLANK_PAGE || u === "chrome://newtab" || u === "chrome://newtab/" || u === "chrome://new-tab-page" || u === "chrome://new-tab-page/";
+}
 
 type ActiveView = {
   targetId: string;
@@ -163,6 +175,8 @@ export class Tabs {
   readonly #tabs = new Map<string, { tab: Tab; remove: () => void; attached: boolean }>();
   readonly #isolatedContexts = new Set<string>();
   readonly #liveTargets = new Set<string>();
+  /// Unowned startup blank/new-tab targets seen before `#ready`, forgotten once navigated, claimed, or destroyed.
+  readonly #startupBlanks = new Set<string>();
   /// The browser context of every target told of (pages, frames, workers): whose chat's it is (gate.ts).
   readonly #contexts = new Map<string, string>();
   /// Inherited workspace for popups opened from a non-session tab (e.g. a joined workspace login tab's OAuth popup).
@@ -214,6 +228,14 @@ export class Tabs {
     return this.#tabs.has(targetId);
   }
 
+  /// Whether any tab beyond untouched startup blank or new-tab placeholders is open.
+  hasActiveTabs(): boolean {
+    for (const id of this.#tabs.keys()) {
+      if (!this.#startupBlanks.has(id)) return true;
+    }
+    return false;
+  }
+
   /// Resolves once tab `targetId` is there (a tab just created: Chrome may answer before it tells of it), or after
   /// `ms` all the same.
   arrived(targetId: string, ms = ARRIVE_MS): Promise<void> {
@@ -255,9 +277,12 @@ export class Tabs {
 
   /// Tab `targetId` was opened by `session` (its connection said so): the screens' watchers hear, once it is there.
   owned(targetId: string, session: string) {
-    if (this.#p.owners?.set(targetId, session) !== true) return;
-    const known = this.#tabs.get(targetId);
-    if (known !== undefined) this.#retitled(known);
+    const leftStartupBlank = this.#startupBlanks.delete(targetId);
+    if (this.#p.owners?.set(targetId, session) === true) {
+      const known = this.#tabs.get(targetId);
+      if (known !== undefined) this.#retitled(known);
+    }
+    if (leftStartupBlank) this.#p.onStateChanged?.();
   }
 
   /// The tabs `session` opened that are there now.
@@ -389,6 +414,7 @@ export class Tabs {
     for (const { remove } of this.#tabs.values()) remove();
     this.#tabs.clear();
     this.#liveTargets.clear();
+    this.#startupBlanks.clear();
     for (const waiters of [...this.#awaited.values()]) for (const done of waiters) done();
   }
 
@@ -443,6 +469,7 @@ export class Tabs {
           children.clear();
           hooks.ended?.();
           this.#p.activity();
+          this.#p.onStateChanged?.();
         },
       });
       view.watchChild = (heard: (screenId: string) => void) => {
@@ -458,6 +485,50 @@ export class Tabs {
       cdp.close();
       throw e;
     }
+  }
+
+  /// Publishes a target previously deferred during an in-flight `Target.createTarget` once ownership is resolved.
+  releaseDeferred(info: TargetSnapshot) {
+    if (this.#closed || !this.#liveTargets.has(info.targetId)) return;
+    const claimed = this.#p.userTabs?.targetCreated(info);
+    if (claimed !== undefined) {
+      for (const done of this.#awaited.get(info.targetId) ?? []) done();
+      if (typeof info.openerId === "string") this.#notifyChild(info.openerId, claimed);
+      this.#titlesLater();
+      if (this.#ready) this.#p.activity();
+      return;
+    }
+    this.#publishTarget(info);
+    this.#titlesLater();
+    if (this.#ready) this.#p.activity();
+  }
+
+  #publishTarget(info: TargetSnapshot) {
+    if (this.#tabs.has(info.targetId)) return;
+    // A tab a page opened (a link to a new window, a popup) inherits its opener's session or workspace.
+    const opener = typeof info.openerId === "string" ? this.ownerOf(info.openerId) : undefined;
+    if (opener !== undefined) this.#p.owners?.set(info.targetId, opener);
+    else if (typeof info.openerId === "string") {
+      const openerWs = this.workspaceOf(info.openerId);
+      if (openerWs !== undefined) this.#inheritedWorkspaces.set(info.targetId, openerWs);
+    }
+    if (
+      !this.#ready &&
+      !info.openerId &&
+      this.#p.contextOwner?.(info.browserContextId) === undefined &&
+      this.#p.contextWorkspace?.(info.browserContextId) === undefined &&
+      this.#p.tabWorkspace?.(info.targetId) === undefined &&
+      isStartupPlaceholderUrl(info.url)
+    ) {
+      this.#startupBlanks.add(info.targetId);
+    }
+    const tab = new Tab(this, { targetId: info.targetId, title: info.title ?? "", url: info.url ?? "", attached: Boolean(info.attached) });
+    const isolated = (typeof info.browserContextId === "string" && this.#isolatedContexts.has(info.browserContextId)) || this.#p.publish?.(info.targetId) === false;
+    const remove = isolated ? (() => {}) : (this.#p.screens?.add(tab) ?? (() => {}));
+    this.#tabs.set(info.targetId, { tab, remove, attached: !isolated });
+    void this.measureTarget(info.targetId, (s) => tab.sized(s), () => tab.size().width);
+    for (const done of this.#awaited.get(info.targetId) ?? []) done();
+    if (typeof info.openerId === "string") this.#notifyChild(info.openerId, tab.id);
   }
 
   #heard(e: CdpEvent) {
@@ -483,22 +554,15 @@ export class Tabs {
             return;
           }
         }
-        if (!this.#tabs.has(info.targetId)) {
-          // A tab a page opened (a link to a new window, a popup) inherits its opener's session or workspace.
-          const opener = typeof info.openerId === "string" ? this.ownerOf(info.openerId) : undefined;
-          if (opener !== undefined) this.#p.owners?.set(info.targetId, opener);
-          else if (typeof info.openerId === "string") {
-            const openerWs = this.workspaceOf(info.openerId);
-            if (openerWs !== undefined) this.#inheritedWorkspaces.set(info.targetId, openerWs);
+        if (this.#ready && this.#p.onExternalTarget !== undefined) {
+          const ext = this.#p.onExternalTarget("created", info);
+          if (ext === "forwarded") {
+            void this.closeTarget(info.targetId).catch(() => {});
+            return;
           }
-          const tab = new Tab(this, { targetId: info.targetId, title: info.title ?? "", url: info.url ?? "", attached: Boolean(info.attached) });
-          const isolated = (typeof info.browserContextId === "string" && this.#isolatedContexts.has(info.browserContextId)) || this.#p.publish?.(info.targetId) === false;
-          const remove = isolated ? (() => {}) : (this.#p.screens?.add(tab) ?? (() => {}));
-          this.#tabs.set(info.targetId, { tab, remove, attached: !isolated });
-          void this.measureTarget(info.targetId, (s) => tab.sized(s), () => tab.size().width);
-          for (const done of this.#awaited.get(info.targetId) ?? []) done();
-          if (typeof info.openerId === "string") this.#notifyChild(info.openerId, tab.id);
+          if (ext === "pending") return;
         }
+        this.#publishTarget(info);
         activity();
         return;
       case "Target.targetInfoChanged": {
@@ -506,13 +570,31 @@ export class Tabs {
           activity();
           return;
         }
+        if (this.#ready && info && this.#p.onExternalTarget !== undefined) {
+          const ext = this.#p.onExternalTarget("changed", info);
+          if (ext === "pending") return;
+          if (ext === "forwarded") {
+            this.#startupBlanks.delete(info.targetId);
+            const known = this.#tabs.get(info.targetId);
+            if (known !== undefined) {
+              this.#tabs.delete(info.targetId);
+              this.#contexts.delete(info.targetId);
+              this.#inheritedWorkspaces.delete(info.targetId);
+              known.remove();
+            }
+            void this.closeTarget(info.targetId).catch(() => {});
+            return;
+          }
+        }
         const known = info ? this.#tabs.get(info.targetId) : undefined;
         if (known === undefined) return;
+        const leftStartupBlank = !isStartupPlaceholderUrl(info.url) && this.#startupBlanks.delete(info.targetId);
         const before = known.tab.title();
         const beforeUrl = known.tab.info.url;
         known.tab.info = { targetId: info.targetId, title: info.title ?? "", url: info.url ?? "", attached: Boolean(info.attached) };
         if (known.tab.title() !== before || known.tab.info.url !== beforeUrl) this.#retitled(known);
         activity();
+        if (leftStartupBlank) this.#p.onStateChanged?.();
         return;
       }
       case "Target.targetCrashed": {
@@ -522,10 +604,15 @@ export class Tabs {
       }
       case "Target.targetDestroyed": {
         const targetId = e.params?.targetId;
-        if (typeof targetId === "string") this.#liveTargets.delete(targetId);
+        if (typeof targetId === "string") {
+          this.#liveTargets.delete(targetId);
+          this.#startupBlanks.delete(targetId);
+          this.#p.onExternalTarget?.("destroyed", targetId);
+        }
         if (typeof targetId === "string" && this.#p.userTabs?.targetDestroyed(targetId)) {
           this.#contexts.delete(targetId);
           activity();
+          this.#p.onStateChanged?.();
           return;
         }
         const known = this.#tabs.get(targetId);
@@ -536,6 +623,7 @@ export class Tabs {
         this.#p.owners?.drop(targetId);
         known.remove();
         activity();
+        this.#p.onStateChanged?.();
         return;
       }
     }
@@ -561,7 +649,11 @@ export class Tabs {
     const { targetInfos } = await this.#p.cdp.send("Target.getTargets").catch(() => ({ targetInfos: [] }));
     const infos: TargetSnapshot[] = Array.isArray(targetInfos) ? targetInfos : [];
     this.#p.userTabs?.refreshTitles(infos);
+    let leftStartupBlank = false;
     for (const info of infos) {
+      if (this.#startupBlanks.has(info.targetId) && !isStartupPlaceholderUrl(info.url) && this.#startupBlanks.delete(info.targetId)) {
+        leftStartupBlank = true;
+      }
       const known = this.#tabs.get(info.targetId);
       if (known === undefined || ((info.title ?? "") === known.tab.info.title && (info.url ?? known.tab.info.url) === known.tab.info.url)) continue;
       const before = known.tab.title();
@@ -569,6 +661,7 @@ export class Tabs {
       known.tab.info = { ...known.tab.info, title: info.title ?? "", url: info.url ?? known.tab.info.url };
       if (known.tab.title() !== before || known.tab.info.url !== beforeUrl) this.#retitled(known);
     }
+    if (leftStartupBlank) this.#p.onStateChanged?.();
   }
 
   /// A tab's size changed: the screens' watchers hear of it.

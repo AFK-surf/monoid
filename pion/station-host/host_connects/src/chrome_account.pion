@@ -304,6 +304,7 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
   let browser = PoolBrowserHandle::new()?
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
+  self.account_pool_keys.set(ask.id,true)
   ask.life.pool.set(Some(browser))
   let ready : Channel[Result[String,String]] = Channel::new(1)
   let done : Channel[Bool] = Channel::new(1)
@@ -320,11 +321,13 @@ fn ChromeHost::account_pool(self : ChromeHost, w : World, s : Scope, acct : Acco
     Ok(Some(Err(e))) => {
       browser.end("error")
       let _ = self.pool_browsers.remove(ask.id)
+      let _ = self.account_pool_keys.remove(ask.id)
       Err(e)
     }
     _ => {
       browser.end("error")
       let _ = self.pool_browsers.remove(ask.id)
+      let _ = self.account_pool_keys.remove(ask.id)
       Err("the sign-in browser did not answer")
     }
   }
@@ -335,6 +338,7 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
   let browser = PoolBrowserHandle::new()?
   if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
   self.pool_browsers.set(ask.id,browser)
+  self.account_pool_keys.set(ask.id,true)
   ask.life.pool.set(Some(browser))
   self.account_seq += 1
   let stop = host_runtime::CancelToken::new()
@@ -357,6 +361,7 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
     Ok(Some(Err(e))) => {
       browser.end("error")
       let _ = self.pool_browsers.remove(ask.id)
+      let _ = self.account_pool_keys.remove(ask.id)
       acct.ended = true
       self.sweep_accounts(w,s)
       Err(e)
@@ -364,6 +369,7 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
     _ => {
       browser.end("error")
       let _ = self.pool_browsers.remove(ask.id)
+      let _ = self.account_pool_keys.remove(ask.id)
       acct.ended = true
       self.sweep_accounts(w,s)
       Err("the sign-in browser did not answer")
@@ -375,7 +381,10 @@ fn ChromeHost::account_pool_x11(self : ChromeHost, w : World, s : Scope, home : 
 /// let go of (its home now free); one whose end was not confirmed but whose process is gone since, too.
 fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
   for id in self.pool_browsers.keys() {
-    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+    if self.pool_browsers[id].is_closed() {
+      let _ = self.pool_browsers.remove(id)
+      let _ = self.account_pool_keys.remove(id)
+    }
   }
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
@@ -407,7 +416,10 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
   acct.closing = true
   clear_login_target(acct.life.shown,acct.target)
   acct.life.end_pool_browser("cancelled")
-  if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
+  if acct.pool {
+    let _ = self.pool_browsers.remove(acct.key)
+    let _ = self.account_pool_keys.remove(acct.key)
+  }
   host_runtime::cancel(acct.stop)
   let life = acct.life
   let epoch = acct.epoch
@@ -503,7 +515,10 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
     acct.closing = true
     clear_login_target(acct.life.shown,acct.target)
     acct.life.end_pool_browser("cancelled")
-    if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
+    if acct.pool {
+      let _ = self.pool_browsers.remove(acct.key)
+      let _ = self.account_pool_keys.remove(acct.key)
+    }
     host_runtime::cancel(acct.stop)
     ending.push(acct)
   }

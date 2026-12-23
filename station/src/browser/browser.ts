@@ -19,14 +19,18 @@ import { Authenticators, type Passkey } from "./passkeys.ts";
 import { groupAlive } from "../ops/group.ts";
 import { BEHIND } from "./gate.ts";
 import { allCookies, keptOf, stateOf } from "./signins.ts";
-import { type TabInfo, Tabs } from "./tabs.ts";
+import { type TabInfo, Tabs, type TargetSnapshot } from "./tabs.ts";
 import { addressOrSearch, BLANK_PAGE } from "./url.ts";
 import { USER_TAB_IDLE_MS, UserTabs } from "./user-tabs.ts";
+import { externalWebUrl, forwardMacosExternalUrl, isDefaultBrowserContext, macosAppBundleOf } from "./macos-external.ts";
 
 export { USER_TAB_IDLE_MS };
 
 /// Unused this long (no agent asking for it, no tab coming, going or navigated, no one watching), it is closed.
 export const IDLE_MS = 60 * 60_000;
+/// Empty headless Chrome on macOS (no chat contexts, live user tabs, login tabs or viewers) exits sooner so it does not
+/// linger and outlive restarts of the person's own Chrome in LaunchServices.
+export const MACOS_EMPTY_IDLE_MS = 5 * 60_000;
 /// One that ran this long before it died is started again at once; one that keeps dying waits longer each time.
 const STEADY_MS = 60_000;
 const FIRST_PAUSE_MS = 1000;
@@ -58,7 +62,13 @@ export type BrowserOptions = {
   screens?: Screens & { changed?(): void };
   clock?: Clock.Clock;
   idleMs?: number;
+  emptyIdleMs?: number;
   userTabIdleMs?: number;
+  /// Whether any chat still holds a Chrome browser context (browsers.ts): keeps the full `IDLE_MS` while true.
+  hasActiveContexts?: () => boolean;
+  /// Test/platform overrides for the macOS headless external-link guard and empty-idle timer.
+  isMacos?: boolean;
+  forwardExternalUrl?: (appBundlePath: string, url: string) => void;
   /// Chrome's time for the tabs (tabs.ts `later`): the machine's unless given.
   later?: (ms: number, f: () => void) => () => void;
   /// The session whose chat's context a browser context is (browsers.ts): a tab in it is that session's.
@@ -128,6 +138,12 @@ type Up = {
   loginContexts: Map<string, string | null>;
   loginTabs: Map<string, LoginTab>;
   tabWorkspaces: Map<string, string | null>;
+  stationDefaultTargets: Set<string>;
+  deferExternal: boolean;
+  pendingExternal: Set<string>;
+  forwardedExternal: Set<string>;
+  deferredExternal: Map<string, TargetSnapshot>;
+  forwardExternal: ((url: string) => void) | null;
   unlisten: () => void;
   since: number;
 };
@@ -180,6 +196,7 @@ export class StationBrowser implements ScreenBrowser {
   readonly #flushing = new Set<Promise<void>>();
   readonly #userTabs: UserTabs;
   #defaultCreateQueue: Promise<void> = Promise.resolve();
+  #creatingDefaultTarget = 0;
   #activeLoginContexts: Map<string, string | null> | null = null;
   #up: Up | null = null;
   /// A start under way: whoever asks meanwhile waits for it.
@@ -229,6 +246,7 @@ export class StationBrowser implements ScreenBrowser {
       clock: o.clock,
       idleMs: o.userTabIdleMs,
       isIsolatedContext: (ctx) => Boolean(ctx && (o.contextOwner?.(ctx) !== undefined || this.#activeLoginContexts?.has(ctx))),
+      matchClaimById: () => this.#up?.deferExternal === true,
       createTarget: (url, claim, claimed) => this.#createDefaultTarget(url, claim, claimed),
     });
     if (o.account === undefined) o.screens?.setBrowser?.(this);
@@ -334,13 +352,44 @@ export class StationBrowser implements ScreenBrowser {
     const prev = this.#defaultCreateQueue;
     this.#defaultCreateQueue = new Promise<void>((r) => (release = r));
     await prev;
+    this.#creatingDefaultTarget++;
     try {
       claim?.();
       const { targetId } = await up.cdp.send("Target.createTarget", { url, ...BEHIND });
       if (typeof targetId !== "string" || targetId === "") throw new Error("Chrome opened no tab.");
+      up.stationDefaultTargets.add(targetId);
       claimed?.(targetId, up.tabs);
+      const deferred = up.deferredExternal.get(targetId);
+      if (deferred !== undefined) {
+        up.deferredExternal.delete(targetId);
+        up.tabs.releaseDeferred(deferred);
+      }
       return { targetId, tabs: up.tabs };
     } finally {
+      this.#creatingDefaultTarget--;
+      if (this.#creatingDefaultTarget === 0 && up.deferredExternal.size > 0) {
+        const drained = [...up.deferredExternal.values()];
+        up.deferredExternal.clear();
+        if (this.#up === up) {
+          for (const snap of drained) {
+            if (up.stationDefaultTargets.has(snap.targetId) || up.tabWorkspaces.has(snap.targetId) || up.loginTabs.has(snap.targetId)) {
+              up.tabs.releaseDeferred(snap);
+              continue;
+            }
+            if (up.forwardedExternal.has(snap.targetId)) continue;
+            const extUrl = externalWebUrl(snap.url);
+            if (extUrl !== null && up.forwardExternal !== null) {
+              up.forwardedExternal.add(snap.targetId);
+              up.forwardExternal(extUrl);
+              void up.tabs.closeTarget(snap.targetId).catch(() => {});
+            } else if (!snap.url || snap.url === BLANK_PAGE) {
+              up.pendingExternal.add(snap.targetId);
+            } else {
+              up.tabs.releaseDeferred(snap);
+            }
+          }
+        }
+      }
       release();
     }
   }
@@ -586,6 +635,11 @@ export class StationBrowser implements ScreenBrowser {
     if (this.#lastUse - this.#noted >= NOTE_MS) this.#note();
   }
 
+  /// Re-evaluates the idle deadline (for example once the last chat context or tab closes on macOS).
+  recheckIdle() {
+    if (this.#up !== null) this.#armIdle();
+  }
+
   /// An account's own: closes it, waits for its process to end and lets go of it for good; refused (the profile still
   /// held) when its end cannot be confirmed: the process still there, or another holding its profile.
   async quit(): Promise<void> {
@@ -705,13 +759,86 @@ export class StationBrowser implements ScreenBrowser {
     const loginContexts = new Map<string, string | null>();
     const loginTabs = new Map<string, LoginTab>();
     const tabWorkspaces = new Map<string, string | null>();
+    const stationDefaultTargets = new Set<string>();
+    const pendingExternal = new Set<string>();
+    const forwardedExternal = new Set<string>();
+    const deferredExternal = new Map<string, TargetSnapshot>();
     this.#activeLoginContexts = loginContexts;
     let current: Up | null = null;
+    const isMacos = this.#o.isMacos ?? process.platform === "darwin";
+    const externalApp = isMacos && running.headless && this.#o.account === undefined ? macosAppBundleOf(running.binary) : null;
+    let defaultContextId: string | null = null;
+    if (externalApp !== null) {
+      const contextsRes = await cdp.send("Target.getBrowserContexts").catch(() => null);
+      if (typeof contextsRes?.defaultBrowserContextId === "string" && contextsRes.defaultBrowserContextId !== "") {
+        defaultContextId = contextsRes.defaultBrowserContextId;
+      }
+    }
+    const forward = this.#o.forwardExternalUrl ?? forwardMacosExternalUrl;
+    const forwardExternal = externalApp === null ? null : (url: string) => forward(externalApp, url);
     const keys = new Authenticators(
       cdp,
       (ctx) => owner?.(ctx) !== undefined || loginContexts.has(ctx),
       (ctx) => this.#loginContextChanged(current, ctx),
     );
+    const onExternalTarget = externalApp === null
+      ? undefined
+      : (event: "created" | "changed" | "destroyed", payload: TargetSnapshot | string): "forwarded" | "pending" | undefined => {
+          if (event === "destroyed") {
+            if (typeof payload === "string") {
+              stationDefaultTargets.delete(payload);
+              pendingExternal.delete(payload);
+              forwardedExternal.delete(payload);
+              deferredExternal.delete(payload);
+            }
+            return undefined;
+          }
+          if (typeof payload === "string") return undefined;
+          const id = payload.targetId;
+          if (event === "created") {
+            if (typeof payload.openerId === "string" && payload.openerId !== "") return undefined;
+            if (stationDefaultTargets.has(id) || tabWorkspaces.has(id) || loginTabs.has(id)) return undefined;
+            if (typeof payload.browserContextId === "string" && (owner?.(payload.browserContextId) !== undefined || loginContexts.has(payload.browserContextId))) {
+              return undefined;
+            }
+            if (!isDefaultBrowserContext(payload.browserContextId, defaultContextId)) return undefined;
+            if (forwardedExternal.has(id)) return "forwarded";
+            // Hold ambiguous default-context targets until the in-flight `Target.createTarget` returns its exact ID.
+            if (this.#creatingDefaultTarget > 0) {
+              deferredExternal.set(id, payload);
+              return "pending";
+            }
+            const url = externalWebUrl(payload.url);
+            if (url !== null) {
+              forwardedExternal.add(id);
+              forwardExternal!(url);
+              return "forwarded";
+            }
+            if (!payload.url || payload.url === BLANK_PAGE) {
+              pendingExternal.add(id);
+              return "pending";
+            }
+            return undefined;
+          }
+          if (deferredExternal.has(id)) {
+            const prev = deferredExternal.get(id)!;
+            deferredExternal.set(id, { ...prev, ...payload });
+            return "pending";
+          }
+          if (!pendingExternal.has(id)) return undefined;
+          if (stationDefaultTargets.has(id) || tabWorkspaces.has(id) || loginTabs.has(id) || forwardedExternal.has(id)) {
+            pendingExternal.delete(id);
+            return undefined;
+          }
+          const url = externalWebUrl(payload.url);
+          if (url !== null) {
+            pendingExternal.delete(id);
+            forwardedExternal.add(id);
+            forwardExternal!(url);
+            return "forwarded";
+          }
+          return undefined;
+        };
     const tabs: Tabs = new Tabs({
       cdp, screens, connect: () => chrome.connect(running.ws), now: () => this.#fibers.now(), activity: () => this.used(), later: this.#o.later,
       owners: this.#owners, ...(owner ? { contextOwner: owner } : {}),
@@ -729,6 +856,8 @@ export class StationBrowser implements ScreenBrowser {
       },
       userTabs: this.#userTabs,
       helper: this.#helper,
+      ...(onExternalTarget ? { onExternalTarget } : {}),
+      onStateChanged: () => this.recheckIdle(),
       ...(this.#o.account !== undefined ? { screenPrefix: this.#o.account.screenPrefix, publish: (targetId: string) => this.#publishes(targetId) } : {}),
     });
     this.#userTabs.attaching(tabs);
@@ -756,7 +885,7 @@ export class StationBrowser implements ScreenBrowser {
       cdp.close();
       throw new Error("The station is stopping.");
     }
-    const up: Up = { running, cdp, tabs, keys, loginContexts, loginTabs, tabWorkspaces, unlisten, since: this.#fibers.now() };
+    const up: Up = { running, cdp, tabs, keys, loginContexts, loginTabs, tabWorkspaces, stationDefaultTargets, deferExternal: externalApp !== null, pendingExternal, forwardedExternal, deferredExternal, forwardExternal, unlisten, since: this.#fibers.now() };
     current = up;
     this.#up = up;
     this.#leaving = false;
@@ -808,16 +937,34 @@ export class StationBrowser implements ScreenBrowser {
     else this.#restart = this.#fibers.after(this.#pause, again);
   }
 
+  /// Effective idle deadline for `up`: uses the shorter empty-idle window on macOS headless Chrome once no chat
+  /// contexts, live user tabs, login tabs or viewers remain, while preserving any explicit `idleMs` override.
+  #effectiveIdleMs(up: Up): number {
+    if (this.#o.idleMs !== undefined && this.#o.emptyIdleMs === undefined) return this.#idleMs;
+    const isMacos = this.#o.isMacos ?? process.platform === "darwin";
+    const empty =
+      isMacos &&
+      up.running.headless &&
+      this.#o.account === undefined &&
+      !this.#o.hasActiveContexts?.() &&
+      up.loginTabs.size === 0 &&
+      !this.#userTabs.hasLiveTabs() &&
+      !up.tabs.hasActiveTabs() &&
+      up.tabs.viewing() === 0;
+    return empty ? Math.min(this.#idleMs, this.#o.emptyIdleMs ?? MACOS_EMPTY_IDLE_MS) : this.#idleMs;
+  }
+
   /// Closed once it has been idle long enough: looked at when it would be, and again then if it was used since.
   #armIdle() {
     this.#idle();
     const up = this.#up;
     if (up === null) return;
-    const left = Math.max(0, this.#lastUse + this.#idleMs - this.#fibers.now());
+    const limit = this.#effectiveIdleMs(up);
+    const left = Math.max(0, this.#lastUse + limit - this.#fibers.now());
     this.#idle = this.#fibers.after(left, () => {
       if (this.#up !== up) return;
       if (up.tabs.viewing() > 0) this.used();
-      if (this.#fibers.now() - this.#lastUse >= this.#idleMs) return this.#end(up, "idle");
+      if (this.#fibers.now() - this.#lastUse >= this.#effectiveIdleMs(up)) return this.#end(up, "idle");
       this.#armIdle();
     });
   }
@@ -937,6 +1084,7 @@ export class StationBrowser implements ScreenBrowser {
         up.loginTabs.delete(targetId);
         up.loginContexts.delete(tab.ctx);
         up.keys.forget(tab.ctx);
+        this.recheckIdle();
       }
     });
     tab.ending = ending;

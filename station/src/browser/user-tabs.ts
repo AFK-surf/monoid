@@ -30,6 +30,8 @@ export type UserTabsOptions = {
   clock?: Clock.Clock;
   idleMs?: number;
   isIsolatedContext?: (browserContextId: string | undefined) => boolean;
+  /// When true, wait for `createTarget`'s exact returned `targetId` in `claimed` instead of guessing from `#claiming`.
+  matchClaimById?: () => boolean;
   createTarget: (
     url: string,
     claim: () => void,
@@ -388,6 +390,14 @@ export class UserTabs {
     await this.#fibers.close();
   }
 
+  /// Whether any persistent user tab or popup currently holds a live Chrome target.
+  hasLiveTabs(): boolean {
+    for (const tab of this.#byKey.values()) {
+      if (tab.targetId !== null) return true;
+    }
+    return false;
+  }
+
   /// Claims a newly created Chrome page target when it is a user tab (or a popup opened from one).
   targetCreated(info: TargetSnapshot): string | undefined {
     const existing = this.#byTarget.get(info.targetId);
@@ -407,8 +417,8 @@ export class UserTabs {
         return tab.id;
       }
     }
-    // 2. The target `UserTabs` is creating right now on the default-context creation queue.
-    if (!info.openerId && this.#claiming !== null) {
+    // 2. The target `UserTabs` is creating right now on the default-context creation queue (skipped when matching by ID).
+    if (!info.openerId && this.#claiming !== null && !this.#o.matchClaimById?.()) {
       const tab = this.#claiming;
       this.#claiming = null;
       if (!tab.discarded) {

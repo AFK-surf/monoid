@@ -1,0 +1,262 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "parse_macos_default_browser_bundle prefers https over http and latest modification date" {
+  let raw = "{\"LSHandlers\":[{\"LSHandlerURLScheme\":\"http\",\"LSHandlerRoleAll\":\"org.mozilla.firefox\",\"LSHandlerModificationDate\":100},{\"LSHandlerURLScheme\":\"https\",\"LSHandlerRoleAll\":\"com.apple.Safari\",\"LSHandlerModificationDate\":200},{\"LSHandlerURLScheme\":\"https\",\"LSHandlerRoleAll\":\"com.google.Chrome\",\"LSHandlerModificationDate\":300}]}"
+  debug_assert(parse_macos_default_browser_bundle(raw) == Some("com.google.chrome"), "latest https handler wins")
+
+  let http_only = "{\"LSHandlers\":[{\"LSHandlerURLScheme\":\"http\",\"LSHandlerRoleViewer\":\"com.microsoft.edgemac\"}]}"
+  debug_assert(parse_macos_default_browser_bundle(http_only) == Some("com.microsoft.edgemac"), "falls back to http viewer")
+  debug_assert(parse_macos_default_browser_bundle("{\"LSHandlers\":[]}").is_none(), "empty handlers returns none")
+  debug_assert(parse_macos_default_browser_bundle("not json").is_none(), "malformed json returns none")
+}
+
+test "chrome_binary_for demotes macOS default browser and keeps it as fallback" {
+  let empty = base_codec::json_obj([])
+  let env_fn = fn(k : String) -> Option[String] { if k == "HOME" { Some("/Users/dev") } else { None } }
+  let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  let chromium = "/Applications/Chromium.app/Contents/MacOS/Chromium"
+  let canary = "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"
+  let edge = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+
+  // Default is Google Chrome: prefer Chromium over Google Chrome.
+  let picked = chrome_binary_for(
+    "darwin",
+    empty,
+    env_fn,
+    fn(p : String) -> Bool { p == chrome || p == chromium || p == canary },
+    default_bundle=Some("com.google.chrome"),
+  )
+  debug_assert(picked == Some(chromium), "prefers non-default Chromium over default Chrome")
+
+  // Only Google Chrome installed: keeps Google Chrome as fallback.
+  let fallback = chrome_binary_for(
+    "darwin",
+    empty,
+    env_fn,
+    fn(p : String) -> Bool { p == chrome },
+    default_bundle=Some("com.google.chrome"),
+  )
+  debug_assert(fallback == Some(chrome), "keeps default Chrome as fallback when sole browser")
+
+  // Default is Safari: Google Chrome stays preferred over Edge.
+  let safari_default = chrome_binary_for(
+    "darwin",
+    empty,
+    env_fn,
+    fn(p : String) -> Bool { p == chrome || p == edge },
+    default_bundle=Some("com.apple.safari"),
+  )
+  debug_assert(safari_default == Some(chrome), "keeps Chrome first when Safari is default")
+
+  // Explicit binary override always wins.
+  let explicit = base_codec::json_obj([("binary",base_codec::json_str(chrome))])
+  let chosen = chrome_binary_for(
+    "darwin",
+    explicit,
+    env_fn,
+    fn(p : String) -> Bool { p == chrome || p == chromium },
+    default_bundle=Some("com.google.chrome"),
+  )
+  debug_assert(chosen == Some(chrome), "explicit config.binary overrides default-browser demotion")
+}
+
+test "macos_app_bundle, macos_external_web_url, and chrome idle timeout helpers" {
+  debug_assert(macos_app_bundle("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") == Some("/Applications/Google Chrome.app"), "extracts .app bundle")
+  debug_assert(macos_app_bundle("/usr/bin/google-chrome").is_none(), "non-bundle returns none")
+
+  debug_assert(macos_external_web_url("https://example.com/path?q=1") == Some("https://example.com/path?q=1"), "accepts https")
+  debug_assert(macos_external_web_url("http://localhost:3000/cb") == Some("http://localhost:3000/cb"), "accepts http")
+  for bad in ["","about:blank","chrome://newtab/","file:///etc/hosts","mailto:a@b.c","javascript:alert(1)","--headless"] {
+    debug_assert(macos_external_web_url(bad).is_none(), "rejects non-web or flag url")
+  }
+
+  debug_assert(chrome_idle_timeout_ms("darwin",true,true) == MACOS_EMPTY_CHROME_IDLE_MS, "macOS empty headless uses 5m idle")
+  debug_assert(chrome_idle_timeout_ms("darwin",true,false) == CHROME_IDLE_MS, "macOS non-empty headless keeps 60m idle")
+  debug_assert(chrome_idle_timeout_ms("darwin",false,true) == CHROME_IDLE_MS, "macOS headful keeps 60m idle")
+  debug_assert(chrome_idle_timeout_ms("linux",true,true) == CHROME_IDLE_MS, "linux keeps 60m idle")
+  debug_assert(chrome_idle_wait_ms(1000L,301000L,MACOS_EMPTY_CHROME_IDLE_MS,false) == 0, "due once idle window elapses")
+  debug_assert(chrome_idle_wait_ms(1000L,101000L,MACOS_EMPTY_CHROME_IDLE_MS,false) == 200000, "reports remaining wait")
+  debug_assert(chrome_idle_wait_ms(1000L,9999999L,MACOS_EMPTY_CHROME_IDLE_MS,true) == MACOS_EMPTY_CHROME_IDLE_MS.to_int(), "busy keeps alive")
+}
+
+test "chrome_target_notice intercepts unsolicited macOS headless external links and skips startup, chat, popup, and user targets" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws://127.0.0.1:19222/devtools/browser/test"
+  let default_ctx = "DEFAULT_CTX"
+  let chat_ctx = "CHAT_CTX"
+  let root = make_temp_dir("pion-macos-hijack-test")
+  let manager = BrowserManager::new(root,"",None)
+  let proc = ChromeProcess::{
+    ws,
+    http:"http://127.0.0.1:19222",
+    binary:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    headless:true,
+    stop:host_runtime::CancelToken::new(),
+    pid:99999,
+    started:100L,
+    profile:root+"/browser/profile",
+    child:None,
+  }
+  manager.chrome.process = Some(proc)
+  manager.chrome.last_use_kept = hc_wall_ms()
+  manager.chrome.contexts.set("chat:1",chat_ctx)
+  let forwarded : Array[(String,String)] = []
+  let closed : Array[String] = []
+  manager.chrome.forward_external_hook = Some(fn(app : String, url : String) -> Unit { forwarded.push((app,url)) })
+  manager.chrome.close_external_hook = Some(fn(id : String) -> Unit { closed.push(id) })
+
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeDefaultContext(default_ctx),os_name="darwin")
+  // Pre-existing startup target before ChromeTargetsReady must never be forwarded.
+  let startup_id = "0123456789abcdef0123456789abcdef"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:startup_id,opener:"",context:default_ctx,url:"https://restored.example/",title:"Restored",
+  }),os_name="darwin")
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetsReady,os_name="darwin")
+  debug_assert(forwarded.length() == 0, "startup target is not forwarded")
+
+  // 1. Live unsolicited external link in default context is closed and forwarded without bumping last_use_mono.
+  let before_use = manager.chrome.last_use_mono
+  let ext1 = "11111111111111111111111111111111"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:ext1,opener:"",context:default_ctx,url:"https://slack.example/thread/1",title:"",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 1, "direct external link forwarded")
+  debug_assert(forwarded[0].0 == "/Applications/Google Chrome.app" && forwarded[0].1 == "https://slack.example/thread/1", "forwarded app and url match")
+  debug_assert(closed.length() == 1 && closed[0] == ext1, "stray tab closed")
+  debug_assert(manager.chrome.last_use_mono == before_use, "external link does not extend idle clock")
+
+  // 2. Live unsolicited target arriving blank first, then populated via ChromeTargetChanged.
+  let ext2 = "22222222222222222222222222222222"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:ext2,opener:"",context:default_ctx,url:"about:blank",title:"",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 1, "blank page waits for URL")
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetChanged(ChromePageTarget::{
+    id:ext2,opener:"",context:default_ctx,url:"https://docs.example/page",title:"Docs",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 2 && forwarded[1].1 == "https://docs.example/page", "delayed external URL forwarded")
+  debug_assert(closed.length() == 2 && closed[1] == ext2, "delayed stray tab closed")
+
+  // 3. Isolated chat context target is never forwarded, and DOES bump last_use_mono.
+  let chat_tab = "33333333333333333333333333333333"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:chat_tab,opener:"",context:chat_ctx,url:"https://chat.example/",title:"Chat",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 2, "chat context tab is not forwarded")
+  debug_assert(manager.chrome.last_use_mono.is_some(), "real tab creation updates last_use_mono")
+
+  // 4. Popup with openerId is never forwarded.
+  let popup_tab = "44444444444444444444444444444444"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:popup_tab,opener:startup_id,context:default_ctx,url:"https://oauth.example/",title:"OAuth",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 2, "popup target is not forwarded")
+
+  // 5. Known user tab in default context is never forwarded.
+  let user_tid = "55555555555555555555555555555555"
+  manager.chrome.users.put(UserBrowserTab::{id:"u_0123456789ab",url:"https://user.example/",title:"",target:user_tid,popup:false})
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:user_tid,opener:"",context:default_ctx,url:"https://user.example/",title:"",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 2, "user tab is not forwarded")
+
+  // 6. Station-created default target (even if not yet in users map) is never forwarded.
+  let own_tid = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  manager.chrome.station_default_targets.set(own_tid,true)
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:own_tid,opener:"",context:default_ctx,url:"https://station-created.example/",title:"",
+  }),os_name="darwin")
+  debug_assert(forwarded.length() == 2, "station-created default target is not forwarded")
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetDestroyed(own_tid),os_name="darwin")
+  debug_assert(!manager.chrome.station_default_targets.contains(own_tid), "station default target cleaned on destroy")
+
+  // 7. Non-macOS never forwards.
+  let linux_tid = "66666666666666666666666666666666"
+  manager.chrome_target_notice(w,ws,ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{
+    id:linux_tid,opener:"",context:default_ctx,url:"https://linux.example/",title:"",
+  }),os_name="linux")
+  debug_assert(forwarded.length() == 2, "linux does not forward")
+  debug_assert(manager.chrome.process.is_some(), "chrome process stayed attached throughout test")
+}
+
+test "clear_chrome_running removes matching running entry and preserves lastUse and newer Chrome" (w : World) {
+  station_sys::set_world(w)
+  let root = make_temp_dir("pion-chrome-running")
+  debug_assert(station_sys::ensure_dir_mode_under_nofollow(root,"browser").is_ok(), "create browser dir")
+  let ws = "ws://127.0.0.1:19223/devtools/browser/one"
+  let initial = [
+    ("port",base_codec::json_int(19223)),
+    ("lastUse",base_codec::json_int64(1700000000000L)),
+    ("running",base_codec::json_obj([("pid",base_codec::json_int(4242)),("ws",base_codec::json_str(ws))])),
+  ]
+  debug_assert(keep_chrome_state(root,initial), "seed state.json")
+
+  // Mismatched pid or ws leaves running intact.
+  clear_chrome_running(root,9999,ws)
+  let after_mismatch = base_codec::json_obj(chrome_state(root))
+  debug_assert(base_codec::json_get(after_mismatch,"running").is_some(), "mismatched pid keeps running")
+
+  // Matching pid and ws removes running while keeping lastUse and port.
+  clear_chrome_running(root,4242,ws)
+  let after_clear = base_codec::json_obj(chrome_state(root))
+  debug_assert(base_codec::json_get(after_clear,"running").is_none(), "matching pid and ws removes running")
+  debug_assert(station_common::json_int64_field(after_clear,"lastUse") == Some(1700000000000L), "lastUse preserved")
+  debug_assert(station_common::json_int_field(after_clear,"port") == Some(19223), "port preserved")
+}
+
+test "release_process keeps account pool browsers alive and idle check ignores account pools and unrelated browser views" (w : World) {
+  station_sys::set_world(w)
+  let root = make_temp_dir("pion-chrome-idle-scope")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(root,false)
+  let host = ChromeHost::new(root,users,host_runtime::CancelToken::new(),views=views)
+
+  let acct_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("acct_pool: " + e) }
+  let station_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("station_pool: " + e) }
+  let _ = acct_pool.tabs.lock(); acct_pool.tabs.set("{\"active\":\"t_acct\"}"); acct_pool.tabs.unlock()
+  let _ = station_pool.tabs.lock(); station_pool.tabs.set("{\"active\":\"t_station\"}"); station_pool.tabs.unlock()
+  host.pool_browsers.set("acct:1",acct_pool)
+  host.account_pool_keys.set("acct:1",true)
+  debug_assert(acct_pool.is_open(), "account pool browser starts open")
+  debug_assert(!host.has_station_pool_browsers(), "account-only pool browser does not hold station Chrome alive")
+
+  host.pool_browsers.set("station:1",station_pool)
+  debug_assert(station_pool.is_open(), "station pool browser starts open")
+  debug_assert(host.has_station_pool_browsers(), "station pool browser holds station Chrome alive")
+
+  host.release_process(false)
+  debug_assert(station_pool.is_closed(), "station pool browser closed on release_process")
+  debug_assert(!station_pool.is_open(), "station pool browser no longer open on release_process")
+  debug_assert(!host.pool_browsers.contains("station:1"), "station pool browser removed on release_process")
+  debug_assert(!acct_pool.is_closed(), "account pool browser not closed on release_process")
+  debug_assert(acct_pool.is_open(), "account pool browser survives station Chrome release_process")
+  debug_assert(host.pool_browsers.contains("acct:1"), "account pool browser stays registered")
+  debug_assert(host.account_pool_keys.contains("acct:1"), "account pool key stays marked")
+  debug_assert(!host.has_station_pool_browsers(), "no station pool browsers remain")
+
+  let reader = ScreenReader::{name:"Tester",device:"dev",client:"cli",app:"app",self_id:"self"}
+  let mk_view = fn(id : String, screen : String) -> OpenScreenView {
+    let view = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
+    OpenScreenView::{viewer:reader,view,screen,at:0L,agent:false,taken:false,changed_by:""}
+  }
+  let target = "abcdef0123456789abcdef0123456789"
+  let fv = "fv_0123456789abcdef01234567"
+  views.views.with_lock(fn(rows) {
+    rows.set("v_fv",mk_view("v_fv","browser:"+fv))
+    rows.set("v_acct",mk_view("v_acct","browser:acct-1-"+target))
+  })
+  debug_assert(!views.has_browser_views_matching(is_station_chrome_screen), "Farview and account Chrome views do not keep station Chrome alive")
+
+  views.views.with_lock(fn(rows) {
+    rows.set("v_user",mk_view("v_user","browser:u_0123456789ab"))
+  })
+  debug_assert(views.has_browser_views_matching(is_station_chrome_screen), "station user tab view keeps station Chrome alive")
+
+  views.views.with_lock(fn(rows) {
+    let _ = rows.remove("v_user")
+    rows.set("v_tab",mk_view("v_tab","browser:"+target))
+  })
+  debug_assert(views.has_browser_views_matching(is_station_chrome_screen), "station Chrome target view keeps station Chrome alive")
+}

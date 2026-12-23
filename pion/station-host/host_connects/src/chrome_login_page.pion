@@ -366,7 +366,10 @@ fn ChromeHost::sweep_login_tabs(self : ChromeHost, w : World) -> Unit {
     if let Some(home) = home { self.drop_login_tab(w,key,home) }
   }
   for id in self.pool_browsers.keys() {
-    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+    if self.pool_browsers[id].is_closed() {
+      let _ = self.pool_browsers.remove(id)
+      let _ = self.account_pool_keys.remove(id)
+    }
   }
 }
 
@@ -387,6 +390,7 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let browser = PoolBrowserHandle::new()?
     if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
     self.pool_browsers.set(ask.id,browser)
+    let _ = self.account_pool_keys.remove(ask.id)
     let _ = ask.life.pool.lock()
     ask.life.pool.set(Some(browser))
     ask.life.pool.unlock()
