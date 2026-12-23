@@ -839,6 +839,10 @@ ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
 MAIN_CACHE_MAX_AGE_S = 4 * 3600
 SOFT_CACHE_MAX_AGE_S = 1800
+# Incremental reach + mold keeps host_unit refreshes cheap enough to avoid 30m stale windows.
+GROUP_SOFT_CACHE_MAX_AGE_S: dict[str, int] = {
+    "host_unit": 600,
+}
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 MAIN_DEADLINE_S = 45.0
 
@@ -1913,11 +1917,12 @@ def _fresh_main_cache_groups(
                 continue
             soft = next((p for p in paths if _soft_cache_input(k, p)), None)
             if soft:
+                max_age = GROUP_SOFT_CACHE_MAX_AGE_S.get(k, SOFT_CACHE_MAX_AGE_S)
                 reason = f"shared source {soft!r} changed since main run {rid} {int(age)}s ago"
-                if age > SOFT_CACHE_MAX_AGE_S:
-                    log(f"{k}: refreshing main CAS cache ({reason} > {SOFT_CACHE_MAX_AGE_S}s)")
+                if age > max_age:
+                    log(f"{k}: refreshing main CAS cache ({reason} > {max_age}s)")
                     continue
-                log(f"{k}: throttling main CAS refresh ({reason} <= {SOFT_CACHE_MAX_AGE_S}s)")
+                log(f"{k}: throttling main CAS refresh ({reason} <= {max_age}s)")
             fresh.add(k)
     return fresh
 

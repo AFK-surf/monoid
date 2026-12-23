@@ -2138,12 +2138,25 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
     def test_main_cache_shared_source_throttle(self) -> None:
         self.commit("pion/station/packages/sql_db/src/meter.pion")
         expected_refresh = (set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin", "host_token"}) | {"host_linux_bin_cache"}
-        for ts, refresh in (("07:15:00", True), ("07:29:59", True), ("07:30:00", False), ("07:45:00", False)):
+        for ts, expected in (
+            ("07:15:00", expected_refresh),
+            ("07:29:59", expected_refresh),
+            ("07:30:00", {"host_unit"}),
+            ("07:49:59", {"host_unit"}),
+            ("07:50:00", set()),
+            ("07:55:00", set()),
+        ):
             with self.subTest(ts=ts):
                 got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{ts}Z")])
-                self.assertEqual(got, expected_refresh if refresh else set(), logs)
-                message = "refreshing main CAS cache" if refresh else "throttling main CAS refresh"
-                self.assertTrue(any(message in line and "meter.pion" in line for line in logs), logs)
+                self.assertEqual(got, expected, logs)
+                if expected == expected_refresh:
+                    self.assertTrue(any("refreshing main CAS cache" in line and "meter.pion" in line for line in logs), logs)
+                elif expected == {"host_unit"}:
+                    self.assertTrue(any("host_unit: refreshing main CAS cache" in line and "> 600s" in line for line in logs), logs)
+                    self.assertTrue(any("host_upkeep: throttling main CAS refresh" in line and "<= 1800s" in line for line in logs), logs)
+                else:
+                    self.assertTrue(any("host_unit: throttling main CAS refresh" in line and "<= 600s" in line for line in logs), logs)
+                    self.assertTrue(any("throttling main CAS refresh" in line and "meter.pion" in line for line in logs), logs)
 
     def test_main_cache_shared_source_scopes_and_exemptions(self) -> None:
         groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
