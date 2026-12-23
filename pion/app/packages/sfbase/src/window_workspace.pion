@@ -63,8 +63,9 @@ pub fn workspace_window_opens(ws : String) -> Bool {
 ///|
 /// Workspace `ws` to a window of its own (在新窗口打开): one showing it already brought to the front. The window this
 /// was asked in, showing it, hands it what it shows of it (its stack over Home: the chat read there read on in the new
-/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). Whether a window shows it.
-pub fn workspace_window_open(ws : String) -> Bool {
+/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). `restore_screen` asks the host
+/// to reopen it on its saved display (startup restore only). Whether a window shows it.
+pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   guard workspace_window_opens(ws) else { return false }
   match signals::untracked(fn() { workspace_window_of(ws) }) {
     Some(wid) => {
@@ -81,7 +82,7 @@ pub fn workspace_window_open(ws : String) -> Bool {
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
     in_shell(0, fn() { handed.v = app.nav.pages() })
   }
-  let wid = open_workspace_window(ws)
+  let wid = open_workspace_window(ws, restore_screen?=restore_screen)
   guard wid > 0 else { return false }
   workspace_window_said(ws, wid)
   let pages = handed.v
@@ -310,7 +311,7 @@ pub fn workspace_windows_restore(src : Source) -> Bool {
   guard ui::window_opens() && ui::windows_here() else { return true }
   for ws in kept {
     if ws != "" && collections::arr_iter(all).any(fn(w) { w.id == ws }) {
-      workspace_window_open(ws) |> ignore
+      workspace_window_open(ws, restore_screen=true) |> ignore
     }
   }
   true

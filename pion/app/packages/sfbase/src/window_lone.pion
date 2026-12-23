@@ -103,14 +103,14 @@ pub fn lone_windows_restore(src : Source) -> Bool {
     ui::as_window(shell, fn() {
       in_shell(shell, fn() {
         if p is .Chat(r) {
-          chat_window_open(src, r) |> ignore
+          chat_window_open(src, r, restore_screen=true) |> ignore
           return
         }
         // The live viewer registry uses the same key as open_window, even for a secondary account.
         let viewer = p is .SideTab(_) && settings::flag(settings::field(Some(v), "sideTab"), "viewer")
         let live_key = window_key(p).unwrap_or(key)
         if viewer { tab_windows_viewing.set(live_key, true) }
-        if !open_window(p) && viewer { tab_windows_viewing.remove(live_key) }
+        if !open_window(p, restore_screen=true) && viewer { tab_windows_viewing.remove(live_key) }
       })
     })
   }
