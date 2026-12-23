@@ -215,20 +215,25 @@ fn auto_option_key(o : base_codec::Json) -> String {
   }
 }
 
-fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
-  let mut entry = j_set_field(group[0], "accounts", base_codec::json_obj([]))
+// (a runtime installed on none of the stations comes after every one that is on some: a chat naming none starts on the
+// first, as each station's own options have it)
+fn auto_merge(group : Array[(AutoSource, base_codec::Json)]) -> base_codec::Json {
+  let mut entry = j_set_field(group[0].1, "accounts", base_codec::json_obj([]))
   if group.length() == 1 { return entry }
   let runs : Array[String] = []
+  let here : Array[String] = []
   let ids : Array[String] = []
   let levels : Map[String, Array[String]] = Map::new()
   let sizes : Map[String, Array[Double]] = Map::new()
   let mut borrowed = true
   let mut spent = true
-  for o in group {
+  for pair in group {
+    let o = pair.1
     if present::cj_none(present::cj_at(o, "fromStation")) { borrowed = false }
     if !present::cj_is_obj(present::cj_at(o, "spent")) { spent = false }
     for id in json_strs(o, "ids") { if !ids.contains(id) { ids.push(id) } }
     for rt in json_strs(o, "runtimes") {
+      if !here.contains(rt) && present::runtime_installed(pair.0.raw, Some(rt)) { here.push(rt) }
       if !levels.contains(rt) {
         runs.push(rt)
         levels.set(rt, [])
@@ -250,7 +255,7 @@ fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
       }
     }
   }
-  let rts = auto_ordered(runs, present::runtime_kinds())
+  let rts = auto_ordered(auto_ordered(runs, present::runtime_kinds()), auto_ordered(here, present::runtime_kinds()))
   let efforts : Array[(String, base_codec::Json)] = []
   let contexts : Array[(String, base_codec::Json)] = []
   for rt in rts {
@@ -322,9 +327,7 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
   let options : Array[base_codec::Json] = []
   for key in keys {
     if by_key.get(key) is Some(group) {
-      let entries : Array[base_codec::Json] = []
-      for pair in group { entries.push(pair.1) }
-      options.push(auto_merge(entries))
+      options.push(auto_merge(group))
     }
   }
   AutoOptions::{ options, sources, pool, choice, by_key }
@@ -519,7 +522,7 @@ fn ClientCore::choose_auto_single(self : ClientCore, ws : String, pool : Array[b
   let options : Array[base_codec::Json] = []
   let by_key : Map[String, Array[(AutoSource, base_codec::Json)]] = Map::new()
   for o in src.options {
-    options.push(auto_merge([o]))
+    options.push(auto_merge([(src, o)]))
     by_key.set(auto_option_key(o), [(src, o)])
   }
   let target = self.choose_pick_best([src.row], ws, None, remember=remember)

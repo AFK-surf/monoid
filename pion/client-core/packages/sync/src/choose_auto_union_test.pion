@@ -69,6 +69,34 @@ test "choose auto union: installation, efforts and Ultrafast use the offering st
   }
 }
 
+test "choose auto union: a model alone starts on a runtime installed on some station, page, panel and stations alike" {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  let has = fn(id : String, codex : Bool) -> Unit {
+    let updates = ",\"updates\":[{\"id\":\"codex\",\"installed\":" + (if codex { "true" } else { "false" }) + "},{\"id\":\"mar\",\"installed\":true}]"
+    ch_overview(core, id, union_overview("gpt-6-astra", "codex\",\"mar", if id == "st3" { 0 } else { 4 }, extra=updates))
+  }
+  let ran = fn() -> String {
+    guard core.choose_auto_options(CH_WS, ch_st("st3")) is Some(a) else { panic("no union") }
+    let shown = a.resolve_choice(core.lang).runtime.unwrap_or("none")
+    let picked = cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"" + shown + "\"}")
+    let mut ready = ""
+    for row in a.pool {
+      if core.choose_auto_station_ready(CH_WS, a.pool, row_text(row, "station"), picked) { ready += " " + row_text(row, "id") }
+    }
+    let page = core.choose_new_chat(CH_WS)
+    ch_s(page, "runtime") + " on " + ch_text(page, ["station", "id"]) + ", list " + shown + ", ready" + ready
+  }
+  has("st2", false)
+  has("st3", false)
+  union_choose(core, "{\"model\":\"gpt-6-astra\"}")
+  let only_mar = ran()
+  ch_must(only_mar == "mar on st3, list mar, ready st2 st3" || only_mar == "mar on st3, list mar, ready st3 st2", only_mar)
+  has("st2", true)
+  union_choose(core, "{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")
+  let asked = ran()
+  ch_must(asked == "codex on st2, list codex, ready st2", asked)
+}
+
 test "choose auto union: outside borrowing and empty station" {
   let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
   ch_overview(core, "st1", "{\"sharing\":true,\"profiles\":[{\"id\":\"g1\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}")

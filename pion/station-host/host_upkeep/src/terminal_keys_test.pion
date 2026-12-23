@@ -102,6 +102,10 @@ test "no key stands on a command line: a key command's words in a variable, a ke
     tk_expect(of(more) is None, "a key in an address taken: " + more)
   }
   tk_expect(codex_terminal_key("{\"OPENAI_API_KEY\":\"k\"}", "openai_base_url = \"https://o.example.com?key=secret\"\n", tk_no_shell) is None, "one of Codex's own provider")
+  for named in ["gw", "ollama"] {
+    let left = codex_terminal_key("", "openai_base_url = \"https://o.example.com?key=secret\"\nmodel_provider = \"" + named + "\"\n[model_providers.gw]\nbase_url = \"https://gw.example.com\"\n", tk_no_shell)
+    tk_expect(tk_set(left, "model_provider") == "\"" + named + "\"" && tk_set(left, "openai_base_url") == "", "an address left of another provider: " + named)
+  }
   let k = of("base_url = \"https://gw.example.com\"\nnew_secret = \"secret\"\nauth = { command = \"echo\", args = [\"it's secret\"], timeout_ms = 5000 }\n")
   if windows() { tk_expect(k is None, "a key command's words on Windows"); return }
   tk_expect(tk_env(k, "STILLFAIL_TERMINAL_AUTH") == "'echo' 'it'\\''s secret'", "its words: " + tk_env(k, "STILLFAIL_TERMINAL_AUTH"))

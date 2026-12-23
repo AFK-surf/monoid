@@ -8,7 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { before, test } from "node:test";
 import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
-import { MAR_WIRE } from "../../../../station/test/runtime-cases.ts";
+import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
 import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
 const LOCAL = "00000000000000000000000000";

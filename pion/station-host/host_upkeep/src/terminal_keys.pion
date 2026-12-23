@@ -148,7 +148,7 @@ fn codex_auth_command(auth : toml::TomlValue, env : Array[(String, String)], win
 let CODEX_BUILT_IN : ImmArray[String] = ["ollama", "lmstudio", "amazon-bedrock"]
 
 // config.toml's settings that say what a provider's model is, beside the provider.
-let CODEX_BESIDE : ImmArray[String] = ["model", "openai_base_url", "model_context_window", "model_auto_compact_token_limit", "model_max_output_tokens"]
+let CODEX_BESIDE : ImmArray[String] = ["model", "model_context_window", "model_auto_compact_token_limit", "model_max_output_tokens"]
 
 fn plain_name(s : String) -> Bool {
   if s == "" { return false }
@@ -217,7 +217,15 @@ fn codex_terminal_key(auth : String, config : String, shell : (Array[String]) ->
   let env : Array[(String, String)] = []
   let provider = match set("model_provider") { Some(v) => toml::as_str(v).unwrap_or(""); None => "" }
   if provider == "" || provider == "openai" {
-    match set("openai_base_url") { Some(v) => if !open_url(toml::as_str(v).unwrap_or("")) { return None }; None => () }
+    // (its address is told for it alone: beside another provider it says nothing, and may hold a key)
+    match set("openai_base_url") {
+      Some(v) => {
+        let url = toml::as_str(v).unwrap_or("")
+        if !open_url(url) { return None }
+        overrides.push(("openai_base_url", base_codec::json_stringify(base_codec::json_str(url))))
+      }
+      None => ()
+    }
     return if codex_auth_key(auth) != "" { Some(TerminalKey::{ env, helper: "", overrides }) } else { None }
   }
   let table = match toml_field(top, "model_providers") { Some(ps) => toml_field(ps, provider); None => None }
