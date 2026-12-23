@@ -2,7 +2,7 @@
 # git checkouts (`pion-station-git-host-v2-*`), and per-slot CAS caches
 # (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`) used by PR branches in `pipeline.yml`.
 # Ordinary main pushes skip those jobs. Keep their hosted caches warm even with Mini1 off.
-# A lightweight `ubuntu-24.04` `check` job probes all five keys with `lookup-only: true` so already-warm runs
+# A lightweight `ubuntu-24.04` `check` job probes all six keys with `lookup-only: true` so already-warm runs
 # spend 0 macOS VMs; only slots with a cache miss spawn `macos-26`.
 name: macos-pion-cache
 
@@ -15,11 +15,24 @@ on:
       - 'pion/station-host/**/pion.lock'
       - 'pion/station/TOOLCHAIN'
       - 'pion/station/scripts/ensure-pionc.sh'
+      - 'pion/station-host/host_connects/native/**'
+      - 'pion/station-host/host_devices/native/**'
+      - 'pion/station-host/host_mesh/native/**'
+      - 'pion/station-host/host_native/native/**'
+      - 'pion/station-host/host_runtime/native/**'
+      - 'pion/station-host/host_sessions/native/**'
+      - 'pion/station-host/host_upkeep/native/**'
+      - 'pion/station-host/host_vault/native/**'
+      - 'pion/station-host/tmpdir_guard_test.c'
+      - 'pion/station-main/packages/station_sys/native/**'
+      - 'pion/station/packages/builders_replica/native/**'
+      - 'pion/station/packages/footprint/native/**'
+      - 'pion/station/packages/sqlite_ffi/native/**'
       - '.github/actions/pion-cas/**'
       - '.github/workflows/macos-pion-cache.yml'
   schedule:
     # Probe main hourly so merge groups pick up recent station-host changes.
-    # If all five keys match, the Ubuntu check skips all macOS runners.
+    # If all six keys match, the Ubuntu check skips all macOS runners.
     - cron: '23 * * * *'
 
 concurrency:
@@ -95,6 +108,7 @@ jobs:
           echo "cas_macos=pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
           echo "cas_build=pion-cas-v2-pipeline-station-host-macos-build-$tc-$HOST_SOURCES" >> "$GITHUB_OUTPUT"
+          echo "reach_prefix=pion-station-reach-host-sessions-darwin-arm64-v1-$tc" >> "$GITHUB_OUTPUT"
       - id: hit-git
         uses: actions/cache/restore@v6
         with:
@@ -125,6 +139,14 @@ jobs:
           path: ~/.cache/pion/cas
           key: ${{ steps.keys.outputs.cas_build }}
           lookup-only: true
+      - id: hit-reach
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-reach/host-sessions-darwin-arm64
+          key: ${{ steps.keys.outputs.reach_prefix }}-probe
+          restore-keys: |
+            ${{ steps.keys.outputs.reach_prefix }}-
+          lookup-only: true
       - id: plan
         env:
           HIT_GIT: ${{ steps.hit-git.outputs.cache-hit }}
@@ -132,15 +154,22 @@ jobs:
           HIT_MACOS: ${{ steps.hit-macos.outputs.cache-hit }}
           HIT_SESSIONS: ${{ steps.hit-sessions.outputs.cache-hit }}
           HIT_BUILD: ${{ steps.hit-build.outputs.cache-hit }}
+          HIT_REACH: ${{ steps.hit-reach.outputs.cache-matched-key }}
         run: |
           slots=$(node -e '
             const sharedMiss = process.env.HIT_GIT !== "true" || process.env.HIT_TC !== "true";
+            const reachMiss = !process.env.HIT_REACH;
             const out = [];
             if (process.env.HIT_MACOS !== "true") {
               out.push({ name: "macos", slot: "pipeline-station-host-macos", seed: "pipeline-station-host-macos-build" });
             }
-            if (process.env.HIT_SESSIONS !== "true") {
-              out.push({ name: "macos-sessions", slot: "pipeline-station-host-macos-sessions", seed: "pipeline-station-host-macos" });
+            if (process.env.HIT_SESSIONS !== "true" || reachMiss) {
+              out.push({
+                name: "macos-sessions",
+                slot: "pipeline-station-host-macos-sessions",
+                seed: "pipeline-station-host-macos",
+                ...(reachMiss ? { refresh_reach: true } : {}),
+              });
             }
             if (process.env.HIT_BUILD !== "true") {
               out.push({ name: "macos-build", slot: "pipeline-station-host-macos-build", seed: "pipeline-station-host-macos" });
@@ -150,7 +179,7 @@ jobs:
             }
             console.log(JSON.stringify(out));
           ')
-          echo "macos-pion-cache: git=$HIT_GIT tc=$HIT_TC macos=$HIT_MACOS sessions=$HIT_SESSIONS build=$HIT_BUILD -> slots=$slots"
+          echo "macos-pion-cache: git=$HIT_GIT tc=$HIT_TC macos=$HIT_MACOS sessions=$HIT_SESSIONS build=$HIT_BUILD reach=${HIT_REACH:+hit} -> slots=$slots"
           echo "slots=$slots" >> "$GITHUB_OUTPUT"
 
   warm:
@@ -193,7 +222,7 @@ jobs:
           restore-keys: pion-station-host-toolchain-${{ runner.os }}-
       - id: install
         name: Install native Apple station shell and host tools
-        if: steps.pion-cas.outputs.hit != 'true' || steps.pion-cas.outputs.git-hit != 'true' || steps.toolchain.outputs.cache-hit != 'true'
+        if: steps.pion-cas.outputs.hit != 'true' || steps.pion-cas.outputs.git-hit != 'true' || steps.toolchain.outputs.cache-hit != 'true' || matrix.refresh_reach == true
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
