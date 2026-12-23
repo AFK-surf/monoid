@@ -106,3 +106,15 @@ test "listed and kept profiles match the zero clock projection byte for byte" {
     }
   }
 }
+
+test "listed profiles omit empty labels and keep label keys verbatim" {
+  for raw in ["{}", "{\"labels\":{}}", "{\"labels\":null}", "{\"labels\":{\"checkedAt\":\"today\",\"vip\":\"true\"}}"] {
+    let profile = wpm_json(raw)
+    for kept in [profile_kept(profile, "en"), profile_listed_kept(profile, "en")] {
+      let listed = cj_at(kept, "listed")
+      if raw.contains("vip") {
+        if base_codec::json_stringify(cj_at(listed, "labels")) != base_codec::json_stringify(cj_at(profile, "labels")) { panic("labels changed") }
+      } else if cj_get(listed, "labels") is Some(_) { panic("empty labels") }
+    }
+  }
+}

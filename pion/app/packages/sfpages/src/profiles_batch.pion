@@ -251,7 +251,14 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.bulk.settings") }, fn() {
       let now = signals::untracked(picked)
       pb_open(editor(now), wide())
-    }, tone=.Primary, icon="sliders", disabled=blocked) |> ignore
+    }, tone=.Primary, pad_x=8.0, disabled=blocked) |> ignore
+    if core.read_only == "" {
+      acts.show(at_once=true, fn() { !picked().is_empty() }, fn(box) {
+        sf::button_node(box, fn() { sf::t("web-pages.labels.title") }, fn() {
+          pb_labels(editor(signals::untracked(picked)), direct=wide())
+        }, tone=.Plain, pad_x=6.0, disabled=blocked) |> ignore
+      })
+    }
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.actionShare") }, fn() {
       let all_p = signals::untracked(picked)
       let sh = collections::arr_filter(all_p, can_share_row)
@@ -265,7 +272,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         let edit = editor(all_p)
         pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, edit.done, watch=pb_watch(edit), adjust=fn() { pb_adjust(edit) }, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
-    }, tone=.Plain, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Plain, pad_x=6.0, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     acts.show(at_once=true, wide, fn(box) {
       sf::button_node(box, fn() { sf::t("web-pages.profiles.refresh") }, refresh, tone=.Plain, disabled=blocked) |> ignore

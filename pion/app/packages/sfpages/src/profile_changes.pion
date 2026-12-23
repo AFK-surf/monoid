@@ -182,6 +182,32 @@ fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Js
       })
       g.show(at_once=true, fn() { !rows.get().is_empty() }, fn(line) {
         sf::link_row_node(line, fn() { pb_label(reason) }, fn() {
+          let diffs : Array[(String, String)] = []
+          if reason is ProfileChange::Put(_) {
+            for plan in signals::untracked(plans) {
+              if plan.1 is ProfileChange::Put(change) {
+                if settings::field(Some(change), "labels") is Some(next) {
+                  let d = pb_detail(edit, plan.0)
+                  let before = settings::field(settings::field(d, "profile"), "labels")
+                  diffs.push((profiles_batch_name(Some(plan.0)), pb_label_diff(before, Some(next))))
+                }
+              }
+            }
+          }
+          if !diffs.is_empty() {
+            sf::panel_go_nodes(pb_label(reason), fn(v, _) {
+              let limit = signals::signal(3)
+              v.each_of(fn() { let page : Array[(String, String)] = []
+                for i, x in diffs { if i >= limit.get() { break }; page.push(x) }
+                page }, fn(row, diff) {
+                sf::panel_row_node(row, fn() { diff.0 }, fn() {}, plain=true, note=fn() { diff.1 })
+              })
+              v.show(fn() { limit.get() < diffs.length() }, fn(m) {
+                sf::button_node(m, fn() { sf::t("web-pages.labels.showMore", args=[("n", (diffs.length() - limit.get()).to_string())]) }, fn() { limit.set(diffs.length()) }) |> ignore
+              })
+            })
+            return
+          }
           pb_people(pb_label(reason), signals::untracked(fn() { rows.get() }), signals::untracked(edit.stations))
         }, value=fn() { pb_count(rows.get().length()) }, value_lit=reason is ProfileChange::Put(_))
       })
@@ -191,7 +217,7 @@ fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Js
 
 // Hand the preview's reads to the batch before dismissing the panel. Keep each
 // queued change live until its turn, including model pages and workspace membership.
-fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false) -> Unit {
+fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
   let classify = fn(row : codec::Json) -> ProfileChange {
     let d = pb_detail(edit, row)
     if d is None { return .Unconfirmed }
@@ -211,11 +237,12 @@ fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, read
     })
   })
   let changed = fn() { collections::arr_filter(plans.get(), fn(x) { x.1 is ProfileChange::Put(_) }) }
-  sf::panel_go_nodes(title, fn(v, _) {
+  let content = fn(v : view::View, _ : () -> Unit) {
     if !sf::in_small_panel_node(v) { v.gap(.Is(12.0)) |> ignore }
     body(v)
     v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, fn() { plans.get() }) })
-  }, foot=fn(v, shut) {
+  }
+  let footer = fn(v : view::View, shut : () -> Unit) {
     sf::button_node(v, fn() { sf::t("web-pages.profiles.bulk.apply", args=[("n", changed().length().to_string())]) }, fn() {
       if !signals::untracked(edit.valid) || edit.batch.busy.get() || edit.batch.sharing.get() { return }
       let frozen = signals::untracked(changed)
@@ -261,7 +288,12 @@ fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, read
         (edit.done)(collections::arr_map(failed, fn(f) { f.0 }))
       })
     }, tone=.Primary, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
-  })
+  }
+  if direct is Some(wide) {
+    pb_panel(edit, wide, title, content, foot=footer)
+  } else {
+    sf::panel_go_nodes(title, content, foot=footer)
+  }
 }
 
 fn pb_segments(v : view::View, labels : () -> Array[String], choice : () -> Int, select : (Int) -> Unit, title : String) -> Unit {
@@ -438,11 +470,15 @@ fn pb_models(edit : ProfileEdit) -> Unit {
   })
 }
 
-fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
+fn pb_panel(edit : ProfileEdit, wide : Bool, title : String, body : (view::View, () -> Unit) -> Unit, foot? : (view::View, () -> Unit) -> Unit) -> Unit {
   let hosts : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for r in edit.rows { hosts.set(pb_station(r), true) }
   let desc = sf::t("web-pages.profiles.bulk.selection", args=[("n", edit.rows.length().to_string()), ("hosts", hosts.length().to_string())])
-  sf::panel_nodes(sf::t("web-pages.profiles.bulk.settings"), from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, fn(v, _) {
+  sf::panel_nodes(title, body, from=.Unanchored, tall=if wide { 0.0 } else { 0.68 }, steps=true, description=desc, foot?=foot)
+}
+
+fn pb_open(edit : ProfileEdit, wide : Bool) -> Unit {
+  pb_panel(edit, wide, sf::t("web-pages.profiles.bulk.settings"), fn(v, _) {
     let info = signals::computed(fn(_) { collections::arr_map(edit.rows, fn(r) { pb_detail(edit, r) }) })
     pb_section(v, fn(g) {
       let item = fn(icon : String, label : String, note : String, supports : (Option[codec::Json]) -> Bool, open : () -> Unit) {
@@ -541,7 +577,47 @@ fn pb_label_change(d : Option[codec::Json], mode : Int, input : codec::Json) -> 
   .Put(settings::obj([("labels", if next.keys().is_empty() { codec::Json::Null } else { codec::Json::Object(next) })]))
 }
 
-fn pb_labels(edit : ProfileEdit) -> Unit {
+fn pb_label_options(edit : ProfileEdit, remove : Bool) -> Array[(String, String, Int)] {
+  let index : Map[String, Int] = Map::new()
+  let out : Array[(String, String, Int)] = []
+  for r in edit.rows {
+    let d = pb_detail(edit, r)
+    if !pb_labels_available(d) { continue }
+    for pair in label_pairs(settings::field(settings::field(d, "profile"), "labels")) {
+      let value = if remove { "" } else { pair.1 }
+      let id = pair.0.length().to_string() + ":" + pair.0 + value
+      match index.get(id) {
+        Some(i) => out[i] = (pair.0, value, out[i].2 + 1)
+        None => {
+          index.set(id, out.length())
+          out.push((pair.0, value, 1))
+        }
+      }
+    }
+  }
+  out
+}
+
+fn pb_label_diff(old : Option[codec::Json], next : Option[codec::Json]) -> String {
+  let lines : Array[String] = []
+  for pair in label_pairs(old) {
+    match settings::field(next, pair.0) {
+      None => lines.push(label_text(pair) + " → —")
+      Some(v) =>
+      if v != settings::str(pair.1) {
+        lines.push(pair.0 + ": " + pair.1 + " → " + settings::text(next, pair.0))
+      }
+    }
+  }
+  for pair in label_pairs(next) {
+    if settings::field(old, pair.0) is None {
+      lines.push(pair.0 + ": — → " + pair.1)
+    }
+  }
+  lines.join(", ")
+}
+
+fn pb_labels(edit : ProfileEdit, direct? : Bool) -> Unit {
   let mode = signals::signal(0)
   let rows = label_rows(None)
   rows.set([label_draft_row("", "")])
@@ -550,12 +626,43 @@ fn pb_labels(edit : ProfileEdit) -> Unit {
   let input = fn() { label_input(rows.get(), mode.get() == 1) }
   pb_edit(edit, title, fn(v) {
     pb_segments(v, fn() { [sf::t("web-pages.labels.merge"), sf::t("web-pages.profiles.bulk.remove"), sf::t("web-pages.labels.clear")] }, fn() { mode.get() }, fn(i) {
+      if mode.untracked() != i {
+        rows.set(if i == 0 { [label_draft_row("", "")] } else { [] })
+      }
       mode.set(i)
       error.set("")
     }, title)
     v.pick(at_once=true, fn() { mode.get() }, fn(line, choice) {
       if choice != 2 {
         sf::style_node(line, fn() { sf::panel_field_in_node(line) })
+        line.gap(.Is(8.0)) |> ignore
+        let options = signals::computed(fn(_) { pb_label_options(edit, choice == 1) })
+        line.show(at_once=true, fn() { !options.get().is_empty() }, fn(chips) {
+          sf::style_node(chips, fn() { pf_tags() })
+          chips.wraps(.Is(Some(pf_tags_line_gap))) |> ignore
+          chips.each_of(fn() { options.get() }, fn(chip, opt) {
+            let checked = fn() {
+              collections::arr_iter(rows.get()).any(fn(r) { r.key.text() == opt.0 && (choice == 1 || r.value.text() == opt.1) })
+            }
+            let text = fn() { if choice == 1 { opt.0 + "  " + opt.2.to_string() } else { label_text((opt.0, opt.1)) } }
+            sf::check_chip_node(chip, text, checked, fn(on) {
+              let draft = rows.untracked()
+              error.set("")
+              if !on {
+                rows.set(collections::arr_filter(draft, fn(r) { r.key.text() != opt.0 }))
+                return
+              }
+              for r in draft {
+                if r.key.text() == opt.0 { r.value.set(opt.1); return }
+              }
+              for r in draft {
+                if r.key.text() == "" && r.value.text() == "" { r.key.set(opt.0); r.value.set(opt.1); return }
+              }
+              if draft.length() >= 64 { error.set(sf::t("web-pages.labels.limit")); return }
+              rows.set(collections::arr_concat(draft, [label_draft_row(opt.0, opt.1)]))
+            }, fn(c) { sf::words_node(c, text, fn() { pm_station_words }) |> ignore }) |> ignore
+          })
+        })
         label_fields(line, rows, choice == 1, error)
         line.show(fn() {
           if input() is Some(_) { return false }
@@ -570,5 +677,5 @@ fn pb_labels(edit : ProfileEdit) -> Unit {
     })
   }, fn() { mode.get() == 2 || (!rows.get().is_empty() && input() is Some(_)) }, fn(_, d) {
     pb_label_change(d, mode.get(), if mode.get() == 2 { codec::Json::Null } else { input().unwrap_or(codec::Json::Null) })
-  })
+  }, direct?=direct)
 }

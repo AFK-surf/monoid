@@ -1571,7 +1571,9 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     if !(t.query(.Button, label="更多操作") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1921: " + at) }
     if !(t.audit() == []) { panic("assert_eq failed at accounts_wbtest.mbt:1922: \{at}: " + t.audit().join("; ")) }
     // Filter changes keep both picks, but exclude the hidden row from writes.
-    t.click(.Button, label="全部共享")
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="未分享")
     t.run_for(ui::move_most_ms)
@@ -1591,15 +1593,17 @@ test "批量管理 shares several accounts, sets stations at once, stops sharing
     if t.get(.Switch, label="包含筛选外的 1 项").check != Some(.Off) { panic("a new hidden selection needs a new opt-in") }
     sf::close_presented()
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label="未分享")
+    t.click(.Button, label="重置")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="手动")
     t.run_for(ui::move_most_ms)
     if !(t.find("Claude 主账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:1933: \{at}: 手动 filter includes all-stations shared row") }
     if t.find("已选 2 项") is None { panic("a second filter must keep hidden selections") }
-    t.click(.Button, label="手动")
-    presented_in(t)
-    t.click(.MenuItemCheckbox, label="全部共享")
+    t.click(.Button, label="重置")
     t.run_for(ui::move_most_ms)
     // Previously selected rows reappear checked.
     if t.get(.Checkbox, label="备用 key").check != Some(view::Check::On) { panic("missing selection") }
@@ -1743,14 +1747,14 @@ test "批量管理 station filter, batch move with machine skip and partial fail
   })
   t.run_for(ui::move_most_ms)
   // Station dropdown filters by host station.
-  t.click(.Button, label="全部 station")
+  t.click(.Button, label="筛选")
+  presented_in(t)
+  t.click(.MenuItem, label="Station")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="Maple")
   t.run_for(ui::move_most_ms)
   if !(t.find("当前筛选下没有账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2083: Maple has no profiles in fixture") }
-  t.click(.Button, label="Maple")
-  presented_in(t)
-  t.click(.MenuItemCheckbox, label="全部 station")
+  t.click(.Button, label="重置")
   t.run_for(ui::move_most_ms)
   // Select 2 movable (cc, cx) + 1 machine (ak): move dialog skips machine and moves remaining to Maple.
   t.click(.Checkbox, label="Claude 主账号")
@@ -2459,7 +2463,9 @@ test "profiles_manage table: master checkbox, filter-empty, conditional whitelis
   if !(t.query(.Checkbox, label="全选") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:2787: master checkbox resets to 全选 after toggling off") }
   if !(t.query(.Button, label="刷新") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:2788: floating batch dock hides when selection cleared") }
   // 2. Switching to 白名单 filter via sharing dropdown when whitelist is empty shows both filter-empty and the conditional whitelist hint.
-  t.click(.Button, label="全部共享")
+  t.click(.Button, label="筛选")
+  presented_in(t)
+  t.click(.MenuItem, label="共享")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="白名单")
   t.run_for(ui::move_most_ms)
@@ -2633,24 +2639,30 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   })
   t.run_for(ui::move_most_ms)
   // Filter by status = 需关注 shows 备用 key (key 已失效) and hides healthy Claude 主账号.
-  t.click(.Button, label="全部状态")
+  t.click(.Button, label="筛选")
+  presented_in(t)
+  t.click(.MenuItem, label="状态")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="需关注")
   t.run_for(ui::move_most_ms)
   if !(t.find("备用 key") is Some(_) && t.find("key 已失效") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3008: 需关注 filter keeps red row") }
   if !(t.find("Claude 主账号") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3009: 需关注 filter hides healthy row") }
-  t.click(.Button, label="需关注")
+  t.click(.Button, label="重置")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="筛选")
+  presented_in(t)
+  t.click(.MenuItem, label="状态")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="正常")
   t.run_for(ui::move_most_ms)
   if !(t.find("Claude 主账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3014: 正常 filter keeps healthy row") }
   if !(t.find("备用 key") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3015: 正常 filter hides red row") }
-  t.click(.Button, label="正常")
-  presented_in(t)
-  t.click(.MenuItemCheckbox, label="全部状态")
+  t.click(.Button, label="重置")
   t.run_for(ui::move_most_ms)
   // Type dropdown filters to ChatGPT 订阅 and auto-resets to 全部类型 when its rows disappear.
-  t.click(.Button, label="全部类型")
+  t.click(.Button, label="筛选")
+  presented_in(t)
+  t.click(.MenuItem, label="服务商")
   presented_in(t)
   t.click(.MenuItemCheckbox, label="ChatGPT 订阅")
   t.run_for(ui::move_most_ms)
@@ -2658,7 +2670,7 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   if !(t.find("Claude 主账号") is Option::None) { panic("assertion failed at accounts_wbtest.mbt:3026: type filter hides non-ChatGPT row") }
   drop_codex.set(true)
   t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="全部类型") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3029: type filter auto-resets to 全部类型 when selected group disappears") }
+  if !(t.query(.Button, label="重置") is None) { panic("assertion failed at accounts_wbtest.mbt:3029: obsolete type filter is cleared when selected group disappears") }
   if !(t.find("Claude 主账号") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3030: rows reappear after type filter auto-reset") }
 }
 
@@ -2975,7 +2987,9 @@ test "批量管理 sorts within or across providers on wide and narrow screens" 
     if !(t.find("Google") is Some(_)) { panic("assertion failed at accounts_wbtest.mbt:3408: expected true") }
     t.click(.Button, label="按 账号 排序")
     t.click(.Button, label="按 账号 排序")
-    t.click(.Checkbox, label="按服务商分组")
+    t.click(.Button, label="显示")
+    presented_in(t)
+    t.click(.MenuItemCheckbox, label="无分组")
     t.run_for(ui::move_most_ms)
     for column in columns {
       let (label, first, second, third) = column

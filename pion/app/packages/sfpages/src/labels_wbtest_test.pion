@@ -35,3 +35,17 @@ test "bulk labels merge, remove and clear only confirmed maps" {
     if pb_label_change(cut, mode, vip) != .Unconfirmed || pb_label_change(None, mode, vip) != .Unconfirmed { panic("partial labels") }
   }
 }
+
+test "profiles_manage labels group missing keys and compose inclusion with exclusion" {
+  let profile = settings::obj([("name", settings::str("Lin")), ("labels", settings::obj([("team", settings::str("Alpha")), ("vip", settings::str("true"))]))])
+  let r = settings::obj([("title", settings::str("lin@example.com")), ("profile", profile)])
+  let other = settings::obj([("profile", settings::obj([]))])
+  if pm_values(r, "label/vip", [])[0].1 != "vip" || !pm_matches(r, "vip=true", [], []) { panic("flag labels") }
+  let groups = pm_grouped_rows([r, other, r], field="label/team")
+  if groups.length() != 2 || groups[0].1 != "Alpha" || groups[0].2.length() != 2 || groups[1].0 != "" { panic("label groups") }
+  let missing = PmFilter::{ field: "labels", value: "", title: "", exclude: true }
+  let team = PmFilter::{ field: "labels", value: "4:teamAlpha", title: "", exclude: false }
+  if !pm_matches(r, "alpha", [missing, team], []) || pm_matches(other, "", [missing], []) { panic("labels filter") }
+  if !pm_matches(r, "example.com", [], []) || !pm_matches(r, "vip", [], []) { panic("search") }
+  if pb_label_diff(pm_labels(r), pm_labels(r)) != "" { panic("unchanged") }
+}

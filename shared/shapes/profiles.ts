@@ -254,6 +254,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["time", opt(map("Ago")), { doc: "When it was checked (`checkedAt`), in words." }],
   ], { doc: "A profile's last check as its page reads it: how it went, and when." }),
   ListedProfile: struct([
+    ["labels", opt(map("String"))],
     ["id", "String"],
     ["name", "String", { said: true }],
     ["email", opt("String"), { said: true, doc: "As Profile's." }],
@@ -477,6 +478,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["batchShareWhy", opt("String"), { doc: "Why sharing management cannot edit it directly, where it cannot: borrowed (another station's copy), several (signed in on several\nstations, each set on its own page), unsupported (its station shares nothing), offline (its station is down), unshareable\n(its kind of login cannot be lent yet)." }],
   ], { doc: "An account as the workspace's list draws its row (settings profiles.mbt profile_list_blocks, sfdesk places.mbt\nprofiles_side, place_route_first): its kind, its title, how it is and where, its profile's name, words and allowance's\nchips. What else an account is (its members, places and stations, its check's detail, its allowance's resets and\ntimes) is that account's own topic's (`profile`, WorkspaceProfile), which its pages ask." }),
   RowProfile: struct([
+    ["labels", opt(map("String"))],
     ["id", "String"],
     ["name", "String", { said: true }],
     ["runtime", opt("RuntimeKind"), { doc: "As Profile's: its mark." }],

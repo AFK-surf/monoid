@@ -1,0 +1,118 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+#derive(Eq)
+struct PmFilter {
+  field : String
+  value : String
+  title : String
+  exclude : Bool
+}
+
+fn pm_field_title(field : String) -> String {
+  match field {
+    "station" => sf::t("web-pages.connect.station")
+    "provider" => sf::t("web-pages.profiles.manage.provider")
+    "status" => sf::t("web-pages.profiles.manage.statusCol")
+    "sharing" => sf::t("web-pages.profiles.sharing.column")
+    "plan" => sf::t("web-pages.profiles.manage.plan")
+    "none" => sf::t("web-pages.profiles.manage.noGroup")
+    _ => sf::t("web-pages.labels.title")
+  }
+}
+
+fn pm_labels(row : codec::Json) -> Option[codec::Json] {
+  settings::field(settings::field(Some(row), "profile"), "labels")
+}
+
+fn pm_values(row : codec::Json, field : String, sts : Array[codec::Json]) -> Array[(String, String)] {
+  let ev = Some(row)
+  match field {
+    "provider" => {
+      let id = settings::text(ev, "group")
+      let name = settings::text(ev, "groupTitle")
+      [(id, if name == "" { id } else { name })]
+    }
+    "station" => {
+      let id = pb_station(row)
+      [(id, pm_station_name(sts, id))]
+    }
+    "plan" => {
+      let plan = settings::text(settings::field(ev, "profile"), "planText")
+      [(plan, if plan == "" { sf::t("web-pages.profiles.manage.noPlan") } else { plan })]
+    }
+    "status" => if pm_row_has_issue(row) { [("issue", sf::t("web-pages.profiles.manage.statusIssue"))] } else { [("ok", sf::t("web-pages.profiles.manage.statusOk"))] }
+    "sharing" => {
+      if pm_matches_share(row, 4) { return [("pool", profile_pool_label())] }
+      if pm_matches_share(row, 2) { return [("auto", sf::t("web-pages.profiles.sharing.filter.whitelist"))] }
+      if pm_matches_share(row, 3) { return [("manual", sf::t("web-pages.profiles.sharing.filter.custom"))] }
+      [("off", sf::t("web-pages.profiles.sharing.filter.unshared"))]
+    }
+    "labels" => {
+      let pairs = label_pairs(pm_labels(row))
+      if pairs.is_empty() { return [("", sf::t("web-pages.profiles.manage.unlabelled"))] }
+      collections::arr_map(pairs, fn(p) { (p.0.length().to_string() + ":" + p.0 + p.1, label_text(p)) })
+    }
+    _ => {
+      for pair in label_pairs(pm_labels(row)) {
+        if "label/" + pair.0 == field { return [("v/" + pair.1, if pair.1 == "true" { pair.0 } else { pair.1 })] }
+      }
+      [("", sf::t("web-pages.profiles.manage.unlabelled"))]
+    }
+  }
+}
+
+fn pm_matches(row : codec::Json, query : String, filters : Array[PmFilter], sts : Array[codec::Json]) -> Bool {
+  if query != "" {
+    let p = settings::field(Some(row), "profile")
+    let hay = [settings::text(Some(row), "title"), settings::text(p, "name"), settings::text(p, "email"), pm_station_name(sts, pb_station(row))]
+    for pair in label_pairs(pm_labels(row)) { hay.push(pair.0 + "=" + pair.1) }
+    if !collections::arr_iter(hay).any(fn(x) { utf16::to_lower(x).contains(query) }) { return false }
+  }
+  if filters.is_empty() { return true }
+  for field in ["station", "provider", "status", "sharing", "plan", "labels"] {
+    let mut has_include = false
+    let mut included = false
+    for f in filters {
+      if f.field != field { continue }
+      let hit = collections::arr_iter(pm_values(row, field, sts)).any(fn(x) { x.0 == f.value })
+      if f.exclude {
+        if hit { return false }
+      } else {
+        has_include = true
+        if hit { included = true }
+      }
+    }
+    if has_include && !included { return false }
+  }
+  true
+}
+
+fn pm_menu_button(bar : view::View, title : () -> String, items : () -> Array[Option[sf::MenuItem]]) -> Unit {
+  sf::action_box_node(bar, title, fn(at) { sf::menu(items(), from=sf::Beside::Node(at)) }, fn(btn) {
+    sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
+    sf::hover_ground_node(btn)
+    sf::words_node(btn, title, fn() { pm_station_words }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+    sf::icon_node(btn, "chevron-down", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+  }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+}
+
+fn pm_label_chips(v : view::View, row : () -> Option[codec::Json]) -> Unit {
+  let pairs = fn() { label_pairs(settings::field(settings::field(row(), "profile"), "labels")) }
+  v.show(at_once=true, fn() { !pairs().is_empty() }, fn(line) {
+    sf::style_node(line, fn() { pf_tags() })
+    line.min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
+    line.box(fn(tag) {
+      sf::tag_node(tag, fn() { let xs = pairs(); if xs.is_empty() { "" } else { label_text(xs[0]) } })
+    }) |> ignore
+    line.show(at_once=true, fn() { pairs().length() > 1 }, fn(more) {
+      sf::tag_node(more, fn() { "+" + (pairs().length() - 1).to_string() })
+    })
+  })
+}

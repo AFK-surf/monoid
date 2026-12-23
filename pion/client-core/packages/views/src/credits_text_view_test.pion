@@ -56,3 +56,14 @@ test "conform_profile_row preserves reauthAt and reauthText" {
   ctv_must(got.contains("\"reauthText\":\"下次登录 12月18日 16:42\""), "reauthText kept: " + got)
   ctv_must(got.contains("\"reauthShort\":\"12/18 重登\""), "reauthShort kept: " + got)
 }
+
+test "conform_profile_row keeps labels only when nonempty" {
+  for count in [0, 1] {
+    let pairs : Array[(String, base_codec::Json)] = []
+    if count == 1 { pairs.push(("team", base_codec::json_str("alpha"))) }
+    let labels = base_codec::json_obj(pairs)
+    let row = conform_profile_row(base_codec::json_obj([("labels", labels)]))
+    let actual = base_codec::json_get(row, "labels")
+    ctv_must(match actual { Some(value) => count == 1 && base_codec::json_stringify(value) == base_codec::json_stringify(labels); None => count == 0 }, "labels")
+  }
+}

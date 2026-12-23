@@ -61,7 +61,7 @@ test "overview work: preserve profile details, listed fields and prepared rows" 
       full.push(shown)
       listed.push(row)
     }
-    let key = "pion/1/" + lang + "/accounts-v7"
+    let key = "pion/1/" + lang + "/accounts-v8"
     let _ = kept_profile_rows_made(core.db, DL_ST, key, lang, present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) })
     let rows = match core.db.all("SELECT " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=? AND key=?",params=[base_codec::json_str(DL_ST),base_codec::json_str(key)]) {
       sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
@@ -158,7 +158,7 @@ test "overview work: commit and roll back invalidations and account digests" {
   let rt = effect::Runtime::new()
   let (core,s) = pcs_open(rt,2)
   let db = core.db
-  let _ = pcb_ok(kept_profile_rows_made(db,DL_ST,"pion/1/en/accounts-v7","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
+  let _ = pcb_ok(kept_profile_rows_made(db,DL_ST,"pion/1/en/accounts-v8","en",present::fm_served,fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,"en") }))
   let from = s.ran.length()
   or_patch(core,[("sharing",base_codec::json_bool(true))])
   pcs_turns(rt)
@@ -278,7 +278,7 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
   let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") }
   let memo = views::ProfilePartsMemo::new()
 
-  // Cold profile_station_parts read (writes accounts-v7 rows and populates memo).
+  // Cold profile_station_parts read (writes accounts-v8 rows and populates memo).
   let cold_from = s.ran.length()
   let cold_parts = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
   pcs_must(cold_parts.length() == 1, "one station part on cold read")
@@ -289,7 +289,7 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
   pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, cold_bindings))) == expected_offered, "cold logins_offered matches raw profiles")
   pcs_must(pcs_asked(s, cold_from, s.ran.length(), "json_each") == 0, "cold profile_station_parts runs no json_each")
 
-  // Second read loads the kept accounts-v7 row into ProfilePartsMemo; third read is a true warm memo hit.
+  // Second read loads the kept accounts-v8 row into ProfilePartsMemo; third read is a true warm memo hit.
   let _ = pcb_ok(views::profile_station_parts(core.db, OPS_WS, present::fm_served, lang="en", decorate=Some(decorate), keep_rows=true, memo=Some(memo)))
   let parsed_before = memo.parsed()
   let warm_from = s.ran.length()

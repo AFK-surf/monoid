@@ -939,7 +939,7 @@ fn slim_profiled(r : Array[base_codec::Json], profiles : Option[String]) -> Opti
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
 /// Rebuild v5 rows from the station part, since v6 keys a subscription by the account its station marks (`account`) too.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v7"
+  "pion/1/" + lang + "/accounts-v8"
 }
 
 /// A machine login run as the terminal's own command line over ACP is told by its id alone (`machine-cursor`).

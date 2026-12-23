@@ -452,7 +452,9 @@ test "batch management sharing filter includes Monoid-provided category and excl
       } }
     })
     let tag = "filter only=" + only + " w=" + width.to_string()
-    t.click(.Button, label="全部共享")
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
     presented_in(t)
     let menu_item = t.all(.MenuItemCheckbox, label="Monoid 下发")
     if menu_item.is_empty() {
@@ -465,14 +467,18 @@ test "batch management sharing filter includes Monoid-provided category and excl
     }
     sf::set_language(Some("en"))
     t.draw()
-    let en_btn = !t.all(.Button, label="Provided by Monoid").is_empty()
+    let en_btn = !t.all(.Button, label="Sharing is Provided by Monoid").is_empty()
     sf::set_language(None)
     t.draw()
     if !en_btn {
       panic(tag + ": selected pool filter button did not localize to English")
     }
 
-    t.click(.Button, label="Monoid 下发")
+    t.click(.Button, label="重置")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="筛选")
+    presented_in(t)
+    t.click(.MenuItem, label="共享")
     presented_in(t)
     t.click(.MenuItemCheckbox, label="手动")
     t.run_for(ui::move_most_ms)
