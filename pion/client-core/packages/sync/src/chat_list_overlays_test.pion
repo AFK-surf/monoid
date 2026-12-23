@@ -25,7 +25,7 @@ fn ov_reads(s : sqlite_shell::SqliteShell, at : Int) -> OvReads {
   OvReads::{
     visible: co_ran(s, at, "OR session IS NULL OR instr(?3"),
     recent: co_ran(s, at, "INDEXED BY chat_recent WHERE") + co_ran(s, at, "INDEXED BY chat_mine WHERE") + co_ran(s, at, "FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible"),
-    apart: co_ran(s, at, "FROM json_each(?8) AS k CROSS JOIN chat AS c INDEXED BY chat_thread"),
+    apart: co_ran(s, at, "SELECT CAST(c.rowid AS TEXT), c.station, c.project"),
     moved: co_ran(s, at, "FROM moved WHERE station IN"),
     listed: co_ran(s, at, "FROM moved AS m WHERE") + co_ran(s, at, "FROM moved_listed WHERE"),
     pending: co_ran(s, at, "FROM pending WHERE"),

@@ -57,3 +57,290 @@ test "a list's growth reads on by key only where its first rows were not found s
   wd_check(dk60 == 1 && dk90 == 1 && !list.density.sparse, "a dense list's pages read on by key")
   sh.dispose()
 }
+
+extern "C" fn wd_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn wd_puts(line : Ptr) -> Int = "puts"
+extern "C" fn wd_mkdtemp(tmpl : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn wd_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn wd_rmdir(path : Ptr) -> Int = "rmdir"
+
+fn wd_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = wd_getenv(str_data_ptr(held))
+  if ptr_is_null(p) { "" } else { cstr_to_str(p) }
+}
+
+fn wd_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = wd_puts(str_data_ptr(held))
+}
+
+fn wd_fnv_hex(s : String) -> String {
+  let b = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  let prime : Int64 = 1099511628211L
+  for i in 0..<b.length() { h = (h ^ (b[i].to_int() & 0xFF).to_int64()) * prime }
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let shift = (15 - i) * 4
+    sb.write_byte(digits.code_unit_at(((h >> shift) & 15L).to_int()).to_byte())
+  }
+  sb.to_string()
+}
+
+fn wd_count_prefix_scan(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if (q.contains("FROM chat INDEXED BY chat_recent") || q.contains("FROM chat INDEXED BY chat_mine")) && q.contains("LIMIT ?2)") { n += 1 }
+  }
+  n
+}
+
+fn wd_count_chat_row_join(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("LEFT JOIN chat_row") { n += 1 }
+  }
+  n
+}
+
+fn wd_briefs(n : Int) -> Array[StationBrief] {
+  let out : Array[StationBrief] = []
+  for i in 0..<n {
+    let addr = "ws/st-" + i.to_string()
+    out.push(StationBrief::{
+      address: addr, id: "st-" + i.to_string(), name: "Station " + i.to_string(),
+      emoji: None, icon: None, online: true, updating: false,
+      offline_text: None, reconnecting_text: None, running: 0,
+    })
+  }
+  out
+}
+
+fn wd_seed_fleet(db : sql::Sql, stations : Int, per_station : Int) -> Unit {
+  for s in 0..<stations {
+    let st = "ws/st-" + s.to_string()
+    for r in 0..<per_station {
+      let id = "c-" + s.to_string() + "-" + r.to_string()
+      let thread = 1000 + s * 100 + r
+      let la = (50000 + r * 100 + s).to_int64()
+      let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() +
+      ",\"title\":\"Init " + id + "\",\"agents\":[{\"key\":\"" + id +
+      "\",\"runtime\":\"claude\"}],\"last\":{\"seq\":3,\"authorKind\":\"person\",\"text\":\"status\"},\"lastActiveAt\":" +
+      la.to_string() + "}"
+      let _ = cab_ok(db.run_typed(
+        "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,mine,hidden,led,json) VALUES (?,?,0,?,?,?, ?,0,0,0,?)",
+        params=[
+          sql::SqlParam::Text(st), sql::SqlParam::Text(id), sql::SqlParam::Int(thread),
+          sql::SqlParam::Int(thread), sql::SqlParam::Text(id), sql::SqlParam::Int64(la),
+          sql::SqlParam::Text(json),
+        ],
+      ))
+    }
+  }
+}
+
+fn wd_ser_rows(rows : Array[store::ChatWindowRow]) -> String {
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(r.station + "\t" + r.id + "\t" + r.last_active.to_string() + "\n")
+  }
+  sb.to_string()
+}
+
+fn wd_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
+  let mut root = wd_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(wd_mkdtemp(bytes_data_ptr(tmpl))) { panic("wd: mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
+  let path = dir + "/account.db"
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(tag, path)
+  let db = cab_ok(store::open_account_db(sh.sh, tag)).db
+  let _ = cab_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  (sh, db, dir, path)
+}
+
+fn wd_wal_close(sh : sqlite_shell::SqliteShell, db : sql::Sql, dir : String, path : String) -> Unit {
+  db.close()
+  sh.dispose()
+  let _ = wd_unlink((path + "\u{0}").as_cstr())
+  let _ = wd_unlink((path + "-wal\u{0}").as_cstr())
+  let _ = wd_unlink((path + "-shm\u{0}").as_cstr())
+  let _ = wd_rmdir((dir + "\u{0}").as_cstr())
+}
+
+test "w203 window density: sparse persists across 16 full reads, reprobes on 17th, resets on key change, handles empty stations" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("w203-wd")
+  let db = cab_ok(store::open_account_db(sh.sh, "w203-wd")).db
+  let _ = cab_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4000) " +
+    "INSERT INTO chat(station,id,archived,ord,last_active,mine,json) " +
+    "SELECT CASE WHEN i%40=7 THEN 'thin/t'||((i/40)%4) WHEN i%2=0 THEN 'other/o'||(i%3) ELSE 'ws/s'||((i/2)%6) END," +
+    "printf('%05d',i),0,i%5,1000000-i*1000,i%3=0,'{}' FROM seq",
+  ))
+  let _ = cab_ok(db.exec(store::sql_ensure_chat_window_indexes()))
+  let f = store::chat_list_filter_none()
+  let list = ListReads::new()
+  let thin_empty = ["thin/t3", "thin/t1", "thin/empty", "thin/t0", "thin/t2"]
+  let q_thin = store::ChatWindowQuery::{ stations: thin_empty, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let _ = cab_ok(store::read_chat_counts(db, q_thin, f, list.counts))
+  let cold = cab_ok(store::query_chat_window_filtered(db, q_thin, f, counts=Some(list.counts)))
+  let first = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+  wd_check(list.density.sparse, "learned sparse on initial read with empty station")
+  wd_check(wd_ser_rows(first) == wd_ser_rows(cold), "initial matches cold")
+  // Calls 1..16 reuse sparse=true with zero chat_recent prefix scans.
+  for step in 0..<16 {
+    list.window = None
+    let from = sh.ran.length()
+    let got = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+    wd_check(list.density.sparse, "sparse retained at use " + (step + 1).to_string())
+    wd_check(wd_count_prefix_scan(sh, from) == 0, "no chat_recent prefix scan at use " + (step + 1).to_string())
+    wd_check(wd_ser_rows(got) == wd_ser_rows(cold), "parity at use " + (step + 1).to_string())
+  }
+  // Call 17 triggers periodic reprobe (still sparse, so re-arms sparse=true).
+  list.window = None
+  let from_reprobe = sh.ran.length()
+  let reprobed = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+  wd_check(wd_count_prefix_scan(sh, from_reprobe) >= 1, "reprobes on 17th full read")
+  wd_check(list.density.sparse, "still sparse after reprobe")
+  wd_check(wd_ser_rows(reprobed) == wd_ser_rows(cold), "reprobe parity")
+  // Switching mine=true immediately clears sparse and re-evaluates fresh.
+  let q_mine = store::ChatWindowQuery::{ ..q_thin, mine: true }
+  list.counts.clear()
+  let _ = cab_ok(store::read_chat_counts(db, q_mine, f, list.counts))
+  list.window = None
+  let from_mine = sh.ran.length()
+  let _ = cab_ok(list.window_rows(db, q_mine, f, 0, None))
+  wd_check(wd_count_prefix_scan(sh, from_mine) >= 1, "mine switch resets sparse")
+  // Switching stations order immediately clears sparse as well.
+  list.counts.clear()
+  let _ = cab_ok(store::read_chat_counts(db, q_thin, f, list.counts))
+  list.window = None
+  let _ = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+  wd_check(list.density.sparse, "re-armed sparse for q_thin")
+  let q_reordered = store::ChatWindowQuery::{ ..q_thin, stations: ["thin/t1", "thin/t3", "thin/empty", "thin/t0", "thin/t2"] }
+  list.counts.clear()
+  let _ = cab_ok(store::read_chat_counts(db, q_reordered, f, list.counts))
+  list.window = None
+  let from_sts = sh.ran.length()
+  let _ = cab_ok(list.window_rows(db, q_reordered, f, 0, None))
+  wd_check(wd_count_prefix_scan(sh, from_sts) >= 1, "stations switch resets sparse")
+  // Length-prefixed sparse key prevents delimiter collisions (["a\u{1}b"] vs ["a","b"]).
+  // Call via ListReads::window_rows so this test file stays compatible with BASE in AB/BA runs.
+  let _ = cab_ok(db.exec("INSERT INTO chat(station,id,archived,ord,last_active,mine,json) VALUES ('a','ca0',0,0,900000,0,'{}'),('b','cb0',0,0,899000,0,'{}')"))
+  let q_split = store::ChatWindowQuery::{ stations: ["a", "b"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let list_p2 = ListReads::new()
+  let _ = cab_ok(list_p2.window_rows(db, q_split, f, 0, None))
+  wd_check(list_p2.density.sparse, "learned sparse on [\"a\", \"b\"]")
+  list_p2.window = None
+  let from_p2_keep = sh.ran.length()
+  let _ = cab_ok(list_p2.window_rows(db, q_split, f, 0, None))
+  wd_check(list_p2.density.sparse && wd_count_prefix_scan(sh, from_p2_keep) == 0, "same [\"a\", \"b\"] keeps sparse")
+  let q_joined = store::ChatWindowQuery::{ ..q_split, stations: ["a\u{1}b"] }
+  list_p2.window = None
+  let _ = cab_ok(list_p2.window_rows(db, q_joined, f, 0, None))
+  wd_check(!list_p2.density.sparse, "[\"a\\u{1}b\"] must not collide with [\"a\", \"b\"]")
+  // Rollback leaves no stale window rows.
+  list.window = None
+  let _ = cab_ok(db.exec("BEGIN"))
+  let _ = cab_ok(db.exec("INSERT INTO chat(station,id,archived,ord,last_active,mine,json) VALUES ('thin/t0','rb0',0,0,9999999,0,'{}')"))
+  let _ = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+  let _ = cab_ok(db.exec("ROLLBACK"))
+  list.window = None
+  list.counts.clear()
+  let _ = cab_ok(store::read_chat_counts(db, q_thin, f, list.counts))
+  let after_rb = cab_ok(list.window_rows(db, q_thin, f, 0, None))
+  wd_check(wd_ser_rows(after_rb) == wd_ser_rows(cold), "rollback parity")
+  sh.dispose()
+}
+
+test "w203 rows memo: legacy advance_over_unread keeps peer stations warm across 20 stations" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account("w203-memo")
+  let db = cab_ok(store::open_account_db(sh.sh, "w203-memo")).db
+  let stations = wd_briefs(20)
+  wd_seed_fleet(db, 20, 10)
+  let memo = RowsMemo::new()
+  let marks = ViewerMarks::new("alice@example.com")
+  let _ = cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200))
+  let g0 = overlay_table_gen(db, "chat")
+  let _ = cab_ok(db.run_typed(
+    "UPDATE chat SET json = json_set(json, '$.title', 'UpdatedS0') WHERE station = 'ws/st-0' AND id = 'c-0-5'",
+    params=[],
+  ))
+  let g1 = overlay_table_gen(db, "chat")
+  memo.advance_over_unread(db, "ws/st-0", g0, g1, 1, 1, [])
+  memo.reset_counters()
+  let from = sh.ran.length()
+  let got = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  let joins = wd_count_chat_row_join(sh, from)
+  let cold = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, RowsMemo::new(), marks, window_limit=200)))
+  wd_check(got == cold, "legacy advance_over_unread matches cold read")
+  wd_check(got.contains("UpdatedS0"), "updated title visible")
+  wd_check(memo.json_reads == 10, "only station 0 reread, got " + memo.json_reads.to_string())
+  wd_check(memo.rows_reused == 199 && memo.rows_made == 1, "199 reused / 1 made, got " + memo.rows_reused.to_string() + "/" + memo.rows_made.to_string())
+  wd_check(joins == 1, "expected 1 LEFT JOIN chat_row, got " + joins.to_string())
+  // Rollback check: update inside BEGIN..ROLLBACK must leave warm memo exact.
+  let _ = cab_ok(db.exec("BEGIN"))
+  let _ = cab_ok(db.run_typed("UPDATE chat SET json = json_set(json, '$.title', 'RolledBack') WHERE station = 'ws/st-0' AND id = 'c-0-4'", params=[]))
+  let _ = cab_ok(db.exec("ROLLBACK"))
+  let after_rb = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  wd_check(after_rb == cold, "post-rollback matches cold")
+  sh.dispose()
+}
+
+test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" {
+  if wd_env("W203_BENCH") != "1" { return }
+  // 1. window_sparse_repeated: 20 repeated prefix=None reads on a sparse 4-station list among 4000 rows.
+  let (sh1, db1, dir1, path1) = wd_wal_open("w203v-sparse")
+  let _ = cab_ok(db1.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4000) " +
+    "INSERT INTO chat(station,id,archived,ord,last_active,mine,json) " +
+    "SELECT CASE WHEN i%40=7 THEN 'thin/t'||((i/40)%4) WHEN i%2=0 THEN 'other/o'||(i%3) ELSE 'ws/s'||((i/2)%6) END," +
+    "printf('%05d',i),0,i%5,1000000-i*1000,i%3=0,'{}' FROM seq",
+  ))
+  let f = store::chat_list_filter_none()
+  let thin = ["thin/t3", "thin/t1", "thin/t0", "thin/t2"]
+  let q_thin = store::ChatWindowQuery::{ stations: thin, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let list = ListReads::new()
+  let _ = cab_ok(store::read_chat_counts(db1, q_thin, f, list.counts))
+  let mut sp_out = wd_ser_rows(cab_ok(list.window_rows(db1, q_thin, f, 0, None)))
+  let t0_sp = clock_monotonic_us()
+  for _ in 0..<16 {
+    list.window = None
+    sp_out = wd_ser_rows(cab_ok(list.window_rows(db1, q_thin, f, 0, None)))
+  }
+  let us_sp = clock_monotonic_us() - t0_sp
+  wd_say("W203_BENCH window_sparse_repeated " + us_sp.to_string() + " us bytes=" + sp_out.to_bytes().length().to_string() + " fnv=" + wd_fnv_hex(sp_out))
+  wd_wal_close(sh1, db1, dir1, path1)
+
+  // 2. memo_cross_station_inval: 20 stations x 10 chats warm, 10 rounds of station 0 legacy advance_over_unread + project_chats.
+  let (sh2, db2, dir2, path2) = wd_wal_open("w203v-memo")
+  let stations = wd_briefs(20)
+  wd_seed_fleet(db2, 20, 10)
+  let memo = RowsMemo::new()
+  let marks = ViewerMarks::new("alice@example.com")
+  let mut memo_out = base_codec::json_stringify(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  let t0_m = clock_monotonic_us()
+  for r in 0..<10 {
+    let g0 = overlay_table_gen(db2, "chat")
+    let title = "Round" + r.to_string()
+    let _ = cab_ok(db2.run_typed(
+      "UPDATE chat SET json = json_set(json, '$.title', ?) WHERE station = 'ws/st-0' AND id = 'c-0-5'",
+      params=[sql::SqlParam::Text(title)],
+    ))
+    let g1 = overlay_table_gen(db2, "chat")
+    memo.advance_over_unread(db2, "ws/st-0", g0, g1, 1, 1, [])
+    memo_out = base_codec::json_stringify(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  }
+  let us_m = clock_monotonic_us() - t0_m
+  wd_say("W203_BENCH memo_cross_station_inval " + us_m.to_string() + " us bytes=" + memo_out.to_bytes().length().to_string() + " fnv=" + wd_fnv_hex(memo_out))
+  wd_wal_close(sh2, db2, dir2, path2)
+}

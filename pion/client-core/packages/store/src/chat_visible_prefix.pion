@@ -87,7 +87,7 @@ fn estimated_prefix(outer : Int, pad : Int, found : Int, sampled : Int, minimum 
   if want < hard { want } else { hard }
 }
 
-fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], stations : Array[String], place : Map[String, Int], density : Option[WindowDensity], apart : Bool, complete : Bool, total : Int) -> sql::SqlResult[Array[ChatWindowRow]] {
+fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String, (Int, Int)]], stations : Array[String], place : Map[String, Int], density : Option[WindowDensity], apart : Bool, complete : Bool, total : Int, sparse_key : String) -> sql::SqlResult[Array[ChatWindowRow]] {
   let n = q.limit
   let outer_want = if n < 16 { n + 1 } else { n + 2 }
   let apart_n = if apart { q.apart_threads.length() + q.apart_sessions.length() } else { 0 }
@@ -122,7 +122,7 @@ fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[S
   let sampled = if first_limit - apart_pad > n + 1 { first_limit - apart_pad } else { n + 1 }
   // A full outer LIMIT hides the number of index entries visited. Keep the last measured ratio.
   let thin = !all && (if warm { found < outer_want && found * 4 < sampled } else { found * 4 < n + 1 })
-  if thin { mark_sparse(density) }
+  if thin { mark_sparse(density, sparse_key) }
   let retry = !all && found > 0 && found <= n && !sparse_merges(density, stations.length()) && !(warm && thin)
   if all || thin || (!warm && found > n) {
     clear_density_hint(density)
@@ -189,16 +189,53 @@ fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[S
 
 /// How thinly a list's stations' visible rows lie on the covering index (`chat_recent`, `chat_mine`) among every other
 /// station's and hidden row, as its reads found: once sparse, its next pages merge station by station (`merge_visible`)
-/// and never seek the index first. Held by the list (`ListReads`) for the window it was learned with.
+/// and never seek the index first. Held by the list (`ListReads`) for the window it was learned with, and re-probed
+/// periodically after `SPARSE_REPROBE_EVERY` full reads of the same `(stations, mine)` key.
 pub struct WindowDensity {
   pub mut sparse : Bool
+  mut sparse_key : String
+  mut sparse_uses : Int
   mut hint_key : String
   mut hint_num : Int
   mut hint_den : Int
 }
 
+let SPARSE_REPROBE_EVERY : Int = 16
+
 pub fn WindowDensity::new() -> WindowDensity {
-  WindowDensity::{ sparse: false, hint_key: "", hint_num: 0, hint_den: 0 }
+  WindowDensity::{ sparse: false, sparse_key: "", sparse_uses: 0, hint_key: "", hint_num: 0, hint_den: 0 }
+}
+
+fn window_sparse_key(stations : Array[String], mine : Bool, apart_t : Int, apart_s : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(stations.length().to_string())
+  sb.write_string(";")
+  for st in stations {
+    sb.write_string(st.length().to_string())
+    sb.write_string(":")
+    sb.write_string(st)
+    sb.write_string(";")
+  }
+  sb.write_string(if mine { "1" } else { "0" })
+  sb.write_string(":")
+  sb.write_string(apart_t.to_string())
+  sb.write_string(":")
+  sb.write_string(apart_s.to_string())
+  sb.to_string()
+}
+
+/// Keep a learned `sparse` mark across repeated full reads (`prefix == None`) of the same
+/// `(stations, mine, apart counts)` list, clearing it on key change or every `SPARSE_REPROBE_EVERY` uses.
+pub fn WindowDensity::prepare_full_read(self : WindowDensity, stations : Array[String], mine : Bool, apart_t : Int, apart_s : Int) -> Unit {
+  if !self.sparse { return }
+  let key = window_sparse_key(stations, mine, apart_t, apart_s)
+  if key != self.sparse_key || self.sparse_uses >= SPARSE_REPROBE_EVERY {
+    self.sparse = false
+    self.sparse_key = ""
+    self.sparse_uses = 0
+  } else {
+    self.sparse_uses += 1
+  }
 }
 
 fn clear_density_hint(density : Option[WindowDensity]) -> Unit {
@@ -212,8 +249,11 @@ fn window_sparse(density : Option[WindowDensity]) -> Bool {
   match density { Some(d) => d.sparse; None => false }
 }
 
-fn mark_sparse(density : Option[WindowDensity]) -> Unit {
-  match density { Some(d) => d.sparse = true; None => () }
+fn mark_sparse(density : Option[WindowDensity], key : String) -> Unit {
+  match density {
+    Some(d) => { d.sparse = true; d.sparse_key = key; d.sparse_uses = 0 }
+    None => ()
+  }
 }
 
 /// How many stations a list found sparse merges station by station rather than read its prefix (again).
@@ -236,7 +276,7 @@ fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
 /// rows newer than the oldest time it read: nothing of an older time can come before them.
 fn visible_after_prefix(
   db : sql::Sql, q : ChatWindowQuery, place : Map[String, Int], stations : Array[String],
-  prefix : Array[ChatWindowRow], total : Int, apart : Bool, density : Option[WindowDensity],
+  prefix : Array[ChatWindowRow], total : Int, apart : Bool, density : Option[WindowDensity], sparse_key : String = "",
 ) -> sql::SqlResult[Option[Array[ChatWindowRow]]] {
   let tail = prefix[prefix.length() - 1]
   if tail.pinned_at.is_some() { return sql::SqlResult::Ok(None) }
@@ -293,7 +333,10 @@ fn visible_after_prefix(
   }
   if !(total >= 0 && prefix.length() + after.length() == total) && !(oldest < tail.last_active && after.length() - oldest_ties >= need) {
     // (sparse where the index walk ended before enough rows came; a time tied past them is only merged this once)
-    if !apart && need >= 8 && got.length() < enough { mark_sparse(density) }
+    if !apart && need >= 8 && got.length() < enough {
+      let key = if sparse_key != "" { sparse_key } else { window_sparse_key(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length()) }
+      mark_sparse(density, key)
+    }
     return sql::SqlResult::Ok(None)
   }
   window_heap_sort(place, after)
