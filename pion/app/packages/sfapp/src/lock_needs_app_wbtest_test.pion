@@ -1,5 +1,4 @@
 import "collections"
-import "dmath"
 import "sf"
 import "ui"
 
@@ -125,7 +124,7 @@ fn lock_own_faults(t : ui::Tester, at : String, faults : Array[String]) -> Unit 
 }
 
 ///|
-test "none of its person's devices answering: they are listed, a phone and a computer, and 我的其它设备都不在了 offered beside the ask; pressed on the waiting page, it says whom to ask and asks nothing, on every screen" {
+test "none of its person's devices answering: they are listed, a phone and a computer, and 我的其它设备都不在了 offered below the ask; pressed on the waiting page, it says whom to ask and asks nothing, on every screen" {
   let faults : Array[String] = []
   for mode in ["lock-restart", "lock-restart-security"] {
     for win in corner_windows {
@@ -134,19 +133,13 @@ test "none of its person's devices answering: they are listed, a phone and a com
       let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
       if !(words.contains(sf::t("web-pages.security.request"))) { panic("assertion failed at lock_needs_app_wbtest.mbt:121: \{at}: the ask (\{words})") }
       if !(words.contains("我的其它设备都不在了")) { panic("assertion failed at lock_needs_app_wbtest.mbt:122: \{at}: the way out offered (\{words})") }
-      if !(words.contains(restart_piece)) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: \{at}: what it does (\{words})") }
+      if words.contains(restart_piece) { panic("assertion failed at lock_needs_app_wbtest.mbt:123: \{at}: reset consequences shown before confirmation (\{words})") }
       if !(words.contains("Pixel 9") && words.contains("林的 MacBook Pro")) { panic("assertion failed at lock_needs_app_wbtest.mbt:124: \{at}: whom it asked (\{words})") }
       scroll_seen(t, win, "林的 MacBook Pro")
       if !(t.locate("icon:phone").length() >= 1 && t.locate("icon:monitor").length() >= 1) { panic("assertion failed at lock_needs_app_wbtest.mbt:126: \{at}: a phone and a computer") }
       lock_own_faults(t, at, faults)
-      // (the ask kept at the card's foot, the way out over it where the two have not the room side by side)
       match (t.find(sf::t("web-pages.security.request")), t.find("我的其它设备都不在了")) {
-        (Some((rx, ry)), Some((ox, oy))) =>
-        if mode.ends_with("-security") {
-          if !(oy <= ry + 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:132: \{at}: the ask not over the way out (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
-        } else {
-          if !(oy >= ry - 0.5) { panic("assertion failed at lock_needs_app_wbtest.mbt:134: \{at}: the ask first (\{dmath::format_double_shortest(rx)},\{dmath::format_double_shortest(ry)} \{dmath::format_double_shortest(ox)},\{dmath::format_double_shortest(oy)})") }
-        }
+        (Some((_, ry)), Some((_, oy))) => if oy <= ry { panic("\{at}: restart must be below the request") }
         _ => { panic("abort: fail at lock_needs_app_wbtest.mbt:136: \{at}: both drawn") }
       }
       // (pressed on the waiting page here; on 安全 by the page's own harness, security_wbtest.mbt)
@@ -157,7 +150,7 @@ test "none of its person's devices answering: they are listed, a phone and a com
       t.run_for(ui::move_most_ms)
       // (never at one press: what it costs asked first, with the ask again beside it; nothing done till 确认重置)
       let asked = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
-      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: what it costs asked first (\{asked})") }
+      if !(asked.contains(sf::t("android-misc.personal.restart.confirmTitle")) && asked.contains(sf::t("android-misc.personal.restart.confirmDevices")) && asked.contains(sf::t("android-misc.personal.restart.confirmVault")) && asked.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && asked.contains(sf::t("android-misc.personal.restart.confirmRigs"))) { panic("\{at}: what it costs asked first (\{asked})") }
       if !(t.find(sf::t("android-misc.personal.restart.confirmRetry")) is Some(_)) { panic("\{at}: the ask again offered beside it") }
       lock_own_faults(t, "\{at} asked", faults)
       t.click(.Button, label=sf::t("android-misc.personal.restart.confirmGo"))

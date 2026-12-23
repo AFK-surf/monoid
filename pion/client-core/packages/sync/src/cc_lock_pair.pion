@@ -1050,6 +1050,10 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
           base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
           let state = proto_str(p, "state")
           if state == Some("none") || state == Some("failed") {
+            match self.restart_app_hint(self.personal_dialled()) {
+              Some(hint) => base_codec::json_obj_set(fields, "restartAppHintText", base_codec::json_str(hint))
+              None => ()
+            }
             base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
             base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
           }

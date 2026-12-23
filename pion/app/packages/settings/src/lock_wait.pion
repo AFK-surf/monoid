@@ -104,8 +104,9 @@ pub fn join_dialog(core : Core, ws : String, station : String, name : String) ->
 /// taken out and told so, every workspace in safe mode to take them out and add them again, their own vault opened
 /// again only by its recovery words, their tasks-only stations removed and bound again), with 先重试连接旧设备 (`retry`) beside the cancel as the way that costs nothing,
 /// and 确认重置 in red (`run`).
-pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit) -> Unit {
-  sf::panel_nodes(tr("android-misc.personal.restart.confirmTitle"), from=.Unanchored, description=tr("android-misc.personal.restart.confirmLead"), fn(v, _) {
+pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit, app_hint : String = "") -> Unit {
+  let description = if app_hint == "" { tr("android-misc.personal.restart.confirmLead") } else { app_hint }
+  sf::panel_nodes(tr("android-misc.personal.restart.confirmTitle"), from=.Unanchored, description=description, fn(v, _) {
     sf::icon_points_node(v, fn(l) {
       sf::icon_point_row_node(l, "devices", fn() { tr("android-misc.personal.restart.confirmDevices") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
       sf::icon_point_row_node(l, "shield-check", fn() { tr("android-misc.personal.restart.confirmWorkspaces") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
@@ -116,12 +117,12 @@ pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit) -> Unit {
     sf::button_node(v, fn() { tr("android-misc.personal.restart.confirmRetry") }, fn() {
       close()
       retry()
-    }, tone=.Ghost, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+    }, tone=if app_hint == "" { .Ghost } else { .Primary }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
     |> ignore
     sf::button_node(v, fn() { tr("android-misc.personal.restart.confirmGo") }, fn() {
       close()
       run()
-    }, tone=.DangerSolid, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+    }, tone=if app_hint == "" { .DangerSolid } else { .Danger }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
     |> ignore
   })
 }
