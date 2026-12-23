@@ -121,7 +121,7 @@ test "w192 R16 outer soon_tx rollback leaves no dirty pref_pending and skips fai
   sh.dispose()
 }
 
-test "w192 R16 real ClientCore refs_opened coalesces with read-your-writes and flushes in 1 multi-row SQL" {
+test "w192 R16 real ClientCore refs_opened writes workspace_chat_ref in 1 soon_tx batch with 0 workspace_pref writes" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w192-refs")
@@ -138,19 +138,21 @@ test "w192 R16 real ClientCore refs_opened coalesces with read-your-writes and f
     let seen = c.refs_opened_in(CH_WS)
     wpk_must(seen.length() == i + 1 && seen[0] == (st, "chat-" + i.to_string()), "read-your-writes step " + i.to_string())
   }
-  wpk_must(hb_count(sh, start, "INSERT INTO workspace_pref") == 0, "0 foreground SQL writes during switches")
-  wpk_must(store::pref_pending_count(db) == 2, "opened + frecency staged")
-  wpk_must(store::take_pref_writes(db) == "", "nothing reported before flush")
+  wpk_must(hb_count(sh, start, "INSERT INTO workspace_pref") == 0, "0 workspace_pref writes during switches")
+  wpk_must(hb_count(sh, start, "COMMIT") == 0, "0 commits during switches")
+  wpk_must(hb_count(sh, start, "BEGIN IMMEDIATE") == 1, "1 deferred batch opened")
+  wpk_must(store::pref_pending_count(db) == 0, "no pref_pending used")
+  wpk_must(store::take_pref_writes(db) == "", "workspace_chat_ref excluded from pref_writes")
   let before_flush = sh.ran.length()
   wpk_ok(db.flush_soon(), "flush refs_opened")
-  let flush_writes = hb_count(sh, before_flush, "INSERT INTO workspace_pref")
-  wpk_must(flush_writes == 1, "expected 1 multi-row SQL on flush, got " + flush_writes.to_string())
-  let pw = store::take_pref_writes(db)
-  wpk_must(pw.contains("opened=1/") && pw.contains("frecency=1/"), "attributed flush: " + pw)
+  wpk_must(hb_count(sh, before_flush, "COMMIT") == 1, "expected 1 commit on flush")
   db.close()
   let reopened = css_real_db(sh, "w192-refs")
-  wpk_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "opened"), "opened persisted").unwrap_or("").contains("chat-4"), "reopened opened")
-  wpk_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "frecency"), "frecency persisted").unwrap_or("").contains("chat-4"), "reopened frecency")
+  let opened = wpk_ok(store::ws_chat_ref_opened(reopened, CH_WS), "reopened opened")
+  let frec = wpk_ok(store::ws_chat_ref_frecency(reopened, CH_WS), "reopened frecency")
+  wpk_must(opened.length() == 5 && opened[0] == (st, "chat-4") && frec.contains(st + "\u{1}chat-4"), "persisted in workspace_chat_ref")
+  wpk_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "opened"), "legacy opened absent").is_none(), "no legacy opened")
+  wpk_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "frecency"), "legacy frecency absent").is_none(), "no legacy frecency")
   reopened.close()
   sh.dispose()
 }
@@ -187,13 +189,13 @@ test "w192 ways and workspaceSettings stage/coalesce into 1 multi-row SQL; searc
   sh.dispose()
 }
 
-test "w192 P1-1 refs_opened and searchHistory invalidate caches after flush INSERT and COMMIT failures" {
+test "w192 P1-1 refs_opened and searchHistory invalidate caches after INSERT and COMMIT failures" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fail_insert = [false]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
-    if fail_insert[0] && op == "sql.run" && j_str(args, "sql").contains("INSERT INTO workspace_pref") {
-      return shell::AskResult::Err(shell::ShellError::{ message: "injected flush insert fail" })
+    if fail_insert[0] && op == "sql.run" && j_str(args, "sql").contains("INSERT INTO workspace_chat_ref") {
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected chat_ref insert fail" })
     }
     sh.sh.ask(op, args)
   }, fn(n) { sh.sh.random(n) })
@@ -211,16 +213,13 @@ test "w192 P1-1 refs_opened and searchHistory invalidate caches after flush INSE
   let gen0 = c.station_searches.frecency_gen
   wpk_must(c.refs_frecency_in(CH_WS).contains(seed_id), "seeded frecency")
 
-  // 1) refs_opened -> flush INSERT failure invalidates frecency cache & rereads DB.
+  // 1) refs_opened -> direct INSERT failure rolls back cleanly without caching dirty increment.
   rt.advance(61000)
-  c.refs_opened(st, "fail-insert-chat")
-  wpk_must(c.refs_frecency_in(CH_WS).contains(st + "\u{1}fail-insert-chat"), "optimistic frecency before fail")
-  let gen1 = c.station_searches.frecency_gen
   fail_insert[0] = true
-  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "expected insert fail")
+  c.refs_opened(st, "fail-insert-chat")
   fail_insert[0] = false
+  wpk_ok(db.flush_soon(), "batch already rolled back on direct insert fail")
   let after_ins = c.refs_frecency_in(CH_WS)
-  wpk_must(c.station_searches.frecency_gen > gen1 && c.station_searches.frecency_gen > gen0, "frecency_gen bumped after insert fail")
   wpk_must(after_ins.contains(seed_id) && !after_ins.contains(st + "\u{1}fail-insert-chat"), "reread old frecency after insert fail")
   rt.advance(61000)
   c.refs_opened(st, "retry-ok-1")
@@ -234,7 +233,7 @@ test "w192 P1-1 refs_opened and searchHistory invalidate caches after flush INSE
   sh.fail_commits = 1
   wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "expected commit fail")
   let after_cmt = c.refs_frecency_in(CH_WS)
-  wpk_must(c.station_searches.frecency_gen > gen2, "frecency_gen bumped after commit fail")
+  wpk_must(c.station_searches.frecency_gen > gen2 && c.station_searches.frecency_gen > gen0, "frecency_gen bumped after commit fail")
   wpk_must(after_cmt.contains(st + "\u{1}retry-ok-1") && !after_cmt.contains(st + "\u{1}fail-commit-chat"), "reread old frecency after commit fail")
   rt.advance(61000)
   c.refs_opened(st, "retry-ok-2")
@@ -386,11 +385,16 @@ fn w192_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, C
   let sql_n = [0L]
   let bound = [0L]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
-    if op == "sql.run" && j_str(args, "sql").contains("INSERT INTO workspace_pref") {
+    let stmt = j_str(args, "sql")
+    if op == "sql.run" && (stmt.contains("INSERT INTO workspace_pref") || stmt == store::WS_CHAT_REF_UPSERT_SQL || stmt == store::WS_CHAT_REF_MIGRATE_SQL) {
       sql_n[0] += 1L
       if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
         for p in params {
-          if let base_codec::Json::Str(s) = p { bound[0] += s.to_bytes().length().to_int64() }
+          match p {
+            base_codec::Json::Str(s) => bound[0] += s.to_bytes().length().to_int64()
+            base_codec::Json::Num(_, _) => bound[0] += 8L
+            _ => ()
+          }
         }
       }
     }
@@ -412,45 +416,235 @@ fn w192_cleanup(path : String) -> Unit {
   }
 }
 
-// Single `soon_tx` window with 20 consecutive switch bursts (do NOT extrapolate to 61s real-time switches).
-fn w192_refs_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
-  let tag = (if new_arm { "r1b-" } else { "r1a-" }) + round.to_string()
-  let (_, sh, c, sql_n, bound, path) = w192_open_wal(tag)
+fn w192_legacy_opened_json(rows : Array[(String, String)]) -> String {
+  let parts : Array[String] = []
+  for r in rows { parts.push("[\"" + r.0 + "\",\"" + r.1 + "\"]") }
+  "[" + parts.join(",") + "]"
+}
+
+fn w192_legacy_frecency_json(rows : Array[(String, String, Int, Int64)]) -> String {
+  let parts : Array[String] = []
+  for r in rows { parts.push("[\"" + r.0 + "\",\"" + r.1 + "\"," + r.2.to_string() + "," + r.3.to_string() + "]") }
+  "[" + parts.join(",") + "]"
+}
+
+fn w192_ref_state_digest(opened : Array[(String, String)], frec : Map[String, (Int, Int64)]) -> (Int, String) {
+  let sb = StringBuilder::new()
+  for r in opened { sb.write_string("O:" + r.0 + "\u{1}" + r.1 + "\n") }
+  let ks = frec.keys()
+  ks.sort()
+  for k in ks {
+    let (n, t) = frec.get(k).unwrap_or((0, 0L))
+    sb.write_string("F:" + k + ":" + n.to_string() + ":" + t.to_string() + "\n")
+  }
+  let s = sb.to_string()
+  (s.to_bytes().length(), w192_hex64(w192_fnv1a64(s)))
+}
+
+// Baseline: 50 opened + 100 frecency seeded (realistic Android production size), then 20 chat.open calls
+// either coalesced in 1 soon_tx or committed separately (matching Android >2s real spacing).
+fn w192_refs_arm(new_arm : Bool, round : Int, separate_commits : Bool) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+  let tag = (if separate_commits { "s1b-" } else { "s1a-" }) + (if new_arm { "new-" } else { "old-" }) + round.to_string()
+  let (rt, sh, c, sql_n, bound, path) = w192_open_wal(tag)
   let db = c.db
   let st = pcs_address(1)
-  let all : Array[(String, String)] = []
-  let rec : Map[String, (Int, Int64)] = Map::new()
+  let seed_o : Array[(String, String)] = []
+  let seed_f : Array[(String, String, Int, Int64)] = []
+  for i in 0..<50 { seed_o.push((st, "seed-chat-" + i.to_string() + "-session-pad-0123456789abcdef")) }
+  for i in 0..<100 { seed_f.push((st, "seed-chat-" + i.to_string() + "-session-pad-0123456789abcdef", 1 + i % 7, 1000000L + i.to_int64() * 1000L)) }
+  let oj_seed = w192_legacy_opened_json(seed_o)
+  let fj_seed = w192_legacy_frecency_json(seed_f)
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "opened", oj_seed), "seed legacy opened")
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "frecency", fj_seed), "seed legacy frecency")
+  if new_arm {
+    // Migrate baseline once before starting measurement window (steady-state native table).
+    wpk_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::ws_chat_ref_apply_in_burst(b, CH_WS, st, "seed-chat-49-session-pad-0123456789abcdef", true, 0, 0L)
+    }), "pre-migrate")
+  }
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "clean WAL before arm")
+  sql_n[0] = 0L
+  bound[0] = 0L
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
   let t0 = clock_monotonic_us()
+  let mut cur_o = seed_o
+  let mut cur_f = seed_f
   for i in 0..<20 {
-    let key = "chat-" + i.to_string()
-    let now = 1000000L + i.to_int64() * 61000L
-    let oj = opened_json(all, st, key)
-    all.push((st, key))
-    rec.set(st + "\u{1}" + key, (1, now))
-    let fj = frecency_json(rec)
+    let key = "open-chat-" + i.to_string() + "-session-pad-0123456789abcdef"
+    let now = 2000000L + i.to_int64() * 61000L
     if new_arm {
-      wpk_ok(c.put_workspace_prefs_soon_staged(CH_WS, [("opened", oj), ("frecency", fj)]), "staged")
+      wpk_ok(store::ws_chat_ref_touch_soon(db, CH_WS, st, key, true, 1, now, schedule), "native touch")
     } else {
-      wpk_ok(c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        match store::put_workspace_pref_in_burst(b, CH_WS, "opened", oj) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-        store::put_workspace_pref_in_burst(b, CH_WS, "frecency", fj)
-      }), "baseline")
+      let next_o : Array[(String, String)] = []
+      for p in cur_o { if p != (st, key) { next_o.push(p) } }
+      next_o.push((st, key))
+      while next_o.length() > 50 { let _ = next_o.remove(0) }
+      cur_o = next_o
+      let next_f : Array[(String, String, Int, Int64)] = []
+      for j in 1..<cur_f.length() { next_f.push(cur_f[j]) }
+      next_f.push((st, key, 1, now))
+      cur_f = next_f
+      let oj = w192_legacy_opened_json(cur_o)
+      let fj = w192_legacy_frecency_json(cur_f)
+      if separate_commits {
+        wpk_ok(c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          match store::put_workspace_pref_in_burst(b, CH_WS, "opened", oj) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
+          store::put_workspace_pref_in_burst(b, CH_WS, "frecency", fj)
+        }), "baseline blob")
+      } else {
+        wpk_ok(c.put_workspace_prefs_soon_staged(CH_WS, [("opened", oj), ("frecency", fj)]), "baseline blob staged")
+      }
     }
+    if separate_commits { wpk_ok(db.flush_soon(), "flush separate " + i.to_string()) }
   }
   let fg_us = clock_monotonic_us() - t0
-  wpk_ok(db.flush_soon(), "flush")
+  if !separate_commits { wpk_ok(db.flush_soon(), "flush") }
   let total_us = clock_monotonic_us() - t0
   let wal_bytes = psd_bytes(path + "-wal")
   let (busy, frames, done) = wci_ckpt_now(db)
   wpk_must(busy == 0L && frames > 0L && done == frames, "ckpt")
-  let (row_bytes, digest) = w192_pref_digest(db, CH_WS)
+  let opened_out = wpk_ok(store::ws_chat_ref_opened(db, CH_WS), "read opened")
+  let frec_out = wpk_ok(store::ws_chat_ref_frecency(db, CH_WS), "read frecency")
+  let (row_bytes, digest) = w192_ref_state_digest(opened_out, frec_out)
   db.close()
   sh.dispose()
   w192_cleanup(path)
+  let _ = rt
   (fg_us, total_us, sql_n[0], bound[0], wal_bytes, frames, row_bytes, digest)
+}
+
+test "w191 real SQLite migration, caps, dead-row GC, column preservation, savepoint rollback, and membership drop" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "w191-regress")
+  let db = c.db
+  c.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  let st = pcs_address(1)
+  let _ = c.membership.bind_station(CH_WS, st)
+
+  // 1) Legacy read-only fallback reads workspace_pref without writing.
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "opened", "[[\"" + st + "\",\"old1\"],[\"" + st + "\",\"old2\"]]"), "seed old opened")
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "frecency", "[[\"" + st + "\",\"old1\",3,100],[\"" + st + "\",\"old2\",1,50]]"), "seed old frecency")
+  let ro_db = wpk_ok(sql::Sql::open(sh.sh, "w191-regress"), "open ro")
+  ro_db.set_read_only(true)
+  wpk_must(wpk_ok(store::ws_chat_ref_made(ro_db), "table created at open") == true, "table created at open")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened(ro_db, CH_WS), "ro opened")[0] == (st, "old2"), "ro legacy opened")
+  wpk_must(wpk_ok(store::ws_chat_ref_frecency(ro_db, CH_WS), "ro frec").get(st + "\u{1}old1") == Some((3, 100L)), "ro legacy frecency")
+  ro_db.close()
+
+  // 2) Migration transaction rollback keeps legacy keys intact; retry migrates & deletes legacy keys.
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  sh.fail_commits = 1
+  wpk_ok(store::ws_chat_ref_touch_soon(db, CH_WS, st, "mig-fail", true, 1, 200L, schedule), "stage mig fail")
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "commit fail rolls back migration")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, CH_WS, "opened"), "legacy opened kept").is_some(), "opened kept after rb")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, CH_WS, "frecency"), "legacy frecency kept").is_some(), "frecency kept after rb")
+  wpk_must(sql::col_int(mt_rows(db, "SELECT count(*) FROM workspace_chat_ref WHERE ws = '" + CH_WS + "'")[0], 0) == 0, "migration rows rolled back")
+
+  wpk_ok(store::ws_chat_ref_touch_soon(db, CH_WS, st, "mig-ok", true, 2, 300L, schedule), "retry migrate")
+  wpk_ok(db.flush_soon(), "migrate commits")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, CH_WS, "opened"), "opened deleted").is_none(), "legacy opened removed")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, CH_WS, "frecency"), "frecency deleted").is_none(), "legacy frecency removed")
+  let after_mig = wpk_ok(store::ws_chat_ref_opened(db, CH_WS), "opened after mig")
+  wpk_must(after_mig.length() == 3 && after_mig[0] == (st, "mig-ok") && after_mig[2] == (st, "old1"), "migrated order")
+  wpk_must(wpk_ok(store::ws_chat_ref_frecency(db, CH_WS), "frec after mig").get(st + "\u{1}old1") == Some((3, 100L)), "migrated frecency")
+
+  // 3) count_open=false keeps freq_count/freq_at; reopening latest after 60s keeps opened_ord.
+  c.refs_opened(st, "old1", count_open=false)
+  wpk_ok(db.flush_soon(), "count_open=false flush")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened_top(db, CH_WS), "top old1") == Some((st, "old1")), "old1 moved to top")
+  wpk_must(wpk_ok(store::ws_chat_ref_frecency(db, CH_WS), "old1 freq kept").get(st + "\u{1}old1") == Some((3, 100L)), "freq preserved")
+  rt.advance(61000)
+  c.refs_opened(st, "old1", count_open=true)
+  wpk_ok(db.flush_soon(), "reopen after 60s flush")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened_top(db, CH_WS), "top still old1") == Some((st, "old1")), "opened_ord preserved")
+  wpk_must(wpk_ok(store::ws_chat_ref_frecency(db, CH_WS), "old1 freq bumped").get(st + "\u{1}old1") == Some((4, rt.now())), "freq bumped")
+
+  // 4) 50 opened cap, 100 frecency cap, and dead-row GC (opened_ord=0 AND freq_count=0).
+  for i in 0..<105 {
+    rt.advance(61000)
+    c.refs_opened(st, "cap-" + i.to_string())
+  }
+  wpk_ok(db.flush_soon(), "flush 105")
+  let o_cap = wpk_ok(store::ws_chat_ref_opened(db, CH_WS, limit=200), "opened cap")
+  let f_cap = wpk_ok(store::ws_chat_ref_frecency(db, CH_WS, limit=200), "frec cap")
+  wpk_must(o_cap.length() == 50 && o_cap[0] == (st, "cap-104") && o_cap[49] == (st, "cap-55"), "opened capped at 50")
+  wpk_must(f_cap.length() == 100 && f_cap.contains(st + "\u{1}cap-104") && !f_cap.contains(st + "\u{1}cap-4"), "frecency capped at 100")
+  let dead = sql::col_int(mt_rows(db, "SELECT count(*) FROM workspace_chat_ref WHERE ws = '" + CH_WS + "' AND opened_ord = 0 AND freq_count = 0")[0], 0)
+  wpk_must(dead == 0, "dead rows GC'd, got " + dead.to_string())
+
+  // 5) in_savepoint() rollback restores both opened and frecency + invalidates frecency cache.
+  let before_top = wpk_ok(store::ws_chat_ref_opened_top(db, CH_WS), "sp before top")
+  let before_frec = c.refs_frecency_in(CH_WS).get(st + "\u{1}cap-104")
+  let gen_sp = c.station_searches.frecency_gen
+  wpk_ok(db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES ('w191_sp_hold', '1')", [], schedule), "hold soon tx")
+  let sp_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    wpk_ok(b.begin(), "open savepoint")
+    wpk_must(db.in_savepoint(), "inside Burst savepoint")
+    rt.advance(61000)
+    c.refs_opened(st, "sp-temp")
+    wpk_must(wpk_ok(store::ws_chat_ref_opened_top(db, CH_WS), "sp inside top") == Some((st, "sp-temp")), "sp ryw opened")
+    wpk_must(c.refs_frecency_in(CH_WS).contains(st + "\u{1}sp-temp"), "sp ryw frec")
+    sql::SqlResult::Err(shell::ShellError::{ message: "force savepoint rollback" })
+  })
+  wpk_must(sp_res is sql::SqlResult::Err(_), "savepoint rolled back")
+  wpk_ok(db.flush_soon(), "outer batch commits")
+  wpk_must(c.station_searches.frecency_gen > gen_sp, "savepoint rollback bumped frecency_gen")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened_top(db, CH_WS), "sp after top") == before_top, "opened restored after sp rollback")
+  wpk_must(!c.refs_frecency_in(CH_WS).contains(st + "\u{1}sp-temp") && c.refs_frecency_in(CH_WS).get(st + "\u{1}cap-104") == before_frec, "frecency restored after sp rollback")
+
+  // 6) membership_drop deletes dropped ws rows without affecting other ws.
+  wpk_ok(store::ws_chat_ref_touch_soon(db, "other-ws", "other-ws/st1", "keep-chat", true, 1, 500L, schedule), "seed other ws")
+  wpk_ok(db.flush_soon(), "flush other ws")
+  let _ = wpk_ok(exec_drop_workspace_sql(db, CH_WS, [st]), "drop CH_WS")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened(db, CH_WS), "dropped opened empty").is_empty(), "dropped opened cleared")
+  wpk_must(wpk_ok(store::ws_chat_ref_frecency(db, CH_WS), "dropped frec empty").is_empty(), "dropped frec cleared")
+  wpk_must(wpk_ok(store::ws_chat_ref_opened_top(db, "other-ws"), "other ws kept") == Some(("other-ws/st1", "keep-chat")), "other ws untouched")
+  db.close()
+  sh.dispose()
+}
+
+test "w191 frecency eviction keeps newly opened chat on clock rollback and same-ms smaller key" {
+  for case_i in 0..<2 {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let tag = "w191-evict-" + case_i.to_string()
+    let c = or_core(rt, sh, tag)
+    let db = c.db
+    let now_box = [1000L]
+    c.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { now_box[0] })
+    let st = pcs_address(1)
+    let _ = c.membership.bind_station(CH_WS, st)
+    wpk_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for i in 0..<100 {
+        let pad = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+        let at = if case_i == 0 { 1000L + i.to_int64() * 10L } else { 1000L }
+        match store::ws_chat_ref_apply_in_burst(b, CH_WS, st, "b-" + pad, false, 1, at) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    }), "seed 100 frecency")
+    let new_key = if case_i == 0 { "z-rollback" } else { "a-tie" }
+    now_box[0] = if case_i == 0 { 500L } else { 1000L }
+    c.refs_opened(st, new_key, count_open=true)
+    wpk_ok(db.flush_soon(), "flush new chat")
+    let mem = c.refs_frecency_in(CH_WS)
+    let disk = wpk_ok(store::ws_chat_ref_frecency(db, CH_WS, limit=200), "disk frecency")
+    wpk_must(mem.length() == 100 && disk.length() == 100, "both capped at 100")
+    wpk_must(mem.get(st + "\u{1}" + new_key) == Some((1, now_box[0])), "mem kept new chat")
+    wpk_must(disk.get(st + "\u{1}" + new_key) == Some((1, now_box[0])), "db kept new chat")
+    wpk_must(!mem.contains(st + "\u{1}b-00") && !disk.contains(st + "\u{1}b-00"), "oldest b-00 evicted in both")
+    for k in mem.keys() {
+      wpk_must(disk.get(k) == mem.get(k), "mem/db parity for " + k)
+    }
+    db.close()
+    sh.dispose()
+  }
 }
 
 fn w192_batch16_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
@@ -496,11 +690,23 @@ test "w192 dual-arm 5-round AB/BA physical WAL benchmark" {
   for r in 0..<5 {
     let order = if r % 2 == 0 { [false, true] } else { [true, false] }
     for is_new in order {
-      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(is_new, r)
+      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(is_new, r, false)
       if ref_bytes < 0 { ref_bytes = rb; ref_hash = h }
       wpk_must(rb == ref_bytes && h == ref_hash, "S1 parity mismatch round=" + r.to_string())
       let arm = if is_new { "NEW" } else { "OLD" }
       cw_say("W192_S1[single_soon_tx_20_burst] r=" + r.to_string() + " " + arm + " fg_us=" + fg.to_string() + " tot_us=" + tot.to_string() + " sql=" + stmts.to_string() + " bound_b=" + bbytes.to_string() + " wal_b=" + wal_b.to_string() + " frames=" + frames.to_string() + " row_b=" + rb.to_string() + " fnv=" + h)
+    }
+  }
+  let mut sep_bytes = -1
+  let mut sep_hash = ""
+  for r in 0..<5 {
+    let order = if r % 2 == 0 { [false, true] } else { [true, false] }
+    for is_new in order {
+      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(is_new, r, true)
+      if sep_bytes < 0 { sep_bytes = rb; sep_hash = h }
+      wpk_must(rb == sep_bytes && h == sep_hash, "S1b parity mismatch round=" + r.to_string())
+      let arm = if is_new { "NEW" } else { "OLD" }
+      cw_say("W192_S1b[separate_20_commits] r=" + r.to_string() + " " + arm + " fg_us=" + fg.to_string() + " tot_us=" + tot.to_string() + " sql=" + stmts.to_string() + " bound_b=" + bbytes.to_string() + " wal_b=" + wal_b.to_string() + " frames=" + frames.to_string() + " row_b=" + rb.to_string() + " fnv=" + h)
     }
   }
   let mut b16_bytes = -1

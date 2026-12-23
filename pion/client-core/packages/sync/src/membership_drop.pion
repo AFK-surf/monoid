@@ -48,6 +48,7 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "ws_record",
     "ws_record_rev",
     "ws_record_meta",
+    store::WS_CHAT_REF_TABLE,
   ]
 }
 
@@ -71,7 +72,7 @@ pub fn drop_workspace_sql_plan(
   let ws_tables : Array[String] = []
   for i in 0..<optional_tables.length() {
     let ot = optional_tables[i]
-    if store::WS_RECORD_TABLES_OF_WS.contains(ot) {
+    if store::WS_RECORD_TABLES_OF_WS.contains(ot) || ot == store::WS_CHAT_REF_TABLE {
       if !ws_tables.contains(ot) { ws_tables.push(ot) }
     } else if ot == "moved" {
       has_moved = true
@@ -149,7 +150,7 @@ fn forget_stations_in_burst(b : sql::Burst, stations : Array[String], optional_t
   // A workspace's records are the workspace's, no station's: they stay while it does.
   let kept : Array[String] = []
   for table in optional_tables {
-    if table != "moved" && !store::WS_RECORD_TABLES_OF_WS.contains(table) { kept.push(table) }
+    if table != "moved" && !store::WS_RECORD_TABLES_OF_WS.contains(table) && table != store::WS_CHAT_REF_TABLE { kept.push(table) }
   }
   for station in stations { append_station_drop(plan, station, tables, kept) }
   run_drop_plan_in_burst(b, plan)

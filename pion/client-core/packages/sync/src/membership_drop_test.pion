@@ -13,6 +13,7 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   let _ = pcb_ok(store::ensure_slack_said(db))
   let _ = pcb_ok(store::ensure_slack_who(db))
   for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
+  prb_exec(db, store::WS_CHAT_REF_DDL)
   db
 }
 
@@ -64,6 +65,7 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
     for row in [
       "workspace(id,json) VALUES(?,'{}')",
       "workspace_pref VALUES(?,'k','{}')",
+      "workspace_chat_ref(ws,station,chat,opened_ord,freq_count,freq_at) VALUES(?,'st1','c1',1,1,100)",
       "draft VALUES(?,'new','{}')",
       "account_doc(name,json) VALUES('usage:'||?1,'{}'),('vaults:'||?1,'{}'),('cred:'||?1,'{}')",
     ] {
@@ -91,10 +93,10 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
   let tables = ["station"]
   for tbl in drop_workspace_station_tables() { tables.push(tbl) }
   for tbl in drop_workspace_optional_tables() {
-    if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) { tables.push(tbl) }
+    if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) && tbl != store::WS_CHAT_REF_TABLE { tables.push(tbl) }
   }
-  // Six workspace deletes, one range and one legacy ID per table, one a table of the workspace's records.
-  membership_must(plan.length() == 6 + 2 * tables.length() + store::WS_RECORD_TABLES_OF_WS.length(), "redundant station deletes")
+  // Six workspace deletes, one range and one legacy ID per table, plus workspace-scoped record and chat-ref tables.
+  membership_must(plan.length() == 6 + 2 * tables.length() + store::WS_RECORD_TABLES_OF_WS.length() + 1, "redundant station deletes")
   let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
   for tbl in tables {
     let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }
@@ -107,7 +109,7 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
       membership_must(found, tbl + " lost " + st)
     }
   }
-  for q in ["SELECT id FROM workspace", "SELECT workspace FROM workspace_pref", "SELECT station FROM draft WHERE chat='new'"] {
+  for q in ["SELECT id FROM workspace", "SELECT workspace FROM workspace_pref", "SELECT ws FROM workspace_chat_ref", "SELECT station FROM draft WHERE chat='new'"] {
     let rows = mt_rows(db, q)
     membership_must(rows.length() == 1 && sql::col_text(rows[0], 0) == "ws0", q)
   }
