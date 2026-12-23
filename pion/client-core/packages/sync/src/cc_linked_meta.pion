@@ -191,12 +191,19 @@ fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, Str
   }
   let gen = db.table_generation(store::CHAT_LINKED_META)
   let losses = db.soon_rollback_count()
-  let read = match store::read_linked_meta_bounded(db, whole, by_key) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(_) => return None
+  let read = if whole.length() == 0 {
+    match store::read_linked_meta_many(db, by_key) {
+      sql::SqlResult::Ok(m) => store::LinkedMetaBounded::{ stations: Map::new(), targets: m }
+      sql::SqlResult::Err(_) => return None
+    }
+  } else {
+    match store::read_linked_meta_bounded(db, whole, by_key) {
+      sql::SqlResult::Ok(r) => r
+      sql::SqlResult::Err(_) => return None
+    }
   }
   let stands = gen == db.table_generation(store::CHAT_LINKED_META) && losses == db.soon_rollback_count()
-  if stands {
+  if stands && whole.length() > 0 {
     if kept.stations.length() + whole.length() > LINKED_META_STATIONS_HELD {
       kept.stations = Map::new()
     }

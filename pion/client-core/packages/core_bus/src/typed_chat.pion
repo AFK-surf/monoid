@@ -1142,7 +1142,13 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : 
             had_messages = true
             match f.1 {
               base_codec::Json::Arr(items) => {
-                let shift = items.length() - prev.length()
+                let mut shift = items.length() - prev.length()
+                if shift == 0 && items.length() > 1 && prev.length() > 1 && !physical_equal(prev[0].0, items[0]) {
+                  let probed = typed_chat_window_shift(prev, items)
+                  if probed != 0 {
+                    shift = probed
+                  }
+                }
                 for n, m in items {
                   // (where it stood before, or as many further on as came before it: no key worked out)
                   let at = if n < prev.length() && physical_equal(prev[n].0, m) {
@@ -1232,6 +1238,89 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : 
     0
   }
   TypedChatView::{ head: head_j, messages: msgs.take_imm(), messages_bytes }
+}
+
+/// Probe a pointer-level sliding window shift (`prev_i = i - shift`) when
+/// `items.length() == prev.length()` (e.g. a capped 150-message chat window).
+fn typed_chat_window_shift(
+  prev : Array[(base_codec::Json, TypedChatMsg)],
+  items : Array[base_codec::Json],
+) -> Int {
+  let n = items.length()
+  let m = prev.length()
+  let mid = n / 2
+  let mut best_shift = 0
+  let mut best_hits = 0
+  // Candidate 1: slide toward newer (`prev[j] == items[0]` -> `shift = -j`).
+  for j in 1..<m {
+    if physical_equal(prev[j].0, items[0]) {
+      let s = -j
+      let hits = typed_chat_shift_hits(prev, items, s, mid)
+      if hits > best_hits {
+        best_hits = hits
+        best_shift = s
+      }
+      break
+    }
+  }
+  // Candidate 2: slide toward older (`prev[j] == items[n - 1]` -> `shift = n - 1 - j`).
+  let mut j = m - 2
+  while j >= 0 {
+    if physical_equal(prev[j].0, items[n - 1]) {
+      let s = (n - 1) - j
+      let hits = typed_chat_shift_hits(prev, items, s, mid)
+      if hits > best_hits {
+        best_hits = hits
+        best_shift = s
+      }
+      break
+    }
+    j -= 1
+  }
+  // Candidate 3: fallback via `items[mid]` when both edges flipped (`followed`/`joined`).
+  if best_hits == 0 {
+    for k in 0..<m {
+      if k == mid { continue }
+      if physical_equal(prev[k].0, items[mid]) {
+        let s = mid - k
+        let hits = typed_chat_shift_hits(prev, items, s, mid)
+        if hits > best_hits {
+          best_hits = hits
+          best_shift = s
+        }
+        break
+      }
+    }
+  }
+  best_shift
+}
+
+fn typed_chat_shift_hits(
+  prev : Array[(base_codec::Json, TypedChatMsg)],
+  items : Array[base_codec::Json],
+  shift : Int,
+  mid : Int,
+) -> Int {
+  if shift == 0 { return 0 }
+  let n = items.length()
+  let m = prev.length()
+  let ov_lo = if shift > 0 { shift } else { 0 }
+  let ov_hi = if n < m + shift { n } else { m + shift }
+  let overlap = ov_hi - ov_lo
+  if overlap <= 0 { return 0 }
+  let need = if overlap <= 1 { 1 } else { 2 }
+  let probes = [0, mid - 1, mid, mid + 1, n - 1]
+  let mut last = -1
+  let mut hits = 0
+  for p in probes {
+    if p < 0 || p >= n || p == last { continue }
+    last = p
+    let pi = p - shift
+    if pi >= 0 && pi < m && physical_equal(prev[pi].0, items[p]) {
+      hits += 1
+    }
+  }
+  if hits >= need { hits } else { 0 }
 }
 
 /// Whether each message of `next` found by its place stood where it stands now (`prev`'s, none shifted): its key in
