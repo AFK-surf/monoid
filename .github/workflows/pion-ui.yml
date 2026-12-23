@@ -6093,6 +6093,63 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
+      # Pure source/Node/system-cc checks (zero dependency on pionc, linker, git-cache, cas-cache or reach-cache):
+      # start them right after node so they overlap toolchain, linker and cache restores (~7.9s).
+      - name: Start structure gate, generators' checks and secure natives in background
+        id: start-native
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/native-bg.pid" "$RUNNER_TEMP/native-bg.status" "$RUNNER_TEMP/native-bg.status.tmp" \
+            "$RUNNER_TEMP/native.log" "$RUNNER_TEMP/lane-native.times" "$RUNNER_TEMP/lanes.txt" "$RUNNER_TEMP/bg-logs-printed"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            rc=0
+            (
+              set -euo pipefail
+              lane_end() {
+                set +e
+                { times > "$rtmp/lane-$1.times"; } 2>/dev/null
+                { printf "[lane %s] end %s %s, cpu (user sys) %s\n" "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$rtmp/lane-$1.times")" >> "$rtmp/lanes.txt"; } 2>/dev/null
+                exit "$2"
+              }
+              lane_begin() {
+                { printf "[lane %s] start %s\n" "$1" "$(date -u +%T)" >> "$rtmp/lanes.txt"; } 2>/dev/null || true
+                # shellcheck disable=SC2064 # the part name now, its status as it ends
+                trap "lane_end $1 \$? rc=\$?" EXIT
+                # shellcheck disable=SC2064
+                trap "trap - EXIT; lane_end $1 143 stopped" TERM
+              }
+              lane_begin native
+              node pion/client-core/scripts/check-structure.mjs --self-test
+              node pion/client-core/scripts/check-structure.mjs
+              # (a formula'\''s glyphs: MathJax'\''s TeX font as the core lays it out, every outline id one the UIs hold)
+              node pion/client-core/scripts/gen-math-font.mjs --check
+              # (the Hub OPEN contract the core'\''s test holds its frames to, as the fixture the station'\''s test sends)
+              node pion/client-core/scripts/gen-hub-open-contract.mjs --check
+              # (what each page of a workspace no account reaches is told, as test/fixtures/unreached-topics.json says)
+              node pion/client-core/scripts/gen-unreached-topics.mjs --check
+              # (a push'\''s words said on a device, as client/i18n/push-notice-vectors.json says)
+              node pion/client-core/scripts/gen-push-vectors.mjs --check
+              # (the maintenance register the core runs, as maintenance.json and maint-sql.mjs declare it)
+              node pion/client-core/scripts/gen-maint.mjs --check
+              # (the bench'\''s own checks: a figure not measured fails it, never a green median of what was)
+              node pion/client-core/scripts/core-perf-bench.mjs --self-test
+              cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$rtmp/core_secure_posix_test"
+              "$rtmp/core_secure_posix_test"
+              # sql_native_os.c'\''s wait as a window of the app'\''s own opens, under the name Invar starts it with
+              cc -O2 -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o "$rtmp/sql_native_os_test"
+              "$rtmp/sql_native_os_test"
+              # core_secure_android.c over a made-up JavaVM and CoreHost (the image'\''s JDK jni.h), under ASan and UBSan
+              cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+                pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$rtmp/core_secure_android_test"
+              "$rtmp/core_secure_android_test"
+            ) > "$rtmp/native.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$rtmp/native-bg.status.tmp"
+            mv "$rtmp/native-bg.status.tmp" "$rtmp/native-bg.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/native-bg.pid"
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -6141,6 +6198,43 @@ jobs:
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      # Read-only parse/format check (zero dependency on git-cache, cas-cache or reach-cache): overlap it with
+      # the remaining cache restores (~4.9s for a ~1.0s check).
+      - name: Start client-core format check in background
+        id: start-fmt
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/fmt-bg.pid" "$RUNNER_TEMP/fmt-bg.status" "$RUNNER_TEMP/fmt-bg.status.tmp" \
+            "$RUNNER_TEMP/fmt.log" "$RUNNER_TEMP/lane-fmt.times"
+          nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rtmp="$1"
+            pionc="$2"
+            rc=0
+            (
+              set -euo pipefail
+              lane_end() {
+                set +e
+                { times > "$rtmp/lane-$1.times"; } 2>/dev/null
+                { printf "[lane %s] end %s %s, cpu (user sys) %s\n" "$1" "$(date -u +%T)" "$3" "$(tail -n 1 "$rtmp/lane-$1.times")" >> "$rtmp/lanes.txt"; } 2>/dev/null
+                exit "$2"
+              }
+              lane_begin() {
+                { printf "[lane %s] start %s\n" "$1" "$(date -u +%T)" >> "$rtmp/lanes.txt"; } 2>/dev/null || true
+                # shellcheck disable=SC2064 # the part name now, its status as it ends
+                trap "lane_end $1 \$? rc=\$?" EXIT
+                # shellcheck disable=SC2064
+                trap "trap - EXIT; lane_end $1 143 stopped" TERM
+              }
+              lane_begin fmt
+              TIMEFORMAT="client-core format: %3R s"
+              time "$pionc" fmt --check pion/client-core
+            ) > "$rtmp/fmt.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$rtmp/fmt-bg.status.tmp"
+            mv "$rtmp/fmt-bg.status.tmp" "$rtmp/fmt-bg.status"
+          ' _ "$RUNNER_TEMP" "$PIONC" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/fmt-bg.pid"
 
       - name: Restore Pion git checkouts
         id: git-cache
@@ -6284,30 +6378,6 @@ jobs:
             # shellcheck disable=SC2064
             trap "trap - EXIT; lane_end $1 143 stopped" TERM
           }
-          # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
-          # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
-          # no other variable is printed, this log is public. Nothing here can fail the step)
-          (
-            set +euo pipefail
-            echo "::group::pionc's inputs (CAS keys across runs)"
-            if [ -n "${PIONC:-}" ]; then
-              "$PIONC" --version
-              tc="$(cd "$(dirname "$PIONC")/.." && pwd)"
-              [ -z "$tc" ] || find "$tc" -maxdepth 2 -type f | LC_ALL=C sort | while read -r f; do
-                echo "$(sha256sum "$f" | cut -c1-64) $(stat -c '%s %Y' "$f") ${f#"$tc"/}"
-              done
-              "$PIONC" cache key --json 2>&1 || echo "(pionc cache key: not in this pionc)"
-            fi
-            echo "cc: $(command -v cc) $(cc --version 2>&1 | head -n 1)"
-            echo "workspace: $RUNNER_TEMP/client-core-tests"
-            # (by name: what the fingerprint and the CAS read, never a pattern a secret could match)
-            for v in PION_CACHE_SALT PION_J2_DISABLE PION_CACHE_DIR PION_CACHE_MAX_MB PION_CAS_TRACE PION_RT_LIB PION_TARGET \
-              HOME PWD RUNNER_TEMP CC LANG LC_ALL TZ SOURCE_DATE_EPOCH PATH; do
-              eval "set=\${$v+x} val=\${$v-}"
-              [ -z "$set" ] && echo "$v (unset)" || echo "$v=$val"
-            done
-            echo "::endgroup::"
-          ) || true
           # Give the unit suites one dependency graph. The checkout keeps core_runtime
           # standalone for its C bridge, which calls the standalone initializer symbol.
           # Keep native test sources at the same paths across hosted runners for the CAS.
@@ -6324,42 +6394,37 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
-          (
-            set -euo pipefail
-            lane_begin native
-            node pion/client-core/scripts/check-structure.mjs --self-test
-            node pion/client-core/scripts/check-structure.mjs
-            # (a formula's glyphs: MathJax's TeX font as the core lays it out, every outline id one the UIs hold)
-            node pion/client-core/scripts/gen-math-font.mjs --check
-            # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
-            node pion/client-core/scripts/gen-hub-open-contract.mjs --check
-            # (what each page of a workspace no account reaches is told, as test/fixtures/unreached-topics.json says)
-            node pion/client-core/scripts/gen-unreached-topics.mjs --check
-            # (a push's words said on a device, as client/i18n/push-notice-vectors.json says)
-            node pion/client-core/scripts/gen-push-vectors.mjs --check
-            # (the maintenance register the core runs, as maintenance.json and maint-sql.mjs declare it)
-            node pion/client-core/scripts/gen-maint.mjs --check
-            # (the bench's own checks: a figure not measured fails it, never a green median of what was)
-            node pion/client-core/scripts/core-perf-bench.mjs --self-test
-            cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
-            "$RUNNER_TEMP/core_secure_posix_test"
-            # sql_native_os.c's wait as a window of the app's own opens, under the name Invar starts it with
-            cc -O2 -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o "$RUNNER_TEMP/sql_native_os_test"
-            "$RUNNER_TEMP/sql_native_os_test"
-            # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan
-            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-              pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
-            "$RUNNER_TEMP/core_secure_android_test"
-          ) > "$RUNNER_TEMP/native.log" 2>&1 &
-          PID_NATIVE=$!
-          # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
-          # `set -e` off and go on past a failure)
-          (
-            set -euo pipefail
-            TIMEFORMAT="client-core format: %3R s"
-            time "$PIONC" fmt --check pion/client-core
-          ) > "$RUNNER_TEMP/fmt.log" 2>&1 &
-          PID_FMT=$!
+          # Wait for the background native and fmt jobs started in earlier steps; fail closed if a job never started,
+          # died without writing its status, wrote an invalid status, or hit JOB_END - 14.
+          wait_bg() {
+            local prefix="$1" label="$2"
+            local pid_file="$RUNNER_TEMP/$prefix.pid"
+            local status_file="$RUNNER_TEMP/$prefix.status"
+            local pid=""
+            [ -f "$pid_file" ] && pid="$(cat "$pid_file")"
+            if [ -z "$pid" ] && [ ! -s "$status_file" ]; then
+              echo "::error::$label was not started (missing $prefix.pid and $prefix.status)"
+              return 1
+            fi
+            local wait_deadline=$(( ${JOB_END:-$(( $(date +%s) + 120 ))} - 14 ))
+            while [ ! -s "$status_file" ]; do
+              if [ "$(date +%s)" -ge "$wait_deadline" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$status_file" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.1
+            done
+            local rc
+            rc="$(cat "$status_file")"
+            [[ "$rc" =~ ^[0-9]+$ ]] || { echo "::error::$label wrote invalid status '$rc'"; return 1; }
+            return "$rc"
+          }
           (
             set -euo pipefail
             lane_begin core
@@ -6404,18 +6469,39 @@ jobs:
           wait "$PID_CORE" || RC=$?
           T1="$(date +%s)"
           RC_FMT=0
-          wait "$PID_FMT" || RC_FMT=$?
+          wait_bg fmt-bg "pion/client-core fmt check" || RC_FMT=$?
           RC_NATIVE=0
-          wait "$PID_NATIVE" || RC_NATIVE=$?
+          wait_bg native-bg "structure gate, generators' checks and secure natives" || RC_NATIVE=$?
           [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T2="$(date +%s)"
-          cat "$RUNNER_TEMP/fmt.log" 2>/dev/null || true
-          echo "::group::structure gate, generators' checks and secure natives"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
-          echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, native tail: $((T2 - T1))s"
+          : > "$RUNNER_TEMP/bg-logs-printed"
+          [ ! -s "$RUNNER_TEMP/fmt.log" ] || cat "$RUNNER_TEMP/fmt.log"
+          echo "::group::structure gate, generators' checks and secure natives"
+          cat "$RUNNER_TEMP/native.log" 2>/dev/null || echo "(native.log missing)"
+          echo "::endgroup::"
+          echo "Phase client-core + core_runtime (release tests): $((T1 - T0))s, bg tail (fmt, native): $((T2 - T1))s"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
           [ "$RC_FMT" -eq 0 ] || echo "::error::pion/client-core fmt check failed ($RC_FMT)"
           [ "$RC" -eq 0 ] || echo "::error::pion/client-core release tests failed ($RC)"
           [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
+
+      - name: Stop background native and fmt checks if skipped or failed
+        if: always() && (steps.start-native.outcome == 'success' || steps.start-fmt.outcome == 'success') && steps.test.outcome != 'success'
+        run: |
+          for prefix in native-bg fmt-bg; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
+          if [ ! -f "$RUNNER_TEMP/bg-logs-printed" ]; then
+            [ ! -s "$RUNNER_TEMP/fmt.log" ] || cat "$RUNNER_TEMP/fmt.log"
+            if [ -s "$RUNNER_TEMP/native.log" ]; then
+              echo "::group::structure gate, generators' checks and secure natives"
+              cat "$RUNNER_TEMP/native.log"
+              echo "::endgroup::"
+            fi
+          fi
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
