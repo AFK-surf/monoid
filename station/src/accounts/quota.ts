@@ -579,7 +579,12 @@ export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang 
   const planName = planInfo?.name ?? rawPlanId;
 
   const windows: QuotaWindow[] = [];
-  const wl = isObject(creditsBody?.windowLimits) ? creditsBody.windowLimits : null;
+  const rawWl = isObject(creditsBody?.windowLimits)
+    ? creditsBody.windowLimits
+    : isObject(credits?.windowLimits)
+      ? credits.windowLimits
+      : null;
+  const wl = rawWl;
   if (wl !== null && wl.limited !== false) {
     for (const [field, label, kind, minutes] of [
       ["fiveHour", windowLabel(300, "5h"), "rolling", 300],
@@ -595,7 +600,8 @@ export function commandCodeQuotaOf(creditsBody: Json, subBody: Json, lang: Lang 
   }
 
   const monthlyRemaining = finiteNum(credits?.monthlyCredits);
-  if (sub?.status === "active" && planInfo !== null && monthlyRemaining !== null) {
+  const subActive = sub?.status === "active" || sub?.status === "trialing";
+  if (subActive && planInfo !== null && monthlyRemaining !== null) {
     const rem = Math.max(0, monthlyRemaining);
     const total = Math.max(planInfo.monthlyCredits, rem);
     const used = Math.max(0, total - rem);
@@ -666,7 +672,8 @@ async function kimiQuota(urls: Urls, provider: string, key: string, lang: Lang):
   }
   // An answer with no allowance in it at all (`{}`, as Kimi gives an account it tells none of) has nothing to show, as
   // a key billed per use; one with some that could not be read is unavailable.
-  if (isObject(body) && body.usage == null && !(Array.isArray(body.limits) && body.limits.length > 0)) return quota("unsupported", [], tr(lang, "station.quota.kimiNone"));
+  const hasUsages = isObject(body?.usages) && Object.keys(body.usages).length > 0;
+  if (isObject(body) && body.usage == null && !(Array.isArray(body.limits) && body.limits.length > 0) && !hasUsages) return quota("unsupported", [], tr(lang, "station.quota.kimiNone"));
   return okOrUnavailable(kimiWindows(body), tr(lang, "station.quota.kimiNoWindows"));
 }
 
@@ -681,6 +688,20 @@ export function kimiWindows(body: Json): QuotaWindow[] {
     const resetsAt = at(d?.resetTime ?? d?.reset_time ?? d?.resetAt ?? d?.reset_at);
     return { label: windowLabel(minutes, fallback), kind: windowKind(minutes, fallbackKind), usedPercent: percent((used / limit) * 100), resetsAt, minutes };
   };
+  const ratioWin = (entry: Json, label: string, kind: QuotaWindowKind, group: string | undefined, minutes: number): QuotaWindow | null => {
+    if (!isObject(entry)) return null;
+    const ratio = num(entry.used_ratio);
+    if (ratio === null || !Number.isFinite(ratio) || ratio < 0) return null;
+    const resetsAt = at(entry.reset_time ?? entry.resetTime ?? entry.reset_at ?? entry.resetAt);
+    return {
+      label,
+      kind,
+      ...(group !== undefined ? { group } : {}),
+      usedPercent: percent(ratio * 100),
+      resetsAt,
+      minutes,
+    };
+  };
   const out: QuotaWindow[] = [];
   for (const item of Array.isArray(body?.limits) ? body.limits : []) {
     const window = isObject(item?.window) ? item.window : item;
@@ -690,8 +711,31 @@ export function kimiWindows(body: Json): QuotaWindow[] {
     const w = one(isObject(item?.detail) ? item.detail : item, minutes, "限额", "limit");
     if (w) out.push(w);
   }
-  const week = one(body?.usage, WEEK_MINUTES, "每周", "weekly");
-  if (week) out.push(week);
+  const usages = isObject(body?.usages) ? body.usages : null;
+  if (usages !== null && !out.some((w) => w.kind === "rolling" && w.minutes === 300)) {
+    const r5h = ratioWin(usages.limit_5h, windowLabel(300, "5h"), "rolling", undefined, 300);
+    if (r5h) out.push(r5h);
+  }
+  const monthlyLabel = windowLabel(30 * DAY_MINUTES, "monthly");
+  const monthTotal = usages !== null ? ratioWin(usages.limit_month_total, monthlyLabel, "monthly", undefined, 30 * DAY_MINUTES) : null;
+  const monthCode = usages !== null ? ratioWin(usages.limit_month_code, `${monthlyLabel} · Code`, "monthly", "Code", 30 * DAY_MINUTES) : null;
+  const ratioWeek = usages !== null ? ratioWin(usages.limit_7d, windowLabel(WEEK_MINUTES, "weekly"), "weekly", undefined, WEEK_MINUTES) : null;
+  const legacyWeek = one(body?.usage, WEEK_MINUTES, "每周", "weekly");
+  const hasMonthly = monthTotal !== null || monthCode !== null;
+  if (legacyWeek !== null) {
+    // Plans migrated to monthly pools keep a legacy `usage` weekly placeholder at 0% used (`limit: 100, remaining: 100`).
+    if (hasMonthly && ratioWeek === null && legacyWeek.usedPercent === 0) {
+      // skip dead legacy weekly placeholder
+    } else if (legacyWeek.usedPercent === 0 && ratioWeek !== null && ratioWeek.usedPercent > 0) {
+      out.push(ratioWeek);
+    } else {
+      out.push(legacyWeek);
+    }
+  } else if (ratioWeek !== null) {
+    out.push(ratioWeek);
+  }
+  if (monthTotal !== null) out.push(monthTotal);
+  if (monthCode !== null) out.push(monthCode);
   return out;
 }
 
