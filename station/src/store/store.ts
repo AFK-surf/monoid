@@ -5548,6 +5548,60 @@ export class Store {
     this.#run("DELETE FROM connect_threads WHERE connect = ?", connect);
   }
 
+  /// Rewrites `thread_sessions.connect` and `sessions.connect` from a double-`@` ghost key to its
+  /// canonical key (within `ws`) when `to !== null`, emits `{ type: "session", key }` after commit,
+  /// and returns true iff neither `sessions` nor `thread_sessions` still references `from`.
+  /// Handles owned sessions via `sessions_by_connect` -> `thread_sessions_session`, then repoints any
+  /// remaining guest `thread_sessions` rows (same workspace) that joined via `from`.
+  repointConnect(from: string, to: string | null, ws: string, home: boolean): boolean {
+    try {
+      return this.#with((changes) => {
+        const isHome = home ? 1 : 0;
+        const { cleared, keys } = this.#tx(() => {
+          const affected = new Set<string>();
+          if (to !== null && ws !== "") {
+            const rows = this.#all(
+              "SELECT key FROM sessions WHERE connect = ?1 AND (ws = ?2 OR (?3 = 1 AND (ws IS NULL OR ws = '')))",
+              from, ws, isHome,
+            ) as { key: string }[];
+            if (rows.length > 0) {
+              this.#run(
+                "UPDATE thread_sessions SET connect = ?1 WHERE session IN (SELECT key FROM sessions WHERE connect = ?2 AND (ws = ?3 OR (?4 = 1 AND (ws IS NULL OR ws = '')))) AND connect = ?2",
+                to, from, ws, isHome,
+              );
+              this.#run(
+                "UPDATE sessions SET connect = ?1 WHERE connect = ?2 AND (ws = ?3 OR (?4 = 1 AND (ws IS NULL OR ws = '')))",
+                to, from, ws, isHome,
+              );
+              for (const r of rows) affected.add(r.key);
+            }
+            const guestRows = this.#all(
+              "SELECT DISTINCT session FROM thread_sessions WHERE connect = ?1 AND session IN (SELECT key FROM sessions WHERE ws = ?2 OR (?3 = 1 AND (ws IS NULL OR ws = '')))",
+              from, ws, isHome,
+            ) as { session: string }[];
+            if (guestRows.length > 0) {
+              this.#run(
+                "UPDATE thread_sessions SET connect = ?1 WHERE connect = ?2 AND session IN (SELECT key FROM sessions WHERE ws = ?3 OR (?4 = 1 AND (ws IS NULL OR ws = '')))",
+                to, from, ws, isHome,
+              );
+              for (const r of guestRows) affected.add(r.session);
+            }
+          }
+          return {
+            cleared:
+              this.db.prepare("SELECT 1 FROM sessions WHERE connect = ?1 LIMIT 1").get(from) === undefined &&
+              this.db.prepare("SELECT 1 FROM thread_sessions WHERE connect = ?1 LIMIT 1").get(from) === undefined,
+            keys: [...affected],
+          };
+        });
+        for (const key of keys) changes.push({ type: "session", key });
+        return cleared;
+      });
+    } catch {
+      return false;
+    }
+  }
+
   /// The threads a connect's sessions here take part in, as a move of the connect hands them on (theirs run here still).
   connectLocalThreads(connect: string, limit = -1): { channel: string; threadTs: string }[] {
     return this.#all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id = s.thread WHERE s.connect = ? LIMIT ?", connect, limit).map((r) => ({ channel: r.channel as string, threadTs: r.thread_ts as string }));

@@ -528,32 +528,239 @@ fn is_active_local_connect_in_ws(data : String, local : String, want_ws : String
 /// station or migrated to Hub and its old host marked `removed: true`). Replaces stale `@<retired-station>` pointers
 /// with the authoritative holder or `station: "hub"` + `connectId`, and also converges removed/Hub-hosted local
 /// connects that were not yet present in `remote-connects.json`.
+fn desc_team_of(d : base_codec::Json) -> String {
+  let top = field(d, "team")
+  if top != "" { return top }
+  field(prop(d, "identity"), "teamId")
+}
+
+fn desc_bot_user_of(d : base_codec::Json) -> String {
+  let top = field(d, "botUserId")
+  if top != "" { return top }
+  field(prop(d, "identity"), "botUserId")
+}
+
+fn local_connect_identity_of(data : String, local : String) -> (String, String) {
+  for kv in read_config_fields_local(data) {
+    if kv.0 != "connects" { continue }
+    match kv.1 {
+      Arr(xs) => {
+        for entry in xs {
+          if field(entry, "id") != local { continue }
+          let kind = field(entry, "kind")
+          let own = prop(entry, kind)
+          let team = {
+            let t = field(prop(own, "team"), "id")
+            if t != "" { t } else { field(prop(own, "tenant"), "id") }
+          }
+          return (team, field(own, "botUserId"))
+        }
+      }
+      _ => ()
+    }
+  }
+  ("", "")
+}
+
+/// Checks whether a double-`@` ghost record can safely repoint its SQLite references to `local`
+/// (same workspace, same normalized provider kind, routable target, and no conflicting team/botUserId).
+fn ghost_target_compatible(
+  data : String,
+  home_ws : String,
+  ws : String,
+  local : String,
+  ghost_rec : base_codec::Json,
+  target_route : Option[base_codec::Json],
+  is_local_active : Bool,
+) -> Bool {
+  let gdesc = prop(ghost_rec, "described")
+  let gws = { let v = field(gdesc, "workspace"); if v != "" { v } else { ws } }
+  let gkind = hub_kind_norm(field(gdesc, "kind"))
+  let gteam = desc_team_of(gdesc)
+  let gbot = desc_bot_user_of(gdesc)
+  match target_route {
+    Some(trec) => {
+      let tst = field(trec, "station")
+      if tst == "" { return false }
+      if tst == station_mesh::HUB_PEER && !is_hub_connect_id(field(trec, "connectId")) { return false }
+      let tdesc = prop(trec, "described")
+      let tws = field(tdesc, "workspace")
+      if gws != "" && tws != gws { return false }
+      if gws == "" && tws != "" { return false }
+      let tkind = hub_kind_norm(field(tdesc, "kind"))
+      if gkind == "" || tkind == "" || gkind != tkind { return false }
+      let tteam = desc_team_of(tdesc)
+      if gteam != "" && tteam != "" && gteam != tteam { return false }
+      let tbot = desc_bot_user_of(tdesc)
+      if gbot != "" && tbot != "" && gbot != tbot { return false }
+      true
+    }
+    None => {
+      if !is_local_active { return false }
+      match local_connect_entry(data, local) {
+        Some(c) if c.enabled => {
+          let tws = connect_effective_ws(c, home_ws_opt(home_ws))
+          if gws != "" && tws != gws { return false }
+          if gws == "" && tws != "" { return false }
+          let tkind = hub_kind_norm(c.kind)
+          if gkind == "" || tkind == "" || gkind != tkind { return false }
+          let (tteam, tbot) = local_connect_identity_of(data, local)
+          if gteam != "" && tteam != "" && gteam != tteam { return false }
+          if gbot != "" && tbot != "" && gbot != tbot { return false }
+          true
+        }
+        _ => false
+      }
+    }
+  }
+}
+
+/// Bounded mover-thread `stillfail.db` exception (see `pion/station-host/AGENTS.md` size cap):
+/// only runs for rare double-`@` residue cleanup, waits at most 1000 ms, and fails closed on contention.
+/// Updates `thread_sessions` via `sessions_by_connect` -> `thread_sessions_session` before `sessions`
+/// (avoiding any full scan of `thread_sessions`), and returns keys with zero remaining `sessions` references.
+fn filter_prunable_ghost_keys(
+  data : String,
+  ws : String,
+  home_ws : String,
+  ghost_candidates : Array[(String, Bool)],
+  local : String,
+) -> Array[String] {
+  if ghost_candidates.length() == 0 { return [] }
+  let db_path = data + "/stillfail.db"
+  match station_sys::stat_raw_err(db_path) {
+    Ok(_) => ()
+    Err(-2) => {
+      let out : Array[String] = []
+      for gc in ghost_candidates { out.push(gc.0) }
+      return out
+    }
+    Err(_) => return []
+  }
+  let db = match sql_db::Db::attach(db_path, wait_ms=1000) {
+    Ok(d) => d
+    Err(_) => return []
+  }
+  let is_home = if home_ws != "" && ws == home_ws { 1L } else { 0L }
+  let prunable : Array[String] = []
+  for gc in ghost_candidates {
+    let gk = gc.0
+    let allow_repoint = gc.1
+    let mut ok = true
+    if allow_repoint && ws != "" {
+      let repoint = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+        match t.run(
+          "UPDATE thread_sessions SET connect=?1 WHERE session IN (SELECT key FROM sessions WHERE connect=?2 AND (ws=?3 OR (?4=1 AND (ws IS NULL OR ws='')))) AND connect=?2",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match t.run(
+          "UPDATE sessions SET connect=?1 WHERE connect=?2 AND (ws=?3 OR (?4=1 AND (ws IS NULL OR ws='')))",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match t.run(
+          "UPDATE thread_sessions SET connect=?1 WHERE connect=?2 AND session IN (SELECT key FROM sessions WHERE ws=?3 OR (?4=1 AND (ws IS NULL OR ws='')))",
+          [base_codec::json_str(local), base_codec::json_str(gk), base_codec::json_str(ws), sql_db::int64_to_json(is_home)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        Ok(())
+      }, fn(e : sql_db::SqlError) -> String { e.message })
+      if repoint.is_err() { ok = false }
+    }
+    if ok {
+      let has_sess = match db.first("SELECT 1 FROM sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(gk)]) {
+        Ok(None) => false
+        _ => true
+      }
+      let has_ts = match db.first("SELECT 1 FROM thread_sessions WHERE connect=?1 LIMIT 1", [base_codec::json_str(gk)]) {
+        Ok(None) => false
+        _ => true
+      }
+      if !has_sess && !has_ts { prunable.push(gk) }
+    }
+  }
+  db.close()
+  prunable
+}
+
 fn reconcile_remote_connects_from_claims(
   data : String,
   here : String,
   claims : Array[base_codec::Json],
   hub_rows : Array[base_codec::Json] = [],
   home_ws~ : String = "",
+  keep_hub~ : Bool = true,
+) -> Int {
+  reconcile_remote_connects_impl(
+    data,
+    here,
+    claims,
+    hub_rows,
+    home_ws,
+    keep_hub,
+    fn(path : String, doc : base_codec::Json) -> Bool {
+      station_sys::write_file_atomic(path, (base_codec::json_stringify(doc) + "\n").to_bytes(), mode=384)
+    },
+  )
+}
+
+fn reconcile_remote_connects_impl(
+  data : String,
+  here : String,
+  claims : Array[base_codec::Json],
+  hub_rows : Array[base_codec::Json],
+  home_ws : String,
+  keep_hub : Bool,
+  persist : (String, base_codec::Json) -> Bool,
 ) -> Int {
   if claims.length() == 0 { return 0 }
   let _ = REMOTE_CONNECTS_LOCK.lock()
   let kept = remote_connects_kept(data)
-  let mut changed = 0
+  let mut phase1_changed = 0
+  let mut phase4_changed = 0
   let dirty_keys : Array[String] = []
+  let deleted_keys : Array[String] = []
+  let prune_jobs : Array[(String, String, Array[(String, base_codec::Json)], Bool)] = []
   match kept {
     Obj(fs) => {
-      // Index existing Hub entries in `remote-connects.json` by workspace for quick fallback matching.
-      let find_existing_hub_cid = fn(ws : String, local : String, cid : String) -> String {
+      // Index existing Hub entries in `remote-connects.json` by workspace and provider kind.
+      // Bare short `cid` matches require a live serving Hub row in the same `(ws, kind)` with a matching fingerprint.
+      let find_existing_hub_cid = fn(ws : String, claim_kind : String, local : String, cid : String, fp : String, allow_short_cid : Bool) -> String {
         let hid_local = hub_connect_id_for(local)
         let hid_cid = hub_connect_id_for(cid)
         for kv in fs {
           if field(kv.1, "station") != station_mesh::HUB_PEER { continue }
-          let rws = field(prop(kv.1, "described"), "workspace")
+          let rdesc = prop(kv.1, "described")
+          let rws = field(rdesc, "workspace")
           if ws != "" && rws != "" && rws != ws { continue }
+          if !hub_kind_matches(field(rdesc, "kind"), claim_kind) { continue }
           let rcid = field(kv.1, "connectId")
-          if rcid != "" && (rcid == local || rcid == cid || rcid == hid_local || rcid == hid_cid || kv.0 == local || kv.0 == cid) {
-            return rcid
+          if rcid == "" { continue }
+          let exact = rcid == local || rcid == hid_local || kv.0 == local
+          let short_hit = allow_short_cid && (rcid == cid || rcid == hid_cid || kv.0 == cid)
+          if !exact && !short_hit { continue }
+          if short_hit && !exact {
+            let mut matched_live = false
+            let mut other_fp = false
+            for row in hub_rows {
+              if field(row, "connectId") != rcid { continue }
+              if !hub_row_serves(row, ws, claim_kind) { continue }
+              if hub_row_is_other(row, local, cid, fp) {
+                other_fp = true
+              } else if fp != "" && field(row, "fingerprint") == fp {
+                matched_live = true
+              }
+            }
+            if other_fp || !matched_live { continue }
           }
+          return rcid
         }
         ""
       }
@@ -566,6 +773,7 @@ fn reconcile_remote_connects_from_claims(
         let removed = prop(c, "removed") is Bool(true)
         let fp = field(c, "fingerprint")
         let claim_kind = field(c, "kind")
+        let claim_team = field(c, "team")
         if cid == "" || origin == "" || origin == PLUGIN_ORIGIN { continue }
         let local = connect_local_of(cid, origin, here)
         match base_codec::json_get(kept, local) {
@@ -575,28 +783,33 @@ fn reconcile_remote_connects_from_claims(
             let cur_station = field(had, "station")
             if !removed && holder != "" && holder != station_mesh::HUB_PEER {
               if holder == here {
-                let next_fs : Array[(String, base_codec::Json)] = []
-                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
-                fs.clear()
-                for kv in next_fs { fs.push(kv) }
-                dirty_keys.push(local)
-                changed = changed + 1
-              } else if cur_station != holder {
+                // Keep a confirmed Hub alias intact when a stale local claim was skipped during refresh.
+                if cur_station != station_mesh::HUB_PEER && is_active_local_connect_in_ws(data, local, ws, home_ws) {
+                  let next_fs : Array[(String, base_codec::Json)] = []
+                  for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+                  fs.clear()
+                  for kv in next_fs { fs.push(kv) }
+                  deleted_keys.push(local)
+                  phase1_changed = phase1_changed + 1
+                }
+              } else if cur_station != holder && (!keep_hub || cur_station != station_mesh::HUB_PEER) {
                 let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
                 base_codec::json_obj_set(fs, local, updated)
                 dirty_keys.push(local)
-                changed = changed + 1
+                phase1_changed = phase1_changed + 1
               }
             } else if removed || holder == station_mesh::HUB_PEER {
               let matched_hub = {
                 let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
                 if live != "" { live } else {
-                  let kept_id = find_existing_hub_cid(ws, local, cid)
-                  let mut other = false
-                  for row in hub_rows {
-                    if field(row, "connectId") == kept_id && hub_row_serves(row, ws, claim_kind) && hub_row_is_other(row, local, cid, fp) { other = true }
+                  let kept_id = find_existing_hub_cid(ws, claim_kind, local, cid, fp, ws != "" && hub_rows.length() > 0)
+                  if kept_id == "" { "" } else {
+                    let mut other = false
+                    for row in hub_rows {
+                      if field(row, "connectId") == kept_id && hub_row_serves(row, ws, claim_kind) && hub_row_is_other(row, local, cid, fp) { other = true }
+                    }
+                    if other { "" } else { kept_id }
                   }
-                  if other { "" } else { kept_id }
                 }
               }
               if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
@@ -607,7 +820,7 @@ fn reconcile_remote_connects_from_claims(
                 ])
                 base_codec::json_obj_set(fs, local, updated)
                 dirty_keys.push(local)
-                changed = changed + 1
+                phase1_changed = phase1_changed + 1
               }
             }
           }
@@ -627,29 +840,137 @@ fn reconcile_remote_connects_from_claims(
                   ])
                   base_codec::json_obj_set(fs, local, updated)
                   dirty_keys.push(local)
-                  changed = changed + 1
+                  phase1_changed = phase1_changed + 1
                 }
                 None => ()
               }
             }
           }
         }
-      }
-      if changed > 0 {
-        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
-          for k in dirty_keys {
-            remote_meta_note_route(data, k)
-            remote_meta_invalidate(k)
+        // Collect stale double-`@` residue (`id@origin@peer...`); promote `local` in Phase 1 before
+        // Phase 2 persists coexistence, Phase 3 repoints SQLite, and Phase 4 removes cleared ghosts.
+        if local.contains("@") && (removed || holder != "") {
+          let prefix = local + "@"
+          let ghosts : Array[(String, base_codec::Json)] = []
+          let mut ghost_desc : Option[base_codec::Json] = None
+          let mut ghost_conflict = false
+          let mut g_ws = ""
+          let mut g_kind = ""
+          let mut g_team = ""
+          let mut g_bot = ""
+          for kv in fs {
+            let st = field(kv.1, "station")
+            if st == "" || st == station_mesh::HUB_PEER { continue }
+            if !kv.0.starts_with(prefix) { continue }
+            let rdesc = prop(kv.1, "described")
+            let rws = field(rdesc, "workspace")
+            if ws != "" && rws != "" && rws != ws { continue }
+            if !hub_kind_matches(field(rdesc, "kind"), claim_kind) { continue }
+            let rteam = desc_team_of(rdesc)
+            if claim_team != "" && rteam != "" && rteam != claim_team { continue }
+            ghosts.push(kv)
+            if is_obj(rdesc) {
+              let rkind = hub_kind_norm(field(rdesc, "kind"))
+              let rbot = desc_bot_user_of(rdesc)
+              if g_ws != "" && rws != "" && rws != g_ws { ghost_conflict = true }
+              if g_kind != "" && rkind != "" && rkind != g_kind { ghost_conflict = true }
+              if g_team != "" && rteam != "" && rteam != g_team { ghost_conflict = true }
+              if g_bot != "" && rbot != "" && rbot != g_bot { ghost_conflict = true }
+              if g_ws == "" && rws != "" { g_ws = rws }
+              if g_kind == "" && rkind != "" { g_kind = rkind }
+              if g_team == "" && rteam != "" { g_team = rteam }
+              if g_bot == "" && rbot != "" { g_bot = rbot }
+              if ghost_desc.is_none() {
+                ghost_desc = Some(rdesc)
+              } else {
+                match ghost_desc {
+                  Some(cur) if (desc_team_of(cur) == "" && rteam != "") || (desc_bot_user_of(cur) == "" && rbot != "") => {
+                    ghost_desc = Some(rdesc)
+                  }
+                  _ => ()
+                }
+              }
+            }
           }
-        } else {
-          changed = 0
+          if ghosts.length() > 0 {
+            let has_local_route = base_codec::json_get(kept, local).is_some()
+            let is_local_active = is_active_local_connect_in_ws(data, local, ws, home_ws)
+            let mut allow_repoint = has_local_route || is_local_active
+            let can_prune = if removed {
+              true
+            } else if has_local_route || (holder == here && is_local_active) {
+              true
+            } else if holder == here || holder == station_mesh::HUB_PEER || ghost_conflict {
+              false
+            } else {
+              match ghost_desc {
+                Some(gd) => {
+                  let promoted = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", gd)])
+                  base_codec::json_obj_set(fs, local, promoted)
+                  dirty_keys.push(local)
+                  phase1_changed = phase1_changed + 1
+                  allow_repoint = true
+                  true
+                }
+                None => false
+              }
+            }
+            if can_prune { prune_jobs.push((ws, local, ghosts, allow_repoint)) }
+          }
+        }
+      }
+      // Phase 2: persist route updates and promoted targets alongside ghosts BEFORE touching SQLite.
+      if phase1_changed > 0 {
+        if !persist(data + "/" + REMOTE_FILE, kept) {
+          REMOTE_CONNECTS_LOCK.unlock()
+          return 0
+        }
+        for k in dirty_keys {
+          remote_meta_note_route(data, k)
+          remote_meta_invalidate(k)
+        }
+        for k in deleted_keys {
+          remote_meta_drop_route(data, k)
+          remote_meta_invalidate(k)
+        }
+      }
+      // Phase 3: validate per-ghost compatibility and repoint SQLite references.
+      let pruned_all : Array[String] = []
+      for job in prune_jobs {
+        let job_ws = job.0
+        let job_local = job.1
+        let job_ghosts = job.2
+        let job_allow = job.3
+        let target_route = base_codec::json_get(kept, job_local)
+        let is_local_active = is_active_local_connect_in_ws(data, job_local, job_ws, home_ws)
+        let candidates : Array[(String, Bool)] = []
+        for g in job_ghosts {
+          let compat = job_allow && ghost_target_compatible(data, home_ws, job_ws, job_local, g.1, target_route, is_local_active)
+          candidates.push((g.0, compat))
+        }
+        for pk in filter_prunable_ghost_keys(data, job_ws, home_ws, candidates, job_local) {
+          pruned_all.push(pk)
+        }
+      }
+      // Phase 4: remove cleared ghosts and persist again.
+      if pruned_all.length() > 0 {
+        let next_fs : Array[(String, base_codec::Json)] = []
+        for kv in fs { if !pruned_all.contains(kv.0) { next_fs.push(kv) } }
+        fs.clear()
+        for kv in next_fs { fs.push(kv) }
+        if persist(data + "/" + REMOTE_FILE, kept) {
+          for gk in pruned_all {
+            remote_meta_drop_route(data, gk)
+            remote_meta_invalidate(gk)
+            phase4_changed = phase4_changed + 1
+          }
         }
       }
     }
     _ => ()
   }
   REMOTE_CONNECTS_LOCK.unlock()
-  changed
+  phase1_changed + phase4_changed
 }
 
 /// Resolves a missing/retired local or stale-peer connect to a matching active Hub connector in the same workspace,

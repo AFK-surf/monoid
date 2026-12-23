@@ -360,8 +360,20 @@ fn handoff_handle_prepare(
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change")?
   let known = prop(sess, "knownConnect")
-  let known_id = { let v = field(known, "id"); if v != "" { v } else { field(sess, "connect") } }
-  let known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
+  let raw_known_id = field(known, "id")
+  let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
+  let raw_connect = if raw_known_id != "" { raw_known_id } else { field(sess, "connect") }
+  // Peel any legacy multi-hop `@peer` suffixes so `known_id` never embeds `@`.
+  let init_known = connect_known_of(raw_connect, raw_known_origin)
+  let mut known_id = init_known.0
+  let mut known_origin = init_known.1
+  while known_id.contains("@") {
+    let (next_id, next_origin) = connect_known_of(known_id, known_origin)
+    if next_id == known_id { return Err("invalid handoff: malformed connect id") }
+    known_id = next_id
+    known_origin = next_origin
+  }
+  if known_id == "" { return Err("invalid handoff: connect required") }
   let connect_host = { let v = field(sess, "connectHost"); if v != "" { v } else { peer } }
   let local_connect = if connect_host == station_mesh::HUB_PEER {
     let hub_cid = { let v = field(sess, "hubConnectId"); if v != "" { v } else { known_id } }
@@ -375,11 +387,37 @@ fn handoff_handle_prepare(
   } else {
     let target = connect_local_of(known_id, known_origin, here)
     if local_connect_entry(data, target).is_none() {
-      let refreshed = match remote_connect_of(data, target) {
-        Some((st, d)) if st == connect_host && field(d, "workspace") == ws => handoff_merge_remote_described(d, described)
-        _ => described
+      let dir_holder = match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+        Some(c) if !(prop(c, "removed") is Bool(true)) => field(c, "holder")
+        _ => ""
       }
-      remote_connect_learn(data, target, connect_host, refreshed)?
+      // Resolve authoritative directory holder first so stale peers never override `dir_holder`,
+      // Hub-held connects without a cached Hub route fail explicitly, and confirmed reverts leave Hub.
+      let existing = remote_connect_of(data, target)
+      let has_hub_route = ws != "" && remote_hub_connect_id(data, ws, target).is_some()
+      if dir_holder == station_mesh::HUB_PEER {
+        if !has_hub_route {
+          return Err("connect is held by Hub but no Hub route is cached yet; retry handoff after directory refresh")
+        }
+      } else if dir_holder != "" && dir_holder != here {
+        match existing {
+          Some((st, d)) if st == dir_holder && field(d, "workspace") == ws => {
+            if connect_host == dir_holder {
+              let refreshed = handoff_merge_remote_described(d, described)
+              remote_connect_learn(data, target, dir_holder, refreshed)?
+            }
+          }
+          _ => remote_connect_learn(data, target, dir_holder, described)?
+        }
+      } else if !has_hub_route {
+        match existing {
+          Some((st, d)) if st == connect_host && field(d, "workspace") == ws => {
+            let refreshed = handoff_merge_remote_described(d, described)
+            remote_connect_learn(data, target, connect_host, refreshed)?
+          }
+          _ => remote_connect_learn(data, target, connect_host, described)?
+        }
+      }
     }
     target
   }
