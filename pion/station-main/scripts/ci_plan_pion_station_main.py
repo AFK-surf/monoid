@@ -250,6 +250,8 @@ CORE_E2E_NON_RUNTIME_PACKAGES = (
     "pion/client-core/packages/alloc_gate/",
     "pion/client-core/packages/live_shell_smoke/",
     "pion/client-core/packages/core_gate/",
+    "pion/client-core/packages/gate_session/",
+    "pion/client-core/packages/pc_alloc_gate/",
     "pion/client-core/packages/sqlite_shell/",
 )
 

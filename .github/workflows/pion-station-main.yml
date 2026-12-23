@@ -878,6 +878,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring shell-station in background
         id: start-shell
         env:
@@ -1418,6 +1419,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring shell-station in background
         id: start-shell
         env:
@@ -1727,6 +1729,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring shell-station in background
         id: start-shell
         env:
@@ -2635,6 +2638,7 @@ jobs:
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Start acquiring shell-station in background
         id: start-shell
         env:
@@ -3612,6 +3616,7 @@ jobs:
 
       - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Check whether shell-station and e2e native targets are prebuilt
         id: shell-check
@@ -3976,6 +3981,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Wait for same-SHA native targets
         env:
           GH_TOKEN: ${{ github.token }}

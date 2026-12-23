@@ -450,6 +450,7 @@ jobs:
 
       - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
 
       - name: Check whether shell-station, pion-reader, and Linux gate natives are prebuilt
         id: shell-check
@@ -638,6 +639,7 @@ jobs:
             /pion/station-main/
             /pion/station-test-harness/
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Wait for same-SHA shell-station:linux-x64
         env:
           GH_TOKEN: ${{ github.token }}
@@ -697,6 +699,7 @@ jobs:
             pion/plugin_sdk
             pion/tools
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
@@ -813,6 +816,7 @@ jobs:
           sparse-checkout: *station-build-paths
 
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
 
       - name: Verify access to AFK-surf/pion and AFK-surf/pion-packages (fail loudly on missing PION_TOKEN)
         env:

@@ -82,6 +82,8 @@ on:
       - "!pion/client-core/packages/alloc_gate/**"
       - "!pion/client-core/packages/live_shell_smoke/**"
       - "!pion/client-core/packages/core_gate/**"
+      - "!pion/client-core/packages/gate_session/**"
+      - "!pion/client-core/packages/pc_alloc_gate/**"
       - "!pion/client-core/packages/sqlite_shell/**"
   workflow_dispatch:
 # main: one at a time, a push meanwhile waits as one run of the newest; a branch: only its newest push matters.
@@ -511,6 +513,7 @@ jobs:
         timeout-minutes: 1
       - if: github.event_name == 'push'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: have
         env:
           GH_TOKEN: ${{ github.token }}
