@@ -246,7 +246,7 @@ fn ClientCore::station_pair_signs(self : ClientCore, p : StationPairing) -> Bool
   match self.held_lock_state(p.ws) {
     Some(st) if st.moved.is_some() => self.moved_says_here()
     Some(_) => match (self.device_sign_key, self.choose_guard(p.ws)) {
-      (Some(k), Some((_, keys, _))) => present::ch_has(keys, k)
+      (Some(k), Some((_, keys))) => present::ch_has(keys, k)
       _ => false
     }
     None => false

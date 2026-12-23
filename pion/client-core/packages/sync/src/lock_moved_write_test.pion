@@ -340,6 +340,21 @@ test "moved write R2: admission wakes backoff and a silent delivery is tried on 
   w.core.stop()
 }
 
+test "moved write: a station below OLDEST_STATION needs an update in a moved workspace too" {
+  let w = mw_world("mw-build-floor", [mv_st()], [mv_st(), mv_st2()])
+  let reason = fn(id : Int, version : String) -> String {
+    let raw = mw_view([mv_st(), mv_st2()]).replace("{\"id\":\"" + mv_st2() + "\"", "{\"id\":\"" + mv_st2() + "\",\"version\":\"" + version + "\"")
+    mw_must(w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1001L + id.to_int64())]) is sql::SqlResult::Ok(_), "workspace roster stored")
+    mw_must(raw.contains(version), "the roster names the build: " + raw)
+    ch_text(unprotected_row(w.core, id, LW_WS + "/" + mv_st2()), ["safeModeBlock", "reason"])
+  }
+  let below = reason(16, "0.1." + (OLDEST_STATION - 1).to_string())
+  mw_must(below == "tooOld", "below the floor: " + below)
+  let at = reason(17, "0.1." + OLDEST_STATION.to_string())
+  mw_must(at == "unprotected", "at the floor: " + at)
+  w.core.stop()
+}
+
 test "moved write R2 probes: a 200 without moved capabilities keeps the station old" {
   let w = mw_world("mw-r2-probe-capability", [mv_st()], [mv_st(), mv_st2()])
   let address = LW_WS + "/" + mv_st2()

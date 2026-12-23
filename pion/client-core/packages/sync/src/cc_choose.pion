@@ -1206,8 +1206,8 @@ pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : Stri
 // ── safe mode (`views/lock.ts` `stationsGuard`) ──
 
 /// Safe mode in `ws` as a station's row says it: `None` where it is off or names no station; else the stations it
-/// names, the signing keys of its devices not run out, and whether it moved.
-fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String], Bool)] {
+/// names and the signing keys of its devices not run out.
+fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String])] {
   if ws.length() == 0 || !self.can_read_workspace(ws) {
     return None
   }
@@ -1253,7 +1253,7 @@ fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[Str
   }
   named.sort()
   keys.sort()
-  Some((named, keys, ef.moved))
+  Some((named, keys))
 }
 
 /// `#safeModeBlock`: the unified safe-mode block of station `addr` (`views/lock.ts` `safeModeBlockFor`), null where
@@ -1265,7 +1265,7 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
   let scope_ws = choose_scope_of(addr)
   let safe_guard = self.choose_guard(scope_ws)
   let id = present::choose_station_id(addr)
-  let (named, _, _) = match safe_guard {
+  let (named, _) = match safe_guard {
     Some(g) => g
     None => return base_codec::Json::Null
   }
@@ -1296,12 +1296,12 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
 fn ClientCore::station_safe_mode_block(
   self : ClientCore,
   addr : String,
-  safe_guard : Option[(Array[String], Array[String], Bool)],
+  safe_guard : Option[(Array[String], Array[String])],
   version : Option[String],
   owner : Bool,
   read_update : Bool,
 ) -> base_codec::Json {
-  let (named, keys, moved) = match safe_guard {
+  let (named, keys) = match safe_guard {
     Some(g) => g
     None => return base_codec::Json::Null
   }
@@ -1309,7 +1309,7 @@ fn ClientCore::station_safe_mode_block(
   if present::ch_has(named, id) {
     return base_codec::Json::Null
   }
-  let too_old = self.station_outdated_for_lock(choose_scope_of(addr), id, version, moved)
+  let too_old = self.station_outdated_for_lock(choose_scope_of(addr), id, version)
   let can = match self.device_sign_key {
     Some(k) => present::ch_has(keys, k) && owner
     None => false
@@ -1349,7 +1349,7 @@ fn ClientCore::choose_station_metas(self : ClientCore, scope_ws : String) -> Arr
       name: match cj_string(s, "name") { Some(n) => n; None => id },
       online: self.choose_link_up(station),
       joined: present::cj_true(s, "joined"),
-      unprotected: match safe_guard { Some((named, _, _)) => !present::ch_has(named, id); None => false },
+      unprotected: match safe_guard { Some((named, _)) => !present::ch_has(named, id); None => false },
       overview: base_codec::Json::Null,
       emoji: present::cj_text(s, "emoji"),
       icon: present::cj_text(s, "icon"),

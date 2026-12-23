@@ -355,7 +355,7 @@ fn ClientCore::lock_out_text(self : ClientCore, ws : String) -> Option[String] {
   Some(i18n::tr(self.lang, "core-misc.lock.out", [("name", name), ("time", time)]))
 }
 
-fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : String, version : Option[String], moved : Bool) -> Bool {
+fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : String, version : Option[String]) -> Bool {
   match self.station_link_told(ws + "/" + id) {
     Some(link) if link.old == Some("station") => return true
     _ => ()
@@ -363,9 +363,8 @@ fn ClientCore::station_outdated_for_lock(self : ClientCore, ws : String, id : St
   if self.lock_probe_old(ws, id) {
     return true
   }
-  let floor = if moved { MOVED_FROM_BUILD } else { OLDEST_STATION }
   match build_of(version) {
-    Some(build) => build >= BUILD_COUNTED_FROM && build < floor
+    Some(build) => build >= BUILD_COUNTED_FROM && build < OLDEST_STATION
     None => false
   }
 }
@@ -434,11 +433,7 @@ fn ClientCore::project_lock_with_refusals(
       icon,
     })
   }
-  let moved = match effective {
-    Some(e) if e.safe_mode => e.moved
-    _ => false
-  }
-  let too_old = fn(id : String) -> Bool { self.station_outdated_for_lock(ws, id, versions.get(id), moved) }
+  let too_old = fn(id : String) -> Bool { self.station_outdated_for_lock(ws, id, versions.get(id)) }
   let metadata = if self.can_read_workspace(ws) {
     match self.lock_was(ws).seen {
       Some(base_codec::Json::Arr(devices)) => Some(devices)

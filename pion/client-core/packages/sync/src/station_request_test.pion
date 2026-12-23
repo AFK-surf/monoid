@@ -231,8 +231,8 @@ test "4H-24 builds: what oldest.ts buildOf reads, and which station is too old" 
   rq_must(build_of(Some("")).is_none() && build_of(None).is_none() && build_of(Some("0.1.7a")).is_none(), "none")
   rq_must(build_of(Some("99999999999")) == Some(2147483647), "past any floor")
   let said = fn(b : String) -> Array[(String, String)] { [("Stillfail-Build", b)] }
-  rq_must(station_too_old(said("0.1.10156"), "/chats"), "under the floor")
-  rq_must(!station_too_old(said("0.1.10157"), "/chats"), "at the floor")
+  rq_must(station_too_old(said("0.1.14484"), "/chats"), "under the floor")
+  rq_must(!station_too_old(said("0.1.14485"), "/chats"), "at the floor")
   rq_must(!station_too_old(said("0.1.0"), "/chats") && !station_too_old(said("0.1.999"), "/chats"), "a build from the sources is held to none")
   rq_must(!station_too_old([], "/chats"), "saying nothing: no station's (a test's own)")
   rq_must(station_too_old([("stillfail-idempotent", "1")], "/chats"), "keeps writes once but says no build: from before")
@@ -283,7 +283,7 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   own.build = "0.1.9100"
   ask("/overview")
   rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
-  answer_build[0] = "0.1.10157"
+  answer_build[0] = "0.1.14485"
   ask("/chats")
   rq_must(got[2].status == 200 && bytes_to_str(got[2].body) == "{}", "new enough: as it said")
   (tr.stream_k)("/events", [("accept", "text/event-stream")], fn(_c : Bytes) -> Unit { () }, fn(_ex : effect::Exit[Unit]) -> Unit { () })

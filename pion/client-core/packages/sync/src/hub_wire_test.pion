@@ -655,7 +655,7 @@ test "hub wire resumed SSE has real headers and bypasses cold limit" {
   hub_must(h.sent.length() == 9 && h.sent[8].flags == (HUB_SSE_PRIO | HUB_FIN), "resumed stream bypasses gate")
   hub_must(j_str(h.meta(8), "path") == "/admin/api/events?since=12&noping=1", "preserves since and disables station heartbeat")
   let sid = h.sent[8].sid
-  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-resumed\",\"1\"],[\"stillfail-head\",\"14\"],[\"stillfail-follows\",\"1\"],[\"stillfail-build\",\"10267\"]]}", Bytes::new(0)))
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-resumed\",\"1\"],[\"stillfail-head\",\"14\"],[\"stillfail-follows\",\"1\"],[\"stillfail-build\",\"14485\"]]}", Bytes::new(0)))
   hub_must(headers.length() == 1 && headers[0].length() == 4 && header_said(headers[0], "stillfail-head") == Some("14")
     && header_said(headers[0], "stillfail-resumed") == Some("1") && body.length() == 0, "forwards real headers without a fabricated made")
   let chunk = "event: chat-shared\nid: 13\ndata: {}\n\n".to_bytes()

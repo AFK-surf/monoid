@@ -139,7 +139,7 @@ test "workspace vault: legacy station retries with known members and refuses an 
     if old {
       st.unknown_member = "u-carol"
       let explicit = vt_call(core, 1, "vault.create", create + ",\"members\":[\"u-carol\"]}")
-      vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("is not in the lock"), "explicit error is localized: " + base_codec::json_stringify(explicit))
+      vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("words of the station"), "explicit error is localized: " + base_codec::json_stringify(explicit))
     }
     let id = vj_text(vt_ok(vt_call(core, 2, "vault.create", create + "}")), "id")
     let saved = st.vaults.get(id).unwrap_or(base_codec::Json::Null)
@@ -150,30 +150,9 @@ test "workspace vault: legacy station retries with known members and refuses an 
     vt_must(held.get_in("memberChains", "u-elsewhere").is_none() && held.get_in("memberRoles", "u-elsewhere").is_none(), "prunes a cached chain and role from another workspace")
     if old {
       let explicit = vt_call(core, 3, "vault.setMembers", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"members\":[\"u-alice\",\"u-bob\",\"u-carol\"]}")
-      vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("is not in the lock"), "setMembers returns the same localized refusal")
+      vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("words of the station"), "setMembers returns the same localized refusal")
     }
   }
-}
-
-test "workspace vault: a legacy station's refusal is taken by its code, whatever its words" {
-  let rt = effect::Runtime::new()
-  let st = VtStation::new()
-  let core = vt_core_personal(rt, "wv-coded", st, VtHost::new(), PlHost::new(lw_seed(211)))
-  wvt_roster(core, [LW_ST])
-  let bob = wvt_chain("u-bob", vs_bob_device(), lw_seed(201), lw_keys().b_sign, "Bob Mac")
-  st.boxes_more.push(("chains", base_codec::json_obj([("u-bob", bob)])))
-  st.boxes_more.push(("roles", pwt_json("{\"u-bob\":\"admin\"}")))
-  core.note_station_link(vt_addr(), ConnectionState::Connected)
-  core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
-  let _ = rt.run_ready()
-  st.unknown_member = "u-carol"
-  st.unknown_coded = true
-  let create = "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\""
-  let explicit = vt_call(core, 1, "vault.create", create + ",\"members\":[\"u-carol\"]}")
-  vt_must(vt_code(explicit) == "vault_invalid" && !base_codec::json_stringify(explicit).contains("words of the station"), "explicit error is the code's words: " + base_codec::json_stringify(explicit))
-  let id = vj_text(vt_ok(vt_call(core, 2, "vault.create", create + "}")), "id")
-  let members = vault_members(st.vaults.get(id).unwrap_or(base_codec::Json::Null))
-  vt_must(members.contains("u-alice") && members.contains("u-bob") && !members.contains("u-carol"), "falls back to the station's known members by the code alone")
 }
 
 test "workspace vault: joins event refreshes the first teammate chain and continues dismiss pages" {
@@ -706,4 +685,32 @@ test "workspace vault: colliding member certificates keep independent clocks and
   let _ = vt_ok(vt_call(core, 8, "vault.hidePrompt", hide + ",\"sub\":\"u-bob\",\"at\":1501}"))
   let hidden = vt_ok(vt_call(core, 9, "vault.prompts", "{" + vt_ws() + "}"))
   vt_must(vj_arr(base_codec::json_get(hidden, "asks")).length() == 0, "hiding Bob removes only his prompt")
+}
+
+test "compat: uncoded member-not-in-lock refusal is not rewritten to memberNotOnStation" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let core = vt_core_personal(rt, "compat-member-not-in-lock", st, VtHost::new(), PlHost::new(lw_seed(211)))
+  wvt_roster(core, [LW_ST])
+  let bob = wvt_chain("u-bob", vs_bob_device(), lw_seed(201), lw_keys().b_sign, "Bob Mac")
+  st.boxes_more.push(("chains", base_codec::json_obj([("u-bob", bob)])))
+  st.boxes_more.push(("roles", pwt_json("{\"u-bob\":\"admin\"}")))
+  core.note_station_link(vt_addr(), ConnectionState::Connected)
+  core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
+  let _ = rt.run_ready()
+  // (answered here with no code, where `VtStation` itself says one)
+  st.routes.set("PUT /vault/vaults", (400, "{\"code\":\"vault_invalid\",\"error\":\"member u-carol is not in the lock\"}"))
+  let create = "{" + vt_ws() + ",\"name\":\"Team\",\"scope\":\"workspace\""
+  let explicit = vt_call(core, 1, "vault.create", create + ",\"members\":[\"u-carol\"]}")
+  let exp_text = base_codec::json_stringify(explicit)
+  vt_must(vt_code(explicit) == "vault_invalid" && exp_text.contains("is not in the lock"), "create explicit keeps raw words: " + exp_text)
+  let implicit = vt_call(core, 2, "vault.create", create + "}")
+  vt_must(vt_code(implicit) == "vault_invalid" && base_codec::json_stringify(implicit).contains("is not in the lock"), "create implicit does not fall back on uncoded text: " + base_codec::json_stringify(implicit))
+  st.routes.remove("PUT /vault/vaults")
+  let ok_id = vj_text(vt_ok(vt_call(core, 3, "vault.create", create + ",\"members\":[\"u-alice\",\"u-bob\"]}")), "id")
+  st.routes.set("PUT /vault/vaults", (400, "{\"code\":\"vault_invalid\",\"error\":\"member u-carol is not in the lock\"}"))
+  let set_res = vt_call(core, 4, "vault.setMembers", "{" + vt_ws() + ",\"vault\":\"" + ok_id + "\",\"members\":[\"u-alice\",\"u-bob\",\"u-carol\"]}")
+  let set_text = base_codec::json_stringify(set_res)
+  vt_must(vt_code(set_res) == "vault_invalid" && set_text.contains("is not in the lock"), "setMembers keeps raw words: " + set_text)
+  st.routes.remove("PUT /vault/vaults")
 }
