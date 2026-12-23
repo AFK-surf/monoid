@@ -217,13 +217,13 @@ fn pb_summary(edit : ProfileEdit, v : view::View, plans : () -> Array[(codec::Js
 
 // Hand the preview's reads to the batch before dismissing the panel. Keep each
 // queued change live until its turn, including model pages and workspace membership.
-fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
+fn pb_make_plan(edit : ProfileEdit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false) -> (() -> Array[(codec::Json, ProfileChange)], () -> Array[(codec::Json, ProfileChange)], (() -> Unit) -> Unit) {
   let classify = fn(row : codec::Json) -> ProfileChange {
     let d = pb_detail(edit, row)
     if d is None { return .Unconfirmed }
     decide(row, d)
   }
-  // A synchronous reply can clear the selection while the sheet is still closing.
+  // A synchronous reply can clear the selection while the sheet or popover is still closing.
   let submitted : signals::Ref[Option[Array[(codec::Json, ProfileChange)]]] = signals::ref_new(None)
   let plans = signals::computed(fn(_) {
     if submitted.v is Some(snapshot) { return snapshot }
@@ -236,58 +236,65 @@ fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, read
       (r, change)
     })
   })
+  let get_plans = fn() { plans.get() }
   let changed = fn() { collections::arr_filter(plans.get(), fn(x) { x.1 is ProfileChange::Put(_) }) }
+  let apply = fn(shut : () -> Unit) {
+    if !signals::untracked(edit.valid) || edit.batch.busy.get() || edit.batch.sharing.get() { return }
+    let frozen = signals::untracked(changed)
+    if frozen.is_empty() { return }
+    let calls : Array[(String, String, codec::Json)] = []
+    for pair in frozen {
+      let r = pair.0
+      match pair.1 {
+        .Put(input) => {
+          if signals::untracked(fn() { classify(r) }) != pair.1 {
+            (edit.core.say)(sf::t("web-pages.profiles.bulk.recheck"))
+            return
+          }
+          if sharing {
+            calls.push((pb_key(r), "profile.share", input))
+            continue
+          }
+          calls.push((pb_key(r), "profile.put", settings::obj([("station", settings::str(pb_station(r))), ("id", settings::str(pb_id(r))), ("input", input)])))
+        }
+        _ => ()
+      }
+    }
+    let verify = pb_follow(frozen, classify)
+    let skipped : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    let snapshot = signals::untracked(fn() { plans.get() })
+    submitted.v = Some(snapshot)
+    for pair in snapshot {
+      if !(pair.1 is ProfileChange::Put(_)) { skipped.set(pb_key(pair.0), pb_label(pair.1)) }
+    }
+    let watch = ProfileWatch::{ edit, skipped, verify: verify.0, release: verify.1 }
+    if sharing {
+      shut()
+      share_batch_go(edit.core, calls, edit.batch.sharing, edit.batch.share_waiting, edit.done, edit.valid, watch=watch)
+      return
+    }
+    edit.batch.busy.set(true)
+    shut()
+    batch_each(edit.core, calls, watch=watch, fn(failed) {
+      edit.batch.busy.set(false)
+      if !signals::untracked(edit.valid) { return }
+      let skipped = edit.rows.length() - calls.length()
+      batch_said(edit.core, calls.length(), failed, sf::t("web-pages.profiles.bulk.saved", args=[("n", calls.length().to_string()), ("skip", skipped.to_string())]))
+      (edit.done)(collections::arr_map(failed, fn(f) { f.0 }))
+    })
+  }
+  (get_plans, changed, apply)
+}
+
+fn pb_edit(edit : ProfileEdit, title : String, body : (view::View) -> Unit, ready : () -> Bool, decide : (codec::Json, Option[codec::Json]) -> ProfileChange, sharing~ : Bool = false, direct? : Bool) -> Unit {
+  let (plans, changed, apply) = pb_make_plan(edit, ready, decide, sharing=sharing)
   let content = fn(v : view::View, _ : () -> Unit) {
     if !sf::in_small_panel_node(v) { v.gap(.Is(12.0)) |> ignore }
     body(v)
-    v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, fn() { plans.get() }) })
+    v.show(at_once=true, ready, fn(box) { pb_summary(edit, box, plans) })
   }
   let footer = fn(v : view::View, shut : () -> Unit) {
-    sf::button_node(v, fn() { sf::t("web-pages.profiles.bulk.apply", args=[("n", changed().length().to_string())]) }, fn() {
-      if !signals::untracked(edit.valid) || edit.batch.busy.get() || edit.batch.sharing.get() { return }
-      let frozen = signals::untracked(changed)
-      if frozen.is_empty() { return }
-      let calls : Array[(String, String, codec::Json)] = []
-      for pair in frozen {
-        let r = pair.0
-        match pair.1 {
-          .Put(input) => {
-            if signals::untracked(fn() { classify(r) }) != pair.1 {
-              (edit.core.say)(sf::t("web-pages.profiles.bulk.recheck"))
-              return
-            }
-            if sharing {
-              calls.push((pb_key(r), "profile.share", input))
-              continue
-            }
-            calls.push((pb_key(r), "profile.put", settings::obj([("station", settings::str(pb_station(r))), ("id", settings::str(pb_id(r))), ("input", input)])))
-          }
-          _ => ()
-        }
-      }
-      let verify = pb_follow(frozen, classify)
-      let skipped : collections::OrderedMap[String, String] = collections::ordered_map_new()
-      let snapshot = signals::untracked(fn() { plans.get() })
-      submitted.v = Some(snapshot)
-      for pair in snapshot {
-        if !(pair.1 is ProfileChange::Put(_)) { skipped.set(pb_key(pair.0), pb_label(pair.1)) }
-      }
-      let watch = ProfileWatch::{ edit, skipped, verify: verify.0, release: verify.1 }
-      if sharing {
-        shut()
-        share_batch_go(edit.core, calls, edit.batch.sharing, edit.batch.share_waiting, edit.done, edit.valid, watch=watch)
-        return
-      }
-      edit.batch.busy.set(true)
-      shut()
-      batch_each(edit.core, calls, watch=watch, fn(failed) {
-        edit.batch.busy.set(false)
-        if !signals::untracked(edit.valid) { return }
-        let skipped = edit.rows.length() - calls.length()
-        batch_said(edit.core, calls.length(), failed, sf::t("web-pages.profiles.bulk.saved", args=[("n", calls.length().to_string()), ("skip", skipped.to_string())]))
-        (edit.done)(collections::arr_map(failed, fn(f) { f.0 }))
-      })
-    }, tone=.Primary, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
+    sf::button_node(v, fn() { sf::t("web-pages.profiles.bulk.apply", args=[("n", changed().length().to_string())]) }, fn() { apply(shut) }, tone=.Primary, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
   }
   if direct is Some(wide) {
     pb_panel(edit, wide, title, content, foot=footer)
@@ -555,14 +562,25 @@ fn pb_label_entry_id(k : String, v : String) -> String {
 fn pb_parse_label_draft(raw : String) -> Option[(String, String)] {
   let trimmed = utf16::trim(raw, chars=" \t\n")
   if trimmed == "" { return None }
-  let parts = trimmed.split("=")
-  if parts.length() == 1 { return Some((trimmed, "true")) }
-  let key = utf16::trim(parts[0], chars=" \t\n")
-  let rest : Array[String] = []
-  for i in 1..<parts.length() { rest.push(parts[i]) }
-  let value = utf16::trim(rest.join("="), chars=" \t\n")
-  if key == "" || value == "" { return None }
-  Some((key, value))
+  if trimmed.contains("=") {
+    let parts = trimmed.split("=")
+    let key = utf16::trim(parts[0], chars=" \t\n")
+    let rest : Array[String] = []
+    for i in 1..<parts.length() { rest.push(parts[i]) }
+    let value = utf16::trim(rest.join("="), chars=" \t\n")
+    if key == "" || value == "" { return None }
+    return Some((key, value))
+  }
+  if trimmed.contains(":") {
+    let parts = trimmed.split(":")
+    let key = utf16::trim(parts[0], chars=" \t\n")
+    let rest : Array[String] = []
+    for i in 1..<parts.length() { rest.push(parts[i]) }
+    let value = utf16::trim(rest.join(":"), chars=" \t\n")
+    if key == "" || value == "" { return None }
+    return Some((key, value))
+  }
+  Some((trimmed, "true"))
 }
 
 fn pb_known_labels(rows : Array[codec::Json]) -> Array[(String, String)] {
@@ -658,11 +676,7 @@ fn pb_label_catalog(edit : ProfileEdit, known : Array[(String, String)], created
     let init = if prev.have == 0 { 0 } else if total > 0 && prev.have == total { 2 } else { 1 }
     out[i] = LabelPickItem::{ ..prev, total, init }
   }
-  // Keep selected accounts' existing labels above workspace suggestions; sort alphabetically inside each group.
   let less = fn(a : LabelPickItem, b : LabelPickItem) -> Bool {
-    let a_has = a.init > 0
-    let b_has = b.init > 0
-    if a_has != b_has { return a_has }
     utf16::to_lower(a.text) < utf16::to_lower(b.text)
   }
   for i in 1..<out.length() {
@@ -675,6 +689,53 @@ fn pb_label_catalog(edit : ProfileEdit, known : Array[(String, String)], created
     out[j] = item
   }
   (out, any_label)
+}
+
+// Partition labels into standalone tags (only value "true") and mutually-exclusive groups.
+// A key with any non-"true" value or listed in `extra_groups` becomes a group so nothing is hidden.
+fn pb_label_groups(items : Array[LabelPickItem], extra_groups : Array[String]) -> (Array[LabelPickItem], Array[(String, Array[LabelPickItem])]) {
+  let by_key : Map[String, Array[LabelPickItem]] = Map::new()
+  let is_group : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  let ensure_key = fn(k : String) {
+    if !by_key.contains(k) {
+      keys.push(k)
+      by_key.set(k, [])
+    }
+  }
+  for it in items {
+    ensure_key(it.k)
+    if let Some(xs) = by_key.get(it.k) { xs.push(it) }
+    if it.v != "true" { is_group.set(it.k, true) }
+  }
+  for gk in extra_groups {
+    ensure_key(gk)
+    is_group.set(gk, true)
+  }
+  let less_str = fn(a : String, b : String) -> Bool { utf16::to_lower(a) < utf16::to_lower(b) }
+  for i in 1..<keys.length() {
+    let k = keys[i]
+    let mut j = i
+    while j > 0 && less_str(k, keys[j - 1]) { keys[j] = keys[j - 1]; j -= 1 }
+    keys[j] = k
+  }
+  let standalone : Array[LabelPickItem] = []
+  let groups : Array[(String, Array[LabelPickItem])] = []
+  for k in keys {
+    let xs = by_key.get(k).unwrap_or([])
+    if is_group.contains(k) {
+      for i in 1..<xs.length() {
+        let it = xs[i]
+        let mut j = i
+        while j > 0 && less_str(it.v, xs[j - 1].v) { xs[j] = xs[j - 1]; j -= 1 }
+        xs[j] = it
+      }
+      groups.push((k, xs))
+    } else {
+      for it in xs { standalone.push(it) }
+    }
+  }
+  (standalone, groups)
 }
 
 fn pb_label_diff(old : Option[codec::Json], next : Option[codec::Json]) -> String {
@@ -696,8 +757,61 @@ fn pb_label_diff(old : Option[codec::Json], next : Option[codec::Json]) -> Strin
   lines.join(", ")
 }
 
-fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, String)]) -> Unit {
+fn pb_label_mark_node(parent : view::View, state : () -> Int) -> Unit {
+  parent.box(fn(slot) {
+    slot.row(.Is(true)).width(.Is(Some(16.0))).height(.Is(Some(16.0))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))).justify(.Middle) |> ignore
+    slot.show(at_once=true, fn() { state() == 2 }, fn(k) {
+      sf::icon_node(k, "check", 14.0, .By(fn() { sf::theme().p.text })) |> ignore
+    })
+    slot.show(at_once=true, fn() { state() == 1 }, fn(k) {
+      k.box(fn(bar) {
+        bar.width(.Is(Some(10.0))).height(.Is(Some(1.5))).radius(.Is(0.75)).ground(.By(fn() { sf::theme().p.muted })) |> ignore
+      }) |> ignore
+    })
+  }) |> ignore
+}
+
+fn pb_label_pick_row(parent : view::View, text : () -> String, state : () -> Int, small : Bool, on_press : () -> Unit) -> Unit {
+  let row_h = if small { 44.0 } else { 32.0 }
+  let pad_x = if small { 16.0 } else { 10.0 }
+  sf::panel_content_row_node(parent, text, fn(_) { on_press() }, highlighted=sf::lit_node, fn(b) {
+    b.row(.Is(true)).min_height(.Is(Some(row_h))).padding(.Is((pad_x, 4.0, pad_x, 4.0))).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())) |> ignore
+    sf::focus_ring_node(b)
+    b.box(fn(w) {
+      w.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      sf::words_node(w, text, fn() { if small { ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Cut) } else { proj_picker_row_words } }).allow_ellipsis(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
+    }) |> ignore
+    pb_label_mark_node(b, state)
+  })
+}
+
+fn pb_label_action_row(parent : view::View, text : () -> String, small : Bool, on_press : () -> Unit) -> Unit {
+  let row_h = if small { 44.0 } else { 32.0 }
+  let pad_x = if small { 16.0 } else { 10.0 }
+  sf::panel_content_row_node(parent, text, fn(_) { on_press() }, highlighted=sf::lit_node, fn(b) {
+    b.row(.Is(true)).min_height(.Is(Some(row_h))).padding(.Is((pad_x, 4.0, pad_x, 4.0))).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())) |> ignore
+    sf::focus_ring_node(b)
+    sf::icon_node(b, "plus", 14.0, .By(fn() { sf::theme().p.muted })) |> ignore
+    b.box(fn(w) {
+      w.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+      sf::words_node(w, text, fn() { if small { ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Cut) } else { proj_picker_row_words } }).allow_ellipsis(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
+    }) |> ignore
+  })
+}
+
+fn pb_label_rule(parent : view::View, small : Bool) -> Unit {
+  let inset = if small { 16.0 } else { 10.0 }
+  parent.box(fn(r) {
+    r.padding(.Is((inset, 4.0, inset, 4.0))) |> ignore
+    r.box(fn(line) {
+      line.height(.Is(Some(sf::rule_w))).ground(.By(fn() { sf::rule_color() })) |> ignore
+    }) |> ignore
+  }) |> ignore
+}
+
+fn pb_labels(edit : ProfileEdit, direct? : Bool, from? : sf::Anchor, known? : () -> Array[(String, String)]) -> Unit {
   let known = match known { Some(f) => f, None => fn() { [] } }
+  let anchor = match from { Some(a) => a, None => sf::Anchor::Unanchored }
   let query = ui::Field::new()
   let raw_query = signals::signal("")
   let needle = signals::signal("")
@@ -705,6 +819,9 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
   let adds : signals::Signal[Array[(String, String)]] = signals::signal([])
   let removes : signals::Signal[Array[(String, String)]] = signals::signal([])
   let created : signals::Signal[Array[(String, String)]] = signals::signal([])
+  let created_groups : signals::Signal[Array[String]] = signals::signal([])
+  let adding_group = signals::signal("")
+  let option_field = ui::Field::new()
   let error = signals::signal("")
   let title = sf::t("web-pages.labels.title")
   let has_add = fn(xs : Array[(String, String)], k : String, v : String) -> Bool {
@@ -723,11 +840,10 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
     if cur_adds.length() >= 64 { error.set(sf::t("web-pages.labels.limit")); return }
     cur_adds.push((k, v))
     adds.set(cur_adds)
-    let id = pb_label_entry_id(k, v)
-    removes.set(collections::arr_filter(removes.untracked(), fn(x) { pb_label_entry_id(x.0, x.1) != id }))
+    removes.set(collections::arr_filter(removes.untracked(), fn(x) { x.0 != k }))
     error.set("")
   }
-  let toggle_item = fn(item : LabelPickItem) {
+  let toggle_item = fn(item : LabelPickItem, grouped : Bool) {
     clear_all.set(false)
     error.set("")
     let cur_adds = adds.untracked()
@@ -736,7 +852,7 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
     let is_rem_now = has_remove(cur_rems, item.k, item.v)
     if is_add_now {
       adds.set(collections::arr_filter(cur_adds, fn(x) { !(x.0 == item.k && x.1 == item.v) }))
-      if item.init == 1 {
+      if !grouped && item.init == 1 {
         let next_rems = cur_rems.copy()
         next_rems.push((item.k, item.v))
         removes.set(next_rems)
@@ -750,7 +866,6 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
     }
     if item.init == 2 {
       if has_key(cur_adds, item.k) is Some(_) {
-        // Revert pending override on the same key back to unchanged.
         adds.set(collections::arr_filter(cur_adds, fn(x) { x.0 != item.k }))
       } else {
         let next_rems = cur_rems.copy()
@@ -761,49 +876,89 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
     }
     set_add(item.k, item.v)
   }
-  let item_order : Array[String] = []
   let item_state : Map[String, LabelPickItem] = Map::new()
   let rev = signals::computed(fn(_) -> String {
     let (items, has_any) = pb_label_catalog(edit, known(), created.get())
-    item_order.clear()
     item_state.clear()
     let parts : Array[String] = [if has_any { "1" } else { "0" }]
     for it in items {
-      item_order.push(it.id)
       item_state.set(it.id, it)
       parts.push(it.id + "|" + it.have.to_string() + "/" + it.total.to_string() + "/" + it.init.to_string())
+    }
+    for gk in created_groups.get() {
+      parts.push("G:" + gk)
     }
     parts.join("\u{1e}")
   })
   let any_label = fn() { rev.get().starts_with("1") }
-  let filtered_items = fn() -> Array[LabelPickItem] {
+  let matches_item = fn(it : LabelPickItem, q : String) -> Bool {
+    if q == "" { return true }
+    utf16::to_lower(it.text).contains(q) || utf16::to_lower(it.k + ":" + it.v).contains(q) || utf16::to_lower(it.k + "=" + it.v).contains(q)
+  }
+  let current_sections = fn() -> (Array[LabelPickItem], Array[(String, Array[LabelPickItem])]) {
     let _ = rev.get()
     let q = needle.get()
-    let out : Array[LabelPickItem] = []
-    for id in item_order {
-      match item_state.get(id) {
-        Some(it) =>
-        if q == "" || utf16::to_lower(it.text).contains(q) || utf16::to_lower(it.k + "=" + it.v).contains(q) {
-          out.push(it)
-        }
-        None => ()
+    let all_items : Array[LabelPickItem] = []
+    for k in item_state.keys() {
+      if let Some(it) = item_state.get(k) { all_items.push(it) }
+    }
+    let (standalone, groups) = pb_label_groups(all_items, created_groups.get())
+    let f_standalone = collections::arr_filter(standalone, fn(it) { matches_item(it, q) })
+    let f_groups : Array[(String, Array[LabelPickItem])] = []
+    for group in groups {
+      let key_hit = q == "" || utf16::to_lower(group.0).contains(q)
+      let f_opts = collections::arr_filter(group.1, fn(it) { key_hit || matches_item(it, q) })
+      if !f_opts.is_empty() || (key_hit && (q == "" || group.1.is_empty())) {
+        f_groups.push((group.0, f_opts))
       }
     }
-    out
+    (f_standalone, f_groups)
   }
-  let filtered_ids = fn() -> Array[String] {
-    collections::arr_map(filtered_items(), fn(it) { it.id })
+  let standalone_ids = fn() -> Array[String] {
+    collections::arr_map(current_sections().0, fn(it) { it.id })
   }
-  let draft_create = signals::computed(fn(_) -> Option[(String, String)] {
+  let group_keys = fn() -> Array[String] {
+    collections::arr_map(current_sections().1, fn(g) { g.0 })
+  }
+  let group_option_ids = fn(gk : String) -> Array[String] {
+    for g in current_sections().1 {
+      if g.0 == gk { return collections::arr_map(g.1, fn(it) { it.id }) }
+    }
+    []
+  }
+  let exact_exists = fn(raw : String) -> Bool {
     let _ = rev.get()
-    match pb_parse_label_draft(raw_query.get()) {
-      Some((k, v)) => {
-        let id = pb_label_entry_id(k, v)
-        if item_state.contains(id) { None } else { Some((k, v)) }
-      }
-      None => None
+    match pb_parse_label_draft(raw) {
+      Some((k, v)) => item_state.contains(pb_label_entry_id(k, v))
+      None => true
     }
+  }
+  let group_exists = fn(raw : String) -> Bool {
+    let _ = rev.get()
+    let low = utf16::to_lower(raw)
+    if collections::arr_iter(created_groups.get()).any(fn(g) { utf16::to_lower(g) == low }) { return true }
+    for k in item_state.keys() {
+      if let Some(it) = item_state.get(k) {
+        if it.v != "true" && utf16::to_lower(it.k) == low { return true }
+      }
+    }
+    false
+  }
+  let has_kv_sep = fn(raw : String) -> Bool { raw.contains("=") || raw.contains(":") }
+  let draft_pair = signals::computed(fn(_) -> Option[(String, String)] {
+    let raw = raw_query.get()
+    if raw == "" || exact_exists(raw) { return None }
+    pb_parse_label_draft(raw)
   })
+  let can_new_group = fn() -> Bool {
+    let raw = raw_query.get()
+    raw != "" && !has_kv_sep(raw) && !group_exists(raw)
+  }
+  let reset_search = fn() {
+    query.set("")
+    raw_query.set("")
+    needle.set("")
+  }
   let create_label = fn(pair : (String, String)) {
     clear_all.set(false)
     let id = pb_label_entry_id(pair.0, pair.1)
@@ -814,147 +969,224 @@ fn pb_labels(edit : ProfileEdit, direct? : Bool, known? : () -> Array[(String, S
       created.set(next_created)
     }
     set_add(pair.0, pair.1)
-    query.set("")
-    raw_query.set("")
-    needle.set("")
+    reset_search()
+  }
+  let create_group = fn(raw : String) {
+    let gk = utf16::trim(raw, chars=" \t\n")
+    if gk == "" { return }
+    let cur = created_groups.untracked()
+    if !collections::arr_iter(cur).any(fn(x) { x == gk }) {
+      let next = cur.copy()
+      next.push(gk)
+      created_groups.set(next)
+    }
+    option_field.set("")
+    adding_group.set(gk)
+    reset_search()
   }
   let on_submit = fn() {
-    match signals::untracked(fn() { draft_create.get() }) {
+    match signals::untracked(fn() { draft_pair.get() }) {
       Some(pair) => create_label(pair)
       None => {
         let q = signals::untracked(fn() { needle.get() })
         if q == "" { return }
-        let items = signals::untracked(filtered_items)
-        for it in items {
-          if utf16::to_lower(it.text) == q || utf16::to_lower(it.k + "=" + it.v) == q {
-            toggle_item(it)
-            query.set("")
-            raw_query.set("")
-            needle.set("")
+        let (st, gs) = signals::untracked(current_sections)
+        for it in st {
+          if utf16::to_lower(it.text) == q {
+            toggle_item(it, false)
+            reset_search()
             return
           }
         }
-        if items.length() == 1 {
-          toggle_item(items[0])
-          query.set("")
-          raw_query.set("")
-          needle.set("")
+        for g in gs {
+          for it in g.1 {
+            if utf16::to_lower(it.text) == q || utf16::to_lower(it.k + "=" + it.v) == q || utf16::to_lower(it.k + ":" + it.v) == q {
+              toggle_item(it, true)
+              reset_search()
+              return
+            }
+          }
         }
       }
     }
   }
-  let ready = fn() { clear_all.get() || !adds.get().is_empty() || !removes.get().is_empty() }
-  pb_edit(edit, title, fn(v) {
+  let item_state_code = fn(id : String) -> Int {
+    let _ = rev.get()
+    if clear_all.get() { return 0 }
+    match item_state.get(id) {
+      Some(x) => {
+        let xs = adds.get()
+        if has_add(xs, x.k, x.v) { return 2 }
+        if has_key(xs, x.k) is Some(_) { return 0 }
+        if has_remove(removes.get(), x.k, x.v) { return 0 }
+        x.init
+      }
+      None => 0
+    }
+  }
+  let dirty = fn() { clear_all.get() || !adds.get().is_empty() || !removes.get().is_empty() }
+  let (_, changed, apply) = pb_make_plan(edit, dirty, fn(_, d) {
+    pb_label_ops_change(d, clear_all.get(), adds.get(), removes.get())
+  })
+  let content = fn(v : view::View, shut : () -> Unit) {
+    let small = sf::in_small_panel_node(v)
+    let search_pad_x = if small { 16.0 } else { 4.0 }
+    v.gap(.Is(4.0)) |> ignore
     v.box(fn(sb) {
-      sf::style_node(sb, fn() { sf::panel_field_in_node(sb) })
-      sf::panel_search_input_node(sb, query, fn() { sf::t("web-pages.labels.searchOrCreate") }, edited=fn(s) {
+      sb.padding(.Is((search_pad_x, if small { 4.0 } else { 2.0 }, search_pad_x, 4.0))) |> ignore
+      sf::panel_search_input_node(sb, query, fn() { sf::t("web-pages.labels.search") }, edited=fn(s) {
         let t = utf16::trim(s, chars=" \t\n")
         raw_query.set(t)
         needle.set(utf16::to_lower(t))
         error.set("")
       }, submitted=fn(_) { on_submit() })
-      |> sf::panel_search_at_hand_node
     }) |> ignore
-    sf::group_node(v, fn(g) {
-      g.show(at_once=true, fn() { draft_create.get() is Some(_) }, fn(row) {
-        let label_s = fn() {
-          match draft_create.get() {
-            Some(pair) => sf::t("web-pages.labels.create", args=[("label", label_text(pair))])
-            None => ""
-          }
-        }
-        sf::choice_row_node(row, label_s, fn() { false }, compact=true, lead=fn(l) {
-          sf::icon_node(l, "plus", 16.0, .By(fn() { sf::theme().p.accent })) |> ignore
-        }, press=fn() {
-          match signals::untracked(fn() { draft_create.get() }) {
-            Some(pair) => create_label(pair)
-            None => ()
-          }
-        })
+
+    // Standalone tags (e.g. vip)
+    v.each(standalone_ids, fn(id) { id }, fn(row, id_sig) {
+      let text = fn() {
+        let _ = rev.get()
+        match item_state.get(id_sig.get()) { Some(x) => x.k, None => "" }
+      }
+      pb_label_pick_row(row, text, fn() { item_state_code(id_sig.get()) }, small, fn() {
+        let _ = signals::untracked(fn() { rev.get() })
+        if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, false) }
       })
-      g.each(filtered_ids, fn(id) { id }, fn(row, id_sig) {
-        let item_now = fn() -> Option[LabelPickItem] {
-          let _ = rev.get()
-          item_state.get(id_sig.get())
-        }
-        let on = fn() {
-          if clear_all.get() { return false }
-          match item_now() {
-            Some(x) => {
-              let xs = adds.get()
-              if has_add(xs, x.k, x.v) { return true }
-              if has_key(xs, x.k) is Some(_) { return false }
-              x.init == 2 && !has_remove(removes.get(), x.k, x.v)
+    })
+
+    // Rule only between standalone tags and groups when both are visible
+    v.show(at_once=true, fn() { !standalone_ids().is_empty() && !group_keys().is_empty() }, fn(d) {
+      pb_label_rule(d, small)
+    })
+
+    // Mutually-exclusive label groups (e.g. team -> alpha, beta)
+    v.each(group_keys, fn(gk) { gk }, fn(gbox, gk_sig) {
+      let gk_val = fn() { gk_sig.get() }
+      let hdr_pad_x = if small { 16.0 } else { 10.0 }
+      let hdr_h = if small { 34.0 } else { 26.0 }
+      let add_sz = if small { 36.0 } else { 22.0 }
+      gbox.margin(.Is((0.0, 4.0, 0.0, 0.0))) |> ignore
+      gbox.box(fn(hdr) {
+        hdr.row(.Is(true)).min_height(.Is(Some(hdr_h))).padding(.Is((hdr_pad_x, 0.0, if small { 6.0 } else { 7.0 }, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
+        sf::words_node(hdr, gk_val, fn() { proj_picker_section }).grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        sf::icon_button_node(hdr, "plus", fn() { sf::t("web-pages.labels.addOption") }, fn() {
+          let gk = signals::untracked(gk_val)
+          if adding_group.untracked() == gk {
+            adding_group.set("")
+          } else {
+            option_field.set("")
+            adding_group.set(gk)
+          }
+        }, size=add_sz, icon_size=13.0) |> ignore
+      }) |> ignore
+      gbox.show(at_once=true, fn() { adding_group.get() == gk_val() }, fn(in_row) {
+        let inset = if small { 16.0 } else { 6.0 }
+        in_row.padding(.Is((inset, 2.0, inset, 4.0))) |> ignore
+        in_row.box(fn(well) {
+          let well_h = if small { 38.0 } else { 30.0 }
+          well.row(.Is(true)).height(.Is(Some(well_h))).padding(.Is((10.0, 0.0, 10.0, 0.0))).lines_up(.Is(Some(.Middle))).radius(.Is(sf::menu_item_corner())).ground(.By(fn() {
+            sf::alpha(sf::theme().p.text, if sf::theme().dark { 0.08 } else { 0.045 })
+          })) |> ignore
+          let typed = ui::field(well, option_field, placeholder_by=fn() { sf::t("web-pages.labels.addOption") }, max_lines=1, enter_sends=true, leaves=[ui::key_escape], size_by=fn() { sf::theme().t.ui }, line=signals::untracked(fn() { sf::theme().t.ui_line }), colors_by=fn() {
+            let p = sf::theme().p
+            (p.text, p.subtle, p.accent)
+          }, submitted=fn(s) {
+            let val_s = utf16::trim(s, chars=" \t\n")
+            if val_s != "" {
+              create_label((signals::untracked(gk_val), val_s))
+              option_field.set("")
+              adding_group.set("")
             }
-            None => false
-          }
-        }
-        let mixed = fn() {
-          if clear_all.get() { return false }
-          match item_now() {
-            Some(x) => {
-              let xs = adds.get()
-              if has_key(xs, x.k) is Some(_) { return false }
-              x.init == 1 && !has_remove(removes.get(), x.k, x.v)
-            }
-            None => false
-          }
-        }
-        let status_text = fn() {
-          match item_now() {
-            Some(x) => {
-              if clear_all.get() { return if x.have > 0 { sf::t("web-pages.labels.willRemove") } else { "" } }
-              let xs = adds.get()
-              if has_add(xs, x.k, x.v) { return sf::t("web-pages.labels.willAdd") }
-              if has_remove(removes.get(), x.k, x.v) { return sf::t("web-pages.labels.willRemove") }
-              if has_key(xs, x.k) is Some(_) && x.have > 0 { return sf::t("web-pages.labels.willRemove") }
-              if x.have > 0 && x.total > 0 { x.have.to_string() + "/" + x.total.to_string() } else { "" }
-            }
-            None => ""
-          }
-        }
-        let row_text = fn() {
-          match item_now() {
-            Some(x) => x.text
-            None => ""
-          }
-        }
-        sf::choice_row_node(row, row_text, fn() { false }, compact=true, lead=fn(l) {
-          sf::check_mark_node(l, on, mixed=mixed)
-        }, trail=fn(e) {
-          e.show(at_once=true, fn() { status_text() != "" }, fn(w) {
-            sf::words_node(w, status_text, fn() { sf::theme().rows.note }) |> ignore
           })
-        }, press=fn() {
-          match signals::untracked(item_now) {
-            Some(x) => toggle_item(x)
-            None => ()
-          }
+          typed.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).on_key(fn(k) {
+            if k.code == ui::key_escape {
+              adding_group.set("")
+              true
+            } else {
+              false
+            }
+          }) |> ignore
+          if !small { typed.ask_focus() |> ignore }
+        }) |> ignore
+      })
+      gbox.each(fn() { group_option_ids(gk_val()) }, fn(id) { id }, fn(row, id_sig) {
+        let text = fn() {
+          let _ = rev.get()
+          match item_state.get(id_sig.get()) { Some(x) => x.v, None => "" }
+        }
+        pb_label_pick_row(row, text, fn() { item_state_code(id_sig.get()) }, small, fn() {
+          let _ = signals::untracked(fn() { rev.get() })
+          if let Some(x) = item_state.get(signals::untracked(fn() { id_sig.get() })) { toggle_item(x, true) }
         })
       })
-      g.show(at_once=true, fn() { filtered_ids().is_empty() && draft_create.get() is None }, fn(row) {
-        let empty_title = fn() {
-          if needle.get() == "" { sf::t("web-pages.labels.newHint") } else { sf::t("web-pages.labels.empty") }
+    })
+
+    // Inline create actions while searching
+    let has_rows = fn() { !standalone_ids().is_empty() || !group_keys().is_empty() }
+    let has_create = fn() { draft_pair.get() is Some(_) || can_new_group() }
+    v.show(at_once=true, fn() { has_rows() && has_create() }, fn(d) {
+      pb_label_rule(d, small)
+    })
+    v.show(at_once=true, fn() { draft_pair.get() is Some(_) }, fn(row) {
+      let label_s = fn() {
+        match draft_pair.get() {
+          Some(pair) => sf::t("web-pages.labels.create", args=[("label", label_text(pair))])
+          None => ""
         }
-        let empty_note = fn() {
-          if needle.get() == "" { "" } else { sf::t("web-pages.labels.newHint") }
+      }
+      pb_label_action_row(row, label_s, small, fn() {
+        match signals::untracked(fn() { draft_pair.get() }) {
+          Some(pair) => create_label(pair)
+          None => ()
         }
-        sf::panel_row_node(row, empty_title, fn() {}, plain=true, note=empty_note)
       })
     })
-    v.show(at_once=true, fn() { any_label() && (needle.get() == "" || clear_all.get()) }, fn(foot) {
-      sf::style_node(foot, fn() { sf::panel_field_in_node(foot) })
-      foot.row(.Is(true)) |> ignore
-      sf::button_node(foot, fn() { if clear_all.get() { sf::t("web-pages.labels.undoClear") } else { sf::t("web-pages.labels.clearAll") } }, fn() {
-        clear_all.set(!clear_all.untracked())
-        error.set("")
-      }, tone=.Ghost, compact=true, pad_x=6.0) |> ignore
+    v.show(at_once=true, can_new_group, fn(row) {
+      let label_s = fn() { sf::t("web-pages.labels.newGroup", args=[("label", raw_query.get())]) }
+      pb_label_action_row(row, label_s, small, fn() {
+        create_group(signals::untracked(fn() { raw_query.get() }))
+      })
     })
+
     v.show(at_once=true, fn() { error.get() != "" }, fn(e) {
-      sf::style_node(e, fn() { sf::panel_field_in_node(e) })
+      e.padding(.Is((if small { 16.0 } else { 10.0 }, 2.0, if small { 16.0 } else { 10.0 }, 2.0))) |> ignore
       sf::page_said_node(e, fn() { error.get() }, bad=true)
     })
-  }, ready, fn(_, d) {
-    pb_label_ops_change(d, clear_all.get(), adds.get(), removes.get())
-  }, direct?=direct)
+
+    // Single-fact quiet footer: hidden unless clearing existing labels or applying pending changes.
+    let show_foot = fn() { dirty() || (any_label() && needle.get() == "") }
+    v.show(at_once=true, show_foot, fn(foot) {
+      pb_label_rule(foot, small)
+      let foot_pad_x = if small { 16.0 } else { 4.0 }
+      foot.box(fn(bar) {
+        bar.row(.Is(true)).padding(.Is((foot_pad_x, 2.0, foot_pad_x, if small { 4.0 } else { 2.0 }))).lines_up(.Is(Some(.Middle))).gap(.Is(8.0)) |> ignore
+        bar.show(at_once=true, fn() { !dirty() }, fn(c) {
+          sf::button_node(c, fn() { sf::t("web-pages.labels.clear") }, fn() {
+            clear_all.set(true)
+            error.set("")
+          }, tone=.Ghost, compact=true, pad_x=6.0) |> ignore
+        })
+        bar.show(at_once=true, dirty, fn(u) {
+          sf::button_node(u, fn() { sf::t("web-pages.labels.undo") }, fn() {
+            clear_all.set(false)
+            adds.set([])
+            removes.set([])
+            error.set("")
+          }, tone=.Ghost, compact=true, pad_x=6.0) |> ignore
+        })
+        bar.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
+        bar.show(at_once=true, dirty, fn(a) {
+          sf::button_node(a, fn() {
+            let n = changed().length()
+            if n > 0 { sf::t("web-pages.labels.apply", args=[("n", n.to_string())]) } else { sf::t("web-pages.labels.applyPlain") }
+          }, fn() { apply(shut) }, tone=.Ink, compact=true, pad_x=12.0, busy=fn() { edit.batch.busy.get() || edit.batch.sharing.get() }, disabled=fn() { changed().is_empty() }) |> ignore
+        })
+      }) |> ignore
+    })
+  }
+  match direct {
+    Some(true) => sf::panel_nodes(title, content, from=anchor, w=264.0, side=.Top, along=.Start, offset=8.0, heads_itself=true, solid_panel=true)
+    Some(false) => sf::panel_nodes(title, content, from=.Unanchored, tall=0.68, hugs=true, solid_panel=true)
+    None => sf::panel_go_nodes(title, content)
+  }
 }

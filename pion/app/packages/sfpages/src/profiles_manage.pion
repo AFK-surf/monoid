@@ -990,25 +990,47 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
           if only != "" && field == "station" { continue }
           menu.push(Some(sf::menu_submenu_of(pm_field_title(field), fn() {
             let choices : Array[Option[sf::MenuItem]] = []
+            if field == "labels" {
+              let build_label_items = fn(exclude : Bool) -> Array[Option[sf::MenuItem]] {
+                let items : Array[Option[sf::MenuItem]] = []
+                let (standalone, groups) = pm_label_sections(all_rows())
+                for pair in standalone {
+                  let f = PmFilter::{ field: "labels", value: pb_label_entry_id(pair.0, pair.1), title: label_text(pair), exclude }
+                  items.push(Some(sf::menu_item_of(pair.0, fn() { toggle(f) }, checked=filters.get().contains(f))))
+                }
+                if !standalone.is_empty() && !groups.is_empty() { items.push(None) }
+                for gi, group in groups {
+                  if gi > 0 { items.push(None) }
+                  items.push(Some(sf::menu_item_of(group.0, fn() {}, heading=true)))
+                  for pair in group.1 {
+                    let f = PmFilter::{ field: "labels", value: pb_label_entry_id(pair.0, pair.1), title: label_text(pair), exclude }
+                    items.push(Some(sf::menu_item_of(pair.1, fn() { toggle(f) }, checked=filters.get().contains(f))))
+                  }
+                }
+                items
+              }
+              let labelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.labelled"), exclude: true }
+              let unlabelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.unlabelled"), exclude: false }
+              choices.push(Some(sf::menu_item_of(labelled.title, fn() { toggle(labelled) }, checked=filters.get().contains(labelled))))
+              choices.push(Some(sf::menu_item_of(unlabelled.title, fn() { toggle(unlabelled) }, checked=filters.get().contains(unlabelled))))
+              let inc_items = build_label_items(false)
+              if !inc_items.is_empty() {
+                choices.push(None)
+                for it in inc_items { choices.push(it) }
+                choices.push(None)
+                choices.push(Some(sf::menu_submenu_of(sf::t("web-pages.labels.exclude"), fn() { build_label_items(true) })))
+              }
+              return choices
+            }
             let seen : Map[String, Bool] = Map::new()
             let sts = stations_list()
             let add = fn(pair : (String, String)) {
-              if field == "labels" && pair.0 == "" { return }
               if seen.contains(pair.0) { return }
               seen.set(pair.0, true)
               let f = PmFilter::{ field, value: pair.0, title: pair.1, exclude: false }
               let neg = PmFilter::{ ..f, exclude: true }
               choices.push(Some(sf::menu_item_of(pair.1, fn() { toggle(f) }, checked=filters.get().contains(f))))
               choices.push(Some(sf::menu_item_of(op(true) + " " + pair.1, fn() { toggle(neg) }, checked=filters.get().contains(neg))))
-            }
-            if field == "labels" {
-              let labelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.labelled"), exclude: true }
-              let unlabelled = PmFilter::{ field: "labels", value: "", title: sf::t("web-pages.profiles.manage.unlabelled"), exclude: false }
-              choices.push(Some(sf::menu_item_of(labelled.title, fn() { toggle(labelled) }, checked=filters.get().contains(labelled))))
-              choices.push(Some(sf::menu_item_of(unlabelled.title, fn() { toggle(unlabelled) }, checked=filters.get().contains(unlabelled))))
-              if collections::arr_iter(all_rows()).any(fn(row) { !label_pairs(pm_labels(row)).is_empty() }) {
-                choices.push(None)
-              }
             }
             if field == "station" {
               for st in sts { add((settings::text(Some(st), "station"), settings::text(Some(st), "name"))) }
@@ -1056,12 +1078,16 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
       })
       bar.each_of(fn() { filters.get() }, fn(chip, f) {
         let chip_text = fn() {
-          if f.field == "labels" && f.value == "" { return f.title }
+          if f.field == "labels" {
+            if f.value == "" { return f.title }
+            if f.exclude { return sf::t("web-pages.labels.excludeChip", args=[("label", f.title)]) }
+            return f.title
+          }
           pm_field_title(f.field) + " " + op(f.exclude) + " " + (if f.field == "sharing" && f.value == "pool" { profile_pool_label() } else { f.title })
         }
         sf::button_node(chip, chip_text, fn() { toggle(f) }, tone=.Plain, icon="close") |> ignore
       })
-      bar.show(fn() { !filters.get().is_empty() || query.text() != "" }, fn(clear) {
+      bar.show(at_once=true, fn() { !filters.get().is_empty() || query.text() != "" }, fn(clear) {
         sf::button_node(clear, fn() { sf::t("web-pages.profiles.manage.reset") }, reset, tone=.Ghost) |> ignore
       })
       pb_results(bar, here, all_rows, stations_list, batch, still_here, core.say)

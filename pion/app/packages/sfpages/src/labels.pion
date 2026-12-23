@@ -18,7 +18,7 @@ fn label_pairs(labels : Option[codec::Json]) -> Array[(String, String)] {
 }
 
 fn label_text(pair : (String, String)) -> String {
-  if pair.1 == "true" { pair.0 } else { pair.0 + "=" + pair.1 }
+  if pair.1 == "true" { pair.0 } else { pair.0 + ": " + pair.1 }
 }
 
 fn labels_node(t : view::View, labels : () -> Option[codec::Json]) -> Unit {

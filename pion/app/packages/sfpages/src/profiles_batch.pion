@@ -254,9 +254,19 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     }, tone=.Primary, pad_x=8.0, disabled=blocked) |> ignore
     if core.read_only == "" {
       acts.show(at_once=true, fn() { !picked().is_empty() }, fn(box) {
-        sf::button_node(box, fn() { sf::t("web-pages.labels.title") }, fn() {
-          pb_labels(editor(signals::untracked(picked)), direct=wide(), known=fn() { pb_known_labels(rows()) })
-        }, tone=.Plain, pad_x=6.0, disabled=blocked) |> ignore
+        let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let btn = sf::button_node(box, fn() { sf::t("web-pages.labels.title") }, fn() {
+          let from = if wide() {
+            match btn_ref.v {
+              Some(v) => sf::Anchor::Node(v)
+              None => sf::Anchor::Unanchored
+            }
+          } else {
+            sf::Anchor::Unanchored
+          }
+          pb_labels(editor(signals::untracked(picked)), direct=wide(), from=from, known=fn() { pb_known_labels(rows()) })
+        }, tone=.Plain, pad_x=6.0, disabled=blocked)
+        btn_ref.v = Some(btn)
       })
     }
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.actionShare") }, fn() {

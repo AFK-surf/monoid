@@ -72,7 +72,13 @@ fn pm_matches(row : codec::Json, query : String, filters : Array[PmFilter], sts 
   if query != "" {
     let p = settings::field(Some(row), "profile")
     let hay = [settings::text(Some(row), "title"), settings::text(p, "name"), settings::text(p, "email"), pm_station_name(sts, pb_station(row))]
-    for pair in label_pairs(pm_labels(row)) { hay.push(pair.0 + "=" + pair.1) }
+    for pair in label_pairs(pm_labels(row)) {
+      hay.push(pair.0 + "=" + pair.1)
+      if pair.1 != "true" {
+        hay.push(pair.0 + ": " + pair.1)
+        hay.push(pair.0 + ":" + pair.1)
+      }
+    }
     if !collections::arr_iter(hay).any(fn(x) { utf16::to_lower(x).contains(query) }) { return false }
   }
   if filters.is_empty() { return true }
@@ -115,4 +121,48 @@ fn pm_label_chips(v : view::View, row : () -> Option[codec::Json]) -> Unit {
       sf::tag_node(more, fn() { "+" + (pairs().length() - 1).to_string() })
     })
   })
+}
+
+fn pm_label_sections(rows : Array[codec::Json]) -> (Array[(String, String)], Array[(String, Array[(String, String)])]) {
+  let seen : Map[String, Bool] = Map::new()
+  let by_key : Map[String, Array[String]] = Map::new()
+  let has_val : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  for row in rows {
+    for pair in label_pairs(pm_labels(row)) {
+      let id = pb_label_entry_id(pair.0, pair.1)
+      if seen.contains(id) { continue }
+      seen.set(id, true)
+      if !by_key.contains(pair.0) {
+        keys.push(pair.0)
+        by_key.set(pair.0, [])
+      }
+      if let Some(vs) = by_key.get(pair.0) { vs.push(pair.1) }
+      if pair.1 != "true" { has_val.set(pair.0, true) }
+    }
+  }
+  let less_str = fn(a : String, b : String) -> Bool { utf16::to_lower(a) < utf16::to_lower(b) }
+  for i in 1..<keys.length() {
+    let k = keys[i]
+    let mut j = i
+    while j > 0 && less_str(k, keys[j - 1]) { keys[j] = keys[j - 1]; j -= 1 }
+    keys[j] = k
+  }
+  let standalone : Array[(String, String)] = []
+  let groups : Array[(String, Array[(String, String)])] = []
+  for k in keys {
+    let vs = by_key.get(k).unwrap_or([])
+    for i in 1..<vs.length() {
+      let v = vs[i]
+      let mut j = i
+      while j > 0 && less_str(v, vs[j - 1]) { vs[j] = vs[j - 1]; j -= 1 }
+      vs[j] = v
+    }
+    if has_val.contains(k) {
+      groups.push((k, collections::arr_map(vs, fn(v) { (k, v) })))
+    } else {
+      standalone.push((k, "true"))
+    }
+  }
+  (standalone, groups)
 }

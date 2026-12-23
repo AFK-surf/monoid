@@ -11,7 +11,7 @@ test "station labels preserve other scheduling fields and clear the last field w
   if scheduling_with_labels(Some(settings::obj([("labels", labels)])), codec::Json::Null) != codec::Json::Null { panic("empty settings") }
 }
 
-test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing and diff only on confirmed maps" {
+test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing, groups and diff only on confirmed maps" {
   let detail = fn(labels : codec::Json) {
     Some(settings::obj([("profile", settings::obj([("labels", labels)]))]))
   }
@@ -35,22 +35,32 @@ test "bulk labels apply mixed add/remove, value-scoped remove, draft parsing and
   if pb_label_ops_change(detail(settings::obj(full)), false, [("vip", "true")], []) != .Unsupported { panic("over 64") }
   let cut = Some(settings::obj([("profile", settings::obj([])), ("cut", codec::Json::Array([settings::str("labels")]))]))
   if pb_label_ops_change(cut, false, [("vip", "true")], []) != .Unconfirmed || pb_label_ops_change(cut, true, [], []) != .Unconfirmed || pb_label_ops_change(None, false, [], [("vip", "true")]) != .Unconfirmed { panic("partial labels") }
-  // Draft parsing
+  // Draft parsing accepts bare tags, key=value, and key: value
   if pb_parse_label_draft("  vip  ") != Some(("vip", "true")) { panic("bare draft") }
   if pb_parse_label_draft("team=gamma") != Some(("team", "gamma")) { panic("kv draft") }
+  if pb_parse_label_draft("team: gamma") != Some(("team", "gamma")) { panic("colon draft") }
+  if pb_parse_label_draft("team:gamma") != Some(("team", "gamma")) { panic("colon compact draft") }
   if pb_parse_label_draft("env=a=b") != Some(("env", "a=b")) { panic("eq in val") }
-  if pb_parse_label_draft("") != None || pb_parse_label_draft("=foo") != None || pb_parse_label_draft("team=") != None { panic("invalid drafts") }
-  // Diff formatting avoids leaking `true`
-  if pb_label_diff(Some(both), Some(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))]))) != "− region=us-east, + team=gamma" { panic("diff format") }
+  if pb_parse_label_draft("") != None || pb_parse_label_draft("=foo") != None || pb_parse_label_draft("team=") != None || pb_parse_label_draft(":foo") != None || pb_parse_label_draft("team:") != None { panic("invalid drafts") }
+  // Diff formatting avoids leaking `true` and uses colon display
+  if pb_label_diff(Some(both), Some(settings::obj([("vip", settings::str("true")), ("team", settings::str("gamma"))]))) != "− region: us-east, + team: gamma" { panic("diff format") }
   if pb_label_diff(None, Some(vip)) != "+ vip" { panic("bare add diff") }
   if pb_label_diff(Some(vip), Some(codec::Json::Null)) != "− vip" { panic("bare rem diff") }
+  // Grouping separates standalone flags from key-value groups and keeps mixed keys grouped
+  let item = fn(k : String, v : String) { LabelPickItem::{ id: pb_label_entry_id(k, v), k, v, text: label_text((k, v)), have: 0, total: 0, init: 0 } }
+  let (st, gs) = pb_label_groups([item("team", "beta"), item("vip", "true"), item("team", "alpha"), item("tier", "true"), item("tier", "pro")], ["env"])
+  if st.length() != 1 || st[0].k != "vip" { panic("standalone") }
+  if gs.length() != 3 || gs[0].0 != "env" || !gs[0].1.is_empty() || gs[1].0 != "team" || gs[1].1[0].v != "alpha" || gs[1].1[1].v != "beta" || gs[2].0 != "tier" || gs[2].1.length() != 2 { panic("groups") }
 }
 
-test "profiles_manage labels group missing keys and compose inclusion with exclusion" {
+test "profiles_manage labels group missing keys, filter sections and compose inclusion with exclusion" {
   let profile = settings::obj([("name", settings::str("Lin")), ("labels", settings::obj([("team", settings::str("Alpha")), ("vip", settings::str("true"))]))])
   let r = settings::obj([("title", settings::str("lin@example.com")), ("profile", profile)])
   let other = settings::obj([("profile", settings::obj([]))])
   if pm_values(r, "label/vip", [])[0].1 != "vip" || !pm_matches(r, "vip=true", [], []) { panic("flag labels") }
+  if !pm_matches(r, "team: alpha", [], []) || !pm_matches(r, "team:alpha", [], []) || !pm_matches(r, "team=alpha", [], []) { panic("search sep") }
+  let (f_st, f_gs) = pm_label_sections([r, other])
+  if f_st.length() != 1 || f_st[0].0 != "vip" || f_gs.length() != 1 || f_gs[0].0 != "team" || f_gs[0].1[0].1 != "Alpha" { panic("filter sections") }
   let groups = pm_grouped_rows([r, other, r], field="label/team")
   if groups.length() != 2 || groups[0].1 != "Alpha" || groups[0].2.length() != 2 || groups[1].0 != "" || groups[1].1 != sf::t("web-pages.profiles.manage.unset") { panic("label groups") }
   let missing = PmFilter::{ field: "labels", value: "", title: "", exclude: true }
