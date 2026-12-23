@@ -132,7 +132,7 @@ fn chat_mark_in(m : view::View, tone : () -> String, key? : () -> String, filled
       13 => sf::comma_task_status_node(k, "busy", comma_side)
       14 => sf::comma_task_status_node(k, "done", comma_side)
       15 => sf::comma_task_status_node(k, "waiting", comma_side)
-      17 => sf::icon_node(k, "state-offline", comma_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      17 => sf::comma_task_status_node(k, "offline", comma_side)
       _ => ()
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -239,7 +239,7 @@ fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text 
         } else if turn() {
           p.text
         } else {
-          p.muted
+          sf::quiet_state_ink(p.muted)
         }
       }
       sf::style_node_and(p, fn() { line_style(state_lead_line()) }, text, fn(label) {
@@ -592,7 +592,7 @@ fn lead_mark_node(p : view::View, tips : sf::TipLayer, lead : () -> String, text
     } else if turn() {
       pal.text
     } else {
-      pal.muted
+      sf::quiet_state_ink(pal.muted)
     }
   }
   let label = fn() {
