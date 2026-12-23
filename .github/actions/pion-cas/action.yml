@@ -246,6 +246,24 @@ runs:
         # Require every (rev, subdir) manifest named in this scope's lockfiles to be checked out before writing
         # the shared lockfile-keyed cache (prevents partial-rev runs from locking a partial key and supports
         # repos such as AFK-surf/pion that only have pion.toml under subdir such as std/net).
+        # Sparse checkouts omit some indexed pion.lock files from the working tree; fall back to the git index
+        # blob so git-budget matches git ls-files and fails closed without crashing the job.
+        lock_tmp="$(mktemp)"
+        trap 'rm -f "$lock_tmp"' EXIT
+        for f in "${lock_files[@]}"; do
+          printf '\n[[package]]\n' >> "$lock_tmp"
+          if [ -f "$f" ]; then
+            if ! cat "$f" >> "$lock_tmp"; then
+              echo "pion-cas: not saving git (could not read $f)"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif ! git cat-file -p ":./$f" >> "$lock_tmp"; then
+            echo "pion-cas: not saving git (could not read $f)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        done
         pairs=$(
           awk '
             function flush() {
@@ -258,8 +276,10 @@ runs:
             /^rev = "[^"]*"$/ { r = substr($0, 8); sub(/"$/, "", r); rev = r; next }
             /^subdir = "[^"]*"$/ { s = substr($0, 11); sub(/"$/, "", s); sub(/^(\.\/)+/, "", s); sub(/\/+$/, "", s); subdir = s; next }
             END { flush() }
-          ' "${lock_files[@]}" | sort -u
+          ' "$lock_tmp" | sort -u
         )
+        rm -f "$lock_tmp"
+        trap - EXIT
         if [ -z "$pairs" ]; then
           echo "pion-cas: not saving git (no $scope pion.lock revisions found)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
