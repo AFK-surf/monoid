@@ -36,6 +36,7 @@ import argparse
 import concurrent.futures
 import glob
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -967,34 +968,14 @@ def _main_impl() -> int:
         # The first testbin is linked alone: what pionc learns of the package's tests (its `testmeta`, which CI's saved
         # CAS drops with `--drop-testbin`) does not depend on the defines, so the rest find it made instead of each
         # making it again side by side (3 variants: 31-33 CPU-s side by side, 10-11 CPU-s first-then-rest).
-        def link(i: int, d: dict[str, str]) -> tuple[str, dict[str, str]]:
-            return build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{i}"), all_tests, d)
+        def link(i: int, d: dict[str, str]) -> tuple[str, dict[str, str], str]:
+            b, bin_env = build_and_find_testbin(pionc, args.pkg_dir, os.path.join(tmp_dir, f"testbin{i}"), all_tests, d)
+            return b, bin_env, sha256_file(b)
 
-        if to_build:
-            built[to_build[0][0]] = link(0, to_build[0][1])
-        if len(to_build) > 1:
-            bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(to_build) - 1)
-            try:
-                futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
-                for key, fut in futs.items():
-                    built[key] = fut.result()
-            except BaseException:
-                _CANCEL_EVENT.set()
-                _terminate_active_procs()
-                bex.shutdown(wait=True, cancel_futures=True)
-                raise
-            else:
-                bex.shutdown(wait=True)
-        if to_build:
-            print(
-                f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s: "
-                + ", ".join(" ".join(f"-D {k}={v}" for k, v in key) or "(no defines)" for key, _ in to_build),
-                flush=True,
-            )
         # Builds whose defines differ must differ: one that came out the same was a run its switch never reached.
         by_sha: dict[str, tuple[tuple[str, str], ...]] = {}
-        for key, (b, _) in built.items():
-            sha = sha256_file(b)
+
+        def record_variant(key: tuple[tuple[str, str], ...], b: str, bin_env: dict[str, str], sha: str) -> None:
             if sha in by_sha:
                 sys.stderr.write(
                     f"FAIL: testbins built with {dict(by_sha[sha]) or 'no defines'} and {dict(key) or 'no defines'} are the "
@@ -1002,6 +983,36 @@ def _main_impl() -> int:
                 )
                 sys.exit(2)
             by_sha[sha] = key
+            built[key] = (b, bin_env)
+
+        for key, (b, bin_env) in list(built.items()):
+            record_variant(key, b, bin_env, sha256_file(b))
+
+        overlap_links = len(to_build) > 1 and args.jobs >= 2 and not args.save_testbin
+        if to_build:
+            key0, d0 = to_build[0]
+            b0, env0, sha0 = link(0, d0)
+            record_variant(key0, b0, env0, sha0)
+        if len(to_build) > 1 and not overlap_links:
+            bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(to_build) - 1)
+            try:
+                futs = {key: bex.submit(link, i, d) for i, (key, d) in enumerate(to_build) if i > 0}
+                for key, fut in futs.items():
+                    b, bin_env, sha = fut.result()
+                    record_variant(key, b, bin_env, sha)
+            except BaseException:
+                _CANCEL_EVENT.set()
+                _terminate_active_procs()
+                bex.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                bex.shutdown(wait=True)
+        if to_build and not overlap_links:
+            print(
+                f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s: "
+                + ", ".join(" ".join(f"-D {k}={v}" for k, v in key) or "(no defines)" for key, _ in to_build),
+                flush=True,
+            )
         if args.save_testbin:
             testbin, bin_env = built[variant_key({})]
             save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
@@ -1029,74 +1040,121 @@ def _main_impl() -> int:
         # Schedule all (pass, chunk) work items across normal + optional motion passes
         # through ONE shared ThreadPoolExecutor, ordering by estimated chunk duration (LPT)
         # so heavy normal or motion chunks always start first and never sit behind lighter work.
+        # When multiple testbins need linking and spare workers exist, run ready passes' chunks
+        # on `max(1, jobs - active_links)` workers while remaining testbins link in parallel.
         # Each pass runs the testbin under the env pionc gives it (`PION_TEST_PKG_DIR`), as `pionc test` does.
-        # Pass tuple: (shard_str, pass_tag, env, chunks, known_fails, priority_scale)
+        # Pass spec tuple: (shard_str, pass_tag, vkey, chunks, known_fails, priority_scale)
         has_normal_weights = bool(tests_w or files_w)
         has_motion_weights = bool(m_tests_w or m_files_w)
         normal_fps_sum = float(sum(f for f in fps_passes if f is not None))
         motion_fps_sum = float(sum(motion_fps_passes))
-        passes: list[tuple[str, str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
+        passes: list[tuple[str, str, tuple[tuple[str, str], ...], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
         for fps in fps_passes:
-            testbin, bin_env = built[variant_key(pass_defines(fps, args.judge))]
-            e = os.environ.copy()
-            e.update(bin_env)
+            vkey = variant_key(pass_defines(fps, args.judge))
             fps_tag = f" [{'judge ' if args.judge else ''}{fps}fps]" if fps is not None else ""
             if has_normal_weights:
                 fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
             else:
                 fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
-            passes.append((args.shard, fps_tag, testbin, e, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
+            passes.append((args.shard, fps_tag, vkey, weighted_chunks, known_fails_at(known_fails, fps), fps_scale))
 
         for mfps in motion_fps_passes:
             if not motion_weighted_chunks:
                 continue
-            testbin, bin_env = built[variant_key(pass_defines(mfps, True))]
-            e = os.environ.copy()
-            e.update(bin_env)
+            vkey = variant_key(pass_defines(mfps, True))
             if has_motion_weights:
                 m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
             elif has_normal_weights:
                 m_scale = float(mfps) / 60.0
             else:
                 m_scale = (float(mfps) / 60.0) * 2.0
-            passes.append((motion_spec, f" [motion {mfps}fps]", testbin, e, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
+            passes.append((motion_spec, f" [motion {mfps}fps]", vkey, motion_weighted_chunks, known_fails_at(motion_known_fails, mfps), m_scale))
 
-        work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
-        for pass_idx, (_, _, _, _, p_chunks, _, p_scale) in enumerate(passes):
-            for chunk_idx, (w, chunk) in enumerate(p_chunks):
-                work_items.append((w * p_scale, pass_idx, chunk_idx, chunk))
-        work_items.sort(key=lambda it: (-it[0], it[1], it[2]))
+        pass_indices_by_key: dict[tuple[tuple[str, str], ...], list[int]] = {}
+        for pass_idx, (_, _, vkey, _, _, _) in enumerate(passes):
+            pass_indices_by_key.setdefault(vkey, []).append(pass_idx)
+
+        ready_heap: list[tuple[float, int, int, list[tuple[int, str]]]] = []
+        pass_envs: dict[int, tuple[str, dict[str, str]]] = {}
+
+        def enqueue_variant(vkey: tuple[tuple[str, str], ...]) -> None:
+            b, bin_env = built[vkey]
+            for pass_idx in pass_indices_by_key.get(vkey, ()):
+                _, _, _, p_chunks, _, p_scale = passes[pass_idx]
+                e = os.environ.copy()
+                e.update(bin_env)
+                pass_envs[pass_idx] = (b, e)
+                for chunk_idx, (w, chunk) in enumerate(p_chunks):
+                    heapq.heappush(ready_heap, (-w * p_scale, pass_idx, chunk_idx, chunk))
+
+        for vkey in built:
+            enqueue_variant(vkey)
 
         results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
             i: [] for i in range(len(passes))
         }
         pass_remaining: dict[int, int] = {
-            i: len(passes[i][4]) for i in range(len(passes))
+            i: len(passes[i][3]) for i in range(len(passes))
         }
-        pass_elapsed: dict[int, float] = {}
+        pass_elapsed: dict[int, float] = {i: 0.0 for i, rem in pass_remaining.items() if rem == 0}
         t_exec = time.monotonic()
+        bex_ov: concurrent.futures.ThreadPoolExecutor | None = None
+        link_futs: dict[concurrent.futures.Future, tuple[tuple[str, str], ...]] = {}
+        chunk_futs: dict[concurrent.futures.Future, tuple[int, int]] = {}
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs)
         try:
-            fut_meta = {
-                ex.submit(run_chunk, passes[pass_idx][2], chunk, passes[pass_idx][3]): (pass_idx, chunk_idx)
-                for _, pass_idx, chunk_idx, chunk in work_items
-            }
-            for fut in concurrent.futures.as_completed(fut_meta):
-                pass_idx, chunk_idx = fut_meta[fut]
-                results_by_pass[pass_idx].append((chunk_idx, fut.result()))
-                pass_remaining[pass_idx] -= 1
-                if pass_remaining[pass_idx] == 0:
-                    pass_elapsed[pass_idx] = time.monotonic() - t_exec
+            if overlap_links:
+                bex_ov = concurrent.futures.ThreadPoolExecutor(max_workers=len(to_build) - 1)
+                for i, (key, d) in enumerate(to_build):
+                    if i > 0:
+                        link_futs[bex_ov.submit(link, i, d)] = key
+                print(
+                    f"Linked 1/{len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s; "
+                    f"overlapping {len(link_futs)} remaining link(s) with up to {max(1, args.jobs - len(link_futs))} chunk worker(s)",
+                    flush=True,
+                )
+            while ready_heap or chunk_futs or link_futs:
+                chunk_cap = max(1, args.jobs - len(link_futs))
+                while ready_heap and len(chunk_futs) < chunk_cap:
+                    _, pass_idx, chunk_idx, chunk = heapq.heappop(ready_heap)
+                    tb, env_p = pass_envs[pass_idx]
+                    chunk_futs[ex.submit(run_chunk, tb, chunk, env_p)] = (pass_idx, chunk_idx)
+                done, _ = concurrent.futures.wait(
+                    set(chunk_futs) | set(link_futs),
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for fut in done:
+                    if fut in link_futs:
+                        key = link_futs.pop(fut)
+                        b, bin_env, sha = fut.result()
+                        record_variant(key, b, bin_env, sha)
+                        enqueue_variant(key)
+                        if not link_futs:
+                            print(
+                                f"Linked {len(to_build)} testbin(s) for {args.pkg_dir} in {time.monotonic() - t_build:.1f}s (overlapped): "
+                                + ", ".join(" ".join(f"-D {k}={v}" for k, v in k2) or "(no defines)" for k2, _ in to_build),
+                                flush=True,
+                            )
+                    else:
+                        pass_idx, chunk_idx = chunk_futs.pop(fut)
+                        results_by_pass[pass_idx].append((chunk_idx, fut.result()))
+                        pass_remaining[pass_idx] -= 1
+                        if pass_remaining[pass_idx] == 0:
+                            pass_elapsed[pass_idx] = time.monotonic() - t_exec
         except BaseException:
             _CANCEL_EVENT.set()
             _terminate_active_procs()
             ex.shutdown(wait=True, cancel_futures=True)
+            if bex_ov is not None:
+                bex_ov.shutdown(wait=True, cancel_futures=True)
             raise
         else:
             ex.shutdown(wait=True)
+            if bex_ov is not None:
+                bex_ov.shutdown(wait=True)
         exec_elapsed = time.monotonic() - t_exec
 
-        for pass_idx, (shard_str, pass_tag, _, _, _, p_known_fails, _) in enumerate(passes):
+        for pass_idx, (shard_str, pass_tag, _, _, p_known_fails, _) in enumerate(passes):
             ordered = sorted(results_by_pass[pass_idx], key=lambda pair: pair[0])
             results: list[tuple[str, bool, int, str]] = []
             for _, batch in ordered:

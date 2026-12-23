@@ -1681,19 +1681,29 @@ fn board_wide_foot_holds(w : Double, h : Double) -> Unit {
   for c in lists {
     let (x0, _, x1, y1) = c
     if !(y1 > h - 16.0) { panic("assertion failed at board_wbtest.mbt:1579: a column cut at \{dmath::format_double_shortest(y1)}, the page's margin or more over the foot \{dmath::format_double_shortest(h)}") }
+    let col_last_y = fn() -> Double {
+      let mut m = 0.0
+      for n in t.semantics() {
+        if n.role == .Button && n.rect.0 >= x0 - 1.0 && n.rect.0 + n.rect.2 <= x1 + 1.0 && n.rect.2 > 150.0 {
+          if n.rect.1 + n.rect.3 > m {
+            m = n.rect.1 + n.rect.3
+          }
+        }
+      }
+      m
+    }
+    let mut prev_last = col_last_y()
     for _ in 0..<12 {
       t.wheel((x0 + x1) / 2.0, y1 - 100.0, 900.0)
       t.frame()
+      let cur_last = col_last_y()
+      if cur_last == prev_last {
+        break
+      }
+      prev_last = cur_last
     }
     t.run_for(ui::move_most_ms)
-    let mut last = 0.0
-    for n in t.semantics() {
-      if n.role == .Button && n.rect.0 >= x0 - 1.0 && n.rect.0 + n.rect.2 <= x1 + 1.0 && n.rect.2 > 150.0 {
-        if n.rect.1 + n.rect.3 > last {
-          last = n.rect.1 + n.rect.3
-        }
-      }
-    }
+    let last = col_last_y()
     if last > y1 - 40.0 {
       scrolled += 1
       // (within half a point: a card's foot falls on a whole or half point, the column's on its own)
