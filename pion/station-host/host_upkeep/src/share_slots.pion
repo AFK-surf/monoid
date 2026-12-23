@@ -58,6 +58,7 @@ pub struct SlotBook {
   mut next_renew_at : Int64
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
+  ask_reach_seq : Map[Int64, (String, Int64)]
 }
 
 fn SlotBook::new() -> SlotBook {
@@ -77,6 +78,7 @@ fn SlotBook::new() -> SlotBook {
     next_renew_at: -1L,
     host_reach_seq: 0L,
     host_last_reached: Map::new(),
+    ask_reach_seq: Map::new(),
   }
 }
 
@@ -776,9 +778,9 @@ fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got
   }
 }
 
-fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
+fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, refused~ : Bool = false) -> Unit {
   match self.slots.pending_claims.get(tok) {
-    Some(x) => self.note_host_reachability_seq(x.host, unreached && result.is_err(), x.started_seq)
+    Some(x) => { let _ = self.note_host_reply_seq(x.host, result, unreached, refused, x.started_seq) }
     None => ()
   }
   match result {

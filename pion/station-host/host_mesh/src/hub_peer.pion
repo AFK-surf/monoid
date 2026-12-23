@@ -5,6 +5,20 @@ import "station_mesh"
 import "station_store"
 import "station_sys"
 
+pub fn is_local_unsent_peer_error(why : String) -> Bool {
+  why == PEER_TRANSPORT_BUSY ||
+  why == CLOSE_ASK_STOPPED ||
+  why == "station mesh stopped" ||
+  why == "station stopping" ||
+  why == "station mesh is not ready" ||
+  why == "the Hub is not connected" ||
+  why == "Hub outbox full" ||
+  why == "request is too large for the Hub" ||
+  why == "could not identify Hub mailbox message" ||
+  why == "message is too large for the Hub mailbox" ||
+  why == "peer transport unavailable: the station is not on the mesh yet"
+}
+
 struct HubAsk {
   ws : String
   peer : String
@@ -591,6 +605,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
     NoLink => ask.answer.tell_unreached(why)
+    Refused => ask.answer.tell_refused(why)
     // (as a direct ask timed out after it was written: peer_stream.pion's `end_unreached(stopped=true)`)
     TimedOut => ask.answer.tell_unreached(why, stopped=true)
     _ => ask.answer.tell(Err(why))

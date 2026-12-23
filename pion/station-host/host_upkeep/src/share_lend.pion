@@ -515,10 +515,10 @@ fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs
   ""
 }
 
-fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
+fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false) -> Unit {
   // (the copy as it is now: the same host's same share, nothing since that takes a lent login away, or nothing is used
   // of the answer; its host telling of it again, a new version, leaves the lend standing)
-  let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.lend_stands(share,host,gen) => p; _ => { to.tell(Err(self.not_lent_for(w,id))); return } }
+  let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.lend_stands(share,host,gen) => p; _ => { to.tell(Err(self.not_lent(w))); return } }
   let home = home_of(self.data,p)
   let now = sh_now(w)
   match result {
@@ -574,7 +574,7 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
         }
         Refused => {
           sh_log(w,"share: the host did not lend it: " + id + ": " + e)
-          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else { self.not_lent_for(w,id) }))
+          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else if suppress_mark { self.not_lent(w) } else { self.not_lent_for(w,id) }))
         }
       }
     }
