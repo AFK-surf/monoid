@@ -33,7 +33,8 @@
 # target can read that slot. Each save runs only with `reserve` seconds left before JOB_END
 # (the job's first step writes it): a save cut at the job's limit fails the job. PION_CACHE_MAX_MB bounds the CAS, and
 # git checkouts no pion.lock in this scope names are dropped before saving.
-# A job can skip a save when it runs short of time. Prefer a seed with the same sources over an older slot.
+# A job can skip a save when it runs short of time. Prefer this slot's latest entry under the same toolchain over a seed
+# slot (which may omit slot-specific packages); fall back to the seed when the slot has no entry for this toolchain.
 # Self-hosted runners keep their own ~/.cache/pion on disk: callers skip this there.
 name: pion-cas
 description: pionc's global CAS (~/.cache/pion/cas) and shared git checkouts (~/.cache/pion/git) restored before a Pion build and saved after it
@@ -180,11 +181,12 @@ runs:
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.key.outputs.key }}
-        # Only the exact slot sets cache-hit=true. Try the same toolchain and sources in the seed next,
-        # then the latest slot and finally the latest seed. A seed hit leaves cache-hit=false so main can save this slot.
+        # Only the exact slot sets cache-hit=true. Try this slot's latest entry under the same toolchain next
+        # (keeping slot-specific objects/packages warm), then the seed at the same toolchain and sources, and
+        # finally the latest seed. A fallback hit leaves cache-hit=false so main can save this slot.
         restore-keys: |
-          ${{ steps.key.outputs.seed_key }}
           ${{ steps.key.outputs.prefix }}
+          ${{ steps.key.outputs.seed_key }}
           ${{ steps.key.outputs.seed_prefix }}
     - id: git-budget
       if: inputs.mode == 'save' && job.status == 'success' && env.PION_CAS_GIT_KEY != '' && env.PION_CAS_GIT_HIT != 'true'
