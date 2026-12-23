@@ -1533,12 +1533,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = reply_ch.send(res)
               }
               Some(ReconcileHomeWorkspace(curr_home, move_from, move_kind, reply_ch)) => {
-                let res = match station_store::reconcile_home_workspace(db, curr_home, move_from, move_kind) {
-                  Ok(changed) => {
-                    if changed { remoting.events.invalidate_all_session_ws() }
-                    Ok(changed)
-                  }
-                  Err(e) => Err(e.message)
+                let res = map_reconcile_home_result(station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] {
+                  station_store::reconcile_home_workspace(db, curr_home, move_from, move_kind)
+                }))
+                match res {
+                  ReconcileHomeOutcome::Reconciled(true) => remoting.events.invalidate_all_session_ws()
+                  _ => ()
                 }
                 let _ = reply_ch.send(res)
               }

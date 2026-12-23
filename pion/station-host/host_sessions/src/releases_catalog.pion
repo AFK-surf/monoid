@@ -819,8 +819,13 @@ fn run_catalog_and_feed_watcher(
     let init_state = parse_cloud_state_opt(init_cloud)
     let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
     match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
-      Ok(_) => publish_garden_chat_from_state(garden_chat, init_state)
-      Err(msg) => {
+      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(garden_chat, init_state)
+      ReconcileHomeOutcome::Busy => {
+        pending_home_change = true
+        home_retry_at = clock_monotonic_us() / 1000L + 100L
+        match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+      }
+      ReconcileHomeOutcome::Failed(msg) => {
         io_eprintln(w, "WARN: startup home workspace reconcile failed: " + msg)
         pending_home_change = true
         home_retry_at = clock_monotonic_us() / 1000L + home_backoff_ms
@@ -917,7 +922,7 @@ fn run_catalog_and_feed_watcher(
       let snap_state = parse_cloud_state_opt(rig_watch.last_cloud)
       let (snap_home, snap_move_from, snap_move_kind) = cloud_home_and_move(snap_state)
       match request_reconcile_home_workspace(snap_home, snap_move_from, snap_move_kind, box) {
-        Ok(_) => {
+        ReconcileHomeOutcome::Reconciled(_) => {
           pending_home_change = false
           home_backoff_ms = 500L
           home_retry_at = 0L
@@ -929,7 +934,13 @@ fn run_catalog_and_feed_watcher(
           publish_garden_chat_from_state(garden_chat, snap_state)
           let _ = on_change.send(true)
         }
-        Err(msg) => {
+        ReconcileHomeOutcome::Busy => {
+          pending_home_change = true
+          home_retry_at = now_ms + home_backoff_ms
+          home_backoff_ms = if home_backoff_ms * 2L > 15000L { 15000L } else { home_backoff_ms * 2L }
+          match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+        }
+        ReconcileHomeOutcome::Failed(msg) => {
           io_eprintln(w, "WARN: home workspace reconcile failed: " + msg)
           pending_home_change = true
           home_retry_at = now_ms + home_backoff_ms

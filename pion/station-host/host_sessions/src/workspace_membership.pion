@@ -156,24 +156,32 @@ fn cloud_home_and_move(state : Option[station_cloud::CloudState]) -> (String, St
   }
 }
 
+fn map_reconcile_home_result(res : Result[Bool, sql_db::SqlError]) -> ReconcileHomeOutcome {
+  match res {
+    Ok(changed) => ReconcileHomeOutcome::Reconciled(changed)
+    Err(e) if sql_db::is_busy(e) => ReconcileHomeOutcome::Busy
+    Err(e) => ReconcileHomeOutcome::Failed(e.message)
+  }
+}
+
 fn request_reconcile_home_workspace(
   curr_home : String,
   move_from : String,
   move_kind : String,
   box : Option[host_runtime::Mailbox[Request]],
-) -> Result[Bool, String] {
-  if curr_home == "" { return Ok(false) }
+) -> ReconcileHomeOutcome {
+  if curr_home == "" { return ReconcileHomeOutcome::Reconciled(false) }
   match box {
-    None => Err("no sessions mailbox")
+    None => ReconcileHomeOutcome::Failed("no sessions mailbox")
     Some(b) => {
-      let reply : Channel[Result[Bool, String]] = Channel::new(1)
+      let reply : Channel[ReconcileHomeOutcome] = Channel::new(1)
       if !b.send(Request::ReconcileHomeWorkspace(curr_home, move_from, move_kind, reply)) {
-        return Err("sessions actor stopped")
+        return ReconcileHomeOutcome::Failed("sessions actor stopped")
       }
       wake()
       match reply.recv_timeout(15000L) {
         Ok(Some(res)) => res
-        _ => Err("home workspace reconcile timed out")
+        _ => ReconcileHomeOutcome::Failed("home workspace reconcile timed out")
       }
     }
   }
