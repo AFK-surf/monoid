@@ -274,7 +274,8 @@ pub fn ClientCore::logins_moved(self : ClientCore, station : String) -> Unit {
 /// Overlay `profile_models.edits` onto `profiles` in an overview or projection without adding unrelated fields; a profile
 /// shown deleted (`profile_removed`) left out.
 fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
-  if self.profile_models.edits.length() == 0 && !self.profile_puts_shown() && !self.overview_readings.has_station_profiles(self.db.id, station) {
+  let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
+  if edits_empty && !self.overview_readings.has_station_profiles(self.db.id, station) {
     return overview
   }
   match overview {
@@ -282,18 +283,26 @@ fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, over
     match base_codec::json_obj_get(fs, "profiles") {
       Some(base_codec::Json::Arr(ps)) => {
         let out : Array[base_codec::Json] = []
+        let mut changed = false
         for p in ps {
           match self.profile_shown(station, p) {
-            base_codec::Json::Null => ()
-            shown => out.push(shown)
+            base_codec::Json::Null => changed = true
+            shown => {
+              if !physical_equal(shown, p) { changed = true }
+              out.push(shown)
+            }
           }
         }
-        let next : Array[(String, base_codec::Json)] = []
-        for f in fs {
-          next.push(f)
+        if !changed {
+          overview
+        } else {
+          let next : Array[(String, base_codec::Json)] = []
+          for f in fs {
+            next.push(f)
+          }
+          base_codec::json_obj_set(next, "profiles", base_codec::json_arr(out))
+          base_codec::json_obj(next)
         }
-        base_codec::json_obj_set(next, "profiles", base_codec::json_arr(out))
-        base_codec::json_obj(next)
       }
       _ => overview
     }

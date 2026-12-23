@@ -942,7 +942,7 @@ fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Opt
     }
   }
   match raw {
-    Some(v) => Some(self.overview_profiles_shown(station, v))
+    Some(v) => Some(self.choose_model_overview_shown(station, v, kept))
     None => None
   }
 }

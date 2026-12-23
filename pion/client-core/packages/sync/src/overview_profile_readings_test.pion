@@ -5,6 +5,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -785,4 +786,738 @@ test "overview profile readings bench: 80 profiles x 200 volatile quota patches 
     " total_us=" + s_us.to_string() + "->" + v_us.to_string(),
   )
   os.sh.dispose()
+}
+
+test "overview profile readings w2-143 (a)(b): overlay ref stability hits #15109 and runs_bound caches and invalidates on new quota" {
+  let (o, _) = opr_open("acct-opr-w2143-ab", 12)
+  let db = o.core.db
+  let st = och_st()
+  // (a) Held volatile quota reading keeps choose_model_overview physically identical across consecutive calls.
+  let p3_v1 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_v1))
+  opr_must(o.core.overview_readings.has_station_profiles(db.id, st), "held volatile reading v1")
+  let ov1 = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov1 none")
+  }
+  let ov2 = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov2 none")
+  }
+  opr_must(physical_equal(ov1, ov2), "consecutive choose_model_overview must share reference")
+  opr_must(opr_profile_used(opr_find_profile(present::cj_at(ov1, "profiles"), "p-3")) == 64, "ov1 shows usedPercent=64")
+
+  // #15109 caches: choose_auto_pool_options warms models_made, sourced_made, and auto_pool_made on ov1.
+  let minute = o.core.choose_now() / 60000L
+  let stations = o.core.choose_station_metas(CH_WS)
+  let row_a = base_codec::json_obj([("station", base_codec::json_str(st)), ("joined", base_codec::json_bool(true))])
+  let pool = [row_a]
+  let choice = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  let auto1 = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+  let live1 = [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov1 }]
+  let pool_key = choose_auto_pool_cache_key(CH_WS, live1)
+  match o.core.choose_cached_sourced_for(st, CH_WS, true, ov2, minute, stations) {
+    Some((cached_opts, _, _)) => opr_must(physical_equal(cached_opts, auto1.sources[0].options), "sourced_made hit returns same options array")
+    None => panic("overview profile readings: expected choose_cached_sourced_for hit on ov2")
+  }
+  let (opts_v1, mk_v1) = o.core.choose_models_of_keyed(st, ov2, CH_WS, Some(true))
+  let (tracked_opts, _) = o.core.choose_sourced_options_tracked(st, CH_WS, true, opts_v1, ov2, stations, models_key=mk_v1)
+  opr_must(physical_equal(tracked_opts, auto1.sources[0].options), "choose_sourced_options_tracked hit returns same options array")
+  match o.core.choose_auto_pool_cache_get(pool_key, minute, live1, stations, pool, choice) {
+    Some(hit) => opr_must(physical_equal(hit.options, auto1.options), "auto_pool_made hit returns same options array")
+    None => panic("overview profile readings: expected choose_auto_pool_cache_get hit on ov1")
+  }
+
+  // ModelKept.bound caches against the overlaid overview reference; canary verifies real cache hit without recompute.
+  let pm = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  let (res1, dec1) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(dec1, "choose_runs_bound_made decided from overview")
+  let (b_key, b_lang, b_joined, b_real) = match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, k, l, j, r)) => {
+        opr_must(physical_equal(b_ov, ov1) && r == res1, "ModelKept.bound records overlaid ov1")
+        m.bound = Some((b_ov, k, l, j, !r))
+        (k, l, j, r)
+      }
+      None => panic("overview profile readings: expected m.bound populated")
+    }
+    None => panic("overview profile readings: expected model_overviews entry")
+  }
+  let (hit_res, hit_dec) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(hit_dec && hit_res == !b_real, "choose_runs_bound_made hit m.bound canary on ov2")
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => m.bound = Some((ov1, b_key, b_lang, b_joined, !b_real))
+    None => ()
+  }
+
+  // (b) New volatile quota reading on the same station replaces the overlay reference and invalidates all downstream caches.
+  let p3_v2 = opr_profile(3, 82, 1797232200000L, 1797232200000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_v2))
+  let ov3 = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov3 none")
+  }
+  opr_must(!physical_equal(ov1, ov3), "new volatile quota produces new overlay reference")
+  opr_must(opr_profile_used(opr_find_profile(present::cj_at(ov3, "profiles"), "p-3")) == 82, "ov3 shows usedPercent=82")
+  opr_must(o.core.choose_cached_sourced_for(st, CH_WS, true, ov3, minute, stations).is_none(), "sourced_made invalidated on ov3")
+  let live3 = [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov3 }]
+  opr_must(o.core.choose_auto_pool_cache_get(pool_key, minute, live3, stations, pool, choice).is_none(), "auto_pool_made invalidated on ov3")
+  let (res3, dec3) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(dec3 && res3 == b_real, "ModelKept.bound invalidated on ov3 (did not return ov1 canary)")
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, _, _, _, r)) => opr_must(physical_equal(b_ov, ov3) && r == b_real, "ModelKept.bound refreshed to ov3")
+      None => panic("overview profile readings: expected refreshed m.bound")
+    }
+    None => panic("overview profile readings: expected model_overviews entry after ov3")
+  }
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 (c): optimistic edits and puts never pollute ModelKept.overlaid or ModelKept.bound" {
+  let (o, _) = opr_open("acct-opr-w2143-c", 12)
+  let db = o.core.db
+  let st = och_st()
+  let p3_v1 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_v1))
+  let ov_base = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov_base none")
+  }
+  let stamp = o.core.overview_readings.station_profiles_stamp_of(db.id, st)
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.overlaid {
+      Some((ep, rv, cached)) => opr_must(ep == stamp.0 && rv == stamp.1 && physical_equal(cached, ov_base), "ov_base cached in ModelKept.overlaid")
+      None => panic("overview profile readings: ModelKept.overlaid missing")
+    }
+    None => panic("overview profile readings: model_overviews missing")
+  }
+  let pm = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-5-5"))])
+  let (res_base, dec_base) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(dec_base, "baseline choose_runs_bound_made decided")
+
+  // Optimistic profile_models.edits must be shown without touching ModelKept.overlaid or ModelKept.bound.
+  o.core.profile_models.edits.set(
+    pm_key(st, "p-3"),
+    [base_codec::json_obj([("disableModels", base_codec::json_arr([base_codec::json_str("claude-sonnet-5-5")]))])],
+  )
+  let ov_edit = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov_edit none")
+  }
+  opr_must(!physical_equal(ov_edit, ov_base), "edit returns distinct overview")
+  let edit_p3 = opr_find_profile(present::cj_at(ov_edit, "profiles"), "p-3")
+  opr_must(base_codec::json_stringify(present::cj_at(edit_p3, "disabledModels")).contains("claude-sonnet-5-5"), "edit reflected in overview")
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.overlaid {
+      Some((ep, rv, cached)) => opr_must(ep == stamp.0 && rv == stamp.1 && physical_equal(cached, ov_base), "edit did not pollute ModelKept.overlaid")
+      None => panic("overview profile readings: m.overlaid dropped during edit")
+    }
+    None => panic("overview profile readings: model_overviews missing during edit")
+  }
+  let _ = o.core.choose_runs_bound_made(st, pm)
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, _, _, _, r)) => opr_must(physical_equal(b_ov, ov_base) && r == res_base, "edit did not pollute ModelKept.bound")
+      None => panic("overview profile readings: m.bound dropped during edit")
+    }
+    None => panic("overview profile readings: model_overviews missing during edit")
+  }
+  o.core.profile_models.edits.clear()
+  let ov_after_edit = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov_after_edit none")
+  }
+  opr_must(physical_equal(ov_after_edit, ov_base), "overlay cache hit restored after edit cleared")
+
+  // Optimistic profile put (profile_puts_shown() == true) must also bypass ModelKept.overlaid and ModelKept.bound.
+  let fields : Map[String, Array[PutField]] = Map::new()
+  fields.set("name", [PutField::{ value: base_codec::json_str("TempPut"), how: PUT_EQ, seq: 1, state: 0, known_by: 0 }])
+  let at = PutAt::Item("profiles", "p-3")
+  o.core.puts.shown.set(puts_key(st, at), PutShown::{ at, ws: CH_WS, gen: o.core.auth.workspace_auth_gen(CH_WS), fields })
+  opr_must(o.core.profile_puts_shown(), "profile_puts_shown active")
+  let ov_put = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov_put none")
+  }
+  opr_must(!physical_equal(ov_put, ov_base), "put returns distinct overview")
+  opr_must(present::cj_string(opr_find_profile(present::cj_at(ov_put, "profiles"), "p-3"), "name") == Some("TempPut"), "put reflected in overview")
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.overlaid {
+      Some((ep, rv, cached)) => opr_must(ep == stamp.0 && rv == stamp.1 && physical_equal(cached, ov_base), "put did not pollute ModelKept.overlaid")
+      None => panic("overview profile readings: m.overlaid dropped during put")
+    }
+    None => panic("overview profile readings: model_overviews missing during put")
+  }
+  let _ = o.core.choose_runs_bound_made(st, pm)
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, _, _, _, r)) => opr_must(physical_equal(b_ov, ov_base) && r == res_base, "put did not pollute ModelKept.bound")
+      None => panic("overview profile readings: m.bound dropped during put")
+    }
+    None => panic("overview profile readings: model_overviews missing during put")
+  }
+  o.core.puts.shown.clear()
+  let ov_after_put = match o.core.choose_model_overview(st) {
+    Some(v) => v
+    None => panic("overview profile readings: ov_after_put none")
+  }
+  opr_must(physical_equal(ov_after_put, ov_base), "overlay cache hit restored after put cleared")
+  // Verify m.bound hits again once put clears.
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, k, l, j, r)) => m.bound = Some((b_ov, k, l, j, !r))
+      None => ()
+    }
+    None => ()
+  }
+  let (res_hit, dec_hit) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(dec_hit && res_hit == !res_base, "ModelKept.bound hit restored after put cleared")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 (d): workspace-isolated profiles_rev keeps workspace A memos and pw_whole warm" {
+  let (o, _) = opr_open("acct-opr-w2143-d", 6)
+  let db = o.core.db
+  let st_b = CH_WS_B + "/sb1"
+  match o.core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner"), (CH_WS_B, "Beta", "owner")]), req_seq=2L) {
+    Ok(true) => ()
+    _ => panic("overview profile readings: me with CH_WS_B")
+  }
+  let raw_b = "{\"id\":\"" + CH_WS_B + "\",\"name\":\"Beta\",\"role\":\"owner\",\"stations\":[{\"id\":\"sb1\",\"name\":\"Birch\"}]}"
+  let _ = store::upsert_workspace(db, CH_WS_B, raw_b, confirmed=Some(1000L))
+  o.core.attach_station_transport(st_b, SimStation::new(o.rt).transport(), workspace=CH_WS_B)
+  let ev_b = match o.core.station_events(st_b) {
+    Some(ev) => ev
+    None => panic("overview profile readings: station_events(st_b) none")
+  }
+  ev_b.rd.on_profiles_changed = fn(s : String) -> Unit { o.core.overview_profile_readings_changed(s) }
+  let b_base = opr_profile(0, 20, 1797225000000L, 1797225000000L)
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    ev_b.write_overview(b, base_codec::json_obj(och_fields([b_base], och_counts(1, 0, 0))), [])
+  }))
+  for _ in 0..<8 {
+    o.core.pc_settle(CH_WS_B)
+  }
+
+  // Warm workspace A, workspace B, and aggregate memos + pw_whole.
+  // Settled workspaces take `pw_profiles_whole` on the `profiles` topic; warm `profile_rows_memo` explicitly as well.
+  let infos_a = match o.core.page_stations(1L, CH_WS) { Ok(xs) => xs; Err(_) => panic("page_stations A failed") }
+  let infos_b = match o.core.page_stations(2L, CH_WS_B) { Ok(xs) => xs; Err(_) => panic("page_stations B failed") }
+  let _ = match o.core.profile_rows_cached(o.core.profile_rows_memo, CH_WS, infos_a, false, skip_station_rows=true) { Ok(k) => k; Err(e) => panic("profile_rows_cached A: " + e) }
+  let _ = match o.core.profile_rows_cached(o.core.profile_rows_memo, CH_WS_B, infos_b, false, skip_station_rows=true) { Ok(k) => k; Err(e) => panic("profile_rows_cached B: " + e) }
+  let _ = o.value(och_topic("profiles", [("scope", CH_WS)]))
+  let _ = o.value(och_topic("profilesOverview", [("scope", CH_WS)]))
+  let _ = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(50))] })
+  let _ = o.value(och_topic("profiles", [("scope", CH_WS_B)]))
+  let _ = o.value(och_topic("profilesOverview", [("scope", CH_WS_B)]))
+  let _ = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS_B)), ("rows", base_codec::json_int(50))] })
+  let _ = o.value(och_topic("profilesOverview", [("scope", "")]))
+
+  let rev_a0 = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS, [])
+  let rev_b0 = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS_B, [])
+  let rev_all0 = o.core.overview_readings.workspace_profiles_rev_of(db.id, "", [])
+  let pr_a0 = match o.core.profile_rows_memo.get(CH_WS) { Some(v) => v; None => panic("profile_rows_memo A missing") }
+  let pr_b0 = match o.core.profile_rows_memo.get(CH_WS_B) { Some(v) => v; None => panic("profile_rows_memo B missing") }
+  let pov_a0 = match o.core.profiles_overview_rows_memo.get(CH_WS) { Some(v) => v; None => panic("profiles_overview_rows_memo A missing") }
+  let pw_a0 = match o.core.pc.whole.get(CH_WS) { Some(v) => v; None => panic("pw_whole A missing") }
+  let pw_b0 = match o.core.pc.whole.get(CH_WS_B) { Some(v) => v; None => panic("pw_whole B missing") }
+  let roster_a = match o.core.pc_roster(CH_WS) { Some(r) => r; None => panic("roster A missing") }
+  let roster_b = match o.core.pc_roster(CH_WS_B) { Some(r) => r; None => panic("roster B missing") }
+  let stamp_a0 = o.core.pw_stamp(CH_WS, roster_a)
+  let stamp_b0 = o.core.pw_stamp(CH_WS_B, roster_b)
+
+  // Volatile quota update on workspace B station must leave workspace A completely warm.
+  let b_vol = opr_profile(0, 79, 1797228600000L, 1797228600000L)
+  match ev_b.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(b_vol) }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("overview profile readings: ev_b patch: " + e.message)
+  }
+  let rev_a1 = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS, [])
+  let rev_b1 = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS_B, [])
+  let rev_all1 = o.core.overview_readings.workspace_profiles_rev_of(db.id, "", [])
+  opr_must(rev_a1 == rev_a0, "workspace A rev unchanged on workspace B volatile update")
+  opr_must(rev_b1.0 == rev_b0.0 && rev_b1.1 > rev_b0.1, "workspace B rev strictly increased")
+  opr_must(rev_all1.0 == rev_all0.0 && rev_all1.1 > rev_all0.1, "aggregate rev strictly increased")
+  opr_must(o.core.pw_stamp(CH_WS, roster_a) == stamp_a0, "pw_stamp A unchanged")
+  opr_must(o.core.pw_stamp(CH_WS_B, roster_b) != stamp_b0, "pw_stamp B changed")
+
+  // extra_stations includes borrowed/foreign station and deduplicates duplicates.
+  let rev_a_extra = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS, [st_b])
+  let rev_a_dup = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS, [st_b, st_b])
+  opr_must(rev_a_extra.1 == rev_a0.1 + rev_b1.1 && rev_a_dup == rev_a_extra, "extra_stations adds non-local station once")
+
+  // Reading workspace A views reuses cached ProfileRowsKept & PwWhole with zero station_part_profiles reads.
+  let at_a = o.sh.ran.length()
+  let pr_a1 = match o.core.profile_rows_cached(o.core.profile_rows_memo, CH_WS, infos_a, false, skip_station_rows=true) { Ok(k) => k; Err(e) => panic("profile_rows_cached A2: " + e) }
+  opr_must(physical_equal(pr_a1, pr_a0), "workspace A profile_rows_cached returned same memo ref")
+  let _ = o.value(och_topic("profiles", [("scope", CH_WS)]))
+  let _ = o.value(och_topic("profilesOverview", [("scope", CH_WS)]))
+  let _ = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(50))] })
+  opr_must(pcs_asked(o.sh, at_a, o.sh.ran.length(), "station_part_profiles") == 0, "workspace A did not re-read station_part_profiles")
+  match o.core.profile_rows_memo.get(CH_WS) {
+    Some(v) => opr_must(physical_equal(v, pr_a0), "workspace A profile_rows_memo reused")
+    None => panic("profile_rows_memo A evicted")
+  }
+  match o.core.profiles_overview_rows_memo.get(CH_WS) {
+    Some(v) => opr_must(physical_equal(v, pov_a0), "workspace A profiles_overview_rows_memo reused")
+    None => panic("profiles_overview_rows_memo A evicted")
+  }
+  match o.core.pc.whole.get(CH_WS) {
+    Some(v) => opr_must(physical_equal(v, pw_a0), "workspace A pw_whole reused")
+    None => panic("pw_whole A evicted")
+  }
+
+  // Workspace B sees the new volatile quota and rebuilds profile_rows_memo B and pw_whole B.
+  let pr_b1 = match o.core.profile_rows_cached(o.core.profile_rows_memo, CH_WS_B, infos_b, false, skip_station_rows=true) { Ok(k) => k; Err(e) => panic("profile_rows_cached B2: " + e) }
+  opr_must(!physical_equal(pr_b1, pr_b0), "workspace B profile_rows_memo rebuilt")
+  let pr_b = o.value(och_topic("profiles", [("scope", CH_WS_B)]))
+  opr_must(opr_listed_left(present::cj_at(pr_b, "items"), "p-0") == 21, "workspace B profiles shows left=21")
+  let pr_b_win = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS_B)), ("rows", base_codec::json_int(50))] })
+  opr_must(opr_listed_left(present::cj_at(pr_b_win, "items"), "p-0") == 21, "workspace B window shows left=21")
+  match o.core.pc.whole.get(CH_WS_B) {
+    Some(v) => opr_must(!physical_equal(v, pw_b0), "workspace B pw_whole rebuilt")
+    None => panic("pw_whole B missing after update")
+  }
+  // Reverting st_b drops profile_slots while keeping station_profiles_rev monotonic.
+  match ev_b.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(b_base) }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("overview profile readings: ev_b revert: " + e.message)
+  }
+  opr_must(!o.core.overview_readings.has_station_profiles(db.id, st_b), "st_b reverted out of profile_slots")
+  let rev_b2 = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS_B, [])
+  opr_must(rev_b2.1 > rev_b1.1, "st_b revert bumped station_profiles_rev monotonically")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 (e): invalidate_overview_cache, drop_stations, sync_db, and cap clear preserve invariants" {
+  let (o, _) = opr_open("acct-opr-w2143-e", 6)
+  let db = o.core.db
+  let st = och_st()
+  let p3_v1 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_v1))
+  let _ = o.core.choose_model_overview(st)
+  opr_must(match o.core.overview_cache.model_overviews.get(st) { Some(m) => m.overlaid.is_some(); None => false }, "ModelKept.overlaid cached before invalidate(st)")
+  o.core.invalidate_overview_cache(st)
+  opr_must(o.core.overview_cache.model_overviews.get(st).is_none(), "invalidate_overview_cache(st) dropped ModelKept and overlaid")
+
+  let _ = o.core.choose_model_overview(st)
+  opr_must(match o.core.overview_cache.model_overviews.get(st) { Some(m) => m.overlaid.is_some(); None => false }, "ModelKept.overlaid cached before invalidate('')")
+  o.core.invalidate_overview_cache("")
+  opr_must(o.core.overview_cache.model_overviews.length() == 0, "invalidate_overview_cache('') cleared ModelKept and overlaid")
+
+  let _ = o.core.choose_model_overview(st)
+  let srev_before = o.core.overview_readings.station_profiles_rev_of(db.id, st)
+  o.core.overview_readings.drop_stations(fn(s : String) -> Bool { s == st })
+  opr_must(o.core.overview_readings.station_profiles_rev_of(db.id, st) > srev_before, "drop_stations bumped station_profiles_rev monotonically")
+
+  // sync_db clears station_profiles_rev and bumps profiles_epoch and global profiles_rev.
+  let epoch_before = o.core.overview_readings.workspace_profiles_rev_of(db.id, CH_WS, []).0
+  let grev_before = o.core.overview_readings.profiles_rev_of(db.id)
+  let (epoch_after, sum_after) = o.core.overview_readings.workspace_profiles_rev_of(db.id + 100, CH_WS, [])
+  opr_must(epoch_after > epoch_before && sum_after == 0L, "sync_db bumped profiles_epoch and cleared station_profiles_rev")
+  opr_must(o.core.overview_readings.profiles_rev_of(db.id + 100) > grev_before, "sync_db bumped global profiles_rev")
+
+  // Cap clear at 512 stations bumps profiles_epoch and clears station_profiles_rev.
+  let ep_cap0 = o.core.overview_readings.workspace_profiles_rev_of(db.id + 100, CH_WS, []).0
+  for i in 0..<513 {
+    o.core.overview_readings.bump_station_profiles_rev("cap/s" + i.to_string())
+  }
+  let ep_cap1 = o.core.overview_readings.workspace_profiles_rev_of(db.id + 100, "cap", []).0
+  opr_must(ep_cap1 > ep_cap0, "512-station cap clear bumped profiles_epoch")
+  opr_must(o.core.overview_readings.station_profiles_rev_of(db.id + 100, "cap/s0") == 0L, "512-station cap clear dropped older station entry")
+  o.sh.dispose()
+}
+
+/// Trigger a rolled-back SSE batch leaving `p-3` at its previously held volatile reading (`64%`) while dropping
+/// `model_overviews`, `full`, `kept`, and `profiled_overviews`.
+fn opr_rollback_keeping_64(o : OchCore) -> Unit {
+  let db = o.core.db
+  let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+  match db.exec("PRAGMA query_only = ON") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let p3_88 = opr_profile(3, 88, 1797239400000L, 1797239400000L, borrowed=true)
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let rb_res = o.core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(p3_88) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  opr_must(rb_res is sql::SqlResult::Err(_), "r2 rollback batch failed")
+  match db.exec("PRAGMA query_only = OFF") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+}
+
+test "overview profile readings w2-143 r2-1: rollback + overview read + runs_bound then revert shows 4% and pick left=96" {
+  let (o, _) = opr_open("acct-opr-r2-1", 12)
+  let st = och_st()
+  let pm = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  opr_rollback_keeping_64(o)
+  o.core.with_overview_read_scope(fn() {
+    let ov_64 = o.value(och_topic("overview", [("station", st)]))
+    opr_must(opr_profile_used(opr_find_profile(present::cj_at(ov_64, "profiles"), "p-3")) == 64, "overview shows held 64% after rollback")
+    let _ = o.core.choose_runs_bound_made(st, pm)
+  })
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.ov {
+      Some(raw) => opr_must(opr_profile_used(opr_find_profile(present::cj_at(raw, "profiles"), "p-3")) == 4, "ModelKept.ov stayed persisted 4%, got " + opr_profile_used(opr_find_profile(present::cj_at(raw, "profiles"), "p-3")).to_string())
+      None => panic("ModelKept.ov none")
+    }
+    None => panic("model_overviews missing")
+  }
+  owf_event(o.core, "overview-patch", sab_profiles_patch(o.ps[3]))
+  let ov_after = o.value(och_topic("overview", [("station", st)]))
+  opr_must(opr_profile_used(opr_find_profile(present::cj_at(ov_after, "profiles"), "p-3")) == 4, "overview reverted to 4%")
+  let pk = o.value(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(st)), ("of", base_codec::json_str("new"))] })
+  let pk_p3 = opr_find_profile(present::cj_at(pk, "accounts"), "p-3")
+  opr_must(opr_profile_left(pk_p3) == 96, "first pick(of=new) after revert must show left=96, got " + opr_profile_left(pk_p3).to_string() + " p3=" + base_codec::json_stringify(pk_p3))
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 r2-2: rollback + warm pool/sourced/index then revert invalidates all 4 caches" {
+  let (o, _) = opr_open("acct-opr-r2-2", 12)
+  let st = och_st()
+  let minute = o.core.choose_now() / 60000L
+  let stations = o.core.choose_station_metas(CH_WS)
+  let row_a = base_codec::json_obj([("station", base_codec::json_str(st)), ("joined", base_codec::json_bool(true))])
+  let pool = [row_a]
+  let choice = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  opr_rollback_keeping_64(o)
+  let mut ov_64 : base_codec::Json = base_codec::Json::Null
+  let mut pool_key = ""
+  o.core.with_overview_read_scope(fn() {
+    let _ = o.value(och_topic("overview", [("station", st)]))
+    ov_64 = match o.core.choose_model_overview(st) { Some(v) => v; None => panic("ov_64 none") }
+    let _ = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+    let _ = o.core.choose_ov_index_cached(st, ov_64)
+    pool_key = choose_auto_pool_cache_key(CH_WS, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_64 }])
+  })
+  owf_event(o.core, "overview-patch", sab_profiles_patch(o.ps[3]))
+  let ov_after = match o.core.choose_model_overview(st) { Some(v) => v; None => panic("ov_after none") }
+  let raw_stale = match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.ov {
+      Some(r) => if opr_profile_used(opr_find_profile(present::cj_at(r, "profiles"), "p-3")) != 4 { 1 } else { 0 }
+      None => 1
+    }
+    None => 1
+  }
+  let sourced_stale = if o.core.choose_cached_sourced_for(st, CH_WS, true, ov_after, minute, stations).is_some() { 1 } else { 0 }
+  let pool_stale = if o.core.choose_auto_pool_cache_get(pool_key, minute, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_after }], stations, pool, choice).is_some() { 1 } else { 0 }
+  let index_stale = match o.core.overview_cache.ov_index_cache.get(st) {
+    Some((k_ov, _)) => if physical_equal(k_ov, ov_after) { 1 } else { 0 }
+    None => 0
+  }
+  opr_must(raw_stale == 0 && sourced_stale == 0 && pool_stale == 0 && index_stale == 0, "expected raw/sourced/pool/index stale=0/0/0/0, got " + raw_stale.to_string() + "/" + sourced_stale.to_string() + "/" + pool_stale.to_string() + "/" + index_stale.to_string())
+  opr_must(opr_profile_used(opr_find_profile(present::cj_at(ov_after, "profiles"), "p-3")) == 4, "ov_after shows 4%")
+  let pk = o.value(protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(st)), ("of", base_codec::json_str("new"))] })
+  let pk_p3 = opr_find_profile(present::cj_at(pk, "accounts"), "p-3")
+  opr_must(opr_profile_left(pk_p3) == 96, "pick shows left=96 after revert, got " + opr_profile_left(pk_p3).to_string() + " p3=" + base_codec::json_stringify(pk_p3))
+  let auto_after = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+  opr_must(opr_profile_used(opr_find_profile(present::cj_at(auto_after.sources[0].raw, "profiles"), "p-3")) == 4, "auto_pool reflects 4% after revert")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 r2-3: rollback + runs_bound canary then revert does not return old canary" {
+  let (o, _) = opr_open("acct-opr-r2-3", 12)
+  let st = och_st()
+  let pm = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  opr_rollback_keeping_64(o)
+  let mut real_res = false
+  o.core.with_overview_read_scope(fn() {
+    let _ = o.value(och_topic("overview", [("station", st)]))
+    real_res = o.core.choose_runs_bound_made(st, pm).0
+  })
+  match o.core.overview_cache.model_overviews.get(st) {
+    Some(m) => match m.bound {
+      Some((b_ov, k, l, j, r)) => m.bound = Some((b_ov, k, l, j, !r))
+      None => panic("m.bound missing after rollback warm")
+    }
+    None => panic("model_overviews missing")
+  }
+  owf_event(o.core, "overview-patch", sab_profiles_patch(o.ps[3]))
+  let (res_after, dec_after) = o.core.choose_runs_bound_made(st, pm)
+  opr_must(dec_after && res_after == real_res, "choose_runs_bound_made must not return stale canary after revert")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 r2-4: scoped overview then stationPart(profiles) never bakes volatile 64% into profiled_overviews" {
+  let (o, _) = opr_open("acct-opr-r2-4", 12)
+  let st = och_st()
+  let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+  o.core.invalidate_overview_cache(st)
+  o.core.with_overview_read_scope(fn() {
+    let _ = o.value(och_topic("overview", [("station", st)]))
+    let part = o.value(och_topic("stationPart", [("station", st), ("part", "profiles")]))
+    opr_must(opr_profile_left(opr_find_profile(part, "p-3")) == 36, "stationPart shows held left=36")
+  })
+  match o.core.overview_cache.profiled_overviews.get(st) {
+    Some(Some(prof_raw)) => opr_must(opr_profile_used(opr_find_profile(present::cj_at(prof_raw, "profiles"), "p-3")) == 4, "profiled_overviews stayed persisted 4%")
+    _ => panic("profiled_overviews entry missing")
+  }
+  owf_event(o.core, "overview-patch", sab_profiles_patch(o.ps[3]))
+  let part_after = o.value(och_topic("stationPart", [("station", st), ("part", "profiles")]))
+  opr_must(opr_profile_left(opr_find_profile(part_after, "p-3")) == 96, "stationPart reverted to left=96")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 r2-5: 4+ overview reads keep overlay warm, 64->82->64 rebinds models_made, kept_budget=0 leaves no overlay" {
+  let (o, _) = opr_open("acct-opr-r2-5", 12)
+  let st = och_st()
+  let minute = o.core.choose_now() / 60000L
+  let stations = o.core.choose_station_metas(CH_WS)
+  let row_a = base_codec::json_obj([("station", base_codec::json_str(st)), ("joined", base_codec::json_bool(true))])
+  let pool = [row_a]
+  let choice = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+  let ov_64 = match o.core.choose_model_overview(st) { Some(v) => v; None => panic("ov_64 none") }
+  let auto1 = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+  let pool_key = choose_auto_pool_cache_key(CH_WS, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_64 }])
+  // 4+ full overview reads must not evict ModelKept.overlaid.
+  for _ in 0..<5 {
+    o.core.with_overview_read_scope(fn() {
+      let _ = o.value(och_topic("overview", [("station", st)]))
+    })
+  }
+  let ov_64_again = match o.core.choose_model_overview(st) { Some(v) => v; None => panic("ov_64_again none") }
+  opr_must(physical_equal(ov_64, ov_64_again), "5 full overview reads kept ModelKept.overlaid ref")
+  opr_must(o.core.choose_cached_sourced_for(st, CH_WS, true, ov_64_again, minute, stations).is_some(), "sourced_made still warm after 5 overview reads")
+  opr_must(o.core.choose_auto_pool_cache_get(pool_key, minute, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_64_again }], stations, pool, choice).is_some(), "auto_pool_made still warm after 5 overview reads")
+  let _ = auto1
+
+  // Same-minute 64 -> 82 -> 64 without picking models in between rebinds models_made.raw via json_text_same.
+  let runs0 = o.core.choose.models_runs
+  let p3_82 = opr_profile(3, 82, 1797232200000L, 1797232200000L, borrowed=true)
+  let p3_64_b = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_82))
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64_b))
+  let _ = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+  let stable = if o.core.choose.models_runs == runs0 { 1 } else { 0 }
+  let ov_64_b = match o.core.choose_model_overview(st) { Some(v) => v; None => panic("ov_64_b none") }
+  let pool_key_b = choose_auto_pool_cache_key(CH_WS, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_64_b }])
+  let pool_hit = if o.core.choose_auto_pool_cache_get(pool_key_b, minute, [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov_64_b }], stations, pool, choice).is_some() { 1 } else { 0 }
+  let sourced_fast = if o.core.choose_cached_sourced_for(st, CH_WS, true, ov_64_b, minute, stations).is_some() { 1 } else { 0 }
+  let _ = o.core.choose_auto_pool_options(CH_WS, pool, choice)
+  opr_must(stable == 1 && pool_hit == 1 && sourced_fast == 1 && o.core.choose.models_runs == runs0, "64->82->64 expected stable=1 pool=1 sourcedFast=1, got " + stable.to_string() + "/" + pool_hit.to_string() + "/" + sourced_fast.to_string())
+
+  // kept_budget = 0 (cold SQLite slim read, stream kept cleared) must leave zero retained model_overviews / overlays after exiting scope.
+  o.core.events.rd.kept = None
+  o.core.overview_cache.kept_budget = 0
+  o.core.invalidate_overview_cache(st)
+  o.core.with_overview_read_scope(fn() {
+    let _ = o.core.choose_model_overview(st)
+  })
+  opr_must(o.core.overview_cache.model_overviews.length() == 0, "kept_budget=0 left zero model_overviews")
+  o.sh.dispose()
+}
+
+test "overview profile readings w2-143 r2-6: 401 invalidate_session, logout, and switch_account_db clear OverviewReadings and model_overviews" {
+  let check_cleared = fn(core : ClientCore, label : String) -> Unit {
+    opr_must(core.overview_readings.by.length() == 0, label + ": by cleared")
+    opr_must(core.overview_readings.profile_slots.length() == 0, label + ": profile_slots cleared")
+    opr_must(core.overview_readings.station_profiles_rev.length() == 0, label + ": station_profiles_rev cleared")
+    opr_must(core.overview_cache.model_overviews.length() == 0, label + ": model_overviews cleared")
+  }
+  let warm = fn(o : OchCore) -> Unit {
+    let st = och_st()
+    let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+    owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+    let _ = o.core.choose_model_overview(st)
+    opr_must(o.core.overview_readings.by.length() > 0 && o.core.overview_readings.profile_slots.length() > 0 && o.core.overview_readings.station_profiles_rev.length() > 0 && o.core.overview_cache.model_overviews.length() > 0, "warmed before reset")
+  }
+  // 1. 401 invalidate_session (same db.id)
+  let (o1, _) = opr_open("acct-opr-r2-6-401", 6)
+  warm(o1)
+  opr_must(o1.core.invalidate_session("u-alice", persist_accounts=false), "invalidate_session returned true")
+  check_cleared(o1.core, "invalidate_session")
+  o1.sh.dispose()
+
+  // 2. logout (switch_to_unauthenticated_db)
+  let (o2, _) = opr_open("acct-opr-r2-6-out", 6)
+  warm(o2)
+  let mem_h = match store::open_account_db(o2.sh.sh, ":memory:") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open mem db: " + e.message)
+  }
+  o2.core.switch_to_unauthenticated_db(mem_h.db)
+  check_cleared(o2.core, "logout")
+  o2.sh.dispose()
+
+  // 3. switch_account_db
+  let (o3, _) = opr_open("acct-opr-r2-6-sw", 6)
+  warm(o3)
+  seed_empty_account(o3.sh, "acct-opr-r2-6-sw2")
+  let next_h = match store::open_account_db(o3.sh.sh, "acct-opr-r2-6-sw2") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open next db: " + e.message)
+  }
+  match o3.core.switch_account_db(next_h.db, "u-alice") {
+    Ok(_) => ()
+    Err(e) => panic("switch_account_db: " + e)
+  }
+  check_cleared(o3.core, "switch_account_db")
+  o3.sh.dispose()
+}
+
+/// Two automatic-pool stations (`st1`, `st2`) on real SQLite with optional transient `sql.all` failure injection
+/// targeting `station_part_profiles` and its `station` overview fallback.
+fn opr_open_two_auto(name : String, fail_reads : Array[Int]) -> (OchCore, String) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let wrapped_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" && fail_reads[0] > 0 {
+        let q = match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if q.contains("station_part_profiles") || q.contains("s.kind = 'overview'") {
+          fail_reads[0] = fail_reads[0] - 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected transient profiled read failure" })
+        }
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = match store::open_account_db(wrapped_sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("overview profile readings: open two auto: " + e.message)
+  }
+  let st1 = och_st()
+  let st2 = CH_WS + "/st2"
+  let core = ClientCore::new(CH_WS, st1, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("overview profile readings: me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  core.events.rd.on_profiles_changed = fn(st : String) -> Unit { core.overview_profile_readings_changed(st) }
+  core.attach_station_transport(st2, SimStation::new(rt).transport(), workspace=CH_WS)
+  let ev2 = match core.station_events(st2) {
+    Some(ev) => ev
+    None => panic("overview profile readings: station_events(st2) none")
+  }
+  ev2.rd.on_profiles_changed = fn(st : String) -> Unit { core.overview_profile_readings_changed(st) }
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<6 {
+    ps.push(opr_profile(i, i + 1, 1797225000000L, 1797225000000L, borrowed=(i == 3)))
+  }
+  let auto_fields = sab_fields(ps)
+  auto_fields.push(("autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(true)), ("canEdit", base_codec::json_bool(true))])))
+  owf_whole(core, auto_fields)
+  let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    ev2.write_overview(b, base_codec::json_obj(auto_fields), [])
+  }))
+  for _ in 0..<16 {
+    core.pc_settle(CH_WS)
+  }
+  (OchCore::{ core, sh, rt, ps, sent: [] }, st2)
+}
+
+fn opr_clear_stream_kept(core : ClientCore, st2 : String) -> Unit {
+  core.events.rd.kept = None
+  core.events.rd.kept_base = None
+  match core.station_events(st2) {
+    Some(ev2) => {
+      ev2.rd.kept = None
+      ev2.rd.kept_base = None
+    }
+    None => ()
+  }
+}
+
+test "overview profile readings w2-143 r3-1: newChat two-station auto pool reuses full->kept_at_gen with 0 profiled SQL" {
+  let fail_reads = [0]
+  for vol in [false, true] {
+    let tag = if vol { "vol64" } else { "pers4" }
+    let (o, st2) = opr_open_two_auto("acct-opr-r3-1-" + tag, fail_reads)
+    let st1 = och_st()
+    if vol {
+      let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+      owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+      match o.core.station_events(st2) {
+        Some(ev2) => match ev2.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(p3_64) }]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic("r3-1 ev2 patch: " + e.message)
+        }
+        None => panic("r3-1 ev2 missing")
+      }
+    }
+    opr_clear_stream_kept(o.core, st2)
+    o.core.invalidate_overview_cache("")
+    o.core.overview_cache.reset_borrow("")
+    let _ = o.value(och_topic("overview", [("station", st1)]))
+    let _ = o.value(och_topic("overview", [("station", st2)]))
+    opr_must(o.core.overview_cache.kept.contains(st1) && o.core.overview_cache.kept.contains(st2), tag + ": kept warm after overview reads")
+    opr_must(o.core.overview_cache.model_overviews.length() == 0 && o.core.overview_cache.profiled_overviews.length() == 0, tag + ": model and profiled caches cold")
+    let from = o.sh.ran.length()
+    let page = o.value(och_topic("newChat", [("scope", CH_WS)]))
+    let profiled_sql = pcs_asked(o.sh, from, o.sh.ran.length(), "SELECT profiled IS NOT NULL")
+    opr_must(profiled_sql == 0, tag + ": expected 0 SELECT profiled IS NOT NULL on newChat, got " + profiled_sql.to_string())
+    opr_must(!present::cj_true(page, "waiting"), tag + ": newChat waiting=false")
+    let want_left = if vol { 36 } else { 96 }
+    let part1 = o.value(och_topic("stationPart", [("station", st1), ("part", "profiles")]))
+    let part2 = o.value(och_topic("stationPart", [("station", st2), ("part", "profiles")]))
+    opr_must(opr_profile_left(opr_find_profile(part1, "p-3")) == want_left, tag + ": st1 stationPart left=" + want_left.to_string())
+    opr_must(opr_profile_left(opr_find_profile(part2, "p-3")) == want_left, tag + ": st2 stationPart left=" + want_left.to_string())
+    o.sh.dispose()
+  }
+}
+
+test "overview profile readings w2-143 r3-2: transient profiled SQL failure never caches None and recovers automatically" {
+  for vol in [false, true] {
+    let tag = if vol { "vol64" } else { "pers4" }
+    let fail_reads = [0]
+    let (o, st2) = opr_open_two_auto("acct-opr-r3-2-" + tag, fail_reads)
+    let st1 = och_st()
+    if vol {
+      let p3_64 = opr_profile(3, 64, 1797228600000L, 1797228600000L, borrowed=true)
+      owf_event(o.core, "overview-patch", sab_profiles_patch(p3_64))
+      match o.core.station_events(st2) {
+        Some(ev2) => match ev2.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(p3_64) }]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic("r3-2 ev2 patch: " + e.message)
+        }
+        None => panic("r3-2 ev2 missing")
+      }
+    }
+    o.core.overview_cache.kept_budget = 0
+    opr_clear_stream_kept(o.core, st2)
+    o.core.invalidate_overview_cache("")
+    o.core.overview_cache.reset_borrow("")
+    fail_reads[0] = 2
+    o.core.with_overview_read_scope(fn() {
+      let got = o.core.overview_profiled_raw(st1)
+      opr_must(got.is_none(), tag + ": failed profiled read returned None")
+      opr_must(fail_reads[0] == 0, tag + ": both station_part_profiles and station fallback failed, left=" + fail_reads[0].to_string())
+      opr_must(o.core.overview_cache.profiled_overviews.get(st1).is_none(), tag + ": profiled_overviews did not cache Some(None)")
+      opr_must(o.core.overview_cache.profiled.get(st1).is_none(), tag + ": scoped profiled did not cache Some(None)")
+    })
+    // Without manual cache invalidation, subsequent newChat and stationPart reads recover cleanly.
+    let want_left = if vol { 36 } else { 96 }
+    let page = o.value(och_topic("newChat", [("scope", CH_WS)]))
+    opr_must(!present::cj_true(page, "waiting"), tag + ": newChat recovered waiting=false")
+    let part_a = o.value(och_topic("stationPart", [("station", st1), ("part", "profiles")]))
+    let part_b = o.value(och_topic("stationPart", [("station", st1), ("part", "profiles")]))
+    opr_must(opr_profile_left(opr_find_profile(part_a, "p-3")) == want_left, tag + ": first stationPart recovered left=" + want_left.to_string())
+    opr_must(opr_profile_left(opr_find_profile(part_b, "p-3")) == want_left, tag + ": second stationPart recovered left=" + want_left.to_string())
+    o.sh.dispose()
+  }
 }

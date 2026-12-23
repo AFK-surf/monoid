@@ -86,25 +86,38 @@ fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : bas
     Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
     None => false
   }
-  // Only reuse a decision on the exact raw object, after access and overlays have been checked.
-  let held = match self.overview_cache.model_overviews.get(addr) {
-    Some(m) => match m.ov {
-      Some(raw) if physical_equal(raw, overview) => Some(m)
-      _ => None
+  let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
+  // Only reuse a decision on the exact raw object (or its stamped ModelKept overlay with no edits), after access and overlays have been checked.
+  let held = if edits_empty {
+    match self.overview_cache.model_overviews.get(addr) {
+      Some(m) => if !self.overview_readings.has_station_profiles(self.db.id, addr) {
+        match m.ov {
+          Some(raw) if physical_equal(raw, overview) => Some(m)
+          _ => None
+        }
+      } else {
+        let (epoch, srev) = self.overview_readings.station_profiles_stamp_of(self.db.id, addr)
+        match m.overlaid {
+          Some((ep, rv, cached)) if ep == epoch && rv == srev && physical_equal(cached, overview) => Some(m)
+          _ => None
+        }
+      }
+      None => None
     }
-    None => None
+  } else {
+    None
   }
   let binding = if held.is_some() { base_codec::json_stringify(pm) } else { "" }
   match held {
     Some(m) => match m.bound {
-      Some((key, lang, was_joined, result)) if key == binding && lang == self.lang && was_joined == joined => return (result, true)
+      Some((bound_ov, key, lang, was_joined, result)) if physical_equal(bound_ov, overview) && key == binding && lang == self.lang && was_joined == joined => return (result, true)
       _ => ()
     }
     None => ()
   }
   let bound = present::station_runs_bound(overview, pm, scope_ws, joined, self.lang)
   match held {
-    Some(m) if binding.length() <= 1024 => m.bound = Some((binding, self.lang, joined, bound))
+    Some(m) if binding.length() <= 1024 => m.bound = Some((overview, binding, self.lang, joined, bound))
     _ => ()
   }
   (bound, read.is_some())

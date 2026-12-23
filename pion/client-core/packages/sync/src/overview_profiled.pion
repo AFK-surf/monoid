@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "present"
+import "sql"
 import "store"
 
 /// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
@@ -29,13 +30,20 @@ fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Opt
       let computed = match (if across { self.overview_cache.profiled_overviews.get(station) } else { None }) {
         Some(kept) => kept
         None => {
-          let made = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
-            Some(Some(full_ov)) => Some(project_overview_profiled(full_ov))
-            Some(None) => None
-            None => {
-              let v = store::station_view_part(self.db, station, "profiled")
-              if present::cj_is_obj(v) { Some(v) } else { None }
+          let (made, read_ok) = match (if scoped && self.overview_cache.full.contains(station) { self.overview_persisted_if_held(station) } else { None }) {
+            Some(Some(full_ov)) => (Some(project_overview_profiled(full_ov)), true)
+            Some(None) => (None, true)
+            None => match store::station_view_part_text_result(self.db, station, "profiled") {
+              sql::SqlResult::Err(_) => (None, false)
+              sql::SqlResult::Ok(Some(text)) => {
+                let v = store::station_part_parsed(text)
+                (if present::cj_is_obj(v) { Some(v) } else { None }, true)
+              }
+              sql::SqlResult::Ok(None) => (None, true)
             }
+          }
+          if !read_ok {
+            return None
           }
           if across {
             if self.overview_cache.profiled_overviews.length() >= 512 {
