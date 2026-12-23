@@ -1183,25 +1183,13 @@ fn new_offer_node(c : view::View, on : NewOn, style : ui::Style) -> Unit {
 }
 
 ///|
-/// The new-chat picture's drawable: in the Christmas season the machine's robot wears a Santa hat.
-fn new_scene_name(dark : Bool) -> String {
-  let xmas = sfnoel::winter_snow_on()
-  match (xmas, dark) {
-    (true, true) => "illus_new_chat_xmas_dark"
-    (true, false) => "illus_new_chat_xmas"
-    (false, true) => "illus_new_chat_dark"
-    (false, false) => "illus_new_chat"
-  }
-}
-
-///|
 /// The page's head (new_head's): the picture (as wide as `wide` says), what to do, where it starts (while its stations are read,
 /// a made-up one in its bones, still once what they wait on failed).
 fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   // (320 wide, 230 narrow: the same picture, its size bound to how the page is laid out)
   let own = local_first_is(on)
   if !own { c.pick(fn() { sf::theme().dark }, at_once=true, fn(a, dark) {
-    let name = new_scene_name(dark)
+    let name = if dark { "illus_new_chat_dark" } else { "illus_new_chat" }
     let w_now = fn() {
       if wide() {
         new_scene_w
@@ -1222,6 +1210,15 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   |> ignore
   c.box(fn(s) {
     sf::style_node(s, fn() { new_sub_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    // (in winter snow, clear of the hat on the composer's corner under them, however long the station's name)
+    if sfnoel::winter_snow_on() {
+      s.padding(.By(fn() {
+        let column = sf::dmin(new_column_w, (on.frame.width)() - 2.0 * new_column_in)
+        let clear = if wide() && new_hat_fits(column) { sfnoel::winter_snow_hat_room() } else { 0.0 }
+        (clear, 0.0, clear, ui::Space::px(.S2))
+      }), loc="src/sfpages/new_chat_node.pion@stillfail")
+      |> ignore
+    }
     if own {
       s.box(fn(b) {
         b.min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore

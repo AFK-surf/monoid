@@ -1,5 +1,8 @@
 import "collections"
+import "dmath"
 import "hostapi"
+import "motion"
+import "paint"
 import "sfbase"
 import "sf"
 import "signals"
@@ -15,7 +18,8 @@ import "view"
 //
 // Off, nothing of it exists: no node, no GPU object, no frame kept going (`winter_snow_on`). On, one pass-through
 // layer over the window (`winter_snow_overlay_node`) draws it all into one target: a frost pass per 13 cards (a
-// `CustomShader` reading each card's wipe mask tile) and one mesh batch for the crests, the flakes and the frost dust.
+// `CustomShader` reading each card's wipe mask tile), a strip per crest (another, reading its height field, run again only
+// as that changes) and one mesh batch that lays them, the flakes and the frost dust.
 // What a window keeps (the controls registered, each crest's snow and each card's wipe, by key, so a card scrolled away
 // and back keeps them) is that window's (`ui::WindowSlot`).
 
@@ -695,6 +699,8 @@ struct WsSite {
   crest : WsCrest
   frost : Option[WsFrost]
   radius : Double
+  ///| Whether a Santa hat hangs on its top left corner now (`snow_ledge`'s): no snow lies under it.
+  hat : () -> Bool
   mut gone : Bool
 }
 
@@ -762,12 +768,12 @@ fn WsWorld::frost_of(self : WsWorld, key : String) -> Option[WsFrost] {
 }
 
 ///|
-fn ws_register(v : view::View, lane : String, key : String, radius : Double, frosted : Bool) -> Option[WsFrost] {
+fn ws_register(v : view::View, lane : String, key : String, radius : Double, frosted : Bool, hat? : () -> Bool) -> Option[WsFrost] {
   let world = ws_world.untracked()
   let full = lane + "|" + key
   let crest = world.crest_of(full)
   let frost = if frosted { world.frost_of(full) } else { None }
-  let site = WsSite::{ lane, view: v, crest, frost, radius, gone: false }
+  let site = WsSite::{ lane, view: v, crest, frost, radius, hat: hat.unwrap_or(fn() { false }), gone: false }
   world.sites.push(site)
   v.owns(fn() {
     site.gone = true
@@ -786,11 +792,192 @@ fn ws_register(v : view::View, lane : String, key : String, radius : Double, fro
 }
 
 ///|
-/// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius`.
-/// Off (`winter_snow_on`), nothing.
-pub fn snow_ledge(v : view::View, key : String, radius? : Double) -> Unit {
+/// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius`; while
+/// `hat` says so a Santa hat hangs on its top left corner, the snow lying up against it. Off (`winter_snow_on`),
+/// nothing.
+pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> Bool) -> Unit {
   guard winter_snow_on() else { return }
-  ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false) |> ignore
+  // (the hat goes with the snow as the experiment is turned off under it)
+  let hat = match hat {
+    Some(shown) => Some(fn() { ws_on_tracked() && shown() })
+    None => None
+  }
+  ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat) |> ignore
+  match hat {
+    Some(shown) => ws_hat_node(v, shown)
+    None => ()
+  }
+}
+
+///| The Santa hat's width (pt), how far its picture reaches past its box's left edge and above its top one (its cuff
+///| lies along the round of the corner), and how much of that edge's start it covers.
+let ws_hat_w : Double = 72.0
+
+let ws_hat_out : Double = 14.0
+
+let ws_hat_up : Double = 42.0
+
+let ws_hat_covers : Double = 48.0
+
+///|
+/// How far in from the side of a control the hat hangs on what stands just over it keeps clear of the hat (pt), followed:
+/// 0 while there is no snow.
+pub fn winter_snow_hat_room() -> Double {
+  if ws_on_tracked() { ws_hat_w - ws_hat_out + 6.0 } else { 0.0 }
+}
+
+///| As the pointer comes over it the hat tips (radians, clockwise) about its cuff's lower end, up off the snow, and its
+///| tail with the bobble on it swings out (at first by about `ws_hat_flick`) and back after it, settling as a pendulum.
+let ws_hat_tip : Double = 0.1
+
+let ws_hat_flick : Double = 0.27
+
+///| The points of the hat's picture (in its own 100 wide) it moves about: the cuff's lower end, where the tail bends,
+///| and the hollow the tail goes round, which says how far along the tail a point is.
+let ws_hat_foot : (Double, Double) = (74.0, 77.0)
+
+let ws_hat_bend : (Double, Double) = (80.0, 21.0)
+
+let ws_hat_hollow : (Double, Double) = (66.0, 55.0)
+
+///|
+fn ws_smooth(lo : Double, hi : Double, v : Double) -> Double {
+  let t = ws_clamp((v - lo) / (hi - lo), 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+///|
+/// How much the point (x, y) of the hat's picture goes with its tail: 0 on the crown, 1 at the tail's end, the cloth
+/// between bending evenly round the hollow.
+fn ws_hat_along(x : Double, y : Double) -> Double {
+  let (dx, dy) = (x - ws_hat_hollow.0, y - ws_hat_hollow.1)
+  ws_smooth(0.15, 1.6, dmath::atan2(dx, -dy)) * ws_smooth(9.0, 19.0, (dx * dx + dy * dy).sqrt())
+}
+
+///| One shape of the hat as it hangs, and how much each of its points goes with the tail.
+struct WsHatPart {
+  shape : paint::Shape
+  along : Array[Array[Double]]
+}
+
+///|
+/// The hat's picture `name` cut for `scale` pixels a point, each outline a part of its own: the cloth first, then the
+/// cuff, then the bobble over both (it swings in front of the cuff), each of those two moving whole.
+fn ws_hat_parts(name : String, scale : Double) -> Array[WsHatPart] {
+  let cloth : Array[WsHatPart] = []
+  let cuff : Array[WsHatPart] = []
+  let bobble : Array[WsHatPart] = []
+  guard sf::drawable_vector(name) is Some(d) else { return cloth }
+  let k = ws_hat_w / d.w
+  for i, l in d.layers {
+    for o in l.outlines(k, scale) {
+      let pts = o.0
+      let mut left = ws_hat_w
+      let along : Array[Double] = []
+      let mut j = 0
+      while j + 1 < pts.length() {
+        left = left.min(pts[j])
+        along.push(ws_hat_along(pts[j] / k, pts[j + 1] / k))
+        j += 2
+      }
+      // (the picture's first three layers are the cloth and its folds, the others the white of the cuff and the bobble)
+      let (into, along) = if i < 3 {
+        (cloth, along)
+      } else if left / k > 50.0 {
+        (bobble, Array::make(along.length(), 1.0))
+      } else {
+        (cuff, Array::make(along.length(), 0.0))
+      }
+      into.push(WsHatPart::{ shape: paint::shape_of([o], fill=l.fill, even_odd=l.even_odd, stroke=l.stroke, width=l.width * k), along: [along] })
+    }
+  }
+  cloth.extend(cuff)
+  cloth.extend(bobble)
+  cloth
+}
+
+///|
+/// The hat's shapes tipped by `tip` with its tail swung by `swing` (radians, clockwise in its picture), turned over
+/// left to right: its picture's tail falls to the right, and it hangs on a left corner.
+fn ws_hat_shapes(parts : Array[WsHatPart], tip : Double, swing : Double) -> Array[paint::Shape] {
+  let k = ws_hat_w / 100.0
+  let (fx, fy) = (ws_hat_foot.0 * k, ws_hat_foot.1 * k)
+  let (bx, by) = (ws_hat_bend.0 * k, ws_hat_bend.1 * k)
+  let (tc, ts) = (dmath::cos(tip), dmath::sin(tip))
+  let out : Array[paint::Shape] = []
+  for p in parts {
+    let outlines : Array[(Array[Double], Bool)] = []
+    for n, o in p.shape.outlines {
+      let along = p.along[n]
+      let pts = Array::make(o.0.length(), 0.0)
+      for i, w in along {
+        let mut x = o.0[2 * i]
+        let mut y = o.0[2 * i + 1]
+        if w > 0.0 && swing != 0.0 {
+          let (c, s) = (dmath::cos(swing * w), dmath::sin(swing * w))
+          let (dx, dy) = (x - bx, y - by)
+          x = bx + dx * c - dy * s
+          y = by + dx * s + dy * c
+        }
+        let (dx, dy) = (x - fx, y - fy)
+        pts[2 * i] = ws_hat_w - (fx + dx * tc - dy * ts)
+        pts[2 * i + 1] = fy + dx * ts + dy * tc
+      }
+      outlines.push((pts, o.1))
+    }
+    out.push(paint::shape_of(outlines, fill=p.shape.fill, even_odd=p.shape.even_odd, stroke=p.shape.stroke, width=p.shape.width))
+  }
+  out
+}
+
+///|
+/// The hat on `v`'s top left corner while it is `shown`: a picture alone, it takes no press and no room. It tips and
+/// swings as the pointer comes over it and drops back as it goes; still where motion is reduced.
+fn ws_hat_node(v : view::View, shown : () -> Bool) -> Unit {
+  v.show(shown, at_once=true, fn(h) {
+    let tip = motion::NodeWay::new(0.0)
+    let swing = motion::NodeWay::new(0.0)
+    h
+    .over(.Is(true), edges=(Some(-ws_hat_out), Some(-ws_hat_up), None, None), loc=ws_loc)
+    .points(.Is(false))
+    .presses(.Is(false))
+    |> ignore
+    h.reacts(fn() { ui::reduced_motion() }, fn(reduced) {
+      if reduced {
+        tip.put(0.0, loc=ws_loc)
+        swing.put(0.0, loc=ws_loc)
+      }
+    }, at_start=false)
+    h.reacts(fn() { h.pointer_within() }, fn(over) {
+      guard !signals::untracked(ui::reduced_motion) else { return }
+      let loose = motion::spring(ratio=0.18, stiffness=95.0, threshold=0.003)
+      if over {
+        tip.go(h, ws_hat_tip, motion::spring(ratio=0.5, stiffness=260.0, threshold=0.001), loc=ws_loc)
+        swing.go(h, 0.0, loose, velocity=-ws_hat_flick * 12.0, loc=ws_loc)
+      } else {
+        tip.go(h, 0.0, motion::spring(ratio=0.55, stiffness=220.0, threshold=0.001), loc=ws_loc)
+        swing.go(h, 0.0, loose, velocity=ws_hat_flick * 6.0, loc=ws_loc)
+      }
+    }, at_start=false)
+    h.pick(fn() { sf::theme().dark }, at_once=true, fn(a, dark) {
+      let name = if dark { "snow_hat_dark" } else { "snow_hat" }
+      let cut : signals::Ref[Option[(Double, Array[WsHatPart])]] = signals::ref_new(None)
+      a.width(.Is(Some(ws_hat_w)), loc=ws_loc).height(.Is(Some(sf::drawable_height(name, ws_hat_w))), loc=ws_loc) |> ignore
+      a.shapes(.By(fn() {
+        let scale = a.pixel_scale()
+        let parts = match cut.v {
+          Some((s, parts)) if s == scale => parts
+          _ => {
+            let parts = ws_hat_parts(name, scale)
+            cut.v = Some((scale, parts))
+            parts
+          }
+        }
+        ws_hat_shapes(parts, tip.shown(a), swing.shown(a))
+      }), loc=ws_loc)
+      |> ignore
+    }, loc=ws_loc)
+  }, loc=ws_loc)
 }
 
 ///|
@@ -1006,10 +1193,36 @@ struct WsPlace {
   sw : Double
   sh : Double
   radius : Double
+  ///| Where the snow on its top edge begins: its left side, or the hat's cuff.
+  snow_from : Double
   top_seen : Bool
   crest : WsCrest
   frost : Option[WsFrost]
 }
+
+///|
+/// One crest as last drawn: its height field and the snow made of it, both on the GPU, and what they were made from
+/// (drawn again only as one of those changes).
+struct WsCrestCache {
+  ///| Its control's view: two controls may share a crest (one chat's composers in two panes), each its own size.
+  of : view::NodeId
+  field : ui::ShaderTarget
+  snow : ui::ShaderTarget
+  bytes : Bytes
+  made_of : Array[Double]
+  mut seen : Bool
+  mut ok : Bool
+}
+
+///| The strip a crest is drawn in: how far it reaches past its control's sides, above its top edge and below it (pt),
+///| and the height its field's full red stands for, of the crest's depth.
+let ws_strip_side : Double = 6.0
+
+let ws_strip_up : Double = 24.0
+
+let ws_strip_down : Double = 18.0
+
+let ws_field_full : Double = 1.5
 
 ///|
 struct WsCardCache {
@@ -1043,7 +1256,7 @@ struct WsEngine {
   frost_sh : ui::CustomShader
   atlas_tgt : ui::ShaderTarget
   bokeh_tgt : ui::ShaderTarget
-  crest_tgt : ui::ShaderTarget
+  crest_caches : Array[WsCrestCache]
   pointer_tgt : ui::ShaderTarget
   mask_tgt : ui::ShaderTarget
   blur_tmp : Option[ui::ShaderTarget]
@@ -1138,14 +1351,13 @@ fn WsEngine::new(
   let ph = (h * q).ceil().to_int()
   let atlas_tgt = ui::ShaderTarget::new(512, 512, mipmaps=true)
   let bokeh_tgt = ui::ShaderTarget::new(64, 64)
-  let crest_tgt = ui::ShaderTarget::new(256, 128)
   let pointer_tgt = ui::ShaderTarget::new(128, 128)
   let mw = ws_mask_tiles_x * ws_mask_tile_w
   let mh = ws_mask_tiles_y * ws_mask_tile_h
   let mask_tgt = ui::ShaderTarget::new(mw, mh)
   let blur_tmp = if frost_on { Some(ui::ShaderTarget::new(1, 1)) } else { None }
   let out_tgt = ui::ShaderTarget::new(pw, ph)
-  let targets = [atlas_tgt, bokeh_tgt, crest_tgt, pointer_tgt, mask_tgt, out_tgt]
+  let targets = [atlas_tgt, bokeh_tgt, pointer_tgt, mask_tgt, out_tgt]
   let mut ok = true
   for t in targets {
     ok = ok && t.is_alive()
@@ -1154,7 +1366,7 @@ fn WsEngine::new(
     Some(bt) => ok = ok && bt.is_alive()
     None => ()
   }
-  ok = ok && shaders[0].run(atlas_tgt) && shaders[1].run(bokeh_tgt) && shaders[2].run(crest_tgt) && shaders[3].run(pointer_tgt)
+  ok = ok && shaders[0].run(atlas_tgt) && shaders[1].run(bokeh_tgt) && shaders[3].run(pointer_tgt)
   if !ok {
     for s in shaders {
       s.destroy()
@@ -1188,7 +1400,7 @@ fn WsEngine::new(
     frost_sh: shaders[5],
     atlas_tgt,
     bokeh_tgt,
-    crest_tgt,
+    crest_caches: [],
     pointer_tgt,
     mask_tgt,
     blur_tmp,
@@ -1273,9 +1485,14 @@ fn WsEngine::dispose(self : WsEngine) -> Unit {
   self.pointer_sh.destroy()
   self.blur_sh.destroy()
   self.frost_sh.destroy()
-  for t in [self.atlas_tgt, self.bokeh_tgt, self.crest_tgt, self.pointer_tgt, self.mask_tgt, self.out_tgt] {
+  for t in [self.atlas_tgt, self.bokeh_tgt, self.pointer_tgt, self.mask_tgt, self.out_tgt] {
     t.destroy()
   }
+  for c in self.crest_caches {
+    c.field.destroy()
+    c.snow.destroy()
+  }
+  self.crest_caches.clear()
   match self.blur_tmp {
     Some(bt) => bt.destroy()
     None => ()
@@ -1348,44 +1565,6 @@ fn WsEngine::quad(
 }
 
 ///|
-/// A quad with each corner's own UV (a strip's piece whose edges are not level).
-fn WsEngine::quad_uv(
-  self : WsEngine,
-  xa : Double,
-  ya : Double,
-  ua : Double,
-  va : Double,
-  xb : Double,
-  yb : Double,
-  ub : Double,
-  vb : Double,
-  xc : Double,
-  yc : Double,
-  uc : Double,
-  vc : Double,
-  xd : Double,
-  yd : Double,
-  ud : Double,
-  vd : Double,
-) -> Unit {
-  if self.nv + 4 > self.max_quads * 4 || self.ni + 6 > self.max_quads * 6 {
-    return
-  }
-  let rel = self.nv - self.cmd_v
-  self.vert(xa, ya, ua, va)
-  self.vert(xb, yb, ub, vb)
-  self.vert(xc, yc, uc, vc)
-  self.vert(xd, yd, ud, vd)
-  self.indices[self.ni + 0] = rel
-  self.indices[self.ni + 1] = rel + 1
-  self.indices[self.ni + 2] = rel + 2
-  self.indices[self.ni + 3] = rel
-  self.indices[self.ni + 4] = rel + 2
-  self.indices[self.ni + 5] = rel + 3
-  self.ni += 6
-}
-
-///|
 fn WsEngine::begin(self : WsEngine) -> Unit {
   self.cmd_v = self.nv
   self.cmd_i = self.ni
@@ -1448,6 +1627,7 @@ fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
               sw,
               sh,
               radius: s.radius.min(bh * 0.5).min(bw * 0.5),
+              snow_from: bx - ox + (if signals::untracked(s.hat) { ws_hat_covers } else { 0.0 }),
               top_seen,
               crest: s.crest,
               frost: s.frost,
@@ -1546,7 +1726,7 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
       let t = k.to_double() / steps.to_double()
       let cx = ax + dx * t
       let cy = ay + dy * t
-      if cy < top || cy > bottom || cx < p.bx - 6.0 || cx > p.bx + p.bw + 6.0 {
+      if cy < top || cy > bottom || cx < p.snow_from - (if p.snow_from > p.bx { 0.0 } else { 6.0 }) || cx > p.bx + p.bw + 6.0 {
         continue
       }
       let u = (cx - p.bx) / p.bw
@@ -1566,7 +1746,7 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
     self.loose = (self.loose - n.to_double()).min(1.0)
     for _j in 0..<n {
       // (spread along the whole stretch just swept, not heaped at its middle)
-      let sx = ws_clamp(self.rng.next(lo=at_lo - 8.0, hi=at_hi + 8.0), p.bx + 4.0, p.bx + p.bw - 4.0)
+      let sx = ws_clamp(self.rng.next(lo=at_lo - 8.0, hi=at_hi + 8.0), p.snow_from + 4.0, p.bx + p.bw - 4.0)
       let u = (sx - p.bx) / p.bw
       let sy = p.by - p.crest.height_at(u) * self.rng.next(lo=0.2, hi=0.9)
       self.emit_bit(sx, sy, dir_x, false)
@@ -2011,6 +2191,86 @@ fn WsEngine::ensure_card_blur(self : WsEngine, p : WsPlace, f : WsFrost, dark : 
 }
 
 ///|
+/// The snow of each crest seen, made again where its heights, its control's size or the theme changed, drawn over its
+/// control; those of controls no longer seen let go of.
+fn WsEngine::draw_crests(self : WsEngine, places : Array[WsPlace], dark : Bool) -> Unit {
+  for c in self.crest_caches {
+    c.seen = false
+  }
+  for p in places {
+    if !p.top_seen {
+      continue
+    }
+    let cc = self.crest_cache(p.view.id())
+    cc.seen = true
+    let sw = p.bw + 2.0 * ws_strip_side
+    let sh = ws_strip_up + ws_strip_down
+    let full = p.crest.cap * ws_field_full
+    let made_of = [sw, sh, ws_strip_side, ws_strip_up, p.bw, p.radius, p.snow_from - p.bx, full, (ws_key_hash(p.crest.key) & 255).to_double(), if dark { 1.0 } else { 0.0 }, self.q, ws_cells.to_double()]
+    let mut same = cc.ok
+    for i in 0..<ws_cells {
+      let v = (ws_clamp(p.crest.h[i] * p.crest.lump[i] / full, 0.0, 1.0) * 255.0 + 0.5).floor().to_int().to_byte()
+      if cc.bytes[i * 4] != v {
+        cc.bytes[i * 4] = v
+        same = false
+      }
+    }
+    for i in 0..<made_of.length() {
+      if cc.made_of[i] != made_of[i] {
+        cc.made_of[i] = made_of[i]
+        same = false
+      }
+    }
+    if !same {
+      cc.snow.resize((sw * self.q).ceil().to_int(), (sh * self.q).ceil().to_int())
+      self.ins1[0] = cc.field.texture_id()
+      cc.ok = cc.field.upload_rgba(cc.bytes, ws_cells, 1) && self.crest_sh.run(cc.snow, uniforms=cc.made_of, inputs=self.ins1)
+    }
+    if cc.ok {
+      let x = p.bx - ws_strip_side
+      let y = p.by - ws_strip_up
+      self.begin()
+      self.quad(x, y, x + sw, y, x + sw, y + sh, x, y + sh, 0.0, 0.0, 1.0, 1.0)
+      self.finish(cc.snow.texture_id(), hostapi::mesh_blend_premul, 1.0, 1.0, 1.0, 1.0)
+    }
+  }
+  let mut i = 0
+  while i < self.crest_caches.length() {
+    if self.crest_caches[i].seen {
+      i += 1
+    } else {
+      self.crest_caches[i].field.destroy()
+      self.crest_caches[i].snow.destroy()
+      collections::arr_remove(self.crest_caches, i) |> ignore
+    }
+  }
+}
+
+///|
+fn WsEngine::crest_cache(self : WsEngine, of : view::NodeId) -> WsCrestCache {
+  for c in self.crest_caches {
+    if c.of == of {
+      return c
+    }
+  }
+  let bytes = Bytes::new(ws_cells * 4)
+  for i in 0..<ws_cells {
+    bytes[i * 4 + 3] = (255).to_byte()
+  }
+  let made = WsCrestCache::{
+    of,
+    field: ui::ShaderTarget::new(ws_cells, 1),
+    snow: ui::ShaderTarget::new(1, 1),
+    bytes,
+    made_of: Array::make(12, -1.0),
+    seen: true,
+    ok: false,
+  }
+  self.crest_caches.push(made)
+  made
+}
+
+///|
 fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced~ : Bool) -> Unit {
   self.nv = 0
   self.ni = 0
@@ -2068,69 +2328,9 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
     }
   }
 
-  // 2. the crests: their contact shadow, an outline on light grounds, the snow
-  let crest_tid = self.crest_tgt.texture_id()
-  let segs = 96
-  for layer in 0..<3 {
-    if !self.crests_on || (layer == 1 && dark) {
-      continue
-    }
-    self.begin()
-    for p in places {
-      if !p.top_seen {
-        continue
-      }
-      let r = p.radius
-      let x0 = p.bx
-      let x1 = p.bx + p.bw
-      let mut prev : Option[(Double, Double, Double, Double, Double)] = None
-      for j in 0..=segs {
-        let t = j.to_double() / segs.to_double()
-        let x = x0 + p.bw * t
-        // (on the rounded corners the snow sits on the arc, thinning to nothing at the side)
-        let dl = (x0 + r) - x
-        let dr = x - (x1 - r)
-        let drop = if dl > 0.0 && r > 0.0 {
-          r - (r * r - dl * dl).max(0.0).sqrt()
-        } else if dr > 0.0 && r > 0.0 {
-          r - (r * r - dr * dr).max(0.0).sqrt()
-        } else {
-          0.0
-        }
-        let edge = (x - x0).min(x1 - x)
-        let taper = ws_ss(0.0, r * 1.15 + 3.0, edge)
-        let base = p.by + drop
-        let ht = p.crest.height_at(t) * taper
-        let top = base - ht
-        let u = 0.03 + 0.94 * t
-        match prev {
-          Some((px, pbase, ptop, pu, pht)) =>
-          if ht > 0.05 || pht > 0.05 {
-            match layer {
-              0 => {
-                let sa = 1.4 + 2.4 * (pht / p.crest.cap).min(1.0)
-                let sb = 1.4 + 2.4 * (ht / p.crest.cap).min(1.0)
-                self.quad_uv(px, pbase + 0.2, pu, 0.51, x, base + 0.2, u, 0.51, x, base + 0.2 + sb, u, 0.99, px, pbase + 0.2 + sa, pu, 0.99)
-              }
-              1 => self.quad_uv(px, ptop - 0.9, pu, 0.01, x, top - 0.9, u, 0.01, x, base + 0.6, u, 0.49, px, pbase + 0.6, pu, 0.49)
-              _ => self.quad_uv(px, ptop, pu, 0.01, x, top, u, 0.01, x, base + 0.9, u, 0.49, px, pbase + 0.9, pu, 0.49)
-            }
-          }
-          None => ()
-        }
-        prev = Some((x, base, top, u, ht))
-      }
-    }
-    match layer {
-      0 => self.finish(crest_tid, premul, if dark { 0.85 } else { 0.42 }, 1.0, 1.0, 1.0)
-      1 => self.finish(crest_tid, premul, 0.55, 0.50, 0.60, 0.74)
-      _ =>
-      if dark {
-        self.finish(crest_tid, premul, 1.0, 0.97, 0.98, 1.0)
-      } else {
-        self.finish(crest_tid, premul, 1.0, 0.95, 0.97, 1.0)
-      }
-    }
+  // 2. the crests, each a strip of its own over its control's top edge
+  if self.crests_on {
+    self.draw_crests(places, dark)
   }
 
   // 3. the flakes, by how strongly each shows: crisp ones from the atlas, the blurred (far and near) ones as bokeh

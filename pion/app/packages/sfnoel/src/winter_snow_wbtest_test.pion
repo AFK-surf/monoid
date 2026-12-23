@@ -439,3 +439,221 @@ test "winter_snow_overlay_creates_zero_nodes_while_off_and_mounts_on_toggle" {
   ws_check(off_let_go > 0, "unmounts overlay cleanly when toggled back off")
   ws_check(!winter_snow_on(), "snow remains off after cleanup")
 }
+
+test "winter_snow_hat_hangs_only_while_shown_and_the_snow_begins_at_it" {
+  sfbase::christmas_recap_feature.set(true)
+  let shown = signals::signal(false, same=fn(a, b) { a == b })
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(90.0)), loc=ws_loc).margin(.Is((40.0, 80.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "hat-test", radius=24.0, hat=fn() { shown.get() })
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=900.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  let begins = fn() -> Double {
+    for p in ws_places(ws_lane_main, 0.0, 0.0) {
+      if p.crest.key.ends_with("hat-test") {
+        return p.snow_from - p.bx
+      }
+    }
+    -1.0
+  }
+  t.draw()
+  ws_check(begins() == 0.0, "without the hat the snow lies from the start of the edge")
+  t.tree_frames_from_now()
+  shown.set(true)
+  t.draw()
+  let mut made = 0
+  for f in t.tree_frames() {
+    made = made + f.made
+  }
+  ws_check(made > 0, "the hat is made as it is shown")
+  ws_check(begins() == ws_hat_covers, "the snow begins at the hat's cuff")
+  ws_check(winter_snow_hat_room() > ws_hat_covers, "what stands over it keeps clear of the hat")
+  // (the experiment turned off under it: the hat goes with the snow)
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  let mut let_go = 0
+  for f in t.tree_frames() {
+    let_go = let_go + f.let_go
+  }
+  ws_check(let_go > 0, "the hat is let go of as the snow is turned off")
+  ws_check(begins() == 0.0 && winter_snow_hat_room() == 0.0, "nothing kept clear of a hat that is gone")
+}
+
+///| How far the farthest of `b`'s points stands from the same one of `a`'s.
+fn ws_shapes_apart(a : Array[paint::Shape], b : Array[paint::Shape]) -> Double {
+  let mut most = 0.0
+  for i, s in a {
+    for j, o in s.outlines {
+      for k, v in o.0 {
+        most = most.max((v - b[i].outlines[j].0[k]).abs())
+      }
+    }
+  }
+  most
+}
+
+test "winter_snow_hat_tips_whole_and_its_tail_alone_swings" {
+  for name in ["snow_hat", "snow_hat_dark"] {
+    let parts = ws_hat_parts(name, 2.0)
+    let still = ws_hat_shapes(parts, 0.0, 0.0)
+    ws_check(ws_shapes_apart(still, ws_hat_shapes(parts, 0.0, 0.0)) == 0.0, "still, it is as it hangs")
+    let k = ws_hat_w / 100.0
+    let swung = ws_hat_shapes(parts, 0.0, -ws_hat_flick)
+    for i, p in parts {
+      let moved = ws_shapes_apart([still[i]], [swung[i]])
+      let w = p.along[0][0]
+      if i >= 3 && w == 0.0 {
+        ws_check(moved == 0.0, "the cuff stays as the tail swings")
+      }
+      if i >= 3 && w == 1.0 {
+        ws_check(moved > 8.0 * k, "the bobble swings, got \{moved}")
+      }
+    }
+    ws_check(parts[parts.length() - 1].along[0][0] == 1.0, "the bobble is drawn over the cuff")
+    ws_check(ws_hat_along(20.0, 40.0) == 0.0 && ws_hat_along(74.0, 56.0) < 0.05 && ws_hat_along(88.0, 66.0) == 1.0, "the crown stays, the tail's end goes whole")
+  }
+}
+
+///| Samples of the packets a hand sweeping at `speeds` (one a frame of 1/120 s) makes, one ear's.
+fn ws_heard(s : WsSound, targets : Array[Double]) -> Array[Double] {
+  let out : Array[Double] = []
+  for t in targets {
+    let pkt = s.packet(t)
+    let mut i = 0
+    while i < pkt.length() {
+      let v = pkt[i].to_int() | (pkt[i + 1].to_int() << 8)
+      out.push((if v >= 32768 { v - 65536 } else { v }).to_double())
+      i += 4
+    }
+  }
+  out
+}
+
+test "winter_snow_sound_is_soft_and_dies_away" {
+  let s = WsSound::new()
+  let targets = Array::make(50, 1.0)
+  targets.extend(Array::make(75, 0.0))
+  let x = ws_heard(s, targets)
+  let mut peak = 0.0
+  let mut jump = 0.0
+  let mut power = 0.0
+  let mut change = 0.0
+  for i in 1..<48000 {
+    let d = x[i] - x[i - 1]
+    peak = peak.max(x[i].abs())
+    jump = jump.max(d.abs())
+    power += x[i] * x[i]
+    change += d * d
+  }
+  ws_check(peak > 5000.0 && peak < 16000.0, "heard on a laptop's speakers, a brush of snow, not an alert: \{peak}")
+  // (white noise changes by 1.4 of its loudness from one sample to the next, a sharp grain by as much as its peak)
+  ws_check((change / power).sqrt() < 0.16, "nearly nothing high in it: \{(change / power).sqrt()}")
+  ws_check(jump < peak * 0.2, "no sample stands out: \{jump} of \{peak}")
+  let mut first = 0.0
+  for i in 0..<480 {
+    first = first.max(x[i].abs())
+  }
+  ws_check(first < peak * 0.05, "it comes in softly: \{first}")
+  let mut last = 0.0
+  for i in (x.length() - 480)..<x.length() {
+    last = last.max(x[i].abs())
+  }
+  ws_check(last <= 8.0, "silent by its end: \{last}")
+}
+
+test "winter_snow_sound_keeps_a_queue_ahead_and_plays_out_before_it_stops" {
+  let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, w=100.0, h=100.0, platform=0, loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail")
+  t.set_stream_audio(true)
+  let s = WsSound::new()
+  let dt = 1.0 / 120.0
+  let fed = fn(what : String) -> Int {
+    let mut n = 0
+    for l in t.stream_fed(s.stream.id()) {
+      if l.contains(what) {
+        n += 1
+      }
+    }
+    n
+  }
+  s.tick(dt, 0.0)
+  ws_check(!s.live, "nothing swept, nothing heard")
+  // (a mouse told less often than frames are drawn: every other frame says no speed)
+  for i in 0..<120 {
+    s.tick(dt, if i % 2 == 0 { 700.0 } else { 0.0 })
+    ws_check(s.ahead >= wss_ahead - 0.001, "the queue never runs low: \{s.ahead}")
+  }
+  let packets = fed("audio bytes=3840")
+  ws_check(packets >= 50 && packets <= 56, "a second of sound for a second swept: \{packets}")
+  ws_check(fed("audio bytes=0") == 0, "never stopped while it is swept")
+  let mut n = 0
+  while s.live && n < 400 {
+    s.tick(dt, 0.0)
+    n += 1
+  }
+  ws_check(!s.live && fed("audio bytes=0") == 1, "over once, its queue played out")
+  ws_check(n > 60 && n < 240, "dying away within two seconds: \{n} frames")
+}
+
+test "winter_snow_hat_snaps_still_when_reduced_motion_turns_on" {
+  sfbase::christmas_recap_feature.set(true)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(90.0)), loc=ws_loc).margin(.Is((40.0, 80.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "hat-rm-test", radius=24.0, hat=fn() { true })
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=900.0,
+    h=400.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let rest_due = tree.due_count()
+  let hx = 40.0 - ws_hat_out + ws_hat_w * 0.5
+  let hy = 80.0 - ws_hat_up + sf::drawable_height("snow_hat", ws_hat_w) * 0.5
+  // 1. Hover starts the hat's tip/swing ways.
+  t.move_to(hx, hy)
+  t.draw()
+  ws_check(tree.due_count() > rest_due, "hover starts hat motion")
+  // 2. Turning reduced motion on mid-hover cancels the ways and snaps the hat still.
+  t.set_reduce_motion(true)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "reduced motion cancels hat motion mid-hover")
+  // 3. Moving off and back on while reduced motion is on starts nothing.
+  t.move_to(800.0, 350.0)
+  t.draw()
+  t.move_to(hx, hy)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "no hat motion while reduced motion is on")
+  // 4. Turning reduced motion back off while outside does not flick the hat.
+  t.move_to(800.0, 350.0)
+  t.draw()
+  t.set_reduce_motion(false)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "turning reduced motion off outside does not flick the hat")
+  // 5. Turning reduced motion on during the return swing also cancels it.
+  t.move_to(hx, hy)
+  t.draw()
+  t.move_to(800.0, 350.0)
+  t.draw()
+  ws_check(tree.due_count() > rest_due, "leaving hat starts return swing")
+  t.set_reduce_motion(true)
+  t.draw()
+  ws_check(tree.due_count() == rest_due && t.at_rest(), "reduced motion cancels return swing")
+  t.set_reduce_motion(false)
+  sfbase::christmas_recap_feature.set(false)
+}

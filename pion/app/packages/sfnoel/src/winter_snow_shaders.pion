@@ -101,31 +101,100 @@ fn ws_bokeh_shader_src() -> String {
 }
 
 ///|
-/// The snow crest strip (256 x 128): its top half (v 0..0.5) the crest's body (a cold white lit top, a pale ice-blue
-/// body, sparkling grain, an anti-aliased top edge), its bottom half (v 0.5..1) the contact shadow under it, falling
-/// off from the crest's foot. Premultiplied.
+/// The snow on one control's top edge, worked out for each pixel in points of its own (`p`, from the control's top left
+/// corner), so its grain is as fine on a wide control as on a narrow one: soft mounds over the height field, a lip of
+/// it hanging over the edge, lit from above and the left, its underside in cold shade, and its shadow on the control.
+/// `invar_tex0` = its height field (`cells` x 1, red, of `u1.w` pt). `u0 = (strip_w, strip_h, left, top)`, the strip in
+/// points and where the control's corner is in it; `u1 = (control_w, radius, snow_from, height_full)`;
+/// `u2 = (seed, dark, px_per_pt, cells)`. Premultiplied.
 fn ws_crest_shader_src() -> String {
   noel_common_glsl() +
+  "float ws_n1(float x, float k) {\n" +
+  "  return noel_vnoise(vec2(x, k));\n" +
+  "}\n" +
+  "float ws_arc(float x, float w, float r) {\n" +
+  "  float d = max(max(r - x, x - (w - r)), 0.0);\n" +
+  "  return r - sqrt(max(r * r - d * d, 0.0));\n" +
+  "}\n" +
   "vec4 invar_frag(vec2 uv) {\n" +
-  "  if (uv.y < 0.5) {\n" +
-  "    float v = uv.y * 2.0;\n" +
-  "    vec2 g = uv * vec2(256.0, 64.0);\n" +
-  "    float grain = noel_vnoise(g * 0.55) * 0.6 + noel_vnoise(g * 1.7) * 0.4;\n" +
-  "    vec3 top = vec3(1.0, 1.0, 1.0);\n" +
-  "    vec3 body = vec3(0.84, 0.90, 0.98);\n" +
-  "    vec3 shade = vec3(0.62, 0.72, 0.90);\n" +
-  "    vec3 col = mix(top, body, smoothstep(0.05, 0.85, v));\n" +
-  "    col = mix(col, shade, smoothstep(0.55, 1.0, v) * 0.6);\n" +
-  "    col *= 0.95 + 0.07 * grain;\n" +
-  "    float glint = step(0.93, noel_hash12(floor(g * 0.8))) * (1.0 - smoothstep(0.0, 0.75, v));\n" +
-  "    float fine = step(0.975, noel_hash12(floor(g * 1.9) + vec2(7.0, 3.0))) * (1.0 - smoothstep(0.0, 0.9, v)) * 0.5;\n" +
-  "    col = min(col + vec3(0.40, 0.40, 0.42) * (glint + fine), vec3(1.0, 1.0, 1.0));\n" +
-  "    float a = smoothstep(0.0, 0.10, v) * (0.92 + 0.08 * grain);\n" +
-  "    return vec4(col * a, a);\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy - u0.zw;\n" +
+  "  float w = u1.x;\n" +
+  "  float r = u1.y;\n" +
+  "  float sd = u2.x;\n" +
+  "  float dark = u2.y;\n" +
+  "  float q = u2.z;\n" +
+  "  float cells = u2.w;\n" +
+  "  vec3 tops = vec3(0.0, 0.0, 0.0);\n" +
+  "  vec3 lows = vec3(0.0, 0.0, 0.0);\n" +
+  "  float deep = 0.0;\n" +
+  "  for (int i = 0; i < 3; i++) {\n" +
+  "    float x = p.x + (float(i) - 1.0) * 0.75;\n" +
+  "    float c = clamp(x / w, 0.0, 1.0) * (cells - 1.0);\n" +
+  "    float ci = min(floor(c), cells - 2.0);\n" +
+  "    float t = c - ci;\n" +
+  "    float hh = 0.0;\n" +
+  "    for (int j = 0; j < 4; j++) {\n" +
+  "      float fj = float(j);\n" +
+  "      float at = clamp(ci + fj - 1.0, 0.0, cells - 1.0);\n" +
+  "      float o = 1.0 - t;\n" +
+  "      float b = o * o * o;\n" +
+  "      if (j == 1) { b = 3.0 * t * t * t - 6.0 * t * t + 4.0; }\n" +
+  "      if (j == 2) { b = 3.0 * o * o * o - 6.0 * o * o + 4.0; }\n" +
+  "      if (j == 3) { b = t * t * t; }\n" +
+  "      hh += b / 6.0 * invar_tex0(vec2((at + 0.5) / cells, 0.5)).r;\n" +
+  "    }\n" +
+  "    hh *= u1.w;\n" +
+  "    float some = smoothstep(0.4, 6.0, hh);\n" +
+  "    hh += some * ((ws_n1(x / 46.0, sd) - 0.45) * 6.4 + (ws_n1(x / 17.0, sd + 9.0) - 0.5) * 3.0 + (ws_n1(x / 6.0, sd + 17.0) - 0.5) * 0.5);\n" +
+  "    float side = min(x, w - x);\n" +
+  "    hh *= smoothstep(r * 0.14, r * 1.25 + 2.0, side);\n" +
+  "    if (u1.z > 0.5) {\n" +
+  "      float k = clamp((u1.z + 11.0 - x) / 11.0, 0.0, 1.0);\n" +
+  "      hh *= sqrt(1.0 - k * k);\n" +
+  "    }\n" +
+  "    hh = max(hh, 0.0);\n" +
+  "    float lip = smoothstep(2.0, 8.0, hh) * smoothstep(r * 0.3, r * 1.1, side) * (0.8 + 2.6 * ws_n1(x / 9.0, sd + 31.0) * ws_n1(x / 23.0, sd + 41.0) + 3.0 * smoothstep(0.52, 0.9, ws_n1(x / 26.0, sd + 53.0)));\n" +
+  "    float base = ws_arc(x, w, r);\n" +
+  "    if (i == 0) { tops.x = base - hh; lows.x = base + lip; }\n" +
+  "    if (i == 1) { tops.y = base - hh; lows.y = base + lip; deep = hh; }\n" +
+  "    if (i == 2) { tops.z = base - hh; lows.z = base + lip; }\n" +
   "  }\n" +
-  "  float w = clamp((uv.y - 0.5) * 2.0, 0.0, 1.0);\n" +
-  "  float s = pow(1.0 - w, 2.2) * 0.6;\n" +
-  "  return vec4(0.0, 0.0, 0.0, s);\n" +
+  "  float mt = (tops.z - tops.x) / 1.5;\n" +
+  "  float ml = (lows.z - lows.x) / 1.5;\n" +
+  "  float from_top = (p.y - tops.y) / sqrt(1.0 + mt * mt) + (noel_vnoise(p * 1.3 + vec2(sd, 0.0)) - 0.5) * 0.4;\n" +
+  "  float from_low = (lows.y - p.y) / sqrt(1.0 + ml * ml);\n" +
+  "  float there = smoothstep(0.15, 1.2, deep);\n" +
+  "  float cov = clamp(0.5 + from_top * q, 0.0, 1.0) * clamp(0.5 + from_low * q, 0.0, 1.0) * there;\n" +
+  "  vec2 g = p + vec2(sd * 13.0, sd * 7.0);\n" +
+  "  float bump = noel_fbm3(g * 0.15) - noel_fbm3((g + vec2(1.5, 1.9)) * 0.15);\n" +
+  "  float fine = noel_vnoise(g * 0.9) - noel_vnoise((g + vec2(0.5, 0.6)) * 0.9);\n" +
+  "  float inner = max(from_top, 0.0);\n" +
+  "  float under = max(from_low, 0.0);\n" +
+  "  float lit = 0.70 + 0.28 * exp(-inner / 5.0) - 0.52 * exp(-under / 3.2);\n" +
+  "  lit += clamp(-mt, -0.7, 0.7) * 0.34 * exp(-inner / 7.0);\n" +
+  "  lit += clamp(ml, -0.7, 0.7) * 0.16 * exp(-under / 4.0);\n" +
+  "  lit += bump * 0.44 + fine * 0.07;\n" +
+  "  vec3 white = mix(vec3(1.0, 1.0, 1.0), vec3(0.975, 0.985, 1.0), dark);\n" +
+  "  vec3 body = mix(vec3(0.905, 0.935, 0.975), vec3(0.850, 0.892, 0.950), dark);\n" +
+  "  vec3 shade = mix(vec3(0.700, 0.775, 0.885), vec3(0.500, 0.580, 0.720), dark);\n" +
+  "  vec3 col = mix(shade, body, smoothstep(0.10, 0.60, lit));\n" +
+  "  col = mix(col, white, smoothstep(0.58, 0.95, lit));\n" +
+  "  col += (noel_hash12(floor(g * q)) - 0.5) * 0.022;\n" +
+  "  vec2 gc = floor(g / 2.4);\n" +
+  "  vec2 gf = fract(g / 2.4) - vec2(0.5, 0.5);\n" +
+  "  float gl = step(0.972, noel_hash12(gc + vec2(3.0, 11.0))) * exp(-dot(gf, gf) * 26.0);\n" +
+  "  col += vec3(1.0, 1.0, 1.0) * gl * mix(0.10, 0.22, dark);\n" +
+  "  col = clamp(col, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0));\n" +
+  "  float base_here = ws_arc(p.x, w, r);\n" +
+  "  float in_box = clamp((p.y - base_here) * q, 0.0, 1.0) * step(0.0, p.x) * step(p.x, w);\n" +
+  "  float dusk = exp(-max(p.y - lows.y, 0.0) / 2.4) * smoothstep(1.0, 6.0, deep) * in_box * mix(0.17, 0.50, dark);\n" +
+  "  float rim = exp(-max(-from_top, 0.0) / 0.7) * step(p.y, tops.y + 1.0) * there * mix(0.34, 0.0, dark);\n" +
+  "  vec4 back = vec4(mix(vec3(0.20, 0.28, 0.44), vec3(0.01, 0.015, 0.03), dark) * dusk, dusk);\n" +
+  "  back = back * (1.0 - rim) + vec4(vec3(0.56, 0.65, 0.79) * rim, rim);\n" +
+  "  return vec4(col * cov, cov) + back * (1.0 - cov);\n" +
   "}\n"
 }
 
@@ -272,16 +341,16 @@ fn ws_frost_shader_src() -> String {
   "  frost_col += vec3(spark, spark, spark) * 0.9;\n" +
   "  frost_a = min(1.0, frost_a + spark * 0.6);\n" +
   "  float glint = clr * (1.0 - clr) * 4.0 * smoothstep(0.02, 0.2, m);\n" +
-  "  vec3 gl_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
+  "  vec3 glint_c = mix(vec3(0.70, 0.82, 0.96), vec3(0.88, 0.96, 1.0), dark);\n" +
   "  if (u1.w > 0.5) {\n" +
   "    vec3 blurred = invar_tex1(lu).rgb;\n" +
   "    vec3 covered = frost_col + blurred * (1.0 - frost_a);\n" +
-  "    vec3 out_col = covered * frost + gl_c * glint * 0.32;\n" +
+  "    vec3 out_col = covered * frost + glint_c * glint * 0.32;\n" +
   "    float out_a = min(1.0, frost + glint * 0.24);\n" +
   "    return vec4(out_col, out_a) * cov;\n" +
   "  }\n" +
   "  float thin = mix(1.0, (0.18 + 0.56 * rim) * 0.62, reduced);\n" +
-  "  vec3 out_col = (frost_col * frost + gl_c * glint * 0.32) * thin;\n" +
+  "  vec3 out_col = (frost_col * frost + glint_c * glint * 0.32) * thin;\n" +
   "  float out_a = min(1.0, frost_a * frost + glint * 0.24) * thin;\n" +
   "  return vec4(out_col, out_a) * cov;\n" +
   "}\n"
