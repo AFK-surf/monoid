@@ -35,22 +35,32 @@ pub fn local_slack_bots(data : String, want_ws : String, home_ws : String) -> Ar
   out
 }
 
+/// Which of one bot's records is called: this station's, then the Hub's (it answers with every station down), then any;
+/// of two alike, the one kept under the id it is served by, as an old id's may say no user or runtime.
+fn SlackBot::rank(self : SlackBot, hub : String) -> Int {
+  let place = if self.station == "" { 4 } else if self.station == hub { 2 } else { 0 }
+  if self.base_id == self.serves { place + 1 } else { place }
+}
+
 /// `bots` with each bot once. A connect that moved is kept under its old and its new id, and one Slack user may be served
-/// by a station and the Hub at once: the same bot, whichever is called. This station's goes first, then the Hub's (it
-/// answers with every station down), then the first kept.
+/// by a station and the Hub at once: the same bot, by the record ranked first, whatever order they are kept in.
 fn slack_bots_once(bots : Array[SlackBot], hub : String) -> Array[SlackBot] {
-  let out : Array[SlackBot] = []
+  let mut out : Array[SlackBot] = []
   for b in bots {
-    let mut at = -1
-    for i in 0..<out.length() {
-      let o = out[i]
-      if (o.station == b.station && o.serves == b.serves) || (b.user != "" && o.user == b.user) { at = i; break }
+    let mut best = b
+    let mut placed = false
+    let next : Array[SlackBot] = []
+    let mut at = 0
+    for o in out {
+      if (o.station == b.station && o.serves == b.serves) || (b.user != "" && o.user == b.user) {
+        if o.rank(hub) >= best.rank(hub) { best = o }
+        if !placed { placed = true; at = next.length(); next.push(o) }
+      } else {
+        next.push(o)
+      }
     }
-    if at < 0 {
-      out.push(b)
-    } else if out[at].station != "" && (b.station == "" || (b.station == hub && out[at].station != hub)) {
-      out[at] = b
-    }
+    if placed { next[at] = best } else { next.push(b) }
+    out = next
   }
   out
 }

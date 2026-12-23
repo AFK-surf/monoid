@@ -152,21 +152,24 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
   // One bot a station and the Hub both serve is one bot, the Hub's.
   pca_learn_bot(data, "gem@st-b", "st-b", "", "Gem-Bot", "U2", "agy")
   pca_learn_bot(data, "gem-77@hub.ws_a", "hub", "gem-77", "Gem-Bot", "U2", "agy")
-  // One moved to the Hub is kept under its old id too, whose description may say no user.
-  pca_learn_bot(data, "gpt@st-b", "hub", "gpt-88", "GPT-Bot", "", "codex")
+  // One moved to the Hub is kept under its old id too, first here, whose description says no user and no runtime.
+  pca_learn_bot(data, "gpt@st-b", "hub", "gpt-88", "GPT-Bot", "", "")
   pca_learn_bot(data, "gpt-88@hub.ws_a", "hub", "gpt-88", "GPT-Bot", "U3", "codex")
   debug_assert(pca_pick(data, "claude-bot", "", "agy") == "ember@st-b at st-b", "by name")
   debug_assert(pca_pick(data, "Gem-Bot", "", "claude") == "gem-77@hub.ws_a at hub", "served twice: the Hub's")
-  debug_assert(pca_pick(data, "GPT-Bot", "", "claude").ends_with(" at hub"), "kept under two ids")
+  debug_assert(pca_pick(data, "GPT-Bot", "", "claude") == "gpt-88@hub.ws_a at hub", "kept under two ids")
   debug_assert(pca_pick(data, "gem@st-b", "ember", "claude") == "gem@st-b at st-b", "a whole id is that one")
   debug_assert(pca_pick(data, "GEM", "", "claude") == "gem@st-b at st-b", "by id alone, any case")
   debug_assert(pca_pick(data, "", "ember", "agy") == "ember@st-b at st-b", "the chat's own, moved, before its runtime's")
   debug_assert(pca_pick(data, "", "chat", "agy") == "gem-77@hub.ws_a at hub", "bound to the runtime, served twice")
-  debug_assert(pca_pick(data, "", "chat", "codex").ends_with(" at hub"), "bound to the runtime, kept under two ids")
+  debug_assert(pca_pick(data, "", "chat", "codex") == "gpt-88@hub.ws_a at hub", "bound to the runtime, kept under two ids")
   let said = pca_pick(data, "", "chat", "grok")
   debug_assert(said.starts_with("refused: multiple Slack bots available (ember@st-b (Claude-Bot), ") && !said.contains("gem@st-b") && !said.contains("far@st-c") && !said.contains("fs@st-b"), "names each once: " + said)
   debug_assert(pca_pick(data, "Far-Bot", "", "claude").starts_with("refused: no enabled Slack bot matching Far-Bot"), "another workspace's bot")
   debug_assert(pca_pick(data, "fs", "", "claude").starts_with("refused: "), "a Feishu connect")
+  // A station's record that shares only the user, and an old id's that shares only the connect, are one bot still.
+  pca_learn_bot(data, "gpt-old@st-c", "st-c", "", "GPT-Bot", "U3", "codex")
+  debug_assert(pca_pick(data, "GPT-Bot", "", "claude") == "gpt-88@hub.ws_a at hub", "kept three times")
   // The call reaches the serving station (no mesh here), not this station's config.
   for args in [pca_args([("bot", "Claude-Bot")]), pca_args([])] {
     match pca_resolve(db, data, args, true, "ember") {
