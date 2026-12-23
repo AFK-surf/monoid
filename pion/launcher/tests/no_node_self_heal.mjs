@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, unwatchFile, watch, watchFile, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
@@ -85,6 +85,17 @@ async function scenario(n) {
   const starts = () => read(data + "/starts").split("\n");
   const crash = build => put(data + "/crash-" + build, "1");
   mkdirSync(run + "pion-last-good", { recursive: true });
+  // Pair fs.watch with fs.watchFile (as e2e/move.ts does) so macOS FSEvents startup cannot drop writes.
+  const watchedFiles = [
+    run + "pion-last-good/meta.json",
+    run + "station.json",
+    run + "launcher-events.jsonl",
+    run + "drained",
+    run + "update.exit",
+  ];
+  const pending = new Set();
+  const notify = () => { for (const fn of [...pending]) fn(); };
+  for (const file of watchedFiles) watchFile(file, { persistent: false, interval: 50 }, notify);
   put(data + "/config.json", '{"engine":"pion","http":{"port":0}}');
   const checks = [];
   let server, child, done, log = "", requests = 0, downloads = 0, origin = "";
@@ -125,6 +136,7 @@ async function scenario(n) {
   }
   function expect(label, predicate) {
     return new Promise((resolve, reject) => {
+      let settled = false;
       const watchers = [run, run + "pion-last-good"].map(dir => watch(dir, check));
       const timeout = AbortSignal.timeout(15000);
       timeout.onabort = () => finish(new Error(label));
@@ -132,7 +144,10 @@ async function scenario(n) {
       active.once("exit", died);
       function died() { finish(new Error("launcher exited before " + label)); }
       function finish(error) {
+        if (settled) return;
+        settled = true;
         timeout.onabort = null;
+        pending.delete(check);
         active.off("exit", died);
         for (const watcher of watchers) watcher.close();
         if (error) reject(error); else resolve();
@@ -140,6 +155,7 @@ async function scenario(n) {
       function check() {
         try { if (predicate()) finish(); } catch (e) { finish(e); }
       }
+      pending.add(check);
       check();
     });
   }
@@ -224,9 +240,10 @@ async function scenario(n) {
     assert.doesNotMatch(log, /Node |ENOENT.*node/);
     console.log("no Node scenario", n, "passed", starts(), { requests, downloads });
   } catch (e) {
-    console.error(n, log, events(), read(run + "update.log"));
+    console.error(n, log, events(), read(run + "pion-last-good/meta.json"), read(run + "update.log"));
     throw e;
   } finally {
+    for (const file of watchedFiles) unwatchFile(file, notify);
     server?.close();
     await stop();
   }
