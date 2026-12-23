@@ -74,6 +74,7 @@ function fakeHub(opts: {
   session?: { key: string; connect: string; runtime: string; ws: string | null };
   threadSessions?: { session: string; connect: string }[];
   threadAt?: (surface: string, channel: string, threadTs: string) => { id: number } | null;
+  threadOfMessage?: (surface: string, channel: string, ts: string) => { threadTs: string } | null;
   noRemoteHook?: boolean;
   chats?: Record<string, { botName?: () => string; api?: (method: string, params: Record<string, unknown>) => Promise<unknown> }>;
 }): Hub {
@@ -103,7 +104,7 @@ function fakeHub(opts: {
     surface: () => "slack:T_PEER",
     store: {
       getSession: (k: string) => (k === session.key ? session : null),
-      threadOfMessage: () => null,
+      threadOfMessage: opts.threadOfMessage ?? (() => null),
       threadAt: opts.threadAt ?? (() => (threadSessions.length > 0 ? { id: 1 } : null)),
       threadSessions: () => threadSessions,
       openThread: () => ({ id: 1 }),
@@ -207,7 +208,7 @@ test("same-route Hub conflict keeps one route in past, exposes only current Hub 
     assert.equal(slackConnectsSame(routes, "old@st-a", "was@st-c"), false);
     assert.equal(pickStr(routes, "Bot-new", "", ""), "new@hub.ws_a at hub");
     assert.ok(pickStr(routes, "Bot-old", "", "").startsWith("refused: no Slack bot "));
-    assert.ok(pickStr(routes, "old@st-a", "", "").startsWith("refused: no Slack bot "));
+    assert.ok(pickStr(routes, "old@st-a", "", "").includes("conflicts with a newer route"));
     assert.equal(pickStr(routes, "was@st-c", "", ""), "was@st-c at st-c");
 
     // Different team with empty botUser MUST still conflict; same team with empty botUser merges.
@@ -363,4 +364,82 @@ test("CMFT channel is internal unless an external connect shares that id, Remote
     slackApi(legacyHub, "s2", "chat.postMessage", { channel: "C7", thread_ts: "7.1", text: "hi" }, null, "new@hub.ws_a"),
     /another session's conversation/,
   );
+});
+
+test("slackApi resolves threadOfMessage across legacy alias surfaces, refuses exact past IDs, and validates explicit via", async () => {
+  const remote: [string, Remote][] = [
+    ["old@st-a", { station: HUB_PEER, connectId: "new", described: desc("slack", "ws_a", "Old", "U1", "claude") }],
+    ["new@hub.ws_a", { station: HUB_PEER, connectId: "new", described: desc("slack", "ws_a", "New", "U2", "claude") }],
+  ];
+  let called = 0;
+  const countApi = { botName: () => "", api: async () => { called += 1; return { ok: true }; } };
+  // P1-1: Reply ts 7.5 exists only under legacy surface slack:old@st-a (root 7.1); reactions.add via new@hub.ws_a or default must be refused.
+  const aliasReplyHub = fakeHub({
+    remote,
+    chats: { "new@hub.ws_a": countApi, "old@st-a": countApi },
+    session: { key: "s2", connect: "chat", runtime: "claude", ws: "ws_a" },
+    threadOfMessage: (s, ch, ts) => (s === "slack:old@st-a" && ch === "C7" && ts === "7.5" ? { threadTs: "7.1" } : null),
+    threadAt: (s, ch, ts) => (s === "slack:old@st-a" && ch === "C7" && ts === "7.1" ? { id: 42 } : null),
+    threadSessions: [{ session: "s1", connect: "old@st-a" }],
+  });
+  await assert.rejects(
+    slackApi(aliasReplyHub, "s2", "reactions.add", { channel: "C7", timestamp: "7.5", name: "eyes" }, null, "new@hub.ws_a"),
+    /another session's conversation/,
+  );
+  await assert.rejects(
+    slackApi(aliasReplyHub, "s2", "reactions.add", { channel: "C7", timestamp: "7.5", name: "eyes" }, null, null),
+    /another session's conversation/,
+  );
+  await assert.rejects(
+    slackApi(aliasReplyHub, "s2", "reactions.add", { channel: "C7", timestamp: "7.5", name: "eyes" }, "new@hub.ws_a", null),
+    /another session's conversation/,
+  );
+  assert.equal(called, 0, "alias reply write checks must refuse before calling Slack API");
+
+  // P1-2: Exact ID in `past` must refuse instead of falling back by short id to a different peer bot (old@b -> U3).
+  const remoteWithPeer: [string, Remote][] = [
+    ["old", { station: HUB_PEER, connectId: "new", described: desc("slack", "ws_a", "Old", "U1", "claude") }],
+    ["new@hub.ws_a", { station: HUB_PEER, connectId: "new", described: desc("slack", "ws_a", "New", "U2", "claude") }],
+    ["old@st-b", { station: "st-b", described: desc("slack", "ws_a", "Other", "U3", "claude") }],
+  ];
+  const pastFallbackHub = fakeHub({
+    remote: remoteWithPeer,
+    session: { key: "s-past", connect: "old", runtime: "claude", ws: "ws_a" },
+  });
+  assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", null), /conflicts with a newer route/);
+  assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", "old"), /conflicts with a newer route/);
+
+  // P1-3: Explicit `via` (from `to`) must reject past-only (with active replacement or both conflicted) and non-Slack connects with zero calls.
+  const pastViaHub = fakeHub({
+    remote,
+    chats: { "old@st-a": countApi, "new@hub.ws_a": countApi },
+    session: { key: "s-via", connect: "chat", runtime: "claude", ws: "ws_a" },
+  });
+  await assert.rejects(
+    slackApi(pastViaHub, "s-via", "auth.test", {}, "old@st-a", null),
+    /conflicts with a newer route/,
+  );
+  const bothConflicted: [string, Remote][] = [
+    ["a@hub.ws_a", { station: HUB_PEER, connectId: "wire-x", described: desc("slack", "ws_a", "A", "U1", "claude") }],
+    ["b@hub.ws_a", { station: HUB_PEER, connectId: "wire-x", described: desc("slack", "ws_a", "B", "U2", "claude") }],
+  ];
+  const bothHub = fakeHub({
+    remote: bothConflicted,
+    chats: { "a@hub.ws_a": countApi, "b@hub.ws_a": countApi },
+    session: { key: "s-both", connect: "chat", runtime: "claude", ws: "ws_a" },
+  });
+  await assert.rejects(
+    slackApi(bothHub, "s-both", "auth.test", {}, "a@hub.ws_a", null),
+    /conflicts with a newer route/,
+  );
+  const nonSlackHub = fakeHub({
+    remote: [["fs@st-b", { station: "st-b", described: desc("feishu", "ws_a", "Feishu", "ou_1", "claude") }]],
+    chats: { "fs@st-b": countApi },
+    session: { key: "s-fs", connect: "chat", runtime: "claude", ws: "ws_a" },
+  });
+  await assert.rejects(
+    slackApi(nonSlackHub, "s-fs", "auth.test", {}, "fs@st-b", null),
+    /not a Slack connect/,
+  );
+  assert.equal(called, 0, "past-only and non-Slack via must make zero API calls");
 });
