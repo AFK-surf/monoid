@@ -1,64 +1,251 @@
 import "http"
+import "js_json"
 
-// P2-3: Slack bot resolution matching station/src/tools/slack.ts priority:
-// explicit `to`/`connect` > session's own Slack connect > `bot` (by id or name) > runtime-bound Slack connect > sole enabled.
-pub fn find_slack_connect_cfg(
-  data : String,
-  explicit_id : String,
-  bot_arg : String,
-  session_connect : String,
-  session_runtime : String,
-  want_ws : String,
-  home_ws : String,
-) -> Result[LiveConnectConfig, String] {
-  let all = read_connects_config_path(data)
-  if explicit_id != "" {
-    return find_connect_cfg_in_data(data, "slack", explicit_id, want_ws, home_ws)
+/// A Slack bot of a workspace that slack_api may call as: a connect of this station's (`station` ""), or one another
+/// station or the Hub serves, called by its `id`. `ids` is every id it is kept under here, each with the one it had before
+/// it moved; `past` those it may be known by that say another bot now, so that it is not called by them. `serves` is
+/// what the one serving it tells it by: the Hub's connector id, else its whole id (a station may serve two of one short
+/// id that came from two others). `team` and `bot_user` are its Slack team and user where known.
+pub struct SlackBot {
+  pub id : String
+  pub ids : Array[(String, String)]
+  pub past : Array[(String, String)]
+  pub station : String
+  pub serves : String
+  pub names : Array[String]
+  pub runtime : String
+  pub team : String
+  pub bot_user : String
+}
+
+/// Its Slack user, "" unless its team is known too.
+fn SlackBot::user(self : SlackBot) -> String { if self.team != "" && self.bot_user != "" { self.team + "/" + self.bot_user } else { "" } }
+
+/// Whether two of `records` say another Slack team or another user.
+fn slack_bots_differ(records : Array[SlackBot]) -> Bool {
+  let mut team = ""
+  let mut bot_user = ""
+  for r in records {
+    if (team != "" && r.team != "" && r.team != team) || (bot_user != "" && r.bot_user != "" && r.bot_user != bot_user) { return true }
+    if r.team != "" { team = r.team }
+    if r.bot_user != "" { bot_user = r.bot_user }
   }
-  let in_ws : Array[LiveConnectConfig] = []
-  for c in all {
-    if c.kind != "slack" { continue }
+  false
+}
+
+fn SlackBot::said(self : SlackBot) -> String {
+  for n in self.names { if n != "" { return self.id + " (" + n + ")" } }
+  self.id
+}
+
+fn slack_bots_said(bots : Array[SlackBot]) -> String {
+  let out : Array[String] = []
+  for b in bots { out.push(b.said()) }
+  out.join(", ")
+}
+
+/// This station's enabled Slack connects of `want_ws`.
+pub fn local_slack_bots(data : String, want_ws : String, home_ws : String) -> Array[SlackBot] {
+  let out : Array[SlackBot] = []
+  for c in read_connects_config_path(data) {
+    if c.kind != "slack" || !c.enabled { continue }
     let eff_ws = if c.workspace != "" { c.workspace } else { home_ws }
     if want_ws != "" && eff_ws != want_ws { continue }
-    if !c.enabled { continue }
-    in_ws.push(c)
+    out.push(SlackBot::{id:c.id,ids:[(c.id, c.id)],past:[],station:"",serves:c.id,names:[c.name,c.bot_name],runtime:c.bind_runtime,team:"",bot_user:""})
   }
-  if session_connect != "" && session_connect != "chat" {
-    for c in in_ws {
-      if c.id == session_connect { return Ok(c) }
+  out
+}
+
+/// Whether `self` is `o` told on by a station that kept it under its whole id (`id@origin@station`) and says no user: one
+/// that says its own is never joined to a record that does not.
+fn SlackBot::told_on_from(self : SlackBot, o : SlackBot) -> Bool {
+  if self.user() != "" { return false }
+  for a in self.ids {
+    if !a.1.contains("@") { continue }
+    for b in o.ids { if a.1 == b.0 { return true } }
+  }
+  false
+}
+
+/// Which of one bot's records is called: this station's, then the Hub's (it answers with every station down), then any;
+/// of those alike, one that says its user, then the first by id.
+fn SlackBot::goes_before(self : SlackBot, o : SlackBot, hub : String) -> Bool {
+  let rank = fn(b : SlackBot) -> Int { if b.station == "" { 2 } else if b.station == hub { 1 } else { 0 } }
+  if rank(self) != rank(o) { return rank(self) > rank(o) }
+  if (self.user() != "") != (o.user() != "") { return self.user() != "" }
+  js_json::js_less(self.id, o.id)
+}
+
+/// Whether this record is of the Hub's connector itself (`connectId@hub.workspace`), which says who it is now. One kept
+/// under another id says who it was when it was kept.
+fn SlackBot::is_current(self : SlackBot, hub : String) -> Bool { self.station == hub && self.id.starts_with(self.serves + "@" + hub + ".") }
+
+/// One bot of its records: the one that goes before the others, with the ids and names of them all, their user, and a
+/// runtime it does not say itself where the others that say one agree. Of records that differ in who it is, only the
+/// Hub's own and those of its user say how it is called, none where there is none: the ids of the others are `past`.
+fn slack_bot_of(records : Array[SlackBot], hub : String) -> SlackBot {
+  let several = slack_bots_differ(records)
+  let mut now = ""
+  if several { for r in records { if r.is_current(hub) { now = r.user() } } }
+  let called : Array[SlackBot] = []
+  let past : Array[(String, String)] = []
+  for r in records {
+    for i in r.past { past.push(i) }
+    if r.ids.length() > 0 && (!several || r.is_current(hub) || (now != "" && r.user() == now)) { called.push(r) } else { for i in r.ids { past.push(i) } }
+  }
+  if called.length() == 0 {
+    let r = records[0]
+    return SlackBot::{id:r.id,ids:[],past,station:r.station,serves:r.serves,names:[],runtime:"",team:"",bot_user:""}
+  }
+  let mut best = called[0]
+  for r in called { if r.goes_before(best, hub) { best = r } }
+  let ids : Array[(String, String)] = []
+  let names : Array[String] = []
+  for n in best.names { names.push(n) }
+  let mut said = ""
+  let mut agreed = true
+  let mut team = ""
+  let mut bot_user = ""
+  for r in called {
+    if r.team != "" { team = r.team }
+    if r.bot_user != "" { bot_user = r.bot_user }
+    for i in r.ids { ids.push(i) }
+    for n in r.names { if !names.contains(n) { names.push(n) } }
+    if r.runtime != "" {
+      if said == "" { said = r.runtime }
+      if said != r.runtime { agreed = false }
     }
   }
-  if bot_arg != "" {
-    for c in in_ws {
-      if c.id == bot_arg { return Ok(c) }
+  let runtime = if best.runtime != "" { best.runtime } else if agreed { said } else { "" }
+  SlackBot::{id:best.id,ids,past,station:best.station,serves:best.serves,names,runtime,team,bot_user}
+}
+
+/// `bots` with those `same` joins, straight or through others, made one; where that would make one of two users, only if
+/// `sure`.
+fn slack_bots_joined(bots : Array[SlackBot], hub : String, sure : Bool, same : (SlackBot, SlackBot) -> Bool) -> Array[SlackBot] {
+  let mut groups : Array[Array[SlackBot]] = []
+  for b in bots {
+    let joined : Array[SlackBot] = []
+    let next : Array[Array[SlackBot]] = []
+    let mut placed = false
+    for g in groups {
+      let mut related = false
+      for o in g { if same(o, b) { related = true } }
+      if related {
+        if !placed { placed = true; next.push(joined) }
+        for o in g { joined.push(o) }
+      } else {
+        next.push(g)
+      }
     }
-    let want_lo = http::ascii_lower(bot_arg)
-    let by_name : Array[LiveConnectConfig] = []
-    for c in in_ws {
-      if c.name != "" && http::ascii_lower(c.name) == want_lo { by_name.push(c) }
-    }
-    if by_name.length() == 1 { return Ok(by_name[0]) }
-    if by_name.length() > 1 {
-      let ids : Array[String] = []
-      for c in by_name { ids.push(c.id) }
-      return Err("multiple Slack bots named " + bot_arg + " (" + ids.join(", ") + "): pass its id")
-    }
-    return Err("no enabled Slack bot matching " + bot_arg + " in this workspace")
+    if !placed { next.push(joined) }
+    joined.push(b)
+    groups = next
   }
+  let out : Array[SlackBot] = []
+  for g in groups {
+    if sure || !slack_bots_differ(g) { out.push(slack_bot_of(g, hub)) } else { for b in g { out.push(b) } }
+  }
+  out
+}
+
+/// The bots `records` are of, each once, whatever order they are kept in. One that moved is kept under its old and new
+/// ids, and a station and the Hub may both serve it. The surest sign goes first, so that a record that says no user has
+/// its user before it is joined by less: one station serves both under one id (one route and one token, whoever a record
+/// kept from before says it was), both say one user, one is the other told on.
+pub fn slack_bots_once(records : Array[SlackBot], hub : String) -> Array[SlackBot] {
+  let served = slack_bots_joined(records, hub, true, fn(a : SlackBot, b : SlackBot) -> Bool { a.station == b.station && a.serves == b.serves })
+  let known = slack_bots_joined(served, hub, false, fn(a : SlackBot, b : SlackBot) -> Bool { a.user() != "" && a.user() == b.user() })
+  slack_bots_joined(known, hub, false, fn(a : SlackBot, b : SlackBot) -> Bool { a.told_on_from(b) || b.told_on_from(a) })
+}
+
+/// Slack bots `bots` narrowed to those `fits` says.
+fn slack_bots_where(bots : Array[SlackBot], fits : (SlackBot) -> Bool) -> Array[SlackBot] {
+  let out : Array[SlackBot] = []
+  for b in bots { if fits(b) { out.push(b) } }
+  out
+}
+
+/// The one bot `bots` holds, this station's own before others alike; None where there are none or several.
+fn one_slack_bot(bots : Array[SlackBot]) -> Option[SlackBot] {
+  if bots.length() == 1 { return Some(bots[0]) }
+  let here = slack_bots_where(bots, fn(b : SlackBot) -> Bool { b.station == "" })
+  if here.length() == 1 { Some(here[0]) } else { None }
+}
+
+/// The bots of `bots` a chat's or a thread's connect id may be: the one kept under it, else those that had it before they
+/// moved to another station or the Hub (the same id with an `@origin` now). An id this station's config has (`own_here`,
+/// one turned off or taken out since too) is that connect's alone: another station's of the same id is another bot.
+pub fn own_slack_bots(bots : Array[SlackBot], own : String, own_here~ : Bool = false) -> Array[SlackBot] {
+  for b in bots { for i in b.ids { if i.0 == own { return [b] } } }
+  if own_here { return [] }
+  slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+    for i in b.ids { if i.1 == own { return true } }
+    false
+  })
+}
+
+/// The bots of `bots` that may hold a thread kept under the connect id `id`, by an id they are called by or a past one.
+fn slack_bots_holding(bots : Array[SlackBot], id : String) -> Array[SlackBot] {
+  let exact = slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+    for i in b.ids { if i.0 == id { return true } }
+    for i in b.past { if i.0 == id { return true } }
+    false
+  })
+  if exact.length() > 0 { return exact }
+  slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+    for i in b.ids { if i.1 == id { return true } }
+    for i in b.past { if i.1 == id { return true } }
+    false
+  })
+}
+
+/// Whether the connect ids `a` and `b` may be one bot's of `bots`.
+pub fn slack_connects_same(bots : Array[SlackBot], a : String, b : String) -> Bool {
+  if a == b { return true }
+  for x in slack_bots_holding(bots, a) { for y in slack_bots_holding(bots, b) { if x.station == y.station && x.serves == y.serves { return true } } }
+  false
+}
+
+/// conversations.ts `slackConnectOf`, over the workspace's bots (each once) wherever they are served: `bot` by any of its
+/// ids or names (any case), before anything else; else the chat's own Slack connect (`own`), never another in its place;
+/// else, for a chat with none (""), this station's one bot, the one bound to the chat's runtime, or the only one. Several
+/// that fit alike are refused, naming those to choose from.
+pub fn pick_slack_bot(kept : Array[SlackBot], bot : String, own : String, session_runtime : String, own_here~ : Bool = false) -> Result[SlackBot, String] {
+  let bots = slack_bots_where(kept, fn(b : SlackBot) -> Bool { b.ids.length() > 0 })
+  let known = if bots.length() == 0 { "none" } else { slack_bots_said(bots) }
+  if bot != "" {
+    for b in bots { for i in b.ids { if i.0 == bot { return Ok(b) } } }
+    let wanted = http::ascii_lower(bot)
+    // (an id without its origin is no surer than a name: another station's of that id never hides one here so named)
+    let found = slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+      for i in b.ids { if http::ascii_lower(i.0) == wanted || http::ascii_lower(i.1) == wanted { return true } }
+      for n in b.names { if n != "" && http::ascii_lower(n) == wanted { return true } }
+      false
+    })
+    match one_slack_bot(found) { Some(b) => return Ok(b); None => () }
+    if found.length() > 1 {
+      return Err("multiple Slack bots named " + bot + " (" + slack_bots_said(found) + "): pass its id")
+    }
+    return Err("no enabled Slack bot matching " + bot + " in this workspace; bot is one of: " + known)
+  }
+  if own != "" {
+    let mine = own_slack_bots(bots, own, own_here=own_here)
+    if mine.length() == 1 { return Ok(mine[0]) }
+    if mine.length() > 1 {
+      return Err("this chat's Slack connect " + own + " may be any of several (" + slack_bots_said(mine) + "): pass bot to choose one")
+    }
+    return Err("this chat's Slack connect " + own + " is not enabled in this workspace: pass bot, one of: " + known)
+  }
+  if bots.length() == 0 { return Err("no matching enabled slack connect in this workspace") }
+  let here = slack_bots_where(bots, fn(b : SlackBot) -> Bool { b.station == "" })
+  if here.length() == 1 { return Ok(here[0]) }
   if session_runtime != "" {
-    let by_rt : Array[LiveConnectConfig] = []
-    for c in in_ws {
-      if c.bind_runtime == session_runtime { by_rt.push(c) }
+    match one_slack_bot(slack_bots_where(bots, fn(b : SlackBot) -> Bool { b.runtime == session_runtime })) {
+      Some(b) => return Ok(b)
+      None => ()
     }
-    if by_rt.length() == 1 { return Ok(by_rt[0]) }
   }
-  if in_ws.length() == 1 { return Ok(in_ws[0]) }
-  if in_ws.length() > 1 {
-    let names : Array[String] = []
-    for c in in_ws {
-      names.push(if c.name != "" { c.id + " (" + c.name + ")" } else { c.id })
-    }
-    return Err("multiple Slack bots available (" + names.join(", ") + "): pass bot to choose one")
-  }
-  Err("no matching enabled slack connect in this workspace")
+  if bots.length() == 1 { return Ok(bots[0]) }
+  Err("multiple Slack bots available (" + known + "): pass bot to choose one")
 }

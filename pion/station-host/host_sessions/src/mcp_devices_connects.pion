@@ -505,7 +505,9 @@ fn call_devices_or_connects_tool(
         let method_arg = field(args, "method").trim()
         let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
         let (slack_ch, slack_tts) = if is_slack {
-          match check_slack_write_owner(db, session, resolved_id, method_arg, params_obj) {
+          let bots = workspace_slack_bots(data, want_ws, home_ws)
+          let same = fn(c : String) -> Bool { host_connects::slack_connects_same(bots, resolved_id, c) }
+          match check_slack_write_owner(db, session, resolved_id, method_arg, params_obj, same=same) {
             Ok(pair) => pair
             Err(e) => return Some(Some(text_result(e, true)))
           }
