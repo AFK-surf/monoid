@@ -4061,3 +4061,180 @@ test("darwin-arm64 symmap generation is best-effort under set -euo pipefail", (t
   assert.equal(existsSync(`${ok.symmapPath}.tmp`), false, "successful symmap cleans .tmp file");
   assert.equal(gunzipSync(readFileSync(ok.symmapPath)).toString("utf8"), sample);
 });
+
+test("darwin-arm64 desktop-mac builds capture nm symbol maps and UUIDs before strip and upload them as artifacts", () => {
+  const macAppSh = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const symmapIdx = macAppSh.indexOf('if [ -n "${DESKTOP_MAC_SYMMAP_DIR:-}" ]; then');
+  const stripIdx = macAppSh.indexOf('strip -S -x "$APPDIR/Contents/MacOS/$EXE"');
+  const copyIdx = macAppSh.indexOf('cp "$BIN" "$APPDIR/Contents/MacOS/$EXE"');
+  assert.ok(copyIdx >= 0, "mac-app.sh copies $BIN into the app bundle");
+  assert.ok(symmapIdx > copyIdx, "mac-app.sh captures symmap after copying $BIN");
+  assert.ok(stripIdx > symmapIdx, "mac-app.sh captures symmap and UUID before stripping the app binary");
+  const block = macAppSh.slice(symmapIdx, stripIdx);
+  assert.match(block, /LC_ALL=C nm -n "\$BIN" \| gzip -n -c > "\$symmap\.tmp"/);
+  assert.match(block, /mv -f "\$symmap\.tmp" "\$symmap"/);
+  assert.match(block, /dwarfdump --uuid "\$BIN" > "\$uuidfile\.tmp"/);
+  assert.match(block, /mv -f "\$uuidfile\.tmp" "\$uuidfile"/);
+
+  const checkDesktopSymmapUpload = (
+    label: string,
+    step: Step | undefined,
+    expectedName: string,
+    expectedPath: string,
+  ) => {
+    assert.ok(step, `${label}: upload step present`);
+    assert.equal(step.uses, "actions/upload-artifact@v7", `${label}: uses actions/upload-artifact@v7`);
+    assert.equal(step["continue-on-error"], true, `${label}: continue-on-error is true`);
+    assert.equal(step.with?.name, expectedName, `${label}: artifact name`);
+    assert.equal(step.with?.path, expectedPath, `${label}: artifact path`);
+    assert.equal(step.with?.["if-no-files-found"], "ignore", `${label}: if-no-files-found is ignore`);
+    assert.equal(step.with?.["retention-days"], 90, `${label}: retention-days is 90`);
+    assert.equal(step.with?.["compression-level"], 0, `${label}: compression-level is 0`);
+  };
+
+  const pipelineJobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const betaBuildSteps = pipelineJobs["desktop-build"]!.steps!;
+  const betaBundleStep = betaBuildSteps.find((s) => s.name === "Bundle the beta Mac app for signing")!;
+  const betaBundleRun = String(betaBundleStep.run ?? "");
+  assert.match(betaBundleRun, /symmap_dir="\$RUNNER_TEMP\/mac-unsigned\/symmaps"/);
+  assert.match(betaBundleRun, /symmap_dir="\$RUNNER_TEMP\/symmaps"/);
+  assert.match(betaBundleRun, /\[ "\$\{STILLFAIL_BUILT:-\}" != 1 \]/);
+  assert.match(betaBundleRun, /\[ -z "\$symmap_dir" \] \|\| rm -rf "\$symmap_dir"/);
+  assert.match(betaBundleRun, /DESKTOP_MAC_SYMMAP_DIR="\$symmap_dir"/);
+  const betaBuildUpload = betaBuildSteps.find((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
+  checkDesktopSymmapUpload(
+    "pipeline.yml desktop-build",
+    betaBuildUpload,
+    "desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}",
+    "${{ runner.temp }}/symmaps",
+  );
+  assert.equal(
+    betaBuildUpload?.if,
+    "github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'",
+  );
+
+  const betaDesktopSteps = pipelineJobs["desktop"]!.steps!;
+  const betaUnhandIdx = betaDesktopSteps.findIndex((s) => s.name === "Fetch unsigned beta Mac bundle from R2 handoff");
+  const betaDownloadIdx = betaDesktopSteps.findIndex((s) => s.uses === "actions/download-artifact@v8");
+  const betaDesktopUploadIdx = betaDesktopSteps.findIndex((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
+  assert.ok(betaUnhandIdx >= 0 && betaDownloadIdx > betaUnhandIdx);
+  assert.ok(betaDesktopUploadIdx === betaDownloadIdx + 1, "desktop uploads symmaps immediately after fetching bundle");
+  const betaDesktopUpload = betaDesktopSteps[betaDesktopUploadIdx];
+  checkDesktopSymmapUpload(
+    "pipeline.yml desktop",
+    betaDesktopUpload,
+    "desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}",
+    ".ci/mac-unsigned/symmaps",
+  );
+  assert.equal(betaDesktopUpload?.if, "github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''");
+
+  const stableJobs = docs[".github/workflows/stable.yml"]!.jobs!;
+  const stableBuildSteps = stableJobs["desktop-build"]!.steps!;
+  const stableBuildStep = stableBuildSteps.find((s) => s.name === "Build the unsigned stable Mac app")!;
+  const stableBuildRun = String(stableBuildStep.run ?? "");
+  assert.match(stableBuildRun, /rm -rf "\$RUNNER_TEMP\/unsigned\/symmaps"/);
+  assert.match(stableBuildRun, /DESKTOP_MAC_SYMMAP_DIR="\$RUNNER_TEMP\/unsigned\/symmaps"/);
+
+  const stableDesktopSteps = stableJobs["desktop"]!.steps!;
+  const stableFetchIdx = stableDesktopSteps.findIndex((s) => s.name === "Fetch and verify the unsigned stable Mac app");
+  const stableDropIdx = stableDesktopSteps.findIndex((s) => s.name === "Drop the staged unsigned Mac handoff");
+  const stableUploadIdx = stableDesktopSteps.findIndex((s) => s.name === "Upload darwin-arm64 desktop-mac symbol map");
+  assert.ok(stableFetchIdx >= 0 && stableUploadIdx > stableFetchIdx && stableDropIdx > stableUploadIdx);
+  checkDesktopSymmapUpload(
+    "stable.yml desktop",
+    stableDesktopSteps[stableUploadIdx],
+    "desktop-mac-symmap-stable-darwin-arm64-${{ needs.plan.outputs.sha }}",
+    "${{ runner.temp }}/unsigned/symmaps",
+  );
+});
+
+test("darwin-arm64 desktop-mac symmap and UUID capture are best-effort under set -euo pipefail", (t) => {
+  const macAppSh = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const startMarker = '  if [ -n "${DESKTOP_MAC_SYMMAP_DIR:-}" ]; then';
+  const startIdx = macAppSh.indexOf(startMarker);
+  assert.ok(startIdx >= 0, "mac-app.sh contains desktop-mac symmap block");
+  const endIdx = macAppSh.indexOf("\n  fi\n", startIdx);
+  assert.ok(endIdx > startIdx, "mac-app.sh closes desktop-mac symmap block");
+  const symmapBlock = macAppSh.slice(startIdx, endIdx + "\n  fi\n".length);
+
+  const dir = mkdtempSync(join(tmpdir(), "desktop-mac-symmap-best-effort-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  const fakeBin = join(dir, "stillfail");
+  writeFileSync(fakeBin, "binary");
+  const fakeNm = join(binDir, "nm");
+  const fakeDwarfdump = join(binDir, "dwarfdump");
+
+  const runCase = (name: string, nmScript: string, dwarfdumpScript: string) => {
+    writeFileSync(fakeNm, nmScript, { mode: 0o755 });
+    writeFileSync(fakeDwarfdump, dwarfdumpScript, { mode: 0o755 });
+    const symmapDir = join(dir, name);
+    const script = `set -euo pipefail\nVARIANT=beta\nBIN="$1"\nDESKTOP_MAC_SYMMAP_DIR="$2"\n${symmapBlock}\necho "AFTER_SYMMAP"\n`;
+    const res = spawnSync("/usr/bin/env", ["bash", "-c", script, "desktop-mac-symmap-test", fakeBin, symmapDir], {
+      env: { PATH: `${binDir}:/usr/bin:/bin`, HOME: dir },
+      encoding: "utf8",
+    });
+    assert.ifError(res.error);
+    return {
+      res,
+      symmapPath: join(symmapDir, "desktop-mac-beta-darwin-arm64.nm.gz"),
+      uuidPath: join(symmapDir, "desktop-mac-beta-darwin-arm64.uuid"),
+    };
+  };
+
+  const sampleSymbols = "0000000100001000 T _main\n0000000100002000 T _helper\n";
+  const sampleUuid = "UUID: 01234567-89AB-CDEF-0123-456789ABCDEF (arm64) stillfail\n";
+
+  // (a) nm writes partial output and exits 1; outer script continues, leaves no .nm.gz or .tmp, and dwarfdump still writes .uuid.
+  const nmFailed = runCase(
+    "nm-fail",
+    "#!/bin/sh\nprintf '0000000100000000 T _partial\\n'\nexit 1\n",
+    `#!/bin/sh\nprintf '${sampleUuid.replace(/\n/g, "\\n")}'\n`,
+  );
+  assert.equal(nmFailed.res.status, 0, nmFailed.res.stderr);
+  assert.match(nmFailed.res.stdout, /AFTER_SYMMAP/);
+  assert.match(
+    nmFailed.res.stderr,
+    /mac-app\.sh: warning: failed to generate symbol map .*desktop-mac-beta-darwin-arm64\.nm\.gz; continuing build/,
+  );
+  assert.equal(existsSync(`${nmFailed.symmapPath}.tmp`), false, "failed nm leaves no .nm.gz.tmp file");
+  assert.equal(existsSync(nmFailed.symmapPath), false, "failed nm leaves no truncated .nm.gz file");
+  assert.equal(existsSync(nmFailed.uuidPath), true, "dwarfdump still writes .uuid when nm fails");
+  assert.equal(existsSync(`${nmFailed.uuidPath}.tmp`), false, "successful dwarfdump cleans .uuid.tmp file");
+  assert.equal(readFileSync(nmFailed.uuidPath, "utf8"), sampleUuid);
+
+  // (b) dwarfdump fails and exits 1; .nm.gz stays intact, leaves no .uuid or .uuid.tmp, and outer script continues.
+  const uuidFailed = runCase(
+    "uuid-fail",
+    `#!/bin/sh\nprintf '${sampleSymbols.replace(/\n/g, "\\n")}'\n`,
+    "#!/bin/sh\nprintf 'UUID: PARTIAL'\nexit 1\n",
+  );
+  assert.equal(uuidFailed.res.status, 0, uuidFailed.res.stderr);
+  assert.match(uuidFailed.res.stdout, /AFTER_SYMMAP/);
+  assert.match(
+    uuidFailed.res.stderr,
+    /mac-app\.sh: warning: failed to capture binary UUID .*desktop-mac-beta-darwin-arm64\.uuid; continuing build/,
+  );
+  assert.equal(existsSync(uuidFailed.symmapPath), true, "nm .nm.gz stays intact when dwarfdump fails");
+  assert.equal(existsSync(`${uuidFailed.symmapPath}.tmp`), false, "successful nm cleans .nm.gz.tmp file");
+  assert.equal(gunzipSync(readFileSync(uuidFailed.symmapPath)).toString("utf8"), sampleSymbols);
+  assert.equal(existsSync(uuidFailed.uuidPath), false, "failed dwarfdump leaves no .uuid file");
+  assert.equal(existsSync(`${uuidFailed.uuidPath}.tmp`), false, "failed dwarfdump leaves no .uuid.tmp file");
+
+  // (c) Both succeed; .nm.gz and .uuid match expected output with no leftover .tmp files.
+  const ok = runCase(
+    "ok",
+    `#!/bin/sh\nprintf '${sampleSymbols.replace(/\n/g, "\\n")}'\n`,
+    `#!/bin/sh\nprintf '${sampleUuid.replace(/\n/g, "\\n")}'\n`,
+  );
+  assert.equal(ok.res.status, 0, ok.res.stderr);
+  assert.match(ok.res.stdout, /AFTER_SYMMAP/);
+  assert.equal(ok.res.stderr, "");
+  assert.equal(existsSync(ok.symmapPath), true, "successful symmap writes .nm.gz");
+  assert.equal(existsSync(`${ok.symmapPath}.tmp`), false, "successful symmap cleans .nm.gz.tmp");
+  assert.equal(gunzipSync(readFileSync(ok.symmapPath)).toString("utf8"), sampleSymbols);
+  assert.equal(existsSync(ok.uuidPath), true, "successful dwarfdump writes .uuid");
+  assert.equal(existsSync(`${ok.uuidPath}.tmp`), false, "successful dwarfdump cleans .uuid.tmp");
+  assert.equal(readFileSync(ok.uuidPath, "utf8"), sampleUuid);
+});

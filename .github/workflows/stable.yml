@@ -294,9 +294,11 @@ jobs:
           # (each new name said under its old MBUI_ name too, for a release checked out from before the rename;
           # the old ones go after 2026-12-23)
           STILLFAIL_CACHE="$app_cache" MBUI_CACHE="$app_cache" bash "$beta" tools mac
+          rm -rf "$RUNNER_TEMP/unsigned/symmaps"
           STILLFAIL_CACHE="$app_cache" MBUI_CACHE="$app_cache" STILLFAIL_TOOLS="$app_cache/tools" MBUI_TOOLS="$app_cache/tools" \
             STILLFAIL_VARIANT=stable MBUI_VARIANT=stable \
             UNSIGNED=1 MAC_SIGN_IDENTITY=- STILLFAIL_SKIP_DMG=1 MBUI_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
+            DESKTOP_MAC_SYMMAP_DIR="$RUNNER_TEMP/unsigned/symmaps" \
             bash "$beta" mac
           rm -f "pion/app/out/mac/stillfail-$build-arm64-mac.zip"
           check=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stillfail-ui.XXXXXX")
@@ -361,6 +363,15 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop
           test "$(plutil -extract CFBundleExecutable raw "$plist")" = still.fail
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(git rev-list --count HEAD)"
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-stable-darwin-arm64-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/unsigned/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
       - name: Sign, notarize and publish the stable Mac app with its original signing identity
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

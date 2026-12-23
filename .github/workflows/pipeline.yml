@@ -6719,7 +6719,18 @@ jobs:
         run: |
           set -eu
           case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
-          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
+          # On Mini1 ride R2 --hand inside mac-unsigned/; on hosted keep symmaps outside mac-unsigned/ so
+          # ci_mac_reuse.py's strict [mac-reuse-manifest.json, bundle.zip] artifact check stays intact, and skip
+          # capturing symbols when STILLFAIL_BUILT=1 reuses an already stripped binary.
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            symmap_dir="$RUNNER_TEMP/mac-unsigned/symmaps"
+          elif [ "${STILLFAIL_BUILT:-}" != 1 ]; then
+            symmap_dir="$RUNNER_TEMP/symmaps"
+          else
+            symmap_dir=""
+          fi
+          [ -z "$symmap_dir" ] || rm -rf "$symmap_dir"
+          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 DESKTOP_MAC_SYMMAP_DIR="$symmap_dir" INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
@@ -6777,6 +6788,16 @@ jobs:
           path: ${{ runner.temp }}/mac-unsigned
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
           compression-level: 0
       # (main's hosted fallback: the UI's CAS as this build left it, where it changed)
       - if: always() && !cancelled() && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && github.ref == 'refs/heads/main'
@@ -6886,6 +6907,16 @@ jobs:
         with:
           name: mac-unsigned-${{ github.sha }}
           path: .ci/mac-unsigned
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: .ci/mac-unsigned/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
       - name: Check the app handed over for signing
         run: |
           set -eu
