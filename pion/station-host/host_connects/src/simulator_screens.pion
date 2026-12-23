@@ -120,9 +120,15 @@ pub fn SimulatorScreen::shape(self : SimulatorScreen, views : ScreenViews) -> ba
   base_codec::json_obj(fields)
 }
 
-pub fn simulator_screen(w : World, stop : host_runtime::CancelToken, id : String) -> Option[SimulatorScreen] {
-  for item in simulator_screens(w,stop) { if item.id == id { return Some(item) } }
+fn find_simulator_screen(screens : Array[SimulatorScreen], id : String) -> Option[SimulatorScreen] {
+  let wanted = match simulator_screen_id(id) { Some(sim) => sim; None => return None }
+  for item in screens { if item.id == wanted { return Some(item) } }
   None
+}
+
+pub fn simulator_screen(w : World, stop : host_runtime::CancelToken, id : String) -> Option[SimulatorScreen] {
+  let wanted = match simulator_screen_id(id) { Some(sim) => sim; None => return None }
+  find_simulator_screen(simulator_screens(w,stop),wanted)
 }
 
 fn SimulatorScreen::command(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken, verb : String, args : Array[String]) -> Result[String,String] {
