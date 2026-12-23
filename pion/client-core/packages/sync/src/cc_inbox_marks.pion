@@ -178,11 +178,13 @@ fn inbox_feature_on(prefs_opt : Option[base_codec::Json]) -> Bool {
 }
 
 fn ClientCore::inbox_feature_enabled(self : ClientCore) -> Bool {
-  let prefs_opt = match self.prefs_override {
-    Some(doc) => Some(views::marks_prefs_of(doc))
-    None => views::marks_prefs_cached(self.db, self.workspace_marks)
+  match self.effective_experimental_view() {
+    Some(exp_view) => base_codec::json_get(exp_view, "inbox") is Some(base_codec::Json::Bool(true))
+    None => inbox_feature_on(match self.prefs_override {
+      Some(doc) => Some(views::marks_prefs_of(doc))
+      None => views::marks_prefs_cached(self.db, self.workspace_marks)
+    })
   }
-  inbox_feature_on(prefs_opt)
 }
 
 /// Whether `ws` keeps anything dismissed or snoozed: its items are then needed even for a summary.

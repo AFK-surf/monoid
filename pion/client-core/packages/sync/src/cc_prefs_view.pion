@@ -34,6 +34,7 @@ fn ClientCore::prefs_view(self : ClientCore) -> sql::SqlResult[base_codec::Json]
     own_built_at=self.own_built_at,
     traced=self.client_reports.enabled,
     stored_override=self.prefs_override,
+    experimental_override=self.effective_experimental_json(),
     classic_override=self.classic_sync.override_doc,
     classic_by_account=self.classic_by_account_json(),
     memo=Some(self.device_pages.prefs_memo),

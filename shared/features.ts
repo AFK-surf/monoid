@@ -4,7 +4,7 @@
 //   the station runs (`station: true`) is the station's, by the channel it is updated on (station/src/features.ts
 //   `stationFeature`), said in its overview (`features`) and read there by the app; the device's own, by
 //   host.testChannel().
-// - `experimental`: off by default on both channels (on where `defaultOn` says so), a per-device switch in 设置 › 实验性功能. `betaOnly` shows its
+// - `experimental`: off by default on both channels (on where `defaultOn` says so), an account-synced switch in 设置 › 实验性功能. `betaOnly` shows its
 //   switch on the test channel alone: what still replaces a working path step by step is not offered to people on
 //   stable (the owner's reason for 实验性功能, 2026-11-16: 「别把用户搞得没法用」).
 //

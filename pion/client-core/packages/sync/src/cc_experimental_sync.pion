@@ -1,0 +1,667 @@
+// Account-scoped experimental feature switch sync (`experimental_sync`, 设置 › 实验性功能):
+// optimistic local writes with explicit `true`/`false`, single-flight `PATCH /v1/me/experimental`,
+// `/v1/me` and `/v1/events` convergence, primary-only push ownership in multi-account mode, and bounded retries.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+let EXPERIMENTAL_RETRY_MAX : Int = 4
+
+/// In-memory sync coordination state for this account's experimental switches.
+pub struct ExperimentalSyncState {
+  mut override_doc : Option[store::ExperimentalSyncDoc]
+  mut inflight : Bool
+  mut retry_count : Int
+  mut retry_gen : Int
+  mut cloud_unsupported : Bool
+  key_gen : Map[String, Int]
+  mut next_key_gen : Int
+  mut me_seen : Bool
+  mut db_unreadable : Bool
+  mut cached_db_id : Int
+  mut cached_loaded : Bool
+  mut cached_eff_json : Option[base_codec::Json]
+  mut cached_exp_view : Option[base_codec::Json]
+}
+
+pub fn ExperimentalSyncState::new() -> ExperimentalSyncState {
+  ExperimentalSyncState::{
+    override_doc: None,
+    inflight: false,
+    retry_count: 0,
+    retry_gen: 0,
+    cloud_unsupported: false,
+    key_gen: Map::new(),
+    next_key_gen: 0,
+    me_seen: false,
+    db_unreadable: false,
+    cached_db_id: -1,
+    cached_loaded: false,
+    cached_eff_json: None,
+    cached_exp_view: None,
+  }
+}
+
+fn ExperimentalSyncState::invalidate_cache(self : ExperimentalSyncState) -> Unit {
+  self.cached_db_id = -1
+  self.cached_loaded = false
+  self.cached_eff_json = None
+  self.cached_exp_view = None
+}
+
+pub fn ExperimentalSyncState::reset(self : ExperimentalSyncState) -> Unit {
+  self.override_doc = None
+  self.inflight = false
+  self.retry_count = 0
+  self.retry_gen += 1
+  self.cloud_unsupported = false
+  self.key_gen.clear()
+  self.next_key_gen = 0
+  self.me_seen = false
+  self.db_unreadable = false
+  self.invalidate_cache()
+}
+
+fn exp_copy_map(src : Map[String, Bool]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => out.set(k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+fn exp_copy_str_map(src : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => out.set(k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+fn exp_copy_doc(doc : store::ExperimentalSyncDoc) -> store::ExperimentalSyncDoc {
+  store::ExperimentalSyncDoc::{
+    experimental: exp_copy_map(doc.experimental),
+    rev: doc.rev,
+    pending: exp_copy_map(doc.pending),
+    pending_ops: exp_copy_str_map(doc.pending_ops),
+    legacy_seed: exp_copy_map(doc.legacy_seed),
+    next_op_seq: doc.next_op_seq,
+    seeded: doc.seeded,
+  }
+}
+
+fn exp_ops_json(pending : Map[String, Bool], ops : Map[String, String]) -> base_codec::Json {
+  let keys = ops.keys()
+  keys.sort()
+  let pairs : Array[(String, base_codec::Json)] = []
+  for i in 0..<keys.length() {
+    let id = keys[i]
+    if pending.contains(id) {
+      match ops.get(id) {
+        Some(op_id) if op_id.length() > 0 => pairs.push((id, base_codec::json_str(op_id)))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn ClientCore::experimental_next_op_id(self : ClientCore, doc : store::ExperimentalSyncDoc, key : String) -> String {
+  let _ = key
+  doc.next_op_seq += 1
+  let bytes = self.db.shell.random(16)
+  let mut has_entropy = false
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() != 0 {
+      has_entropy = true
+      break
+    }
+  }
+  if has_entropy {
+    base_codec::hex_encode(bytes)
+  } else {
+    "op:" + doc.next_op_seq.to_string() + ":" + self.rt.now().to_string()
+  }
+}
+
+fn exp_pending_is_empty(doc : store::ExperimentalSyncDoc) -> Bool {
+  doc.pending.length() == 0
+}
+
+fn exp_effective_key(doc : store::ExperimentalSyncDoc) -> String {
+  base_codec::json_stringify(store::experimental_sync_effective_json(doc))
+}
+
+fn exp_non_neg_int(j : base_codec::Json) -> Option[Int] {
+  match j {
+    base_codec::Json::Num(n, _) =>
+    if n >= 0.0 && n <= 2147483647.0 {
+      let i = n.to_int()
+      if i.to_double() == n { Some(i) } else { None }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn exp_pos_int(j : base_codec::Json) -> Option[Int] {
+  match exp_non_neg_int(j) {
+    Some(r) if r >= 1 => Some(r)
+    _ => None
+  }
+}
+
+fn exp_is_unsupported_code(code : String) -> Bool {
+  code == "unsupported" || code == "not_found" || code == "http_404" || code == "http_405"
+}
+
+fn exp_is_non_retryable_code(code : String) -> Bool {
+  code == "invalid_experimental" ||
+  code == "invalid_request" ||
+  code == "signed_out" ||
+  code == "session_invalidated" ||
+  code == "unauthenticated" ||
+  code == "cloud_request_dropped"
+}
+
+fn exp_retry_delay_ms(attempt : Int) -> Int {
+  match attempt {
+    0 => 1000
+    1 => 3000
+    2 => 10000
+    _ => 30000
+  }
+}
+
+/// Only the primary slot (or single-slot core) owns pushing `experimental` edits and promoting `legacy_seed`.
+fn ClientCore::owns_experimental_push(self : ClientCore) -> Bool {
+  match self.slot_peers {
+    None => true
+    Some(p) => (p.answers_all)()
+  }
+}
+
+fn ClientCore::on_experimental_effective_changed(self : ClientCore) -> Unit {
+  self.inbox_memo.shown.clear()
+  self.refresh_prefs_topic()
+  self.device_touch("workspaceMarks")
+  self.push_topic_changes("workspaceMarks")
+}
+
+/// Effective raw and normalized `prefs.experimental` JSON cached in memory (invalidated on save/reset/db change).
+/// Secondary slots dynamically delegate to the primary core when the primary is signed in.
+fn ClientCore::effective_experimental_cached(self : ClientCore) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  match self.slot_peers {
+    Some(p) if !(p.answers_all)() => {
+      let cs = (p.cores)()
+      if cs.length() > 0 && cs[0].db.id != self.db.id && cs[0].membership.effective_sub().length() > 0 {
+        return cs[0].effective_experimental_cached()
+      }
+    }
+    _ => ()
+  }
+  if self.membership.effective_sub().length() == 0 {
+    return (None, None)
+  }
+  if self.experimental_sync.cached_loaded && self.experimental_sync.cached_db_id == self.db.id {
+    return (self.experimental_sync.cached_eff_json, self.experimental_sync.cached_exp_view)
+  }
+  let eff_opt : Option[base_codec::Json] = match self.experimental_sync.override_doc {
+    Some(doc) => Some(store::experimental_sync_effective_json(doc))
+    None =>
+    match store::get_experimental_sync_doc(self.db) {
+      Ok(Some(doc)) => {
+        self.experimental_sync.db_unreadable = false
+        Some(store::experimental_sync_effective_json(doc))
+      }
+      Ok(None) => {
+        self.experimental_sync.db_unreadable = false
+        return (None, None)
+      }
+      Err(_) => {
+        self.experimental_sync.db_unreadable = true
+        Some(base_codec::json_obj([]))
+      }
+    }
+  }
+  let view_opt = match eff_opt {
+    Some(exp) => Some(store::experimental_json(base_codec::json_obj([("experimental", exp)])))
+    None => None
+  }
+  self.experimental_sync.cached_db_id = self.db.id
+  self.experimental_sync.cached_loaded = true
+  self.experimental_sync.cached_eff_json = eff_opt
+  self.experimental_sync.cached_exp_view = view_opt
+  (eff_opt, view_opt)
+}
+
+/// Effective raw `prefs.experimental` JSON for view projection; `None` when signed out or unseeded.
+fn ClientCore::effective_experimental_json(self : ClientCore) -> Option[base_codec::Json] {
+  self.effective_experimental_cached().0
+}
+
+/// Normalized effective `prefs.experimental` JSON (including `default_on` defaults), cached in memory.
+fn ClientCore::effective_experimental_view(self : ClientCore) -> Option[base_codec::Json] {
+  self.effective_experimental_cached().1
+}
+
+/// Slim prefs for `workspaceMarks`, overriding only `"experimental"` without mutating `MarksMemo`.
+fn ClientCore::effective_marks_prefs(self : ClientCore) -> Option[base_codec::Json] {
+  let base_opt = match self.prefs_override {
+    Some(doc) => Some(views::marks_prefs_of(doc))
+    None => views::marks_prefs_cached(self.db, self.workspace_marks)
+  }
+  let exp_view = match self.effective_experimental_view() {
+    Some(v) => v
+    None => return base_opt
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  match base_opt {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        if fs[i].0 != "experimental" {
+          fields.push(fs[i])
+        }
+      }
+    }
+    _ => ()
+  }
+  fields.push(("experimental", exp_view))
+  Some(base_codec::json_obj(fields))
+}
+
+fn ClientCore::load_experimental_sync_doc(self : ClientCore) -> store::ExperimentalSyncDoc {
+  match self.experimental_sync.override_doc {
+    Some(doc) => return exp_copy_doc(doc)
+    None => ()
+  }
+  match store::get_experimental_sync_doc(self.db) {
+    Ok(Some(doc)) => {
+      self.experimental_sync.db_unreadable = false
+      doc
+    }
+    Ok(None) => {
+      if self.db.is_read_only() {
+        self.experimental_sync.db_unreadable = false
+        return store::experimental_sync_empty()
+      }
+      match store::seed_experimental_sync_if_absent(self.db) {
+        Ok(_) =>
+        match store::get_experimental_sync_doc(self.db) {
+          Ok(Some(doc)) => {
+            self.experimental_sync.db_unreadable = false
+            doc
+          }
+          _ => {
+            self.experimental_sync.db_unreadable = true
+            store::experimental_sync_empty()
+          }
+        }
+        Err(_) => {
+          self.experimental_sync.db_unreadable = true
+          store::experimental_sync_empty()
+        }
+      }
+    }
+    Err(_) => {
+      self.experimental_sync.db_unreadable = true
+      store::experimental_sync_empty()
+    }
+  }
+}
+
+fn ClientCore::save_experimental_sync_doc(self : ClientCore, doc : store::ExperimentalSyncDoc, defer_commit : Bool) -> Unit {
+  self.experimental_sync.invalidate_cache()
+  if self.db.is_read_only() || self.experimental_sync.db_unreadable {
+    self.experimental_sync.override_doc = Some(exp_copy_doc(doc))
+    return
+  }
+  let res = if defer_commit {
+    self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::put_experimental_sync_doc_in_burst(b, doc)
+    })
+  } else {
+    store::put_experimental_sync_doc(self.db, doc)
+  }
+  match res {
+    sql::SqlResult::Ok(_) => { self.experimental_sync.override_doc = None }
+    sql::SqlResult::Err(_) => { self.experimental_sync.override_doc = Some(exp_copy_doc(doc)) }
+  }
+}
+
+fn ClientCore::promote_legacy_seed_if_ready(self : ClientCore, doc : store::ExperimentalSyncDoc) -> Bool {
+  if !self.owns_experimental_push() || !self.experimental_sync.me_seen || doc.legacy_seed.length() == 0 {
+    return false
+  }
+  let keys = doc.legacy_seed.keys()
+  keys.sort()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    if !doc.experimental.contains(k) && !doc.pending.contains(k) {
+      match doc.legacy_seed.get(k) {
+        Some(v) => {
+          doc.pending.set(k, v)
+          doc.pending_ops.set(k, self.experimental_next_op_id(doc, k))
+          self.experimental_sync.next_key_gen += 1
+          self.experimental_sync.key_gen.set(k, self.experimental_sync.next_key_gen)
+        }
+        None => ()
+      }
+    }
+  }
+  doc.legacy_seed.clear()
+  true
+}
+
+/// Record a validated `prefs.set` `experimental` patch as explicit booleans for account-scoped sync.
+/// Always sends explicit `true`/`false` (never `null`) so upgrading devices never resurrect defaults or old flags.
+fn ClientCore::apply_local_experimental_patch(
+  self : ClientCore,
+  raw : base_codec::Json,
+  fill : Bool,
+) -> Unit {
+  if !self.owns_experimental_push() || self.membership.effective_sub().length() == 0 {
+    return
+  }
+  let entries : Array[(String, Bool)] = []
+  match raw {
+    base_codec::Json::Null => {
+      for spec in store::features() {
+        if spec.stage == "experimental" {
+          entries.push((spec.id, spec.default_on))
+        }
+      }
+    }
+    base_codec::Json::Obj(pairs) => {
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        if !store::is_experimental_feature(k) {
+          continue
+        }
+        match v {
+          base_codec::Json::Bool(b) => entries.push((k, b))
+          base_codec::Json::Null => entries.push((k, store::feature_default_on(k)))
+          _ => ()
+        }
+      }
+    }
+    _ => return
+  }
+  let doc = self.load_experimental_sync_doc()
+  let eff = store::experimental_sync_effective_map(doc)
+  let before_eff = exp_effective_key(doc)
+  let mut changed = false
+  for i in 0..<entries.length() {
+    let (k, v) = entries[i]
+    if fill && eff.contains(k) {
+      continue
+    }
+    doc.legacy_seed.remove(k)
+    doc.pending.set(k, v)
+    doc.pending_ops.set(k, self.experimental_next_op_id(doc, k))
+    self.experimental_sync.next_key_gen += 1
+    self.experimental_sync.key_gen.set(k, self.experimental_sync.next_key_gen)
+    changed = true
+  }
+  if !changed {
+    return
+  }
+  self.save_experimental_sync_doc(doc, true)
+  if before_eff != exp_effective_key(doc) {
+    self.inbox_memo.shown.clear()
+  }
+  self.experimental_sync.retry_count = 0
+  self.experimental_sync.retry_gen += 1
+  self.flush_experimental_push()
+}
+
+fn ClientCore::schedule_experimental_retry(self : ClientCore, epoch : Int64, sub : String) -> Unit {
+  if self.experimental_sync.retry_count < EXPERIMENTAL_RETRY_MAX {
+    let delay = exp_retry_delay_ms(self.experimental_sync.retry_count)
+    self.experimental_sync.retry_count += 1
+    self.experimental_sync.retry_gen += 1
+    let rgen = self.experimental_sync.retry_gen
+    self.rt.after_with(
+      delay,
+      fn() -> Unit {
+        if self.account_epoch == epoch &&
+        self.membership.effective_sub() == sub &&
+        self.owns_experimental_push() &&
+        self.experimental_sync.retry_gen == rgen &&
+        !self.experimental_sync.cloud_unsupported {
+          self.flush_experimental_push()
+        }
+      },
+      true,
+      "account:experimental",
+    )
+  }
+}
+
+fn ClientCore::flush_experimental_push(self : ClientCore) -> Unit {
+  if !self.owns_experimental_push() || self.experimental_sync.inflight || self.experimental_sync.cloud_unsupported {
+    return
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return
+  }
+  let exec = match self.cloud_op_exec {
+    Some(f) => f
+    None => return
+  }
+  let doc = self.load_experimental_sync_doc()
+  if exp_pending_is_empty(doc) {
+    return
+  }
+  let mut minted_ops = false
+  for k in doc.pending.keys() {
+    match doc.pending_ops.get(k) {
+      Some(op_id) if op_id.length() > 0 => ()
+      _ => {
+        doc.pending_ops.set(k, self.experimental_next_op_id(doc, k))
+        minted_ops = true
+      }
+    }
+  }
+  if minted_ops {
+    self.save_experimental_sync_doc(doc, false)
+  }
+  let sent_pending = exp_copy_map(doc.pending)
+  let sent_ops = exp_copy_str_map(doc.pending_ops)
+  let sent_gen : Map[String, Int] = Map::new()
+  for k in sent_pending.keys() {
+    sent_gen.set(k, self.experimental_sync.key_gen.get(k).unwrap_or(0))
+  }
+  let body = base_codec::json_obj([
+    ("experimental", store::experimental_map_to_json(sent_pending)),
+    ("ops", exp_ops_json(sent_pending, sent_ops)),
+  ])
+  let epoch = self.account_epoch
+  let may_send = fn() -> Bool {
+    self.account_epoch == epoch && self.membership.effective_sub() == sub && self.owns_experimental_push()
+  }
+  self.experimental_sync.inflight = true
+  exec(
+    sub,
+    "PATCH",
+    "/v1/me/experimental",
+    Some(body),
+    false,
+    may_send,
+    fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      self.on_experimental_push_result(epoch, sub, sent_gen, res)
+    },
+  )
+}
+
+fn ClientCore::on_experimental_push_result(
+  self : ClientCore,
+  epoch : Int64,
+  sub : String,
+  sent_gen : Map[String, Int],
+  res : Result[base_codec::Json, protocol::CoreError],
+) -> Unit {
+  if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+    return
+  }
+  self.experimental_sync.inflight = false
+  match res {
+    Ok(payload) => {
+      let server_rev = match base_codec::json_get(payload, "rev") {
+        Some(v) => exp_non_neg_int(v)
+        None => None
+      }
+      let server_exp = match base_codec::json_get(payload, "experimental") {
+        Some(j) =>
+        match j {
+          base_codec::Json::Obj(_) => Some(store::experimental_map_from_json(Some(j)))
+          _ => None
+        }
+        None => None
+      }
+      let (rev, exp_map) = match (server_rev, server_exp) {
+        (Some(r), Some(m)) => (r, m)
+        _ => {
+          self.schedule_experimental_retry(epoch, sub)
+          return
+        }
+      }
+      let cur = self.load_experimental_sync_doc()
+      let before_eff = exp_effective_key(cur)
+      if rev >= cur.rev {
+        cur.experimental = exp_map
+        cur.rev = rev
+      }
+      for k in sent_gen.keys() {
+        let cur_gen = self.experimental_sync.key_gen.get(k).unwrap_or(0)
+        if cur_gen == sent_gen.get(k).unwrap_or(0) {
+          cur.pending.remove(k)
+          cur.pending_ops.remove(k)
+        }
+      }
+      self.save_experimental_sync_doc(cur, false)
+      self.experimental_sync.retry_count = 0
+      self.experimental_sync.retry_gen += 1
+      let after_eff = exp_effective_key(cur)
+      if before_eff != after_eff {
+        self.on_experimental_effective_changed()
+      }
+      if !exp_pending_is_empty(cur) {
+        self.flush_experimental_push()
+      }
+    }
+    Err(err) => {
+      if exp_is_unsupported_code(err.code) {
+        self.experimental_sync.cloud_unsupported = true
+        self.experimental_sync.retry_gen += 1
+        return
+      }
+      if exp_is_non_retryable_code(err.code) {
+        self.experimental_sync.retry_gen += 1
+        return
+      }
+      self.schedule_experimental_retry(epoch, sub)
+    }
+  }
+}
+
+/// Apply an incoming account-level experimental snapshot from `/v1/events` or `/v1/me`.
+pub fn ClientCore::absorb_cloud_experimental(self : ClientCore, sub : String, payload : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
+  let rev = match base_codec::json_get(payload, "rev") {
+    Some(v) => match exp_pos_int(v) { Some(r) => r; None => return }
+    None => return
+  }
+  let incoming = match base_codec::json_get(payload, "experimental") {
+    Some(j) =>
+    match j {
+      base_codec::Json::Obj(_) => store::experimental_map_from_json(Some(j))
+      _ => return
+    }
+    None => return
+  }
+  let cur = self.load_experimental_sync_doc()
+  if rev <= cur.rev {
+    return
+  }
+  let before_eff = exp_effective_key(cur)
+  cur.experimental = incoming
+  cur.rev = rev
+  self.save_experimental_sync_doc(cur, false)
+  let after_eff = exp_effective_key(cur)
+  if before_eff != after_eff {
+    self.on_experimental_effective_changed()
+  }
+  if self.owns_experimental_push() && !exp_pending_is_empty(cur) {
+    self.flush_experimental_push()
+  }
+}
+
+/// Reconcile `user_experimental` from a network `/v1/me` response, promote any un-synced `legacy_seed` keys, and flush pending edits.
+fn ClientCore::apply_cloud_experimental_from_me(self : ClientCore, sub : String, me_raw : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
+  match base_codec::json_get(me_raw, "user_experimental") {
+    Some(ue) => self.absorb_cloud_experimental(sub, ue)
+    None => ()
+  }
+  self.experimental_sync.me_seen = true
+  let cur = self.load_experimental_sync_doc()
+  let before_eff = exp_effective_key(cur)
+  if self.promote_legacy_seed_if_ready(cur) {
+    self.save_experimental_sync_doc(cur, false)
+    if before_eff != exp_effective_key(cur) {
+      self.on_experimental_effective_changed()
+    }
+  }
+  if self.owns_experimental_push() && !exp_pending_is_empty(cur) && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
+    self.experimental_sync.retry_count = 0
+    self.experimental_sync.retry_gen += 1
+    self.flush_experimental_push()
+  }
+}
+
+/// Re-enable and flush pending experimental switch edits when the account's cloud socket opens.
+pub fn ClientCore::experimental_cloud_opened(self : ClientCore) -> Unit {
+  self.experimental_sync.cloud_unsupported = false
+  self.experimental_sync.retry_count = 0
+  self.experimental_sync.retry_gen += 1
+  if !self.owns_experimental_push() {
+    return
+  }
+  let cur = self.load_experimental_sync_doc()
+  if !exp_pending_is_empty(cur) {
+    self.flush_experimental_push()
+  }
+}
+
+/// Refresh views and flush any un-promoted `legacy_seed` or pending edits when this slot is promoted to primary.
+pub fn ClientCore::experimental_promoted_to_primary(self : ClientCore) -> Unit {
+  let cur = self.load_experimental_sync_doc()
+  let _ = if self.promote_legacy_seed_if_ready(cur) {
+    self.save_experimental_sync_doc(cur, false)
+    true
+  } else {
+    false
+  }
+  self.on_experimental_effective_changed()
+  if !exp_pending_is_empty(cur) && !self.experimental_sync.inflight && !self.experimental_sync.cloud_unsupported {
+    self.experimental_sync.retry_count = 0
+    self.experimental_sync.retry_gen += 1
+    self.flush_experimental_push()
+  }
+}

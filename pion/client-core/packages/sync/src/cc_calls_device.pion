@@ -310,6 +310,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)
         None => ()
       }
+      match base_codec::json_get(params, "experimental") {
+        Some(exp_raw) => self.apply_local_experimental_patch(exp_raw, fill_flag)
+        None => ()
+      }
       if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
         self.stop_client_reporting()
       }
@@ -341,7 +345,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         self.push_topic_changes("prefs")
       }
       self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params), defer_push=defer_prefs_push)
-      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() {
+      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() || base_codec::json_get(params, "experimental").is_some() {
         if defer_prefs_push {
           self.device_touch("workspaceMarks")
         } else {

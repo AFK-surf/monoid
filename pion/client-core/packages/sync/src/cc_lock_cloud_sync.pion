@@ -22,6 +22,7 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
     }
     CloudEvent::Other("station_pairing", j) => self.station_pair_told(sub, j)
     CloudEvent::Other("classic", j) => self.absorb_cloud_classic(sub, j)
+    CloudEvent::Other("experimental", j) => self.absorb_cloud_experimental(sub, j)
     // (the team's replies on a workspace's bug reports changed: `sync/cloud.ts` `feedbackChanged`)
     CloudEvent::Feedback(j) => if sub == self.membership.effective_sub() {
       match base_codec::json_get(j, "workspace") {

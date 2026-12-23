@@ -385,6 +385,8 @@ pub struct ClientCore {
   adb : AdbState
   /// Account-scoped classic mode sync state (`cc_classic_sync.pion`).
   classic_sync : ClassicSyncState
+  /// Account-scoped experimental feature sync state (`cc_experimental_sync.pion`).
+  experimental_sync : ExperimentalSyncState
   /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
   station_presets : Map[String, base_codec::Json]
   /// What each station refused its `presets` read with where nothing it said is held, and in which `authGen`.
@@ -896,6 +898,7 @@ pub fn ClientCore::new(
     forms: FormsState::new(),
     adb: AdbState::new(),
     classic_sync: ClassicSyncState::new(),
+    experimental_sync: ExperimentalSyncState::new(),
     station_presets: Map::new(),
     station_presets_refused: Map::new(),
     station_presets_seqs: Map::new(),

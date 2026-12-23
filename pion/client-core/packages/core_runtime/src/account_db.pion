@@ -550,6 +550,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   let new_db = st.new_db
   let staged_ep = db_auth_epoch(new_db)
   let _ = store::put_account_doc(new_db, "conn_seq", sess.device_conn_seq.to_string())
+  let _ = store::seed_experimental_sync_if_absent(new_db)
   let (synced_prefs, synced_mirror_ok) : (Option[base_codec::Json], Bool) = if !sess.prefs_unread[0] {
     let (target, ok) = sync_device_prefs_into_account_db_result(new_db, sess.prefs, core_opt=None, preserve_unmentioned_ws=true)
     (Some(target), ok)
@@ -620,4 +621,72 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   sess.core.start_md_upgrade()
   sess.core.downloads_resume()
   Ok(())
+}
+
+/// Keep SQLite `account_doc("prefs")` aligned with host `device/prefs` (the device-wide source of truth,
+/// matching TS Core `data.ts`) and take the core's language from it.
+/// Distinguishes `StorageRead::Absent` (true legacy DB upgrade), `StorageRead::Found` (authoritative even when empty),
+/// and `StorageRead::ReadError` (fail-closed: never resurrect SQLite or overwrite host `device/prefs`).
+fn seed_core_prefs(
+  db : sql::Sql,
+  prefs_map : Map[String, base_codec::Json],
+  core : sync::ClientCore,
+  prefs_read : StorageRead = StorageRead::Absent,
+  prefs_unread : Bool = false,
+  ws_rows_opt : Option[Array[store::WorkspaceRow]] = None,
+  ws_unreadable : Bool = false,
+  keep_foreign_ws : Bool = false,
+) -> base_codec::Json {
+  if !db.is_read_only() {
+    let _ = store::seed_experimental_sync_if_absent(db)
+  }
+  let (existing, existing_err) = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(value) => (value, false)
+    sql::SqlResult::Err(_) => (base_codec::json_obj([]), true)
+  }
+  if prefs_unread {
+    if !existing_err {
+      match base_codec::json_get(existing, "lang") {
+        Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+        _ => ()
+      }
+    }
+    return existing
+  }
+  match prefs_read {
+    StorageRead::Found(_) => {
+      sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+    }
+    StorageRead::ReadError(_) => {
+      if !existing_err {
+        match base_codec::json_get(existing, "lang") {
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+          _ => ()
+        }
+      }
+      existing
+    }
+    StorageRead::Absent => {
+      if prefs_map.length() > 0 {
+        sync_device_prefs_into_account_db(db, prefs_map, core_opt=Some(core), preserve_unmentioned_ws=prefs_map.get("workspace").is_none(), existing_opt=Some(existing), ws_rows_opt=ws_rows_opt, ws_unreadable=ws_unreadable, keep_foreign_ws=keep_foreign_ws, force_mirror_write=existing_err, prefer_dev_ws_on_err=true)
+      } else if existing_err {
+        base_codec::json_obj([])
+      } else {
+        // Legacy DB upgrade: SQLite already holds prefs while host `device/prefs` is genuinely absent.
+        match existing {
+          base_codec::Json::Obj(fs) => {
+            for pair in fs {
+              prefs_map.set(pair.0, pair.1)
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(existing, "lang") {
+          Some(base_codec::Json::Str(l)) => core.set_row_language(i18n::normalize_lang(l), reword=false)
+          _ => ()
+        }
+        existing
+      }
+    }
+  }
 }

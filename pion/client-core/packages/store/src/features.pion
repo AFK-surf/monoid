@@ -5,8 +5,8 @@
 import "base_codec"
 
 /// A feature's stage and how it is offered (`FeatureSpec`): `beta` on the test channel alone, never a switch;
-/// `experimental` off by default, a per-device switch in 设置 › 实验性功能 (`beta_only`: its switch shown on the test
-/// channel alone; `default_on`: on until the device turns it off, its `false` kept). `station`: a `beta` feature whose
+/// `experimental` off by default, an account-synced switch in 设置 › 实验性功能 (`beta_only`: its switch shown on the test
+/// channel alone; `default_on`: on until turned off, its explicit `false` kept). `station`: a `beta` feature whose
 /// code runs on the station, the station's channel deciding it.
 pub struct FeatureSpec {
   pub id : String

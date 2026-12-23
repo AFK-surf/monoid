@@ -4,18 +4,23 @@ import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { normalizeClassicPrefs } from "./classic";
+import { isExperimentalKey, MAX_EXPERIMENTAL_KEYS, normalizeExperimentalPrefs } from "./experimental";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
-import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type LockHead } from "./types";
+import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type ExperimentalPrefs, type ExperimentalState, type LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type EmailProof, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-external-retired", "beta", "user-classic", "user-experimental"];
 const CLASSIC_KEY_SET: ReadonlySet<string> = new Set(CLASSIC_SWITCH_IDS);
 const USER_CLASSIC_KEY = "user-classic";
 const MAX_CLASSIC_RECENT_OPS = 64;
 const MAX_CLASSIC_OP_ID_LEN = 128;
 type StoredClassicState = ClassicState & { recent_ops?: string[] };
+const USER_EXPERIMENTAL_KEY = "user-experimental";
+const MAX_EXPERIMENTAL_RECENT_OPS = 64;
+const MAX_EXPERIMENTAL_OP_ID_LEN = 128;
+type StoredExperimentalState = ExperimentalState & { recent_ops?: string[] };
 
 function normalizeClassicOps(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -450,7 +455,98 @@ export class Account extends DurableObject<Env> {
     return { ok: true, classic: next, rev, changed: true };
   }
 
-  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number }): void {
+  #storedExperimentalState(): { experimental: ExperimentalPrefs; rev: number; recent_ops: string[] } {
+    const stored = this.ctx.storage.kv.get<StoredExperimentalState>(USER_EXPERIMENTAL_KEY);
+    if (!stored || typeof stored.rev !== "number" || !Number.isFinite(stored.rev) || stored.rev < 0) {
+      return { experimental: {}, rev: 0, recent_ops: [] };
+    }
+    return {
+      experimental: normalizeExperimentalPrefs(stored.experimental),
+      rev: Math.floor(stored.rev),
+      recent_ops: normalizeClassicOps(stored.recent_ops),
+    };
+  }
+
+  /** The account's synced Experimental switches (GET /v1/me/experimental and `/v1/me`). */
+  experimentalState(): ExperimentalState {
+    const cur = this.#storedExperimentalState();
+    return cur.rev <= 0 ? { experimental: {}, rev: 0 } : { experimental: cur.experimental, rev: cur.rev };
+  }
+
+  /** Merge a per-key Experimental switch patch, preserving explicit `true`/`false`, skipping seen `ops[key]` ids, bumping `rev` only on change. */
+  patchExperimental(rawPatch: unknown, rawOps?: unknown): { ok: true; experimental: ExperimentalPrefs; rev: number; changed: boolean } | { ok: false; error: "invalid_experimental" } {
+    if (rawPatch === null || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+      return { ok: false, error: "invalid_experimental" };
+    }
+    let ops: Map<string, string> | undefined;
+    if (rawOps !== undefined) {
+      if (rawOps === null || typeof rawOps !== "object" || Array.isArray(rawOps)) {
+        return { ok: false, error: "invalid_experimental" };
+      }
+      const opsObj = rawOps as Record<string, unknown>;
+      ops = new Map<string, string>();
+      for (const key of Object.keys(opsObj)) {
+        if (!isExperimentalKey(key)) return { ok: false, error: "invalid_experimental" };
+        const opId = opsObj[key];
+        if (typeof opId !== "string" || opId.length === 0 || opId.length > MAX_EXPERIMENTAL_OP_ID_LEN) {
+          return { ok: false, error: "invalid_experimental" };
+        }
+        ops.set(key, opId);
+      }
+    }
+    const patch = rawPatch as Record<string, unknown>;
+    const keys = Object.keys(patch);
+    for (const key of keys) {
+      if (!isExperimentalKey(key)) return { ok: false, error: "invalid_experimental" };
+      const value = patch[key];
+      if (typeof value !== "boolean" && value !== null) return { ok: false, error: "invalid_experimental" };
+    }
+    const cur = this.#storedExperimentalState();
+    const seenOps = new Set(cur.recent_ops);
+    const nextOps = [...cur.recent_ops];
+    const merged = new Map<string, boolean>();
+    for (const key of Object.keys(cur.experimental)) {
+      if (Object.hasOwn(cur.experimental, key)) merged.set(key, cur.experimental[key]!);
+    }
+    let opsChanged = false;
+    for (const key of keys) {
+      const opId = ops?.get(key);
+      if (opId && seenOps.has(opId)) continue;
+      const value = patch[key];
+      if (value === null) merged.delete(key);
+      else merged.set(key, value as boolean);
+      if (opId) {
+        seenOps.add(opId);
+        nextOps.push(opId);
+        opsChanged = true;
+      }
+    }
+    if (merged.size > MAX_EXPERIMENTAL_KEYS) {
+      return { ok: false, error: "invalid_experimental" };
+    }
+    if (nextOps.length > MAX_EXPERIMENTAL_RECENT_OPS) {
+      nextOps.splice(0, nextOps.length - MAX_EXPERIMENTAL_RECENT_OPS);
+    }
+    const next: ExperimentalPrefs = {};
+    const sortedKeys = [...merged.keys()].sort();
+    for (const key of sortedKeys) next[key] = merged.get(key)!;
+    const makeRecord = (experimental: ExperimentalPrefs, rev: number): StoredExperimentalState =>
+      nextOps.length > 0 ? { experimental, rev, recent_ops: nextOps } : { experimental, rev };
+    const curKeys = Object.keys(cur.experimental);
+    const changed = curKeys.length !== sortedKeys.length || sortedKeys.some((key) => !Object.hasOwn(cur.experimental, key) || cur.experimental[key] !== next[key]);
+    if (!changed) {
+      if (opsChanged) {
+        this.ctx.storage.kv.put(USER_EXPERIMENTAL_KEY, makeRecord(cur.experimental, cur.rev));
+      }
+      return { ok: true, experimental: cur.experimental, rev: cur.rev, changed: false };
+    }
+    const rev = cur.rev + 1;
+    this.ctx.storage.kv.put(USER_EXPERIMENTAL_KEY, makeRecord(next, rev));
+    this.#broadcastEvent({ type: "experimental", experimental: next, rev });
+    return { ok: true, experimental: next, rev, changed: true };
+  }
+
+  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
     if (this.#opening > 0) this.#toldMeanwhile.push(frame);
