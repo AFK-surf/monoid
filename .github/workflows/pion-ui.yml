@@ -1488,6 +1488,17 @@ jobs:
                 ) &
                 PID_CHK_APP=$!
                 PENDING=$((PENDING + 1))
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  "$PIONC" test --release --json pion/app \
+                    -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
+                    -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
+                    -p sfdesk -p sf_smoke -p sfnoel_threep
+                  echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
+                ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
+                PID_APP=$!
+                PENDING=$((PENDING + 1))
                 ;;
               "$PID_CORE_CALLS")
                 PID_CORE_CALLS=""
@@ -1536,17 +1547,6 @@ jobs:
                   exit 1
                 fi
                 APP_OK=1
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  "$PIONC" test --release --json pion/app \
-                    -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-                    -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-                    -p sfdesk -p sf_smoke -p sfnoel_threep
-                  echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
-                ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
-                PID_APP=$!
-                PENDING=$((PENDING + 1))
                 maybe_start_aux
                 ;;
               "$PID_SF")
@@ -6201,9 +6201,13 @@ jobs:
           # `set -e` off and go on past a failure)
           (
             set -euo pipefail
-            lane_begin core
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
+          ) > "$RUNNER_TEMP/fmt.log" 2>&1 &
+          PID_FMT=$!
+          (
+            set -euo pipefail
+            lane_begin core
             cd "$test_root"
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             TIMEFORMAT="client-core release tests: %3R s"
@@ -6234,15 +6238,19 @@ jobs:
           RC=0
           wait "$PID_CORE" || RC=$?
           T1="$(date +%s)"
+          RC_FMT=0
+          wait "$PID_FMT" || RC_FMT=$?
           RC_NATIVE=0
           wait "$PID_NATIVE" || RC_NATIVE=$?
           [ -z "${node_tmp_made:-}" ] || rm -rf "$node_tmp_made" 2>/dev/null || true
           T2="$(date +%s)"
+          cat "$RUNNER_TEMP/fmt.log" 2>/dev/null || true
           echo "::group::structure gate, generators' checks and secure natives"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, native tail: $((T2 - T1))s"
           [ "$RC_NATIVE" -eq 0 ] || echo "::error::structure gate, generators' checks or secure natives failed ($RC_NATIVE)"
-          [ "$RC" -eq 0 ] || echo "::error::pion/client-core fmt or release tests failed ($RC)"
-          [ "$RC" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
+          [ "$RC_FMT" -eq 0 ] || echo "::error::pion/client-core fmt check failed ($RC_FMT)"
+          [ "$RC" -eq 0 ] || echo "::error::pion/client-core release tests failed ($RC)"
+          [ "$RC" -eq 0 ] && [ "$RC_FMT" -eq 0 ] && [ "$RC_NATIVE" -eq 0 ]
 
       - name: Check client-core cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -6724,6 +6732,18 @@ jobs:
               time nice -n 2 "$RUNNER_TEMP/core_gate" budgets "$PWD"
             ) > "$RUNNER_TEMP/budgets.log" 2>&1 &
             PID_BUDGETS=$!
+            # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale and core_gate_alloc.
+            (
+              set -euo pipefail
+              alloc_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$alloc_tmp" ]; then
+                trap 'rm -rf "$alloc_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$alloc_tmp"
+              fi
+              TIMEFORMAT="Allocation gate: %3R s"
+              time node --test --test-timeout=90000 pion/client-core/test/core-alloc-gate.test.mjs
+            ) > "$RUNNER_TEMP/alloc.log" 2>&1 &
+            PID_ALLOC_GATE=$!
             rc=0
             PID_SCALE=""
             if wait "$PID_ALLOC_BUILD"; then
@@ -6743,17 +6763,7 @@ jobs:
             else
               rc=1
             fi
-            # This gate builds its own alloc_gate and reads the replay corpus, independent of pc-scale.
-            (
-              set -euo pipefail
-              alloc_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
-              if [ -n "$alloc_tmp" ]; then
-                trap 'rm -rf "$alloc_tmp" 2>/dev/null || true' EXIT
-                export TMPDIR="$alloc_tmp"
-              fi
-              TIMEFORMAT="Allocation gate: %3R s"
-              time node --test --test-timeout=90000 pion/client-core/test/core-alloc-gate.test.mjs
-            ) > "$RUNNER_TEMP/alloc.log" 2>&1 || rc=1
+            wait "$PID_ALLOC_GATE" || rc=1
             if [ -n "$PID_SCALE" ]; then wait "$PID_SCALE" || rc=1; fi
             wait "$PID_VIEWWORK" || rc=1
             wait "$PID_PARITY" || rc=1

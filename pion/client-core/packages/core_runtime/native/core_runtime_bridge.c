@@ -968,6 +968,7 @@ int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
     (void)which;
     return 0;
 }
+int32_t pion_core_e2e_trace_export_ms(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;
