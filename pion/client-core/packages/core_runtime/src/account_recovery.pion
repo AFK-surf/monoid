@@ -49,6 +49,7 @@ let rescued_tables : Array[(String, String)] = [
   ("outbox", "station, thread, json"), ("pending", "key, station, json"),
   ("first", "station, session, json"), ("changing", "station, id, json"),
   ("draft", "station, chat, json"), ("workspace_pref", "workspace, key, json"),
+  (store::WS_CHAT_REF_TABLE, "ws, station, chat, opened_ord, freq_count, freq_at"),
 ]
 
 struct RescuedTable {
@@ -82,6 +83,16 @@ fn rescued_aside_sql() -> String {
 }
 
 fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
+  if table == store::WS_CHAT_REF_TABLE {
+    if values.length() != 6 { return false }
+    return match (values[0], values[1], values[2], values[3], values[4], values[5]) {
+      (base_codec::Json::Str(ws), base_codec::Json::Str(st), base_codec::Json::Str(ch), base_codec::Json::Num(o, _), base_codec::Json::Num(fc, _), base_codec::Json::Num(ft, _)) =>
+      ws != "" && st != "" && ch != "" && o >= 0.0 && o == o.to_int64().to_double() &&
+      fc >= 0.0 && fc <= 10000.0 && fc == fc.to_int().to_double() &&
+      ft >= 0.0 && ft <= 9007199254740991.0 && ft == ft.to_int64().to_double() && (o > 0.0 || fc > 0.0)
+      _ => false
+    }
+  }
   if table == "meta" {
     if values.length() != 2 { return false }
     return match (values[0], values[1]) {
@@ -101,7 +112,7 @@ fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
 
 fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, String] {
   for table in tables {
-    let insert = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ") VALUES (" + (if table.name == "meta" { "?, ?" } else { "?, ?, ?" }) + ")"
+    let insert = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ") VALUES (" + (if table.name == "meta" { "?, ?" } else if table.name == store::WS_CHAT_REF_TABLE { "?, ?, ?, ?, ?, ?" } else { "?, ?, ?" }) + ")"
     for row in table.rows {
       if !valid_rescue_row(table.name, row) {
         log_runtime_warn("skipped unreadable rescued row of " + table.name)

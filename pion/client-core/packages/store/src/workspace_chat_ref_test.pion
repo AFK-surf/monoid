@@ -1,0 +1,117 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn wcr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("workspace_chat_ref_test: " + msg) }
+}
+
+fn wcr_no_schedule(_ : () -> Unit) -> (() -> Unit) {
+  fn() -> Unit {}
+}
+
+test "workspace_chat_ref SQL contracts and tie-breaker" {
+  wcr_must(WS_CHAT_REF_DDL.contains("WITHOUT ROWID") && WS_CHAT_REF_DDL.contains("PRIMARY KEY (ws, station, chat)"), "ddl pk")
+  wcr_must(WS_CHAT_REF_MADE == "SELECT 1 FROM pragma_table_info('workspace_chat_ref') LIMIT 1", "made probe")
+  for q in [WS_CHAT_REF_WS_SQL, WS_CHAT_REF_SET_ROW_SQL, WS_CHAT_REF_DELETE_ROW_SQL, WS_CHAT_REF_MIGRATE_SQL, WS_CHAT_REF_UPSERT_SQL] {
+    wcr_must(!q.contains("ORDER BY"), "no ORDER BY in SQL: " + q)
+  }
+  wcr_must(WS_CHAT_REF_MIGRATE_SQL.contains("ON CONFLICT(ws, station, chat) DO UPDATE") && WS_CHAT_REF_MIGRATE_SQL.contains(" WHERE "), "guarded migrate")
+  wcr_must(WS_CHAT_REF_UPSERT_SQL.contains("ON CONFLICT(ws, station, chat) DO UPDATE") && WS_CHAT_REF_UPSERT_SQL.contains(" WHERE "), "guarded upsert")
+  wcr_must(!WS_CHAT_REF_MIGRATE_SQL.contains("OR REPLACE") && !WS_CHAT_REF_UPSERT_SQL.contains("OR REPLACE"), "no replace")
+  wcr_must(WS_CHAT_REF_SET_ROW_SQL.contains("WHERE ws = ?1 AND station = ?2 AND chat = ?3"), "pk set row")
+  wcr_must(WS_CHAT_REF_DELETE_ROW_SQL.contains("WHERE ws = ?1 AND station = ?2 AND chat = ?3"), "pk delete")
+  wcr_must(ws_chat_ref_freq_older("a\u{1}c1", 10L, "b\u{1}c1", 11L), "older by time")
+  wcr_must(ws_chat_ref_freq_older("a\u{1}c1", 10L, "b\u{1}c1", 10L), "tie by station")
+  wcr_must(ws_chat_ref_freq_older("a\u{1}c1", 10L, "a\u{1}c2", 10L), "tie by chat")
+  wcr_must(!ws_chat_ref_freq_older("a\u{1}c2", 10L, "a\u{1}c1", 10L), "not older")
+}
+
+test "workspace_chat_ref legacy read-only fallback validates JSON, never writes, and verified_tables skips probe" {
+  let rt = effect::Runtime::new()
+  let ran : Array[String] = []
+  let prefs : Map[String, String] = Map::new()
+  prefs.set("ws:opened", "[[\"s1\",\"a\"],[\"bad\"],[1,\"x\"],[\"s2\",\"b\"],[\"s1\",\"c\"]]")
+  prefs.set(
+    "ws:frecency",
+    "[[\"s1\",\"a\",2,100],[\"\",\"a\",1,1],[\"s1\",\"\",1,1],[\"s1\",\"badn\",0,1],[\"s1\",\"over\",10001,1],[\"s1\",\"frac\",1.5,1],[\"s1\",\"negt\",1,-1],[\"s1\",\"badt\",1,1.5],[\"s1\",\"badlen\",1],[\"s2\",\"b\",10000,9007199254740991]]",
+  )
+  let sh = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    ran.push(op + ":" + stmt)
+    if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+    if op == "sql.close" { return shell::AskResult::Ok(base_codec::json_null()) }
+    if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(false)) }
+    if op == "sql.all" && stmt.contains("FROM workspace_pref") {
+      let ps = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+      let ws = if ps.length() > 0 { sql::col_text(ps, 0) } else { "" }
+      let key = if ps.length() > 1 { sql::col_text(ps, 1) } else { "" }
+      match prefs.get(ws + ":" + key) {
+        Some(v) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_str(v)])]))
+        None => return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    }
+    if op == "sql.all" && stmt == WS_CHAT_REF_MADE { return shell::AskResult::Ok(base_codec::json_arr([])) }
+    shell::AskResult::Err(shell::ShellError::{ message: "unexpected " + op + ": " + stmt })
+  }, fn(n) { Bytes::new(n) })
+  let db = match sql::Sql::open(sh, "wcr-test") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  db.set_read_only(true)
+  let opened = match ws_chat_ref_opened(db, "ws", limit=2) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  wcr_must(opened.length() == 2 && opened[0] == ("s1", "c") && opened[1] == ("s2", "b"), "opened newest-first cap")
+  let top = match ws_chat_ref_opened_top(db, "ws") { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  wcr_must(top == Some(("s1", "c")), "opened top")
+  let frec = match ws_chat_ref_frecency(db, "ws") { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  wcr_must(frec.length() == 2 && frec.get("s1\u{1}a") == Some((2, 100L)) && frec.get("s2\u{1}b") == Some((10000, 9007199254740991L)), "frecency validated")
+  let empty_f = match ws_chat_ref_frecency(db, "ws2") { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  let empty_f2 = match ws_chat_ref_frecency(db, "ws2") { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  wcr_must(empty_f.is_empty() && empty_f2.is_empty(), "absent table empty")
+  let mut made_probes = 0
+  for s in ran {
+    wcr_must(!s.starts_with("sql.exec:") && !s.starts_with("sql.run:"), "read-only issued write: " + s)
+    if s == "sql.all:" + WS_CHAT_REF_MADE { made_probes += 1 }
+  }
+  wcr_must(made_probes == 2, "WS_CHAT_REF_MADE uncached when not verified, got " + made_probes.to_string())
+  db.verified_tables.set(WS_CHAT_REF_TABLE, true)
+  let before_v = ran.length()
+  wcr_must(match ws_chat_ref_made(db) { sql::SqlResult::Ok(true) => true; _ => false }, "verified_tables short-circuits")
+  wcr_must(ran.length() == before_v, "0 SQL when verified_tables contains WS_CHAT_REF_TABLE")
+  wcr_must(ws_chat_ref_touch_soon(db, "ws", "s1", "a", true, 1, 10L, wcr_no_schedule) is sql::SqlResult::Ok(_), "read-only touch noop")
+  wcr_must(ws_chat_ref_touch_soon(db, "", "s1", "a", true, 1, 10L, wcr_no_schedule) is sql::SqlResult::Ok(_), "empty ws noop")
+  wcr_must(ws_chat_ref_touch_soon(db, "ws", "s1", "a", false, 0, 10L, wcr_no_schedule) is sql::SqlResult::Ok(_), "empty touch noop")
+}
+
+test "workspace_chat_ref apply_in_burst skips trim SQL under cap and issues PK delete when over cap" {
+  for seed_n in [5, 50] {
+    let rt = effect::Runtime::new()
+    let ran : Array[String] = []
+    let sh = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+      let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      ran.push(stmt)
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+      if op == "sql.close" || op == "sql.exec" { return shell::AskResult::Ok(base_codec::json_null()) }
+      if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(true)) }
+      if op == "sql.all" && stmt.contains("FROM workspace_pref") { return shell::AskResult::Ok(base_codec::json_arr([])) }
+      if op == "sql.all" && stmt == WS_CHAT_REF_WS_SQL {
+        let rows : Array[base_codec::Json] = []
+        for i in 1..<(seed_n + 1) {
+          rows.push(base_codec::json_arr([
+            base_codec::json_str("st"), base_codec::json_str("s" + i.to_string()),
+            base_codec::json_int(i), base_codec::json_int(0), base_codec::json_int(0),
+          ]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr(rows))
+      }
+      if op == "sql.run" { return shell::AskResult::Ok(base_codec::json_int(1)) }
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected " + op + ": " + stmt })
+    }, fn(n) { Bytes::new(n) })
+    let db = match sql::Sql::open(sh, "wcr-test") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+    db.verified_tables.set(WS_CHAT_REF_TABLE, true)
+    let r = ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "ws", "st", "new", true, 0, 0L)
+    wcr_must(r is sql::SqlResult::Ok(_), "apply ok")
+    wcr_must(!ran.contains(WS_CHAT_REF_MADE), "no made probe when verified")
+    wcr_must(ran.contains(WS_CHAT_REF_WS_SQL) && ran.contains(WS_CHAT_REF_UPSERT_SQL), "prefix read + upsert")
+    wcr_must(ran.contains(WS_CHAT_REF_DELETE_ROW_SQL) == (seed_n >= 50), "pk delete only over cap")
+    wcr_must(!ran.contains(WS_CHAT_REF_SET_ROW_SQL), "dead row deleted directly")
+  }
+}

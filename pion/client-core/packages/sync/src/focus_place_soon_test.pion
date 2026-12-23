@@ -67,9 +67,13 @@ fn fps_rows(db : sql::Sql, q : String) -> Array[Array[base_codec::Json]] {
 
 /// The `opened` list, the `place:*` keys and `openChat` of `db` as kept.
 fn fps_kept(db : sql::Sql) -> (String, String, String) {
-  let opened = match store::get_workspace_pref(db, OPS_WS, "opened") {
-    sql::SqlResult::Ok(Some(j)) => j
-    _ => ""
+  let opened = match store::ws_chat_ref_opened(db, OPS_WS) {
+    sql::SqlResult::Ok(rows) => {
+      let parts : Array[String] = []
+      for r in rows { parts.push("[\"" + r.0 + "\",\"" + r.1 + "\"]") }
+      "[" + parts.join(",") + "]"
+    }
+    sql::SqlResult::Err(e) => panic("focus place soon: opened: " + e.message)
   }
   let places : Array[String] = []
   for r in fps_rows(db, "SELECT key, json FROM workspace_pref WHERE key LIKE 'place:%' ORDER BY key") {
