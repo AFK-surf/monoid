@@ -394,7 +394,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           let updating = fn() { updating_now() && away() != "" }
           col.show(fn() { updating() && !renaming() }, at_once=true, fn(m) {
             m.says(.By(fn() { Some(view::said(.Image, label=away())) })) |> ignore
-            sf::updating_mark_node(m, if finger { 15.0 } else { 12.0 }, fn() { t().p.subtle }, loc="src/sfpages/chat_row_node.pion@stillfail")
+            sf::updating_mark_node(m, if finger { 15.0 } else if signals::untracked(sf::comma_look) { compact_mark_w } else { 12.0 }, fn() { t().p.subtle }, loc="src/sfpages/chat_row_node.pion@stillfail")
             if !finger {
               sf::tip_node(tips, m, away, within=true) |> ignore
             }
@@ -557,7 +557,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           "failure" => chat_mark_node(s, fn() { "alert" }, task_icon=true)
           "mentioned" => sf::words_node(s, fn() { "@" }, fn() { t().chat_list.state_lead }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "updating" => sf::updating_mark_node(s, kind_glyph, ink, loc="src/sfpages/chat_row_node.pion@stillfail")
-          "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), name_now=fn() { sf::state_icon_name("offline", "unplug") }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "muted" => sf::icon_node(s, "bell-off", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "comma" => sf::drawable_node(s, "comma", kind_mark, tint=fn() { Some(t().p.text) }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "origin" => sf::origin_mark_node(s, row_part(fn() { item().origin_kind }), kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore

@@ -1,5 +1,4 @@
 import "collections"
-import "comma_icons"
 import "comma_ui"
 import "dmath"
 import "pixels"
@@ -190,15 +189,8 @@ test "a skeleton and a breathing placeholder sleep outside the clip and resume i
 ///|
 test "comma task status busy icon stays static at zero wakeups and follows light and dark ink" {
   let ch = fn(v : Double) { dmath::round_half_up(v * 255.0).to_int64() }
-  let icon_pics = fn(t : ui::Tester) {
-    collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 14.0).abs() < 0.01 && (a[3] - 14.0).abs() < 0.01 })
-  }
-  let pic_color = fn(a : Array[Double]) {
-    (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])
-  }
-  if comma_busy_half_pie.svg == comma_ui::TaskStatus::InProgress.glyph().svg {
-    panic("comma busy icon still matches the rotating loader glyph")
-  }
+  // (the shapes in the last frame: an icon's own, one for each plate it is drawn of)
+  let inks = fn(t : ui::Tester) { collections::arr_map(t.drawn_shapes(), fn(s) { s.5 }) }
   for reduced in [false, true] {
     let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=80.0, h=80.0, platform=0, env=env)
@@ -206,8 +198,8 @@ test "comma task status busy icon stays static at zero wakeups and follows light
     t.frame_at(0.0)
     t.finish_all()
     t.frame_at(0.0)
-    let pics0 = icon_pics(t)
-    if pics0.length() != 1 { panic("expected 1 busy icon picture (reduced=\{reduced}), got \{pics0.length()}") }
+    let pics0 = inks(t)
+    if pics0.is_empty() { panic("no busy icon drawn (reduced=\{reduced})") }
     if t.wanted_after() != dmath::inf() { panic("busy icon asked for a frame (reduced=\{reduced}): \{t.wanted_why()}") }
     let before = t.drawn_instances()
     for ts in [200.0, 1000.0] {
@@ -224,9 +216,9 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   t.finish_all()
   t.draw()
   let light_want = comma_ui::colors().markdown_icon_primary
-  let light_pics = icon_pics(t)
-  if light_pics.length() != 1 || pic_color(light_pics[0]) != light_want {
-    let got = if light_pics.is_empty() { 0L } else { pic_color(light_pics[0]) }
+  let light_pics = inks(t)
+  if light_pics.is_empty() || light_pics[0] != light_want {
+    let got = if light_pics.is_empty() { 0L } else { light_pics[0] }
     set_dark(Option::None)
     t.dispose()
     panic("light busy icon ink mismatch: got \{got}, want \{light_want}")
@@ -234,9 +226,9 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   set_dark(Some(true))
   t.draw()
   let dark_want = comma_ui::colors().markdown_icon_primary
-  let dark_pics = icon_pics(t)
-  if dark_want == light_want || dark_pics.length() != 1 || pic_color(dark_pics[0]) != dark_want {
-    let got = if dark_pics.is_empty() { 0L } else { pic_color(dark_pics[0]) }
+  let dark_pics = inks(t)
+  if dark_want == light_want || dark_pics.is_empty() || dark_pics[0] != dark_want {
+    let got = if dark_pics.is_empty() { 0L } else { dark_pics[0] }
     set_dark(Option::None)
     t.dispose()
     panic("dark busy icon ink mismatch: got \{got}, want \{dark_want}, light \{light_want}")
@@ -249,16 +241,9 @@ test "comma task status busy icon stays static at zero wakeups and follows light
     tk.frame_at(0.0)
     tk.finish_all()
     tk.frame_at(0.0)
-    if icon_pics(tk).length() != 1 { panic("expected 1 icon picture for kind=\{kind}") }
+    if inks(tk).is_empty() { panic("no icon drawn for kind=\{kind}") }
     if tk.wanted_after() != dmath::inf() { panic("kind=\{kind} asked for a frame: \{tk.wanted_why()}") }
     tk.dispose()
-  }
-  if comma_waiting_dashed_ring.svg == comma_icons::outlined_circle_dashed.svg {
-    panic("comma waiting icon still uses stroke-dasharray outlined_circle_dashed")
-  }
-  let arc_count = comma_waiting_dashed_ring.svg.split("A9 9 0 0 1 ").length() - 1
-  if arc_count != 8 {
-    panic("comma waiting icon expected 8 symmetric arcs, got \{arc_count}")
   }
   for reduced in [false, true] {
     let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
@@ -267,7 +252,7 @@ test "comma task status busy icon stays static at zero wakeups and follows light
     tw.frame_at(0.0)
     tw.finish_all()
     tw.frame_at(0.0)
-    if icon_pics(tw).length() != 1 { panic("expected 1 waiting icon picture (reduced=\{reduced})") }
+    if inks(tw).is_empty() { panic("no waiting icon drawn (reduced=\{reduced})") }
     if tw.wanted_after() != dmath::inf() { panic("waiting icon asked for a frame (reduced=\{reduced}): \{tw.wanted_why()}") }
     let before = tw.drawn_instances()
     for ts in [200.0, 1000.0] {
@@ -284,9 +269,9 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   twl.finish_all()
   twl.draw()
   let wl_want = comma_ui::colors().markdown_icon_primary
-  let wl_pics = icon_pics(twl)
-  if wl_pics.length() != 1 || pic_color(wl_pics[0]) != wl_want {
-    let got = if wl_pics.is_empty() { 0L } else { pic_color(wl_pics[0]) }
+  let wl_pics = inks(twl)
+  if wl_pics.is_empty() || wl_pics[0] != wl_want {
+    let got = if wl_pics.is_empty() { 0L } else { wl_pics[0] }
     set_dark(Option::None)
     twl.dispose()
     panic("light waiting icon ink mismatch: got \{got}, want \{wl_want}")
@@ -294,9 +279,9 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   set_dark(Some(true))
   twl.draw()
   let wd_want = comma_ui::colors().markdown_icon_primary
-  let wd_pics = icon_pics(twl)
-  if wd_want == wl_want || wd_pics.length() != 1 || pic_color(wd_pics[0]) != wd_want {
-    let got = if wd_pics.is_empty() { 0L } else { pic_color(wd_pics[0]) }
+  let wd_pics = inks(twl)
+  if wd_want == wl_want || wd_pics.is_empty() || wd_pics[0] != wd_want {
+    let got = if wd_pics.is_empty() { 0L } else { wd_pics[0] }
     set_dark(Option::None)
     twl.dispose()
     panic("dark waiting icon ink mismatch: got \{got}, want \{wd_want}, light \{wl_want}")
@@ -310,6 +295,54 @@ test "comma task status busy icon stays static at zero wakeups and follows light
   tu.frame_at(0.0)
   if !tu.drawn_instances().is_empty() { panic("unknown kind drew unexpected instances") }
   tu.dispose()
+}
+
+///|
+test "the Comma look draws every state of a chat with an icon of its own, and the default look as before" {
+  let seen : Array[Array[Double]] = []
+  for kind in ["busy", "waiting", "wait", "done", "alert", "watch", "offline", "archive", "need", "check"] {
+    match icon_numbers("state-" + kind) {
+      Some(d) => {
+        if seen.contains(d) { panic("two states drawn alike: \{kind}") }
+        let mut i = 0
+        while i + 2 < d.length() {
+          let n = d[i + 2].to_int()
+          for p in (i + 3)..<(i + 3 + 2 * n) {
+            if d[p] < 0.0 || d[p] > 24.0 { panic("\{kind} is drawn out of its box") }
+          }
+          i = i + 3 + 2 * n
+        }
+        seen.push(d)
+      }
+      None => panic("no icon for \{kind}")
+    }
+  }
+  let saved = comma_look_now()
+  set_comma_look(false)
+  let plain = state_icon_name("need", "bell")
+  set_comma_look(true)
+  let comma = state_icon_name("need", "bell")
+  set_comma_look(saved)
+  if plain != "bell" || comma != "state-need" { panic("need drawn as \{plain} and \{comma}") }
+}
+
+///|
+test "the mark of a station updating stands in the Comma look as its other marks do, and keeps its size in both" {
+  let saved = comma_look_now()
+  let widths : Array[Double] = []
+  for comma in [false, true] {
+    let t = ui::Tester::tree(fn(root) {
+      set_comma_look(comma)
+      updating_mark_node(root, 24.0, fn() { 0x333333FFL })
+    }, w=80.0, h=80.0, env=[("INVAR_REDUCE_MOTION", "1")])
+    t.frame_at(0.0)
+    let lines = t.drawn_lines()
+    if lines.is_empty() { panic("nothing drawn (comma=\{comma})") }
+    widths.push(lines[0].4)
+    t.dispose()
+  }
+  set_comma_look(saved)
+  if widths != [icon_stroke, 2.25] { panic("the lines' widths: \{widths[0]}, \{widths[1]}") }
 }
 
 ///|

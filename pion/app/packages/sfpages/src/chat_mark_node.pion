@@ -15,7 +15,7 @@ import "view"
 /// A chat's mark (chat_mark's) in `parent` as `tone` says it now (busy, waiting, done, alert, wait; anything else none):
 /// a dot 8 across, blue filled while it waits on the viewer (wait), a blue ring (chat_mark_ring wide) while only unread
 /// (done), red gone wrong; at work yellow spokes stepping round in 10 (busy); waiting on work it started or a colleague
-/// a gently breathing yellow ring 8 across (waiting; static 8-dash ring in Comma look). `filled_done`: done filled as wait is (what is not one chat's mark:
+/// a gently breathing yellow ring 8 across (waiting; a still hourglass in Comma look). `filled_done`: done filled as wait is (what is not one chat's mark:
 /// the bell's, lit by anything in 待处理). `echoed`: while true, what is beside the mark already says it waits (its row's
 /// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
 /// one thing breathing, per row). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale); one
@@ -27,7 +27,7 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, key? : () -> Str
 }
 
 ///|
-/// Active working mark: Comma's static half-filled pie (`sf::comma_task_status_node`) under `comma_look()`,
+/// Active working mark: a still half filled pie (`sf::comma_task_status_node`) under `comma_look()`,
 /// otherwise the legacy rotating 8-spoke amber spinner (`sf::spokes_node`).
 pub fn task_busy_mark_node(parent : view::View, comma_side : Double, spokes_side : Double, box? : Double, loc~ : String = "") -> Unit {
   parent.pick(at_once=true, fn() { sf::comma_look() }, fn(k, is_comma) {
@@ -132,7 +132,7 @@ fn chat_mark_in(m : view::View, tone : () -> String, key? : () -> String, filled
       13 => sf::comma_task_status_node(k, "busy", comma_side)
       14 => sf::comma_task_status_node(k, "done", comma_side)
       15 => sf::comma_task_status_node(k, "waiting", comma_side)
-      17 => sf::icon_node(k, "unplug", comma_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      17 => sf::icon_node(k, "state-offline", comma_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
       _ => ()
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -276,8 +276,9 @@ fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text 
 fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> Int64, side~ : Double = state_icon, centred_now~ : () -> Bool = fn() { false }) -> Unit {
   sf::icon_node(parent, "check", side, .By(ink), name_now=fn() {
     match lead() {
-      "need" => "bell"
-      "done" => "check"
+      "need" => sf::state_icon_name("need", "bell")
+      "done" => sf::state_icon_name("check", "check")
+      "archive" => sf::state_icon_name("archive", "archive")
       other => other
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -314,7 +315,7 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
     .offset(.By(fn() { (if centred || centred_now() { 0.0 } else { -state_icon_out }, 0.0) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
     match lead {
-      // (its arc, and its dots breathing one after another; Comma's static 8-dash ring under comma_look())
+      // (its arc, and its dots breathing one after another; Comma's still hourglass under comma_look())
       "wait" => {
         b.pick(at_once=true, fn() { sf::comma_look() }, fn(w, is_comma) {
           if is_comma {
@@ -351,7 +352,13 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
           }
         }, loc="src/sfpages/chat_mark_node.pion@stillfail")
       }
-      _ => sf::icon_node(b, name, side, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+      _ => sf::icon_node(b, name, side, .By(ink), name_now=fn() {
+        match name {
+          "bell" => sf::state_icon_name("need", name)
+          "check" | "archive" => sf::state_icon_name(name, name)
+          _ => name
+        }
+      }, loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfpages/chat_mark_node.pion@stillfail")
   |> ignore
