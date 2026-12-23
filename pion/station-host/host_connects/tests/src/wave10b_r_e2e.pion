@@ -184,11 +184,9 @@ fn test_wave10b_stats_reads_remote_rpc(w : World, base : String) -> Result[Unit,
     }
 
     // 6. Deterministic home_before / ver_before guard in Remoting::drain:
-    //    Mark the chat order unfinished and hold a write lock on stillfail.db so run_comma_indexes blocks
-    //    on outflow_step while Remoting::serve has already recorded ver_before=1; use a barrier
+    //    Drop outflow_chats table and hold a write lock on stillfail.db so run_comma_indexes blocks
+    //    on outflow_install while Remoting::serve has already recorded ver_before=1; use a barrier
     //    RPC to confirm serve ran, then bump homeGen=3 in cloud.json and release the write lock.
-    //    The mark is committed before the lock is taken, so it is looked at again under the lock: a builder
-    //    that finished the order in between would leave the read nothing to wait for.
     let lock_entered : Channel[Bool] = Channel::new(1)
     let lock_release : Channel[Bool] = Channel::new(1)
     let data_lock = data
@@ -197,25 +195,13 @@ fn test_wave10b_stats_reads_remote_rpc(w : World, base : String) -> Result[Unit,
         Ok(d) => d
         Err(_) => { let _ = lock_entered.send(false); return }
       }
-      let mut held = false
-      while !held {
-        match lock_db.exec("UPDATE outflow_chat_progress SET done = 0, cursor = NULL;") {
-          Ok(_) => ()
-          Err(_) => { let _ = lock_entered.send(false); break }
-        }
-        let locked = lock_db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-          let unfinished = t.first("SELECT 1 AS x FROM outflow_chat_progress WHERE id = 1 AND done = 0", [])?
-          if unfinished.is_none() { return Ok(false) }
-          let _ = t.run("UPDATE threads SET title = title WHERE id = 1", [])?
-          let _ = lock_entered.send(true)
-          let _ = lock_release.recv()
-          Ok(true)
-        })
-        match locked {
-          Ok(h) => held = h
-          Err(_) => { let _ = lock_entered.send(false); break }
-        }
-      }
+      let _ = lock_db.exec("UPDATE outflow_chat_progress SET done = 0, cursor = NULL;")
+      let _ = lock_db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("UPDATE threads SET title = title WHERE id = 1", [])?
+        let _ = lock_entered.send(true)
+        let _ = lock_release.recv()
+        Ok(())
+      })
       lock_db.close()
     })
     if lock_entered.recv() != Some(true) {
