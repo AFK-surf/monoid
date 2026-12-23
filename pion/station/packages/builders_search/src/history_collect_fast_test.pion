@@ -1,0 +1,360 @@
+// Pure-Pion unit tests for Wave P3c zero-copy line iteration, raw-line prefiltering
+// (`words_allow_collect_raw_prefilter`, `contains_ascii_ci_bmh_range`), `mar` skip support,
+// and zero-allocation streaming entry counting (`try_count_line_entries_fast`).
+// Full real `timeline_of` / `hist_step_prod` differential tests live in
+// `pion/station-host/host_upkeep/src/search_p3c_collect_fast_test.pion`.
+
+import "base_codec"
+import "js_json"
+
+fn cf_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_collect_fast_test: " + msg)
+  }
+}
+
+fn cf_repeat(unit : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn cf_opt_int_str(v : Option[Int]) -> String {
+  match v {
+    Some(n) => "Some(" + n.to_string() + ")"
+    None => "None"
+  }
+}
+
+fn cf_check_expect(
+  runtime : String,
+  line : String,
+  init_state : Array[(String, Int)],
+  want : Option[Int],
+  label : String,
+) -> Unit {
+  let st = ReadState::of(init_state)
+  let got = try_count_line_entries_fast(runtime, line, 0, line.length(), st)
+  cf_expect(
+    got == want,
+    label + " runtime=" + runtime + " got=" + cf_opt_int_str(got) + " want=" + cf_opt_int_str(want),
+  )
+  if got.is_some() {
+    let pairs = st.pairs()
+    cf_expect(pairs.length() == init_state.length(), label + " ReadState len mutated")
+    for i in 0..<pairs.length() {
+      cf_expect(pairs[i].0 == init_state[i].0 && pairs[i].1 == init_state[i].1, label + " ReadState mutated")
+    }
+  }
+}
+
+test "words_allow_collect_raw_prefilter enforces zero-false-negative safety rules" {
+  cf_expect(words_allow_collect_raw_prefilter(["needle"]), "normal word")
+  cf_expect(words_allow_collect_raw_prefilter(["collect_ms", "p3c", "timeout", "error", "station"]), "multi normal words")
+  cf_expect(words_allow_collect_raw_prefilter(["_edge", "edge_", "foo-bar", "v2beta"]), "single edge underscore allowed globally")
+  cf_expect(words_allow_collect_raw_prefilter(["a,b", "foo:"]), "normal punctuation words stay prefilterable")
+
+  let blocked = [
+    "",
+    "中文",
+    "café",
+    "a\"b",
+    "a\\b",
+    "a/b",
+    "a b",
+    "a\tb",
+    "a\nb",
+    "a\rb",
+    "\x01",
+    "\x7f",
+    "foo__bar",
+    "mcp__",
+    "MCP",
+    "more",
+    "MORE",
+    "or",
+    "characters",
+    "CHARACTERS)",
+    ")",
+    "(",
+    "(1234",
+    "0",
+    "12345",
+    "1e+21",
+    "1.5e-7",
+    "-0",
+    "3.14",
+    "[image]",
+    "IMAGE",
+    "[",
+    "]",
+    "null",
+    "TRUE",
+    "false",
+    "context",
+    "compacted",
+    "{}",
+    "{",
+    "}",
+    "[]",
+    "10,",
+    "null,",
+    "NULL,",
+    "true,",
+    "TRUE,",
+    "{},",
+    "[1,2]",
+    ":1}",
+  ]
+  cf_expect(!words_allow_collect_raw_prefilter([]), "empty word list rejected")
+  for i in 0..<blocked.length() {
+    cf_expect(!words_allow_collect_raw_prefilter([blocked[i]]), "blocked word accepted: " + blocked[i])
+  }
+  cf_expect(!words_allow_collect_raw_prefilter(["needle", "more"]), "one blocked word rejects query")
+}
+
+test "contains_ascii_ci_bmh_range respects exact slice bounds and word_prefilter_flags" {
+  let full = "NEEDLE_BEFORE|alpha_BETA_gamma|NEEDLE_AFTER"
+  let mid_pat = compile_ascii_ci_pattern("beta")
+  let edge_pat = compile_ascii_ci_pattern("needle")
+  cf_expect(contains_ascii_ci_bmh_range(full, 14, 30, mid_pat), "hits inside range")
+  cf_expect(!contains_ascii_ci_bmh_range(full, 14, 30, edge_pat), "must not leak outside range")
+  cf_expect(!contains_ascii_ci_bmh_range(full, 14, 23, mid_pat), "stops at end")
+  cf_expect(contains_ascii_ci_bmh_range(full, 14, 24, mid_pat), "hits at exact end")
+  cf_expect(contains_ascii_ci_bmh_range(full, 14, 30, compile_ascii_ci_pattern("a")), "single byte hit")
+  cf_expect(!contains_ascii_ci_bmh_range(full, 14, 30, compile_ascii_ci_pattern("z")), "single byte miss")
+  cf_expect(contains_ascii_ci_bmh_range(full, 14, 14, compile_ascii_ci_pattern("")), "empty needle true")
+  cf_expect(!contains_ascii_ci_bmh_range(full, 20, 14, mid_pat), "inverted range false")
+
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("needle")) == 0, "no special flags")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("key")) == 1, "k flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("item")) == 2, "i flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("kind")) == 3, "k+i flags")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_foo")) == 4, "leading _ flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("bar_")) == 4, "trailing _ flag")
+  cf_expect(word_prefilter_flags(compile_ascii_ci_pattern("_ki_")) == 7, "all flags")
+}
+
+test "mar can_skip_record_bytes and can_skip_record_str_range match mar_entry_with" {
+  let render = fn(v : js_json::JValue) -> String {
+    js_json::stringify_with_num(v, fn(n : Double) -> String { n.to_string() })
+  }
+  let check_mar = fn(s : String, want : Bool, label : String) -> Unit {
+    let b = s.to_bytes()
+    cf_expect(can_skip_record_bytes("mar", b, 0, b.length()) == want, "bytes " + label)
+    cf_expect(can_skip_record_str("mar", s) == want, "str " + label)
+    let padded = "XXX" + s + "YYY"
+    cf_expect(can_skip_record_str_range("mar", padded, 3, 3 + s.length()) == want, "range " + label)
+    if want {
+      match js_json::parse(s) {
+        Ok(row) => {
+          let out : Array[Entry] = []
+          mar_entry_with(row, out, render, render, fn(e : Entry, _ : Option[js_json::JValue]) -> Entry { e })
+          cf_expect(out.length() == 0, "mar_entry_with produced entries for skippable line: " + label)
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  check_mar("{\"event\":{\"type\":\"Snapshot\",\"state\":{\"big\":1}}}", true, "Snapshot")
+  check_mar("{\"event\":{\"type\":\"Other\",\"x\":1}}", true, "unknown event")
+  check_mar("{\"event\":null}", true, "null event")
+  check_mar("{\"event_id\":\"1\"}", true, "missing event")
+  check_mar("{\"event\":{\"type\":\"ToolResult\",\"outcome\":\"Succeeded\",\"data\":{}}}", false, "ToolResult")
+  check_mar("{\"event\":{\"type\":\"InputAppended\",\"input\":{\"content\":\"hi\"}}}", false, "InputAppended")
+  check_mar("{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"a\"}}", false, "StepCompleted")
+  check_mar("{\"event\":{\"type\":\"TurnFinished\",\"outcome\":\"Cancelled\"}}", false, "TurnFinished")
+  check_mar("{\"event\":{\"type\":\"ContextApplied\"}}", false, "ContextApplied")
+  check_mar("{\"event\":{\"type\":\"Snapshot\"},\"event\":{\"type\":\"ToolResult\"}}", false, "dup event last wins kept")
+  check_mar("{\"event\":{\"type\":\"ToolResult\"},\"event\":{\"type\":\"Snapshot\"}}", true, "dup event last wins skipped")
+  check_mar("{\"event\":{\"type\":\"ToolResult\",\"type\":\"Snapshot\"}}", true, "dup event.type last wins skipped")
+  check_mar("{\"event\":{\"type\":\"Snapshot\",\"type\":\"ToolResult\"}}", false, "dup event.type last wins kept")
+  check_mar("{\"\\u0065vent\":{\"type\":\"Snapshot\"}}", false, "escaped key fallback")
+  check_mar("{\"event\":{\"type\":\"\\u0053napshot\"}}", false, "escaped event.type fallback")
+  check_mar("{\"event\":{\"type\":\"Snapshot\"", false, "truncated fallback")
+}
+
+test "try_count_line_entries_fast matches expected counts and conservative fallbacks across runtimes" {
+  let big_pad = cf_repeat("x", 4096)
+
+  // claude
+  cf_check_expect("claude", "{\"type\":\"progress\",\"data\":{\"x\":\"" + big_pad + "\"}}", [], Some(0), "claude progress")
+  cf_check_expect("claude", "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"hi\"}}", [], Some(0), "claude isMeta true")
+  cf_check_expect("claude", "{\"type\":\"user\",\"isMeta\":\"true\",\"message\":{\"content\":\"hi\"}}", [], Some(1), "claude isMeta string")
+  cf_check_expect("claude", "{\"type\":\"user\",\"isMeta\":true,\"isMeta\":false,\"message\":{\"content\":\"hi\"}}", [], Some(1), "claude dup isMeta false")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"\"}}", [], Some(1), "claude user empty str")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"  <command-name>/help</command-name>\"}}", [], None, "claude user cmd")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"" + cf_repeat(" ", 4005) + "<command-name>/x</command-name>\"}}", [], None, "claude 4005 spaces cmd")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"\u{00a0}<command-name>/x</command-name>\"}}", [], None, "claude nbsp cmd")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"" + big_pad + "\"},{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"   \"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"cmd\":\"" + big_pad + "\"}},{\"type\":\"image\"}]}}", [], Some(3), "claude assistant blocks")
+  cf_check_expect("claude", "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"hi\"}}", [], None, "claude attachment")
+
+  // codex
+  cf_check_expect("codex", "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}", [], Some(0), "codex event_msg")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"" + big_pad + "\"}}", [], Some(1), "codex function_call")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"" + big_pad + "\"}}", [], Some(1), "codex fc_output empty")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}}", [("c1", 2)], None, "codex fc_output nonempty")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"patch\",\"input\":\"" + big_pad + "\"}}", [], Some(1), "codex non-exec")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.a({})\"}}", [], None, "codex exec")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c2\",\"output\":\"ok\"}}", [], Some(1), "codex custom output empty")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"c2\",\"output\":\"ok\"}}", [("c2", 1)], None, "codex custom output nonempty")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}", [], Some(1), "codex assistant msg")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"   \"}]}}", [], Some(0), "codex blank msg")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"hi\"}}", [], None, "codex user msg")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[],\"summary\":[{\"type\":\"summary_text\",\"text\":\"plan\"}]}}", [], Some(1), "codex reasoning summary")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[]]}}", [], None, "codex nested empty arr")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[[]]]}}", [], None, "codex double nested empty arr")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[[]],\"summary\":[]}}", [], None, "codex reasoning nested empty arr")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[],\"summary\":[[]]}}", [], None, "codex reasoning summary nested empty arr")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[],{\"type\":\"text\",\"text\":\"hi\"}]}}", [], Some(1), "codex nested empty arr plus text")
+
+  // cursor / agy / others
+  for rt in ["cursor", "agy", "devin", "hermes", "copilot", "kiro", "fx", "vibe", "acp"] {
+    cf_check_expect(rt, "{\"type\":\"status\",\"time\":1766527800123}", [], Some(0), rt + " status")
+    cf_check_expect(rt, "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"hello " + big_pad + "\"}", [], Some(1), rt + " assistant")
+    cf_check_expect(rt, "{\"type\":\"thinking\",\"time\":1766527800123,\"text\":\"   \\n\\t  \"}", [], Some(0), rt + " blank thinking")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"startedAt\":1766527800000,\"args\":{\"p\":\"" + big_pad + "\"},\"result\":\"" + big_pad + "\"}", [], Some(2), rt + " tool startedAt")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\\n" + big_pad + "\"}", [], Some(2), rt + " tool Created At")
+    cf_check_expect(rt, "{\"type\":\"ignored\",\"time\":1e20}", [], None, rt + " bad time")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"startedAt\":1e20}", [], None, rt + " bad startedAt")
+  }
+  cf_check_expect("agy", "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"p\",\"toolName\":\"t\"}}", [], None, "agy mcp edge underscore")
+
+  // mar
+  cf_check_expect("mar", "{\"event\":{\"type\":\"Snapshot\",\"state\":\"" + big_pad + "\"}}", [], Some(0), "mar Snapshot")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"ToolResult\",\"data\":\"" + big_pad + "\"}}", [], Some(1), "mar ToolResult")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"InputAppended\",\"input\":{\"content\":\"hi\"}}}", [], Some(1), "mar InputAppended")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"hi\",\"invocations\":[{\"arguments\":\"" + big_pad + "\"},{}]}}}", [], None, "mar extra brace")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"hi\",\"invocations\":[{\"arguments\":\"" + big_pad + "\"},{}]}}", [], Some(3), "mar StepCompleted")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"TurnFinished\",\"outcome\":\"Finished\"}}", [], Some(0), "mar TurnFinished Finished")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"TurnFinished\",\"outcome\":\"Aborted\"}}", [], Some(1), "mar TurnFinished Aborted")
+  cf_check_expect("mar", "{\"event\":{\"type\":\"ContextApplied\"}}", [], Some(1), "mar ContextApplied")
+
+  // pi, dsh, grok
+  cf_check_expect("pi", "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":\"" + big_pad + "\"}}", [], Some(1), "pi toolResult")
+  cf_check_expect("pi", "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"toolCall\",\"arguments\":{}}]}}", [], Some(2), "pi assistant")
+  cf_check_expect("dsh", "{\"type\":\"ignored\",\"time\":1e20}", [], None, "dsh bad time")
+  cf_check_expect("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"message\":null}}", [], Some(0), "dsh message:null")
+  cf_check_expect("grok", "{\"type\":\"tool_result\",\"content\":\"" + big_pad + "\"}", [], Some(1), "grok tool_result")
+  cf_check_expect("grok", "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"use_tool\"}]}", [], None, "grok tool_calls edge_us")
+  let grok_tc = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\"},{\"name\":\"read\"}]}"
+  cf_expect(try_count_line_entries_fast_with("grok", grok_tc, 0, grok_tc.length(), ReadState::new(), [], false, false, false) == Some(3), "grok tool_calls without edge_us")
+
+  // Escapes, special Unicode, malformed JSON, trailing garbage, depth 1024/1025
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0066oo\"}}", [], None, "backslash-u")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{212a}ey\"}}", [], None, "Kelvin")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{0130}stanbul\"}}", [], None, "Dotted I")
+  cf_check_expect("claude", "{\"type\":\"assistant\"} trailing", [], None, "trailing garbage")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"n\":01}", [], None, "leading zero")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"n\":1.}", [], None, "trailing dot")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"a\":[1,]}", [], None, "trailing comma arr")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"o\":{\"a\":1,}}", [], None, "trailing comma obj")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"s\":\"bad\x01ctrl\"}", [], None, "unescaped ctrl")
+  cf_check_expect("claude", "{\"type\":\"assistant\",\"s\":\"bad\\q\"}", [], None, "invalid escape")
+  cf_check_expect("claude", "   \r", [], Some(0), "blank line")
+  cf_check_expect("claude", "[1,2,3]", [], None, "top-level array")
+  cf_check_expect("claude", "{\"type\":\"progress\",\"d\":" + cf_repeat("[", 1024) + cf_repeat("]", 1024) + "}", [], Some(0), "depth 1024 exact valid")
+  cf_check_expect("claude", "{\"type\":\"progress\",\"d\":" + cf_repeat("[", 1023) + "1" + cf_repeat("]", 1023) + "}", [], Some(0), "depth 1024 exact valid leaf")
+  cf_check_expect("claude", "{\"type\":\"progress\",\"d\":" + cf_repeat("[", 1024) + "1" + cf_repeat("]", 1024) + "}", [], None, "depth 1025 leaf rejected")
+  cf_check_expect("claude", "{\"type\":\"progress\",\"d\":" + cf_repeat("[", 1025) + cf_repeat("]", 1025) + "}", [], None, "depth 1025 rejected")
+  cf_check_expect("claude", "{\"type\":\"progress\",\"d\":" + cf_repeat("[", 1025) + "1" + cf_repeat("]", 1025) + "}", [], None, "depth 1026 leaf rejected")
+
+  // P1-1: Double- and deeper-encoded `\\uXXXX` / `\\\\uXXXX` guards across all 5 string-scanning loops,
+  // while preserving fast path for normal `\"`, `\\n`, `\\t` escapes.
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}}", [], None, "codex fc double-encoded \\\\u")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}}", [], None, "codex fc deeper \\\\\\\\u")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"cmd\\\":\\\"plain\\\\nline\\\\tend\\\"}\"}}", [], Some(1), "codex fc normal escapes stay fast")
+  cf_check_expect("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}}}", [], None, "dsh tool-call double-encoded \\\\u")
+  cf_check_expect("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}]}}}", [], None, "dsh tool-call deeper \\\\\\\\u")
+  cf_check_expect("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"plain\\\"}\"}]}}}", [], Some(1), "dsh tool-call normal escapes stay fast")
+  let grok_u2 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}"
+  let grok_u4 = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}]}"
+  let grok_plain = "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"plain\\\\n\\\"}\"}]}"
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u2, 0, grok_u2.length(), ReadState::new(), [], false, false, false) == None, "grok tool_calls double-encoded \\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_u4, 0, grok_u4.length(), ReadState::new(), [], false, false, false) == None, "grok tool_calls deeper \\\\\\\\u")
+  cf_expect(try_count_line_entries_fast_with("grok", grok_plain, 0, grok_plain.length(), ReadState::new(), [], false, false, false) == Some(2), "grok tool_calls normal escapes stay fast")
+  for rt in ["cursor", "agy"] {
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\u006fo\\\"}\"}", [], None, rt + " result double-encoded \\\\u")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\\\\\u006fo\\\"}\"}", [], None, rt + " result deeper \\\\\\\\u")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\\nf\\\\u006fo\"}", [], None, rt + " result Created At + \\\\u")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\\nf\\\\\\\\u006fo\"}", [], None, rt + " result Created At + \\\\\\\\u")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"ok\\\":\\\"yes\\\\nno\\\"}\"}", [], Some(2), rt + " result normal escapes stay fast")
+    cf_check_expect(rt, "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"f\\\\u006fo\"}", [], None, rt + " classify_str_trimmed \\\\u")
+    cf_check_expect(rt, "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"f\\\\\\\\u006fo\"}", [], None, rt + " classify_str_trimmed \\\\\\\\u")
+    cf_check_expect(rt, "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"ok\\\\n\\\"q\\\"\"}", [], Some(1), rt + " classify_str_trimmed normal escapes stay fast")
+    // P1-2: object and nested JSON string `result` containing "Created At:" must fall back.
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":{\"stdout\":\"Created At: +999999-01-01T00:00:00Z\\nCompleted At: +999999-01-01T00:00:01Z\"}}", [], None, rt + " object result Created At")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":{\"value\":{\"stdout\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\"}}}", [], None, rt + " nested object result Created At")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"\\\"Created At: +999999-01-01T00:00:00Z\\\\nCompleted At: +999999-01-01T00:00:01Z\\\"\"}", [], None, rt + " nested json str result Created At")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":{\"stdout\":\"plain\\noutput\",\"stderr\":\"\"}}", [], Some(2), rt + " object result without Created At stays fast")
+    cf_check_expect(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"\\\"plain\\\\noutput\\\"\"}", [], Some(2), rt + " nested json str without Created At stays fast")
+  }
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"f\\\\u006fo\"}}", [], None, "claude user str \\\\u")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"f\\\\\\\\u006fo\"}}", [], None, "claude user str \\\\\\\\u")
+  cf_check_expect("claude", "{\"type\":\"user\",\"message\":{\"content\":\"ok\\\\n\\\"q\\\"\"}}", [], Some(1), "claude user str normal escapes stay fast")
+  cf_check_expect("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"a\\\\u0062\",\"input\":\"x\"}}", [], None, "read_plain_str \\\\u")
+}
+
+test "zero-copy collect loop preserves CRLF/LF splitting and respects standard_parse_line=false" {
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, 1000L)
+  let chunks = [
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"first\"}}\r\n{\"type\":\"assistant\",\"message\":{\"content\":\"second\"}}\n\r\n",
+    "{\"type\":\"assistant\",\"message\":{\"content\":\"hit needle here\"}}\r\n",
+  ]
+  let idx = [0]
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 1000L },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-zc")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("r1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      [("/zc.jsonl", "claude")]
+    },
+    text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      idx[0] = 0
+      Ok(Some(base_codec::json_int(1)))
+    },
+    text_next: fn(_hid : base_codec::Json) -> Result[Option[String], String] {
+      let c = idx[0]
+      if c >= chunks.length() {
+        Ok(None)
+      } else {
+        idx[0] = c + 1
+        Ok(Some(chunks[c]))
+      }
+    },
+    text_close: fn(_hid : base_codec::Json) -> Unit { () },
+    text_stat: None,
+    text_clean_eof_kind: None,
+    wall_ms: None,
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  while true {
+    match stepper.step_with(driver, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(Some(g)) => {
+        cf_expect(g.contains("\"index\":2"), "expected exact index 2 across CRLF/LF/blank lines: " + g)
+        cf_expect(stepper.fast_counted_lines() == 0, "mock driver must never use fast path")
+        return
+      }
+      other => panic("unexpected result")
+    }
+  }
+}

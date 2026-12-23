@@ -1,0 +1,447 @@
+// Real `timeline_of` + `hist_step_prod` differential parity tests for Wave P3c:
+// verifies `try_count_line_entries_fast` matches `js_json::parse + timeline_of` across all runtimes,
+// and end-to-end `hist_step_prod(..., raw_prefilter=true)` is byte-for-byte identical to `false`
+// while hitting the fast path on large non-matching lines and preserving escapes, special Unicode,
+// MCP synthesis, synthetic words, and `Invalid time value` errors.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn p3c_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-p3c-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn p3c_repeat(unit : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn p3c_check_oracle(runtime : String, line : String, label : String) -> Unit {
+  let st_oracle = builders_search::ReadState::new()
+  let out : Array[builders_search::Entry] = []
+  let oracle_res = match js_json::parse(line) {
+    Ok(rec) =>
+    match builders_search::timeline_of(runtime, rec, st_oracle, out) {
+      Ok(_) => Ok(out.length())
+      Err(e) => Err(e)
+    }
+    Err(_) => Ok(0)
+  }
+  let st_fast = builders_search::ReadState::new()
+  match builders_search::try_count_line_entries_fast(runtime, line, 0, line.length(), st_fast) {
+    Some(cnt) =>
+    match oracle_res {
+      Ok(want) => debug_assert(cnt == want, label + " rt=" + runtime + " got=" + cnt.to_string() + " want=" + want.to_string())
+      Err(e) => panic(label + " rt=" + runtime + " fast returned Some(" + cnt.to_string() + ") but oracle Err(" + e + ")")
+    }
+    None => ()
+  }
+}
+
+fn p3c_res_str(r : builders_search::HistStepResult) -> String {
+  match r {
+    builders_search::HistStepResult::Finished(Some(s)) => "OK:" + s
+    builders_search::HistStepResult::Finished(None) => "NONE"
+    builders_search::HistStepResult::Failed(e) => "ERR:" + e
+    builders_search::HistStepResult::Yielded => "YIELD"
+  }
+}
+
+fn p3c_run_hist(
+  db : sql_db::Db,
+  dir : String,
+  words : Array[String],
+  raw_prefilter : Bool,
+) -> (builders_search::HistStepResult, Int, builders_search::HistStats) {
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let stepper = builders_search::HistoriesStepper::new(dir, "/", words, asker, 20, 0, host_shim::now_ms())
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let mut steps = 0
+  while true {
+    match builders_search::hist_step_prod(stepper, db, client, finder, false, raw_prefilter=raw_prefilter) {
+      builders_search::HistStepResult::Yielded => {
+        steps = steps + 1
+        debug_assert(steps <= 256, "hist_step_prod yield loop")
+      }
+      other => return (other, stepper.fast_counted_lines(), stepper.stats())
+    }
+  }
+  (builders_search::HistStepResult::Finished(None), stepper.fast_counted_lines(), stepper.stats())
+}
+
+test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod parity" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  let root = station_sys::tmpdir()
+  let dir = p3c_tmp("parity")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let pad = p3c_repeat("z", 8192)
+  // 1. Line-by-line real `timeline_of` oracle across all runtimes.
+  let all_rts = ["claude", "codex", "agy", "cursor", "devin", "hermes", "copilot", "kiro", "fx", "vibe", "acp", "mar", "pi", "dsh", "grok", "unknown_rt"]
+  for ri in 0..<all_rts.length() {
+    let rt = all_rts[ri]
+    p3c_check_oracle(rt, "   \r", "blank")
+    p3c_check_oracle(rt, "[1,2,3]", "array")
+    p3c_check_oracle(rt, "{\"type\":\"x\"} trailing", "trailing")
+    p3c_check_oracle(rt, "{\"type\":\"progress\",\"data\":\"" + pad + "\"}", "progress")
+    p3c_check_oracle(rt, "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"hi\"}}", "isMeta")
+    p3c_check_oracle(rt, "{\"type\":\"user\",\"isMeta\":true,\"isMeta\":false,\"message\":{\"content\":\"hi\"}}", "dup isMeta")
+    p3c_check_oracle(rt, "{\"type\":\"user\",\"message\":{\"content\":\"\"}}", "empty user str")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"" + pad + "\"},{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"   \"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"c\":\"" + pad + "\"}}]}}", "claude blocks")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"" + pad + "\"}]}}", "claude tool_result")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"" + pad + "\"}}", "codex fc")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"" + pad + "\"}}", "codex fco")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"patch\",\"input\":\"" + pad + "\"}}", "codex non-exec")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.a({})\"}}", "codex exec")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}", "codex msg")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}]}}", "codex blank msg")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\"}}", "codex missing content")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[],\"summary\":[{\"type\":\"summary_text\",\"text\":\"s\"}]}}", "codex reasoning")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}],\"summary\":[{\"type\":\"text\",\"text\":\"s\"}]}}", "codex reasoning nonempty content")
+    p3c_check_oracle(rt, "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[{}],\"summary\":[]}}", "codex reasoning obj")
+    p3c_check_oracle(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"startedAt\":1766527800000,\"name\":\"view\",\"args\":{\"p\":\"" + pad + "\"},\"result\":\"" + pad + "\"}", "cursor tool startedAt")
+    p3c_check_oracle(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"run\",\"result\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\\n" + pad + "\"}", "agy dates")
+    p3c_check_oracle(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"run\",\"result\":\"Created At: 2026-12-23T10:00:00Z\\r\\nCompleted At: 2026-12-23T10:00:01Z\\r\\nout\"}", "agy crlf dates")
+    p3c_check_oracle(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"prov\",\"toolName\":\"t\"}}", "cursor mcp")
+    p3c_check_oracle(rt, "{\"type\":\"ignored\",\"time\":1e20}", "invalid time")
+    p3c_check_oracle(rt, "{\"type\":\"tool\",\"time\":1766527800123,\"startedAt\":1e20}", "invalid startedAt")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"Snapshot\",\"state\":\"" + pad + "\"}}", "mar Snapshot")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"a\",\"invocations\":[{\"arguments\":\"" + pad + "\"},{}]}}", "mar StepCompleted")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Internal\",\"assistant_text\":\"a\",\"invocations\":[{}]}}", "mar StepCompleted internal")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"ToolResult\",\"data\":\"" + pad + "\"}}", "mar ToolResult")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"InputAppended\",\"input\":{\"content\":\"hi\"}}}", "mar InputAppended")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"InputAppended\",\"input\":{\"content\":123}}}", "mar InputAppended non-str")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"TurnFinished\",\"outcome\":\"Finished\"}}", "mar TurnFinished Finished")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"TurnFinished\",\"outcome\":\"Cancelled\"}}", "mar TurnFinished Cancelled")
+    p3c_check_oracle(rt, "{\"event\":{\"type\":\"ContextApplied\"}}", "mar ContextApplied")
+    p3c_check_oracle(rt, "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":\"" + pad + "\"}}", "pi toolResult")
+    p3c_check_oracle(rt, "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"}]}}", "pi user image")
+    p3c_check_oracle(rt, "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"thinking\",\"thinking\":\"  \"},{\"type\":\"toolCall\",\"arguments\":{}}]}}", "pi assistant")
+    p3c_check_oracle(rt, "{\"type\":\"user/message\",\"time\":1766527800123,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}", "dsh user")
+    p3c_check_oracle(rt, "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"message\":null}}", "dsh msg null")
+    p3c_check_oracle(rt, "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"reasoning\",\"text\":\"r\"},{\"type\":\"tool-call\",\"arguments\":\"" + pad + "\"}]}}}", "dsh asst")
+    p3c_check_oracle(rt, "{\"type\":\"tool/result\",\"time\":1766527800123,\"data\":{\"content\":\"" + pad + "\"}}", "dsh tool/result")
+    p3c_check_oracle(rt, "{\"type\":\"tool_result\",\"content\":\"" + pad + "\"}", "grok tool_result")
+    p3c_check_oracle(rt, "{\"type\":\"reasoning\",\"summary\":[{\"text\":\"t\"}]}", "grok reasoning")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"name\":\"use_tool\"}]}", "grok assistant")
+    p3c_check_oracle(rt, "{\"type\":\"user\",\"synthetic_reason\":null,\"prompt_index\":0,\"content\":\"hi\"}", "grok user synth")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"message\":{\"content\":\"\\u0066oo\"}}", "escape u")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{212a}ey\"}}", "kelvin")
+    p3c_check_oracle(rt, "{\"type\":\"assistant\",\"message\":{\"content\":\"\u{0130}stanbul\"}}", "dotted i")
+  }
+  // P1-1 & P1-2: double-encoded `\\uXXXX` / `\\\\uXXXX` and object / nested-JSON-string "Created At:".
+  let p1_fallbacks : Array[(String, String, String)] = [
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}}", "codex \\\\u"),
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}}", "codex \\\\\\\\u"),
+    ("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}}}", "dsh \\\\u"),
+    ("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\\\\\u006fo\\\"}\"}]}}}", "dsh \\\\\\\\u"),
+    ("grok", "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}", "grok \\\\u"),
+    ("agy", "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"{\\\"out\\\":\\\"f\\\\u006fo\\\"}\"}", "agy \\\\u"),
+    ("agy", "{\"type\":\"tool\",\"time\":1766527800123,\"result\":{\"stdout\":\"Created At: +999999-01-01T00:00:00Z\\nCompleted At: +999999-01-01T00:00:01Z\"}}", "agy obj Created At out-of-range"),
+    ("agy", "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"\\\"Created At: +999999-01-01T00:00:00Z\\\\nCompleted At: +999999-01-01T00:00:01Z\\\"\"}", "agy nested str Created At out-of-range"),
+    ("cursor", "{\"type\":\"tool\",\"time\":1766527800123,\"result\":{\"stdout\":\"Created At: +999999-01-01T00:00:00Z\\nCompleted At: +999999-01-01T00:00:01Z\"}}", "cursor obj Created At out-of-range"),
+    ("cursor", "{\"type\":\"tool\",\"time\":1766527800123,\"result\":\"\\\"Created At: +999999-01-01T00:00:00Z\\\\nCompleted At: +999999-01-01T00:00:01Z\\\"\"}", "cursor nested str Created At out-of-range"),
+  ]
+  for pi_idx in 0..<p1_fallbacks.length() {
+    let (rt, line, label) = p1_fallbacks[pi_idx]
+    debug_assert(builders_search::try_count_line_entries_fast(rt, line, 0, line.length(), builders_search::ReadState::new()).is_none(), label + " must fall back")
+    p3c_check_oracle(rt, line, label)
+  }
+  // R3 P1-2 & P2-1: codex nested empty arrays `[[]]` / `[[[]]]` and depth 1025 leaf value.
+  let r3_fallbacks : Array[(String, String, String)] = [
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[]]}}", "codex msg [[]]"),
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[[]]]}}", "codex msg [[[]]]"),
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[[]],\"summary\":[]}}", "codex reasoning [[]]"),
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[],\"summary\":[[]]}}", "codex reasoning summary [[]]"),
+    ("claude", "{\"type\":\"progress\",\"d\":" + p3c_repeat("[", 1024) + "1" + p3c_repeat("]", 1024) + "}", "claude depth 1025 leaf"),
+  ]
+  for ri_idx in 0..<r3_fallbacks.length() {
+    let (rt, line, label) = r3_fallbacks[ri_idx]
+    debug_assert(builders_search::try_count_line_entries_fast(rt, line, 0, line.length(), builders_search::ReadState::new()).is_none(), label + " must fall back")
+    p3c_check_oracle(rt, line, label)
+  }
+
+  // 2. Real end-to-end `hist_step_prod` with `claude` + `agy` + `codex` + `mar` + `dsh` + `pi` + `grok`.
+  let prof_cc = dir + "/prof-cc"
+  let prof_agy = dir + "/prof-agy"
+  let prof_cx = dir + "/prof-cx"
+  let prof_dsh = dir + "/prof-dsh"
+  let prof_pi = dir + "/prof-pi"
+  let prof_grok = dir + "/prof-grok"
+  let mar_id = "01M9MM82A0MM7RNDKB8F4FM54C"
+  let mar_dir = dir + "/transcripts/mar/" + mar_id + "/segments"
+  debug_assert(station_sys::mkdir_p(prof_cc + "/projects/-w-s"), "mkdir cc")
+  debug_assert(station_sys::mkdir_p(prof_agy + "/agy/sessions"), "mkdir agy")
+  debug_assert(station_sys::mkdir_p(prof_cx + "/sessions"), "mkdir cx")
+  debug_assert(station_sys::mkdir_p(mar_dir), "mkdir mar")
+  debug_assert(station_sys::mkdir_p(prof_dsh + "/dsh-sessions/w1/rs-ds"), "mkdir dsh")
+  debug_assert(station_sys::mkdir_p(prof_pi + "/pi/sessions"), "mkdir pi")
+  debug_assert(station_sys::mkdir_p(prof_grok + "/grok/sessions/w1/rs-gk"), "mkdir grok")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof-cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"home\":\"prof-cx\",\"runtime\":\"codex\"},{\"id\":\"ag\",\"home\":\"prof-agy\",\"runtime\":\"agy\"},{\"id\":\"ds\",\"home\":\"prof-dsh\",\"runtime\":\"dsh\"},{\"id\":\"pi\",\"home\":\"prof-pi\",\"runtime\":\"pi\"},{\"id\":\"gk\",\"home\":\"prof-grok\",\"runtime\":\"grok\"}]}".to_bytes(),
+    ),
+    "write config",
+  )
+
+  let cc_text =
+  "{\"type\":\"progress\",\"data\":\"" + pad + "\",\"pass1_words\":\"zebra kelvin more characters [image] mcp__ 150 null 10, null, true, {}, [1,2] :1}\"}\r\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"p\":\"" + pad + "\"}}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:01Z\",\"message\":{\"content\":\"found needle and q/r and \\\"quoted\\\"\"}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:02Z\",\"message\":{\"content\":\"" + p3c_repeat("w", 4020) + "\"}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:03Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"escaped \\u007aebra\"}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:04Z\",\"message\":{\"content\":\"\u{212a}elvin \u{0130}\"}}\n" +
+  "{\"type\":\"user\",\"timestamp\":\"2026-12-23T10:00:05Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"image\"}]}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:06Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Calc\",\"input\":{\"x\":1.5e2}}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:07Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"NoArg\"}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:08Z\",\"message\":{\"content\":\"中文命中\"}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:09Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"S1\",\"input\":{\"n\":10.0,\"ov\":1e999,\"ok\":true ,\"e\":{ },\"arr\":[1 , 2],\"k\": 1}}]}}\n" +
+  "{\"type\":\"user\",\"timestamp\":\"2026-12-23T10:00:10Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"text\":[1 , 2]},{\"text\":{\"k\": 1}}]}]}}\n" +
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:11Z\",\"message\":{\"content\":\"a,b foo:\"}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_cc + "/projects/-w-s/rs-cc.jsonl", cc_text.to_bytes()), "write cc")
+
+  let agy_text =
+  "{\"type\":\"status\",\"time\":1766527800122,\"pass1_words\":\"_mytool mcp__\"}\n" +
+  "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"run\",\"args\":{\"cmd\":\"" + pad + "\"},\"result\":\"Created At: 2026-12-23T10:00:00Z\\nCompleted At: 2026-12-23T10:00:01Z\\n" + pad + "\"}\n" +
+  "{\"type\":\"tool\",\"time\":1766527800124,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"prov\",\"toolName\":\"mytool\"}}\n" +
+  "{\"type\":\"assistant\",\"time\":1766527800125,\"text\":\"after agy needle\"}\n"
+  debug_assert(station_sys::write_file_atomic(prof_agy + "/agy/sessions/rs-ag.jsonl", agy_text.to_bytes()), "write agy")
+
+  let cx_text =
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"e1\",\"input\":\"tools.a({x:1}); tools.b({x:2});\"}}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"e1\",\"output\":\"ok\"}}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"" + pad + "\"}}\n" +
+  "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"codex needle\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_cx + "/sessions/rollout-2026-12-23-rs-cx.jsonl", cx_text.to_bytes()), "write cx")
+
+  let mar_text =
+  "{\"event\":{\"type\":\"Snapshot\",\"state\":\"" + pad + "\"}}\n" +
+  "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"step mar needle\",\"invocations\":[{\"tool\":\"bash\",\"arguments\":{\"c\":\"" + pad + "\"}}]}}\n" +
+  "{\"event\":{\"type\":\"ToolResult\",\"data\":\"" + pad + "\"}}\n" +
+  "{\"event\":{\"type\":\"ContextApplied\"}}\n"
+  debug_assert(station_sys::write_file_atomic(mar_dir + "/0000000000000148.jsonl", mar_text.to_bytes()), "write mar")
+
+  let dsh_text =
+  "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"ignored\"}],\"message\":null}}\n" +
+  "{\"type\":\"tool/result\",\"time\":1766527800124,\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"" + pad + "\"}]}}\n" +
+  "{\"type\":\"assistant/message\",\"time\":1766527800125,\"data\":{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"dsh needle\"}]}}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_dsh + "/dsh-sessions/w1/rs-ds/session.v1.jsonl", dsh_text.to_bytes()), "write dsh")
+
+  let pi_text =
+  "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"" + pad + "\"}]}}\n" +
+  "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"pi needle\"}]}}\n"
+  debug_assert(station_sys::write_file_atomic(prof_pi + "/pi/sessions/rs-pi.jsonl", pi_text.to_bytes()), "write pi")
+
+  let grok_text =
+  "{\"type\":\"meta\",\"pass1_words\":\"_gtool\"}\n" +
+  "{\"type\":\"tool_result\",\"content\":\"" + pad + "\"}\n" +
+  "{\"type\":\"assistant\",\"content\":\"done\",\"tool_calls\":[{\"name\":\"use_tool\",\"arguments\":\"{\\\"tool_name\\\":\\\"gtool\\\"}\"}]}\n" +
+  "{\"type\":\"assistant\",\"content\":\"grok needle\"}\n"
+  debug_assert(station_sys::write_file_atomic(prof_grok + "/grok/sessions/w1/rs-gk/chat_history.jsonl", grok_text.to_bytes()), "write grok")
+
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-cc','ember','t','claude','cc','/w/s','t1',1,70,'rs-cc','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-ag','ember','t','agy','ag','/w/s','t2',1,60,'rs-ag','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-cx','ember','t','codex','cx','/w/s','t3',1,50,'rs-cx','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-mr','ember','t','mar','mr','/w/s','t4',1,40,'" + mar_id + "','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-ds','ember','t','dsh','ds','/w/s','t5',1,30,'rs-ds','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-pi','ember','t','pi','pi','/w/s','t6',1,20,'rs-pi','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-gk','ember','t','grok','gk','/w/s','t7',1,10,'rs-gk','W');",
+    ).is_ok(),
+    "seed sessions",
+  )
+
+  let queries : Array[(Array[String], Bool, String)] = [
+    (["needle"], true, "ascii needle uses fast path"),
+    (["zebra"], true, "escaped \\u007aebra not missed"),
+    (["kelvin"], true, "Kelvin sign U+212A not missed"),
+    (["i"], false, "dotted I bypassed via substring rule"),
+    (["_mytool"], true, "agy mcp edge underscore not missed"),
+    (["_gtool"], true, "grok use_tool edge underscore not missed"),
+    (["more"], false, "synthetic clip 'more' bypasses fast path"),
+    (["characters"], false, "synthetic clip 'characters' bypasses fast path"),
+    (["[image]"], false, "synthetic [image] bypasses fast path"),
+    (["mcp__"], false, "synthetic mcp__ bypasses fast path"),
+    (["150"], false, "scientific notation 1.5e2->150 bypasses fast path"),
+    (["null"], false, "synthetic null bypasses fast path"),
+    (["10,"], false, "json structural 10, bypasses fast path"),
+    (["null,"], false, "json structural null, bypasses fast path"),
+    (["NULL,"], false, "json structural NULL, bypasses fast path"),
+    (["true,"], false, "json structural true, bypasses fast path"),
+    (["TRUE,"], false, "json structural TRUE, bypasses fast path"),
+    (["{},"], false, "json structural {}, bypasses fast path"),
+    (["[1,2]"], false, "json structural [1,2] bypasses fast path"),
+    ([":1}"], false, "json structural :1} bypasses fast path"),
+    (["a,b"], true, "normal word a,b uses fast path"),
+    (["foo:"], true, "normal word foo: uses fast path"),
+    (["q/r"], false, "slash word bypasses fast path"),
+    (["\"quoted\""], false, "quote word bypasses fast path"),
+    (["中文"], false, "non-ASCII bypasses fast path"),
+  ]
+  for i in 0..<queries.length() {
+    let (words, expect_fast, label) = queries[i]
+    builders_search::clear_history_prefilter_cache()
+    let (ro, fo, _) = p3c_run_hist(db, dir, words, false)
+    builders_search::clear_history_prefilter_cache()
+    let (rn, fn_cnt, _) = p3c_run_hist(db, dir, words, true)
+    let so = p3c_res_str(ro)
+    let sn = p3c_res_str(rn)
+    debug_assert(so == sn, label + " mismatch:\nOLD=" + so + "\nNEW=" + sn)
+    debug_assert(fo == 0, label + " fo must be 0")
+    if expect_fast {
+      debug_assert(fn_cnt > 0, label + " expected fast_counted_lines > 0")
+    } else {
+      debug_assert(fn_cnt == 0, label + " expected fast_counted_lines == 0, got " + fn_cnt.to_string())
+    }
+    if label != "dotted I bypassed via substring rule" &&
+    label != "json structural NULL, bypasses fast path" &&
+    label != "json structural TRUE, bypasses fast path" {
+      debug_assert(so.starts_with("OK:"), label + " expected hit, got " + so)
+    }
+    if label == "ascii needle uses fast path" {
+      debug_assert(so.contains("after agy needle"), "agy hit present")
+      debug_assert(so.contains("codex needle"), "codex hit present")
+      debug_assert(so.contains("step mar needle"), "mar hit present")
+      debug_assert(so.contains("dsh needle"), "dsh hit present")
+      debug_assert(so.contains("pi needle"), "pi hit present")
+      debug_assert(so.contains("grok needle"), "grok hit present")
+    }
+  }
+
+  // 3. Error preservation: invalid `time` on non-matching agy and dsh lines must still fail.
+  let err_db = match sql_db::Db::create(dir + "/err.db") { Ok(d) => d; Err(e) => panic("create err db: " + e.message) }
+  debug_assert(station_store::init_schema(err_db, 1).is_ok(), "err init_schema")
+  debug_assert(station_store::install_session_list_index(err_db).is_ok(), "err index")
+  debug_assert(station_sys::write_file_atomic(prof_agy + "/agy/sessions/rs-bad-ag.jsonl", "{\"type\":\"status\",\"time\":1766527800000,\"pass1_words\":\"needle\"}\n{\"type\":\"ignored\",\"time\":1e20}\n".to_bytes()), "write bad agy")
+  debug_assert(station_sys::mkdir_p(prof_dsh + "/dsh-sessions/w1/rs-bad-ds"), "mkdir bad dsh")
+  debug_assert(station_sys::write_file_atomic(prof_dsh + "/dsh-sessions/w1/rs-bad-ds/session.v1.jsonl", "{\"type\":\"other\",\"time\":1766527800000,\"pass1_words\":\"needle\"}\n{\"type\":\"ignored\",\"time\":1e20}\n".to_bytes()), "write bad dsh")
+  for pair in [("agy", "ag", "rs-bad-ag"), ("dsh", "ds", "rs-bad-ds")] {
+    let (rt, prof, rsid) = pair
+    let _ = err_db.exec("DELETE FROM sessions;")
+    debug_assert(
+      err_db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-bad','ember','t','" + rt + "','" + prof + "','/w/s','tb',1,10,'" + rsid + "','W');",
+      ).is_ok(),
+      "seed bad " + rt,
+    )
+    builders_search::clear_history_prefilter_cache()
+    let (ro, _, _) = p3c_run_hist(err_db, dir, ["needle"], false)
+    builders_search::clear_history_prefilter_cache()
+    let (rn, fn_cnt, _) = p3c_run_hist(err_db, dir, ["needle"], true)
+    debug_assert(p3c_res_str(ro) == "ERR:Invalid time value", rt + " oracle err: " + p3c_res_str(ro))
+    debug_assert(p3c_res_str(rn) == "ERR:Invalid time value", rt + " fast err preserved: " + p3c_res_str(rn))
+    debug_assert(fn_cnt == 0, rt + " bad time never fast-counted")
+  }
+  err_db.close()
+
+  // 4. End-to-end P1-1 regression: double-encoded `\\u006f` ("foo") must not be missed when
+  //    pass-1 matches an ignored line carrying plain "foo" in the same transcript file.
+  let p1_db = match sql_db::Db::create(dir + "/p1.db") { Ok(d) => d; Err(e) => panic("create p1 db: " + e.message) }
+  debug_assert(station_store::init_schema(p1_db, 1).is_ok(), "p1 init_schema")
+  debug_assert(station_store::install_session_list_index(p1_db).is_ok(), "p1 index")
+  debug_assert(station_sys::write_file_atomic(
+    prof_cx + "/sessions/rollout-2026-12-23-rs-p1-cx.jsonl",
+    ("{\"type\":\"event_msg\",\"pass1_words\":\"foo\"}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"noop\",\"arguments\":\"" + pad + "\"}}\n").to_bytes(),
+  ), "write p1 cx")
+  debug_assert(station_sys::mkdir_p(prof_dsh + "/dsh-sessions/w1/rs-p1-ds"), "mkdir p1 dsh")
+  debug_assert(station_sys::write_file_atomic(
+    prof_dsh + "/dsh-sessions/w1/rs-p1-ds/session.v1.jsonl",
+    ("{\"type\":\"other\",\"time\":1766527800122,\"pass1_words\":\"foo\"}\n" +
+      "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"tool-call\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}}}\n" +
+      "{\"type\":\"tool/result\",\"time\":1766527800124,\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"" + pad + "\"}]}}\n").to_bytes(),
+  ), "write p1 dsh")
+  debug_assert(station_sys::mkdir_p(prof_grok + "/grok/sessions/w1/rs-p1-gk"), "mkdir p1 grok")
+  debug_assert(station_sys::write_file_atomic(
+    prof_grok + "/grok/sessions/w1/rs-p1-gk/chat_history.jsonl",
+    ("{\"type\":\"meta\",\"pass1_words\":\"foo\"}\n" +
+      "{\"type\":\"assistant\",\"content\":\"hi\",\"tool_calls\":[{\"name\":\"bash\",\"arguments\":\"{\\\"cmd\\\":\\\"f\\\\u006fo\\\"}\"}]}\n" +
+      "{\"type\":\"tool_result\",\"content\":\"" + pad + "\"}\n").to_bytes(),
+  ), "write p1 grok")
+  debug_assert(station_sys::write_file_atomic(
+    prof_agy + "/agy/sessions/rs-p1-ag.jsonl",
+    ("{\"type\":\"status\",\"time\":1766527800122,\"pass1_words\":\"foo\"}\n" +
+      "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"run\",\"result\":\"{\\\"out\\\":\\\"f\\\\u006fo\\\"}\"}\n" +
+      "{\"type\":\"tool\",\"time\":1766527800124,\"startedAt\":1766527800124,\"name\":\"noop\",\"result\":\"" + pad + "\"}\n").to_bytes(),
+  ), "write p1 agy")
+  for p1_case in [("codex", "cx", "rs-p1-cx"), ("dsh", "ds", "rs-p1-ds"), ("grok", "gk", "rs-p1-gk"), ("agy", "ag", "rs-p1-ag")] {
+    let (rt, prof, rsid) = p1_case
+    let _ = p1_db.exec("DELETE FROM sessions;")
+    debug_assert(
+      p1_db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-p1','ember','t','" + rt + "','" + prof + "','/w/s','tp',1,10,'" + rsid + "','W');",
+      ).is_ok(),
+      "seed p1 " + rt,
+    )
+    builders_search::clear_history_prefilter_cache()
+    let (ro, fo, _) = p3c_run_hist(p1_db, dir, ["foo"], false)
+    builders_search::clear_history_prefilter_cache()
+    let (rn, fn_cnt, _) = p3c_run_hist(p1_db, dir, ["foo"], true)
+    let so = p3c_res_str(ro)
+    let sn = p3c_res_str(rn)
+    debug_assert(so.starts_with("OK:") && so.contains("foo"), rt + " p1 oracle expected foo hit, got " + so)
+    debug_assert(so == sn, rt + " p1 mismatch:\nOLD=" + so + "\nNEW=" + sn)
+    debug_assert(fo == 0, rt + " p1 fo must be 0")
+    debug_assert(fn_cnt > 0, rt + " p1 expected fast_counted_lines > 0 on trailing pad line")
+  }
+  p1_db.close()
+
+  // 5. End-to-end R3 P1-2 regression: codex nested empty arrays `[[]]` / `[[[]]]` must not
+  //    shift subsequent entry_idx while trailing non-matching lines still use the fast path.
+  let r3_db = match sql_db::Db::create(dir + "/r3.db") { Ok(d) => d; Err(e) => panic("create r3 db: " + e.message) }
+  debug_assert(station_store::init_schema(r3_db, 1).is_ok(), "r3 init_schema")
+  debug_assert(station_store::install_session_list_index(r3_db).is_ok(), "r3 index")
+  debug_assert(station_sys::write_file_atomic(
+    prof_cx + "/sessions/rollout-2026-12-23-rs-r3-cx.jsonl",
+    ("{\"type\":\"event_msg\",\"pass1_words\":\"idxneedle\"}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[[]]}}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"content\":[[[]]],\"summary\":[]}}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"noop\",\"arguments\":\"" + pad + "\"}}\n" +
+      "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"idxneedle\"}]}}\n").to_bytes(),
+  ), "write r3 cx")
+  debug_assert(
+    r3_db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s-r3','ember','t','codex','cx','/w/s','tr',1,10,'rs-r3-cx','W');",
+    ).is_ok(),
+    "seed r3 cx",
+  )
+  builders_search::clear_history_prefilter_cache()
+  let (r3o, r3fo, _) = p3c_run_hist(r3_db, dir, ["idxneedle"], false)
+  builders_search::clear_history_prefilter_cache()
+  let (r3n, r3fn, _) = p3c_run_hist(r3_db, dir, ["idxneedle"], true)
+  let r3so = p3c_res_str(r3o)
+  let r3sn = p3c_res_str(r3n)
+  debug_assert(r3so.starts_with("OK:") && r3so.contains("\"index\":1"), "r3 oracle expected index 1, got " + r3so)
+  debug_assert(r3so == r3sn, "r3 codex index mismatch:\nOLD=" + r3so + "\nNEW=" + r3sn)
+  debug_assert(r3fo == 0, "r3 fo must be 0")
+  debug_assert(r3fn > 0, "r3 expected fast_counted_lines > 0 on trailing function_call")
+  r3_db.close()
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

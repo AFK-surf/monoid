@@ -117,6 +117,7 @@ pub struct HistoriesStepper {
   mut sessions_inspected : Int
   mut files : Int
   mut bytes : Int64
+  mut fast_counted_lines : Int
 }
 
 pub fn HistoriesStepper::new(
@@ -162,7 +163,12 @@ pub fn HistoriesStepper::new(
     sessions_inspected: 0,
     files: 0,
     bytes: 0L,
+    fast_counted_lines: 0,
   }
+}
+
+pub fn HistoriesStepper::fast_counted_lines(self : HistoriesStepper) -> Int {
+  self.fast_counted_lines
 }
 
 pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
@@ -204,6 +210,7 @@ struct HistDriver {
   wall_ms : Option[() -> Int64]
   thread_of : (base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String]
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]
+  standard_parse_line : Bool
   format_hit : (Array[(String, base_codec::Json)], Array[Int]) -> String
   double_to_json : (Double) -> base_codec::Json
   key_stringify : (base_codec::Json) -> String
@@ -451,6 +458,27 @@ fn HistoriesStepper::collect_session_entries_with(
   let latest : Array[HistStep] = []
   let mut oldest = 0
   let mut entry_idx = 0
+  let allow_raw_prefilter = driver.standard_parse_line && words_allow_collect_raw_prefilter(self.words)
+  let query_matchers : Array[WordMatcher] = []
+  let word_flags : Array[Int] = []
+  if allow_raw_prefilter {
+    for wi in 0..<self.words.length() {
+      let m = make_word_matcher(self.words[wi])
+      let flags = match m {
+        WordMatcher::AsciiLower(pats) => {
+          let mut f = 0
+          for pi in 0..<pats.length() {
+            f = f | word_prefilter_flags(pats[pi])
+          }
+          f
+        }
+        _ => 7
+      }
+      query_matchers.push(m)
+      word_flags.push(flags)
+    }
+  }
+  let fast_stack : Array[Int] = []
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]
     let state = ReadState::new()
@@ -464,73 +492,129 @@ fn HistoriesStepper::collect_session_entries_with(
         while keep_reading {
           match (driver.text_next)(hid) {
             Ok(Some(text)) => {
-              let lines = str_split_lf(text)
-              for li in 0..<lines.length() {
+              let tlen = text.length()
+              let mut line_start = 0
+              while true {
+                let mut lf = line_start
+                while lf < tlen && text.code_unit_at(lf) != 0x0A {
+                  lf = lf + 1
+                }
                 if !self.keep_with(driver, is_cancelled) {
                   keep_reading = false
                   break
                 }
-                let line = str_strip_cr(lines[li])
-                if line == "" {
-                  continue
+                let line_end = if lf > line_start && text.code_unit_at(lf - 1) == 0x0D {
+                  lf - 1
+                } else {
+                  lf
                 }
-                if can_skip_record_str(runtime, line) {
-                  continue
-                }
-                let record = match js_json::parse(line) {
-                  Ok(v) => v
-                  Err(_) => continue
-                }
-                match (driver.parse_line)(runtime, record, state, out) {
-                  Ok(_) => ()
-                  Err(e) => {
-                    failed = Some(e)
-                    keep_reading = false
-                    break
-                  }
-                }
-                for ei in 0..<out.length() {
-                  if !self.keep_with(driver, is_cancelled) {
-                    keep_reading = false
-                    break
-                  }
-                  let e = out[ei]
-                  match history_text(e) {
-                    Some(ht) => {
-                      if has(ht, self.words) {
-                        let at_ms = match e.at {
-                          Some(a) => date_parse(a)
-                          None => None
+                if line_end > line_start {
+                  let mut handled = false
+                  if allow_raw_prefilter {
+                    let mut miss_idx = -1
+                    let mut miss_flags = 99
+                    for wi in 0..<query_matchers.length() {
+                      let hit = match query_matchers[wi] {
+                        WordMatcher::AsciiLower(pats) => {
+                          let mut any = false
+                          for p_i in 0..<pats.length() {
+                            if contains_ascii_ci_bmh_range(text, line_start, line_end, pats[p_i]) {
+                              any = true
+                              break
+                            }
+                          }
+                          any
                         }
-                        let raw_ex = match e.text_units {
-                          Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
-                          None => excerpt_units(ht, self.words)
-                        }
-                        let item = HistStep::{
-                          index: entry_idx,
-                          entry: e.kind,
-                          tool: e.tool,
-                          at: at_ms,
-                          text_units: raw_ex,
-                        }
-                        if latest.length() < room {
-                          latest.push(item)
-                        } else {
-                          latest[oldest] = item
-                          oldest = (oldest + 1) % room
+                        _ => true
+                      }
+                      if !hit {
+                        let flags = word_flags[wi]
+                        if flags < miss_flags {
+                          miss_idx = wi
+                          miss_flags = flags
+                          if flags == 0 {
+                            break
+                          }
                         }
                       }
                     }
-                    None => ()
+                    if miss_idx >= 0 {
+                      let ck = (miss_flags & 1) != 0
+                      let ci = (miss_flags & 2) != 0
+                      let ce = (miss_flags & 4) != 0
+                      match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce) {
+                        Some(cnt) => {
+                          self.fast_counted_lines = self.fast_counted_lines + 1
+                          entry_idx = entry_idx + cnt
+                          handled = true
+                        }
+                        None => ()
+                      }
+                    }
                   }
-                  entry_idx = entry_idx + 1
+                  if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
+                    let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
+                    match js_json::parse(line) {
+                      Ok(record) => {
+                        match (driver.parse_line)(runtime, record, state, out) {
+                          Ok(_) => ()
+                          Err(e) => {
+                            failed = Some(e)
+                            keep_reading = false
+                            break
+                          }
+                        }
+                        for ei in 0..<out.length() {
+                          if !self.keep_with(driver, is_cancelled) {
+                            keep_reading = false
+                            break
+                          }
+                          let e = out[ei]
+                          match history_text(e) {
+                            Some(ht) => {
+                              if has(ht, self.words) {
+                                let at_ms = match e.at {
+                                  Some(a) => date_parse(a)
+                                  None => None
+                                }
+                                let raw_ex = match e.text_units {
+                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
+                                  None => excerpt_units(ht, self.words)
+                                }
+                                let item = HistStep::{
+                                  index: entry_idx,
+                                  entry: e.kind,
+                                  tool: e.tool,
+                                  at: at_ms,
+                                  text_units: raw_ex,
+                                }
+                                if latest.length() < room {
+                                  latest.push(item)
+                                } else {
+                                  latest[oldest] = item
+                                  oldest = (oldest + 1) % room
+                                }
+                              }
+                            }
+                            None => ()
+                          }
+                          entry_idx = entry_idx + 1
+                        }
+                        while out.length() > 0 {
+                          let _ = out.pop()
+                        }
+                        if !keep_reading {
+                          break
+                        }
+                      }
+                      Err(_) => ()
+                    }
+                  }
                 }
-                while out.length() > 0 {
-                  let _ = out.pop()
-                }
-                if !keep_reading {
+                if !keep_reading || lf >= tlen {
                   break
                 }
+                line_start = lf + 1
               }
             }
             _ => break
@@ -1101,6 +1185,7 @@ pub fn hist_step_prod(
   now_override : Option[() -> Int64] = None,
   on_text_read : Option[() -> Unit] = None,
   wall_override : Option[() -> Int64] = None,
+  raw_prefilter : Bool = true,
 ) -> HistStepResult {
   let driver = HistDriver::{
     now_ms: fn() -> Int64 {
@@ -1274,6 +1359,7 @@ pub fn hist_step_prod(
     parse_line: fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
       timeline_of(runtime, record, state, out)
     },
+    standard_parse_line: raw_prefilter,
     format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
       stringify_hit_object(fields, units)
     },

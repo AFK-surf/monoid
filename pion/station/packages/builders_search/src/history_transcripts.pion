@@ -336,12 +336,189 @@ fn skip_runtime_kind(runtime : String) -> Int {
   }
 }
 
-/// Zero-allocation raw-byte pre-filter for JSONL records whose `type` (or Claude `isMeta: true`)
-/// guarantees `record_of` + `timeline_of` produces zero entries and zero `ReadState` mutations.
-/// Bails out (returns `false`) whenever any top-level key or `"type"` value contains a `\` escape.
+fn mar_is_known_event_bytes(b : Bytes, start : Int, end : Int) -> Bool {
+  bytes_eq_ascii(b, start, end, "InputAppended") ||
+  bytes_eq_ascii(b, start, end, "StepCompleted") ||
+  bytes_eq_ascii(b, start, end, "ToolResult") ||
+  bytes_eq_ascii(b, start, end, "TurnFinished") ||
+  bytes_eq_ascii(b, start, end, "ContextApplied")
+}
+
+fn mar_is_known_event_str(s : String, start : Int, end : Int) -> Bool {
+  str_eq_ascii(s, start, end, "InputAppended") ||
+  str_eq_ascii(s, start, end, "StepCompleted") ||
+  str_eq_ascii(s, start, end, "ToolResult") ||
+  str_eq_ascii(s, start, end, "TurnFinished") ||
+  str_eq_ascii(s, start, end, "ContextApplied")
+}
+
+fn mar_can_skip_event_bytes(b : Bytes, start : Int, end : Int) -> (Int, Bool) {
+  // Returns `(next_pos, is_skippable)`. Only objects whose last `"type"` is missing/non-string
+  // or an unescaped string outside the 5 handled MAR events are skippable.
+  if start >= end || (b[start].to_int() & 0xFF) != 0x7B {
+    let next = skip_json_value_bytes(b, start, end)
+    return (next, next >= 0)
+  }
+  let mut i = start + 1
+  let mut skippable = true
+  let mut first = true
+  while true {
+    while i < end {
+      let ch = b[i].to_int() & 0xFF
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end { return (-1, false) }
+    if (b[i].to_int() & 0xFF) == 0x7D {
+      return (i + 1, skippable)
+    }
+    if !first {
+      if (b[i].to_int() & 0xFF) != 0x2C { return (-1, false) }
+      i = i + 1
+      while i < end {
+        let ch = b[i].to_int() & 0xFF
+        if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+      }
+      if i >= end { return (-1, false) }
+    }
+    first = false
+    if (b[i].to_int() & 0xFF) != 0x22 { return (-1, false) }
+    i = i + 1
+    let ks = i
+    while i < end {
+      let ch = b[i].to_int() & 0xFF
+      if ch == 0x22 { break }
+      if ch == 0x5C || ch < 0x20 { return (-1, false) }
+      i = i + 1
+    }
+    if i >= end { return (-1, false) }
+    let ke = i
+    i = i + 1
+    while i < end {
+      let ch = b[i].to_int() & 0xFF
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end || (b[i].to_int() & 0xFF) != 0x3A { return (-1, false) }
+    i = i + 1
+    while i < end {
+      let ch = b[i].to_int() & 0xFF
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end { return (-1, false) }
+    if bytes_eq_ascii(b, ks, ke, "type") {
+      if (b[i].to_int() & 0xFF) == 0x22 {
+        i = i + 1
+        let vs = i
+        while i < end {
+          let ch = b[i].to_int() & 0xFF
+          if ch == 0x22 { break }
+          if ch == 0x5C || ch < 0x20 { return (-1, false) }
+          i = i + 1
+        }
+        if i >= end { return (-1, false) }
+        let ve = i
+        i = i + 1
+        skippable = !mar_is_known_event_bytes(b, vs, ve)
+      } else {
+        let next = skip_json_value_bytes(b, i, end)
+        if next < 0 { return (-1, false) }
+        i = next
+        skippable = true
+      }
+    } else {
+      let next = skip_json_value_bytes(b, i, end)
+      if next < 0 { return (-1, false) }
+      i = next
+    }
+  }
+  (-1, false)
+}
+
+fn mar_can_skip_event_str(s : String, start : Int, end : Int) -> (Int, Bool) {
+  if start >= end || s.code_unit_at(start) != 0x7B {
+    let next = skip_json_value_str(s, start, end)
+    return (next, next >= 0)
+  }
+  let mut i = start + 1
+  let mut skippable = true
+  let mut first = true
+  while true {
+    while i < end {
+      let ch = s.code_unit_at(i)
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end { return (-1, false) }
+    if s.code_unit_at(i) == 0x7D {
+      return (i + 1, skippable)
+    }
+    if !first {
+      if s.code_unit_at(i) != 0x2C { return (-1, false) }
+      i = i + 1
+      while i < end {
+        let ch = s.code_unit_at(i)
+        if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+      }
+      if i >= end { return (-1, false) }
+    }
+    first = false
+    if s.code_unit_at(i) != 0x22 { return (-1, false) }
+    i = i + 1
+    let ks = i
+    while i < end {
+      let ch = s.code_unit_at(i)
+      if ch == 0x22 { break }
+      if ch == 0x5C || ch < 0x20 { return (-1, false) }
+      i = i + 1
+    }
+    if i >= end { return (-1, false) }
+    let ke = i
+    i = i + 1
+    while i < end {
+      let ch = s.code_unit_at(i)
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end || s.code_unit_at(i) != 0x3A { return (-1, false) }
+    i = i + 1
+    while i < end {
+      let ch = s.code_unit_at(i)
+      if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D { i = i + 1 } else { break }
+    }
+    if i >= end { return (-1, false) }
+    if str_eq_ascii(s, ks, ke, "type") {
+      if s.code_unit_at(i) == 0x22 {
+        i = i + 1
+        let vs = i
+        while i < end {
+          let ch = s.code_unit_at(i)
+          if ch == 0x22 { break }
+          if ch == 0x5C || ch < 0x20 { return (-1, false) }
+          i = i + 1
+        }
+        if i >= end { return (-1, false) }
+        let ve = i
+        i = i + 1
+        skippable = !mar_is_known_event_str(s, vs, ve)
+      } else {
+        let next = skip_json_value_str(s, i, end)
+        if next < 0 { return (-1, false) }
+        i = next
+        skippable = true
+      }
+    } else {
+      let next = skip_json_value_str(s, i, end)
+      if next < 0 { return (-1, false) }
+      i = next
+    }
+  }
+  (-1, false)
+}
+
+/// Zero-allocation raw-byte pre-filter for JSONL records whose `type` (or Claude `isMeta: true`,
+/// or MAR `event.type` outside the 5 handled events) guarantees `record_of` + `timeline_of`
+/// produces zero entries and zero `ReadState` mutations.
+/// Bails out (returns `false`) whenever any inspected key or `"type"` value contains a `\` escape.
 fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int) -> Bool {
-  if runtime == "mar" { return false }
-  let rt_kind = skip_runtime_kind(runtime)
+  let is_mar = runtime == "mar"
+  let rt_kind = if is_mar { 5 } else { skip_runtime_kind(runtime) }
   if rt_kind == 0 {
     return false
   }
@@ -367,6 +544,7 @@ fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int
   i = i + 1
   let mut type_state = 0
   let mut is_meta = false
+  let mut mar_skippable = true
   let mut first = true
   while true {
     while i < end {
@@ -392,6 +570,9 @@ fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int
       }
       if i != end {
         return false
+      }
+      if rt_kind == 5 {
+        return mar_skippable
       }
       if type_state == 0 {
         return true
@@ -462,7 +643,22 @@ fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int
     if i >= end {
       return false
     }
-    if bytes_eq_ascii(b, key_start, key_end, "type") {
+    if rt_kind == 5 {
+      if bytes_eq_ascii(b, key_start, key_end, "event") {
+        let (next, skip_ev) = mar_can_skip_event_bytes(b, i, end)
+        if next < 0 {
+          return false
+        }
+        mar_skippable = skip_ev
+        i = next
+      } else {
+        let next = skip_json_value_bytes(b, i, end)
+        if next < 0 {
+          return false
+        }
+        i = next
+      }
+    } else if bytes_eq_ascii(b, key_start, key_end, "type") {
       if (b[i].to_int() & 0xFF) == 0x22 {
         i = i + 1
         let val_start = i
@@ -529,18 +725,18 @@ fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int
   false
 }
 
-/// Zero-allocation `String` counterpart of `can_skip_record_bytes` for `history_search`.
-fn can_skip_record_str(runtime : String, s : String) -> Bool {
-  if runtime == "mar" { return false }
-  let rt_kind = skip_runtime_kind(runtime)
+/// Zero-allocation `String` counterpart of `can_skip_record_bytes` operating on `[start, raw_end)`.
+fn can_skip_record_str_range(runtime : String, s : String, start : Int, raw_end : Int) -> Bool {
+  let is_mar = runtime == "mar"
+  let rt_kind = if is_mar { 5 } else { skip_runtime_kind(runtime) }
   if rt_kind == 0 {
     return false
   }
-  let mut end = s.length()
-  if end > 0 && s.code_unit_at(end - 1) == 0x0D {
+  let mut end = raw_end
+  if end > start && s.code_unit_at(end - 1) == 0x0D {
     end = end - 1
   }
-  let mut i = 0
+  let mut i = start
   while i < end {
     let ch = s.code_unit_at(i)
     if ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D {
@@ -558,6 +754,7 @@ fn can_skip_record_str(runtime : String, s : String) -> Bool {
   i = i + 1
   let mut type_state = 0
   let mut is_meta = false
+  let mut mar_skippable = true
   let mut first = true
   while true {
     while i < end {
@@ -583,6 +780,9 @@ fn can_skip_record_str(runtime : String, s : String) -> Bool {
       }
       if i != end {
         return false
+      }
+      if rt_kind == 5 {
+        return mar_skippable
       }
       if type_state == 0 {
         return true
@@ -653,7 +853,22 @@ fn can_skip_record_str(runtime : String, s : String) -> Bool {
     if i >= end {
       return false
     }
-    if str_eq_ascii(s, key_start, key_end, "type") {
+    if rt_kind == 5 {
+      if str_eq_ascii(s, key_start, key_end, "event") {
+        let (next, skip_ev) = mar_can_skip_event_str(s, i, end)
+        if next < 0 {
+          return false
+        }
+        mar_skippable = skip_ev
+        i = next
+      } else {
+        let next = skip_json_value_str(s, i, end)
+        if next < 0 {
+          return false
+        }
+        i = next
+      }
+    } else if str_eq_ascii(s, key_start, key_end, "type") {
       if s.code_unit_at(i) == 0x22 {
         i = i + 1
         let val_start = i
@@ -718,6 +933,11 @@ fn can_skip_record_str(runtime : String, s : String) -> Bool {
     }
   }
   false
+}
+
+/// Zero-allocation `String` counterpart of `can_skip_record_bytes` for `history_search`.
+fn can_skip_record_str(runtime : String, s : String) -> Bool {
+  can_skip_record_str_range(runtime, s, 0, s.length())
 }
 
 fn lines_of(b : Bytes, cut : Int) -> Array[Int] {
