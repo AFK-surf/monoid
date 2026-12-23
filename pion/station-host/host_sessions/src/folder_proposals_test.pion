@@ -126,3 +126,36 @@ test "folder_proposals: list isolation, propose card, dedup, owner RBAC, decide,
   }
   let _ = db.close()
 }
+
+test "ensure_folder_proposals_schema skips DDL when present and rebuilds after external index drop" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "fp-ensure")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.set_journal_wal()
+  debug_assert(ensure_folder_proposals_schema(db).is_ok(), "initial ensure_folder_proposals_schema")
+  let gens = fn() -> Array[Int] {
+    [
+      sql_db::outflow_chats_write_gen(),
+      sql_db::opened_view_write_gen(),
+      sql_db::thread_project_write_gen(),
+      sql_db::profile_status_write_gen(),
+      sql_db::usage_15m_hist_gen(),
+      sql_db::usage_range_gen(),
+    ]
+  }
+  let g0 = gens()
+  for _ in 0..<3 { debug_assert(ensure_folder_proposals_schema(db).is_ok(), "repeat ensure_folder_proposals_schema") }
+  debug_assert(gens() == g0, "repeated ensure_folder_proposals_schema must not bump shared gens")
+  let ext = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext.exec("DROP INDEX folder_organize_proposals_by_status_at").is_ok(), "drop folder_organize_proposals_by_status_at")
+  debug_assert(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(false), "detected dropped index")
+  debug_assert(ensure_folder_proposals_schema(db).is_ok(), "rebuild folder_organize_proposals_by_status_at")
+  debug_assert(db.has_schema("index", "folder_organize_proposals_by_status_at") is Ok(true), "index restored")
+  let g1 = gens()
+  debug_assert(ensure_folder_proposals_schema(db).is_ok(), "post-rebuild ensure_folder_proposals_schema")
+  debug_assert(gens() == g1, "post-rebuild repeat ensure_folder_proposals_schema must not bump shared gens")
+  ext.close()
+  db.close()
+  lw_rm(dir)
+}

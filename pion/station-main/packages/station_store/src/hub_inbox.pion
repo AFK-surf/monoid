@@ -530,6 +530,17 @@ pub fn hub_inbox_resolve_pending_from_receipt(
 
 /// Ensures the durable Hub inbox tables exist on `db`. Idempotent.
 pub fn hub_inbox_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has = db.has_schemas([
+    ("table", "hub_inbox_receipts"),
+    ("table", "hub_inbox_pending"),
+    ("table", "hub_inbox_cursor"),
+    ("table", "hub_relay_dedup"),
+    ("table", "hub_inbox_actions"),
+    ("table", "hub_handover_peers"),
+  ])?
+  if has[0] && has[1] && has[2] && has[3] && has[4] && has[5] {
+    return Ok(())
+  }
   let _ = db.exec(HUB_INBOX_DDL)?
   Ok(())
 }
@@ -540,6 +551,9 @@ fn hub_inbox_has_table(db : sql_db::Db, name : String) -> Result[Bool, sql_db::S
 
 /// Ensures the durable handover peer provenance table exists on `db`. Idempotent.
 pub fn hub_handover_peers_ensure(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("table", "hub_handover_peers")? {
+    return Ok(())
+  }
   let _ = db.exec(HUB_HANDOVER_PEERS_DDL)?
   Ok(())
 }

@@ -52,6 +52,15 @@ let FP_SCHEMA_SQL : String =
 "CREATE INDEX IF NOT EXISTS folder_organize_proposals_by_status_at ON folder_organize_proposals (status, at);"
 
 fn ensure_folder_proposals_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([
+    ("table", "folder_organize_proposals"),
+    ("index", "folder_organize_proposals_by_session"),
+    ("index", "folder_organize_proposals_by_status_at"),
+  ]) {
+    Ok(has) if has[0] && has[1] && has[2] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
   match db.exec(FP_SCHEMA_SQL) {
     Ok(_) => Ok(())
     Err(e) => Err(e.message)

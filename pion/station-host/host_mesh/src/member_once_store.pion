@@ -27,6 +27,11 @@ let KEPT_SENDS_SWEEP_BACKOFF_MS : Int64 = 60000L
 // The table and its index made where the store has none (one Node made, or from before it): as the sessions actor
 // starts, as `sched_policy_ensure` does, and before a send handed in is kept.
 pub fn kept_sends_ensure(db : sql_db::Db) -> Result[Unit, String] {
+  match db.has_schemas([("table", "kept_sends"), ("index", "kept_sends_at")]) {
+    Ok(has) if has[0] && has[1] => return Ok(())
+    Ok(_) => ()
+    Err(e) => return Err("cannot make the kept sends' table: " + e.message)
+  }
   match db.exec(station_store::KEPT_SENDS_DDL) { Ok(_) => Ok(()); Err(e) => Err("cannot make the kept sends' table: " + e.message) }
 }
 

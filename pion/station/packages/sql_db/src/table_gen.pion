@@ -1984,6 +1984,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "cloud_evict_cooldown" | "cloud_fence_pins" => true
     "comma_router_once" | "comma_router_once_targets" | "comma_stats_age" | "comma_stats_age_progress" => true
     "comma_stats_age_station_gen" => true
+    "hub_handover_peers" | "hub_inbox_actions" | "hub_inbox_cursor" | "hub_inbox_pending" => true
+    "hub_inbox_receipts" | "hub_relay_dedup" => true
     "job_asks" | "job_ended_by_time" | "job_ended_time_by_id" | "job_ended_time_meta" => true
     "job_ended_time_replaced" | "job_ends" | "job_ends_meta" | "job_ends_replaced" | "job_name_first" => true
     "job_name_first_batch" | "job_name_first_meta" | "job_notices" | "job_runs" | "job_workload_by_id" => true
@@ -2044,7 +2046,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "usage_totals_source_lookup" | "usage_totals_source_ready" | "usage_totals_source_replace" => true
     "usage_totals_source_scope" | "usage_totals_source_seen" | "usage_totals_source_sessions" => true
     "usage_totals_source_update" => true
-    "vault_ask_signers" | "vault_audit" | "vault_box_signers" | "vault_cross_listings" => true
+    "vault_ask_signers" | "vault_audit" | "vault_box_signers" | "vault_card_repair" => true
+    "vault_cross_listings" => true
     "vault_cross_use_lookup" | "vault_grants" | "vault_items" | "vault_joins" | "vault_member_audit_v2" => true
     "vault_member_backfill" | "vault_member_duplicates_v2" | "vault_member_invalid" | "vault_member_lookup" => true
     "vault_member_nul_audit_v4" | "vault_member_nul_v4" | "vault_member_type_audit_v3" | "vault_meta" => true
@@ -2063,7 +2066,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "_project_index_meta" | "attachment_changes" | "auth_kv" | "bindings" | "board_drafts" | "cap_admitted" => true
     "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "cut_off_let_be" | "decision_checks" => true
     "deferred_files" | "device_builds" | "device_builds_since" | "devices" | "dismissed" | "downloaded_files" => true
-    "entry_proposals" | "evicted_attachments" | "folder_migrations" | "handed_over" | "handover_in" => true
+    "enroll_requests" | "entry_proposals" | "evicted_attachments" | "folder_migrations" => true
+    "folder_organize_proposals" | "handed_over" | "handover_in" => true
     "hidden_chats" | "host_15m" | "identities" | "inbox_state" | "jobs" | "kept_chats" | "kept_sends" => true
     "letter_deliveries" | "letters" | "login_card_keys" | "login_card_meta" | "meta" | "model_stars" => true
     "move_job_stops" | "moved_in_sessions" | "moved_notes" | "muted_chats" | "open_proposals" => true

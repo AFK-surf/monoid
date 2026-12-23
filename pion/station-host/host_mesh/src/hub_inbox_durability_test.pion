@@ -1667,3 +1667,43 @@ test "durable inbox R9: hub_inbox actions state transitions (starting, cleanup, 
   db.close()
   hid_cleanup(dir)
 }
+
+test "durable inbox: repeated hub_inbox_ensure and hub_handover_peers_ensure keep shared gens stable and rebuild after drop" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("ensure-guard")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "initial handover ensure")
+  let gens = fn() -> Array[Int] {
+    [
+      sql_db::outflow_chats_write_gen(),
+      sql_db::opened_view_write_gen(),
+      sql_db::thread_project_write_gen(),
+      sql_db::profile_status_write_gen(),
+      sql_db::usage_15m_hist_gen(),
+      sql_db::usage_range_gen(),
+    ]
+  }
+  let g0 = gens()
+  for _ in 0..<3 {
+    hid_must(station_store::hub_inbox_ensure(db).is_ok(), "repeat hub_inbox_ensure")
+    hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "repeat hub_handover_peers_ensure")
+  }
+  hid_must(gens() == g0, "repeated ensure must not bump shared gens")
+  let ext = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  hid_must(ext.exec("DROP TABLE hub_inbox_actions").is_ok(), "drop hub_inbox_actions")
+  hid_must(db.has_schema("table", "hub_inbox_actions") is Ok(false), "detected dropped hub_inbox_actions")
+  hid_must(station_store::hub_inbox_ensure(db).is_ok(), "rebuild hub_inbox_actions")
+  hid_must(db.has_schema("table", "hub_inbox_actions") is Ok(true), "hub_inbox_actions restored")
+  hid_must(ext.exec("DROP TABLE hub_handover_peers").is_ok(), "drop hub_handover_peers")
+  hid_must(db.has_schema("table", "hub_handover_peers") is Ok(false), "detected dropped hub_handover_peers")
+  hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "rebuild hub_handover_peers")
+  hid_must(db.has_schema("table", "hub_handover_peers") is Ok(true), "hub_handover_peers restored")
+  let g1 = gens()
+  hid_must(station_store::hub_inbox_ensure(db).is_ok(), "post-rebuild hub_inbox_ensure")
+  hid_must(station_store::hub_handover_peers_ensure(db).is_ok(), "post-rebuild hub_handover_peers_ensure")
+  hid_must(gens() == g1, "post-rebuild repeat ensure must not bump shared gens")
+  ext.close()
+  db.close()
+  hid_cleanup(dir)
+}
