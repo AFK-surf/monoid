@@ -99,6 +99,7 @@ fn ba_shell(rt : effect::Runtime,gs : GateSql,log : Array[BudgetQuery]) -> shell
 
 fn ba_open(path : String, places : Array[String], future : Bool = false,station : String = BA_ST,at_now : Bool = false,query_only : Bool = false,online : Option[Array[String]] = None) -> Result[BudgetDb,String] {
   let gs = GateSql::open(path)?
+  gs.exec("PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;")?
   if query_only { gs.exec("PRAGMA query_only=ON")? }
   if future {
     gs.exec("PRAGMA query_only = ON")?
