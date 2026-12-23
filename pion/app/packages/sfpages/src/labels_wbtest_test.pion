@@ -70,4 +70,13 @@ test "profiles_manage labels group missing keys, filter sections and compose inc
   if pm_matches(r, "", [unlabelled], []) || !pm_matches(other, "", [unlabelled], []) { panic("unlabelled filter") }
   if !pm_matches(r, "example.com", [], []) || !pm_matches(r, "vip", [], []) { panic("search") }
   if pb_label_diff(pm_labels(r), pm_labels(r)) != "" { panic("unchanged") }
+  // Notion-style filter pill segmentation
+  if pm_filter_parts(missing) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.labelled")) { panic("pill labelled") }
+  if pm_filter_parts(unlabelled) != (sf::t("web-pages.labels.title"), "", sf::t("web-pages.profiles.manage.unlabelled")) { panic("pill unlabelled") }
+  let team_named = PmFilter::{ field: "labels", value: "4:teamalpha", title: "team: alpha", exclude: true }
+  if pm_filter_parts(team_named) != ("team", sf::t("web-pages.profiles.manage.isNot"), "alpha") { panic("pill grouped label") }
+  let vip_named = PmFilter::{ field: "labels", value: "3:viptrue", title: "vip", exclude: false }
+  if pm_filter_parts(vip_named) != (sf::t("web-pages.labels.title"), sf::t("web-pages.profiles.manage.is"), "vip") { panic("pill standalone label") }
+  let prov = PmFilter::{ field: "provider", value: "claude", title: "Claude", exclude: false }
+  if pm_filter_parts(prov) != (sf::t("web-pages.profiles.manage.provider"), sf::t("web-pages.profiles.manage.is"), "Claude") { panic("pill provider") }
 }

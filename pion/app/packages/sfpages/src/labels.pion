@@ -21,6 +21,29 @@ fn label_text(pair : (String, String)) -> String {
   if pair.1 == "true" { pair.0 } else { pair.0 + ": " + pair.1 }
 }
 
+fn pb_label_dot_color(key : String) -> Int64 {
+  let p = sf::theme().p
+  let low = utf16::to_lower(key)
+  let bucket = if low.starts_with("t") || low.starts_with("p") || low.starts_with("c") {
+    1
+  } else if low.starts_with("r") || low.starts_with("e") || low.starts_with("g") || low.starts_with("s") {
+    2
+  } else {
+    0
+  }
+  match bucket {
+    1 => sf::alpha(p.blue, 0.65)
+    2 => sf::alpha(p.green_ink, 0.65)
+    _ => sf::alpha(p.muted, 0.65)
+  }
+}
+
+fn pb_label_dot_node(parent : view::View, key : () -> String, size~ : Double = 6.0) -> Unit {
+  parent.box(fn(dot) {
+    dot.width(.Is(Some(size))).height(.Is(Some(size))).shrink(.Is(0.0)).radius(.Is(size / 2.0)).ground(.By(fn() { pb_label_dot_color(key()) })) |> ignore
+  }) |> ignore
+}
+
 fn labels_node(t : view::View, labels : () -> Option[codec::Json]) -> Unit {
   let pairs = fn() { label_pairs(labels()) }
   t.show(at_once=true, fn() { !pairs().is_empty() }, fn(row) {
