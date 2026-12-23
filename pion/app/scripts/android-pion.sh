@@ -131,7 +131,10 @@ import dev.invar.*;/' "$f" > "$OUT/java/dev/mbui/$n"
     || { echo "android-pion.sh: $n references Hermes's Java (com.facebook, NativeLoader or fbjni)" >&2; exit 1; }
   if [ "$n" = "CoreHost.java" ]; then
     # (its natives kept whole: stillfail_host_android.c answers them for a push's core and the core started ahead)
-    for nat in 'static native boolean startAlone(String cloud, boolean beta);' 'static native void stopAlone();' \
+    for nat in 'static native boolean startAlone(String cloud, boolean beta);' \
+      'static native boolean startAloneHidden(String cloud, boolean beta);' \
+      'static native void setHostVisible(boolean visible);' \
+      'static native void stopAlone();' \
       'static native long acquireAlone(String cloud, boolean beta);' 'static native void releaseAlone(long token);' \
       'static native boolean running();'; do
       grep -qF "$nat" "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $n lost \`$nat\` under STILLFAIL_CORE=pion" >&2; exit 1; }

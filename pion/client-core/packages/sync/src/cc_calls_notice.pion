@@ -26,9 +26,9 @@ struct NoticeBringRun {
   mut reported : Bool
 }
 
-/// `attend.ts` `shown`: a page is in view, or none ever said (a UI that never says is taken as looking).
+/// `attend.ts` `shown`: a page is in view, or none ever said on a non-push core (a UI that never says is taken as looking).
 pub fn ClientCore::attend_shown(self : ClientCore) -> Bool {
-  !self.attend_focus_seen || self.attend_visible
+  (!self.attend_focus_seen && !self.push_only) || self.attend_visible
 }
 
 /// `notice.claim {id}`: `{show}`, whether this page took it (a notice no page took before, still to be shown).

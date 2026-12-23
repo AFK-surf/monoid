@@ -517,11 +517,11 @@ pub fn ClientCore::focus_front_chats(self : ClientCore) -> Array[present::Attend
 
 /// `attend.ts` `shownNow`: whether any page may be in view, for mesh activity and deferred dials. False only once some window
 /// said where it is and every window said outright it is hidden (`visible: false`, not merely out of focus); a window
-/// that never said whether it is in view counts as looking.
+/// that never said whether it is in view counts as looking on a non-push core.
 pub fn ClientCore::attend_shown_now(self : ClientCore) -> Bool {
   let windows = self.focus_windows_all()
   if windows.length() == 0 {
-    return true
+    return !self.push_only
   }
   for f in windows {
     if !f.hid {

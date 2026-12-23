@@ -192,8 +192,8 @@ case "$PLATFORM" in
     if [ "$RC_BUILD" -eq 0 ]; then
       check_syms "$BIN/llvm-nm" "$LIB" \
         invar_main stillfail_pion_main JNI_OnLoad Java_dev_invar_Native_start \
-        Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
-        Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_stop \
+        Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_startAloneHidden Java_dev_mbui_CoreHost_setHostVisible Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
+        Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_send stillfail_host_android_core_stop \
         pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
         pion_sf_android_tell pion_sf_android_detail pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
         mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
@@ -216,8 +216,8 @@ case "$PLATFORM" in
       -L"$OUT_DIR" -lstillfail_shell -lEGL -lGLESv3 -landroid -llog -ljnigraphics -ldl -lz -lm
     "$BIN/llvm-nm" -D --defined-only "$OUT_DIR/libstillfail.so" | awk '{print $NF}' > "$OUT_DIR/dynsym.txt"
     for sym in JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone \
-      Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
-      Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send; do
+      Java_dev_mbui_CoreHost_startAloneHidden Java_dev_mbui_CoreHost_setHostVisible Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone \
+      Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send; do
       grep -qx "$sym" "$OUT_DIR/dynsym.txt" || { echo "check-native-host.sh: libstillfail.so does not export $sym" >&2; exit 1; }
     done
     "$BIN/llvm-strip" -o "$OUT_DIR/libstillfail.stripped.so" "$OUT_DIR/libstillfail.so"

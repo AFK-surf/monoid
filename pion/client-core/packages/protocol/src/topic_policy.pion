@@ -470,7 +470,7 @@ pub fn sanitize_kept_value(t : Topic, value : base_codec::Json) -> base_codec::J
 /// Live topics permitted to update while no page is visible (topic-policy.ts unseen).
 pub fn topic_sends_unseen(name : String) -> Bool {
   match name {
-    "chatWatch" | "notify" | "workspaceMarks" | "driveTransfers" | "downloads" | "machineLogin" => true
+    "chatWatch" | "adbShare" | "notify" | "workspaceMarks" | "driveTransfers" | "downloads" | "machineLogin" => true
     _ => false
   }
 }

@@ -183,6 +183,8 @@ extern const char *stillfail_host_android_data_dir(void);
  * (`CoreHost.startAlone`) started ahead, as the Hermes core's `android_core.c` took it. */
 extern void stillfail_host_android_core_start(
     const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+extern void stillfail_host_android_core_send(
+    const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void stillfail_host_android_core_stop(void);
 #endif
 
@@ -508,6 +510,7 @@ void pion_stillfail_host_attach(void) {
 #endif
 #if defined(__ANDROID__)
     g_pion_core_api_engine.start = stillfail_host_android_core_start;
+    g_pion_core_api_engine.send = stillfail_host_android_core_send;
     g_pion_core_api_engine.stop = stillfail_host_android_core_stop;
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
     g_pion_core_api_engine.start = stillfail_host_ios_core_start;

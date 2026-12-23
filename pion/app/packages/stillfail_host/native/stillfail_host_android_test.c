@@ -244,8 +244,11 @@ static void *g_core_ctx = NULL;
 static int g_sent_calls = 0;
 static int g_send_tries = 0; /* (every mb_core_send, a core up or not) */
 static char g_sent[256];
+static char g_sent_log[8][256];
+static int g_sent_log_len = 0;
 
 static int push_start;
+static int g_hide_ui_on_start = 0;
 void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, host_core_message_fn on_message,
                    void *ctx) {
   push_start = 0;
@@ -257,6 +260,10 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, hos
   }
   assert(!g_core_up);
   g_core_up = 1;
+  if (g_hide_ui_on_start) {
+    g_hide_ui_on_start = 0;
+    atomic_store_explicit(&g_host_ui_state, 1u, memory_order_release);
+  }
   g_shell_at_start = g_shell_init_calls;
   snprintf(g_core_dir, sizeof g_core_dir, "%s", data_dir);
   snprintf(g_core_origin, sizeof g_core_origin, "%s", cloud_origin);
@@ -288,6 +295,11 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
   assert(len < sizeof g_sent);
   memcpy(g_sent, json, len);
   g_sent[len] = '\0';
+  if (g_sent_log_len < (int)(sizeof g_sent_log / sizeof g_sent_log[0])) {
+    memcpy(g_sent_log[g_sent_log_len], json, len);
+    g_sent_log[g_sent_log_len][len] = '\0';
+    g_sent_log_len++;
+  }
 }
 
 void mb_core_stop(void) {
@@ -701,6 +713,7 @@ static void reset_all(void) {
   g_shell_at_start = -1;
   g_send_unlocked = 0;
   g_shell_init_bad = 0;
+  g_hide_ui_on_start = 0;
   g_core_up = 0;
   g_core_dir[0] = '\0';
   g_core_origin[0] = '\0';
@@ -710,6 +723,7 @@ static void reset_all(void) {
   g_sent_calls = 0;
   g_send_tries = 0;
   g_sent[0] = '\0';
+  g_sent_log_len = 0;
   g_app_calls = 0;
   g_app_last[0] = '\0';
   g_app_ctx_seen = NULL;
@@ -753,6 +767,18 @@ static void *race_alone(void *arg) {
   jstring c = fk_string("https://app.still.fail");
   pthread_mutex_unlock(&g_race_jni_lock);
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, c, JNI_FALSE) == JNI_TRUE);
+  pthread_mutex_lock(&g_race_jni_lock);
+  fk_delete_local_ref(&g_fake_env, c);
+  pthread_mutex_unlock(&g_race_jni_lock);
+  return NULL;
+}
+
+static void *race_alone_hidden(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&g_race_jni_lock);
+  jstring c = fk_string("https://app.still.fail");
+  pthread_mutex_unlock(&g_race_jni_lock);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, c, JNI_FALSE) == JNI_TRUE);
   pthread_mutex_lock(&g_race_jni_lock);
   fk_delete_local_ref(&g_fake_env, c);
   pthread_mutex_unlock(&g_race_jni_lock);
@@ -943,16 +969,22 @@ int main(void) {
   g_data_dir_val = dir11;
   jstring cloud11 = fk_string("https://youdid.wtf");
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
+  static const char k_init_hidden[] =
+      "{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}";
+  static const char k_wake_visible[] =
+      "{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":false}}";
   assert(Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud11, JNI_TRUE) > 0);
   assert(g_order_bad == 0 && g_init_consts_calls == 1 && g_entry_calls == 0);
   assert(g_secure_use_calls == 1 && g_shell_init_calls == 1);
   assert(g_core_starts == 1 && strcmp(g_core_dir, dir11) == 0 && strcmp(g_core_origin, "https://youdid.wtf") == 0);
-  assert(push_start && g_core_beta == 1);
+  assert(push_start && g_core_beta == 1 && g_host_core_focus_sent == 1 && g_host_core_last_visible == 0);
+  assert(g_sent_calls == 1 && g_sent_log_len == 1 && strcmp(g_sent_log[0], k_init_hidden) == 0 && g_send_unlocked == 0);
   assert(g_adb_bound_val == JNI_TRUE);
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
-  /* Second concurrent holder (e.g. FCM overlapping AdbShare/Push): core stays up until both release. */
+  /* Second concurrent holder calling non-hidden startAlone wakes the hidden core once; stays up until both release. */
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud11, JNI_TRUE) == JNI_TRUE);
-  assert(g_core_starts == 1);
+  assert(g_core_starts == 1 && g_host_core_focus_sent == 1 && g_host_core_last_visible == 1 && g_sent_calls == 2 && g_sent_log_len == 2);
+  assert(strcmp(g_sent_log[1], k_wake_visible) == 0 && g_send_unlocked == 0);
   core_says("{\"id\":3,\"ok\":{}}", NULL, 0);
   assert(g_app_calls == 0 && g_says_calls == 0);
   Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
@@ -1211,12 +1243,205 @@ int main(void) {
   fk_delete_local_ref(&g_fake_env, cloud23);
 
 
+  /* 24. startAloneHidden (push_only=0): first start sends init_hidden under lock; repeat and concurrent calls do not resend. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud24 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud24, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && !push_start && g_host_core_alone == 1);
+  assert(g_sent_calls == 1 && g_sent_log_len == 1 && strcmp(g_sent_log[0], k_init_hidden) == 0 && g_send_unlocked == 0);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud24, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && g_sent_calls == 1 && g_host_core_alone == 2);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  assert(g_core_stops == 1);
+  fk_delete_local_ref(&g_fake_env, cloud24);
+  for (int round = 0; round < 25; round++) {
+    reset_all();
+    g_data_dir_val = dir12;
+    assert(stillfail_host_android_data_dir() != NULL);
+    stillfail_host_android_init();
+    pthread_t racers[3];
+    for (int i = 0; i < 3; i++) assert(pthread_create(&racers[i], NULL, race_alone_hidden, NULL) == 0);
+    for (int i = 0; i < 3; i++) assert(pthread_join(racers[i], NULL) == 0);
+    assert(g_core_starts == 1 && !push_start && g_sent_calls == 1 && g_sent_log_len == 1);
+    assert(strcmp(g_sent_log[0], k_init_hidden) == 0 && g_send_unlocked == 0 && g_host_core_alone == 3);
+    for (int i = 0; i < 3; i++) Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+    assert(g_core_stops == 1);
+  }
+
+  /* 25. acquireAlone sends init_hidden only on first start; direct foreground adoption wakes once before syncAuth;
+   *     after foreground app takes over (or starts first), neither acquireAlone nor startAloneHidden sends init_hidden. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud25 = fk_string("https://app.still.fail");
+  jlong tok25 = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud25, JNI_FALSE);
+  assert(tok25 > 0 && push_start && g_host_core_focus_sent == 1 && g_host_core_last_visible == 0 && g_sent_calls == 1);
+  assert(strcmp(g_sent_log[0], k_init_hidden) == 0 && g_send_unlocked == 0);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_core_starts == 1 && g_host_core_alone == 0 && g_host_core_last_visible == 1 && g_sent_calls == 3);
+  assert(strcmp(g_sent_log[1], k_wake_visible) == 0);
+  assert(strcmp(g_sent_log[2], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  assert(Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud25, JNI_FALSE) == -1);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud25, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && g_sent_calls == 3 && g_host_core_alone == 0 && g_host_core_last_visible == 1);
+  Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, tok25);
+  assert(g_core_stops == 0);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, cloud25);
+  /* Also foreground-first: zero init_hidden or wake_visible ever sent when UI state unseen. */
+  reset_all();
+  g_data_dir_val = dir12;
+  cloud25 = fk_string("https://app.still.fail");
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_sent_calls == 0 && g_host_core_focus_sent == 0);
+  assert(Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud25, JNI_FALSE) == -1);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud25, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && g_sent_calls == 0 && g_host_core_alone == 0 && g_host_core_focus_sent == 0);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, cloud25);
+
+  /* 26. startAlone first start sends no init_hidden when UI state is unseen. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud26 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud26, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && !push_start && g_host_core_focus_sent == 0 && g_sent_calls == 0);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  fk_delete_local_ref(&g_fake_env, cloud26);
+
+  /* 27. startAloneHidden directly adopted by app: wake_visible strictly precedes syncAuth, alone drops to 0. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud27 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud27, JNI_FALSE) == JNI_TRUE);
+  assert(g_host_core_alone == 1 && g_host_core_focus_sent == 1 && g_host_core_last_visible == 0 && g_sent_calls == 1);
+  assert(strcmp(g_sent_log[0], k_init_hidden) == 0);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_core_starts == 1 && g_core_stops == 0 && g_host_core_alone == 0 && g_host_core_last_visible == 1);
+  assert(g_sent_calls == 3 && g_sent_log_len == 3 && g_send_unlocked == 0);
+  assert(strcmp(g_sent_log[0], k_init_hidden) == 0);
+  assert(strcmp(g_sent_log[1], k_wake_visible) == 0);
+  assert(strcmp(g_sent_log[2], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  assert(g_core_stops == 0 && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, cloud27);
+  assert(g_live_locals == 0);
+
+  /* 28. (a) Hidden core woken by startAlone, then adopted: wake_visible once. (b) Stop/release clears focus state. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud28 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_starts == 1 && g_host_core_alone == 2 && g_host_core_last_visible == 1 && g_sent_calls == 2);
+  assert(strcmp(g_sent_log[1], k_wake_visible) == 0 && g_send_unlocked == 0);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  assert(g_sent_calls == 2 && g_host_core_last_visible == 1 && g_host_core_alone == 4);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_host_core_alone == 0 && g_sent_calls == 3 && strcmp(g_sent_log[2], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  stillfail_host_android_core_stop();
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  assert(g_core_stops == 2 && g_host_core_focus_sent == 0);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_sent_calls == 5 && strcmp(g_sent_log[4], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  stillfail_host_android_core_stop();
+  jlong tok28 = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud28, JNI_FALSE);
+  assert(tok28 > 0 && g_host_core_focus_sent == 1 && g_host_core_last_visible == 0);
+  Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, tok28);
+  assert(g_core_stops == 4 && g_host_core_focus_sent == 0);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud28, JNI_FALSE) == JNI_TRUE);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_sent_calls == 7 && strcmp(g_sent_log[6], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, cloud28);
+  assert(g_live_locals == 0);
+
+  /* 29. setHostVisible, UI focus handoff, push/startAlone focus keeping same core gen, and mid-start hide. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring c29 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, c29, JNI_FALSE) == JNI_TRUE);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_TRUE);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_TRUE);
+  static const char k_chat_spoof[] = "{\"id\":2,\"call\":\"chat.send\",\"params\":{\"text\":\"\\\"call\\\":\\\"client.focus\\\"\"}}";
+  stillfail_host_android_core_send(k_chat_spoof, strlen(k_chat_spoof), NULL, 0);
+  assert(atomic_load(&g_host_core_ui_took_focus) == 0);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  static const char k_ui_focus[] = "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":false,\"workspace\":\"w\"}}";
+  stillfail_host_android_core_send(k_ui_focus, strlen(k_ui_focus), NULL, 0);
+  assert(atomic_load(&g_host_core_ui_took_focus) == 1);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_TRUE);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  assert(g_sent_calls == 8 && g_sent_log_len == 8);
+  assert(strcmp(g_sent_log[0], k_init_hidden) == 0 && strcmp(g_sent_log[1], k_wake_visible) == 0);
+  assert(strcmp(g_sent_log[2], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  assert(strcmp(g_sent_log[3], k_init_hidden) == 0 && strcmp(g_sent_log[4], k_wake_visible) == 0);
+  assert(strcmp(g_sent_log[5], k_chat_spoof) == 0 && strcmp(g_sent_log[6], k_init_hidden) == 0);
+  assert(strcmp(g_sent_log[7], k_ui_focus) == 0);
+  for (int i = 0; i < g_sent_log_len; i++) assert(!strstr(g_sent_log[i], "\"focused\":true"));
+  stillfail_host_android_core_stop();
+  assert(atomic_load(&g_host_core_ui_took_focus) == 0);
+  fk_delete_local_ref(&g_fake_env, c29);
+  /* (b) Adoption while backgrounded does not wake. */
+  reset_all();
+  g_data_dir_val = dir12;
+  c29 = fk_string("https://app.still.fail");
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  assert(Java_dev_mbui_CoreHost_startAloneHidden(&g_fake_env, NULL, c29, JNI_FALSE) == JNI_TRUE);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, &g_app_tag);
+  assert(g_sent_calls == 2 && strcmp(g_sent_log[0], k_init_hidden) == 0 && strcmp(g_sent_log[1], "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}") == 0);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, c29);
+  /* (c) Push hidden core + startAlone keeps the same core gen across background/foreground; pure push stops on release. */
+  reset_all();
+  g_data_dir_val = dir12;
+  c29 = fk_string("https://app.still.fail");
+  jlong tok29 = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, c29, JNI_FALSE);
+  assert(tok29 > 0 && g_host_core_alone == 1 && g_adb_bound_val == JNI_TRUE);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, c29, JNI_FALSE) == JNI_TRUE);
+  assert(g_host_core_alone == 2 && g_sent_calls == 1 && g_host_core_last_visible == 0);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_TRUE);
+  assert(g_sent_calls == 2 && strcmp(g_sent_log[1], k_wake_visible) == 0 && g_adb_bound_val == JNI_TRUE);
+  Java_dev_mbui_CoreHost_setHostVisible(&g_fake_env, NULL, JNI_FALSE);
+  assert(g_sent_calls == 3 && strcmp(g_sent_log[2], k_init_hidden) == 0);
+  assert(g_host_core_alone == 2 && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  assert(g_adb_bound_val == JNI_TRUE && g_core_stops == 0);
+  Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, tok29);
+  assert(g_host_core_alone == 1 && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  assert(g_host_core_alone == 0 && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_core_stops == 1);
+  jlong tok29p = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, c29, JNI_FALSE);
+  assert(tok29p > 0 && g_host_core_alone == 1);
+  Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, tok29p);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_core_stops == 2);
+  fk_delete_local_ref(&g_fake_env, c29);
+  /* (d) Flip to invisible during mb_core_start re-reads ui and immediately sends hidden focus without stopping the core. */
+  reset_all();
+  g_data_dir_val = dir12;
+  c29 = fk_string("https://app.still.fail");
+  g_hide_ui_on_start = 1;
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, c29, JNI_FALSE) == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE && g_core_stops == 0 && g_host_core_alone == 1);
+  assert(g_sent_calls == 1 && strcmp(g_sent_log[0], k_init_hidden) == 0);
+  assert(g_host_core_focus_sent == 1 && g_host_core_last_visible == 0);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, c29);
+  assert(g_live_locals == 0);
+
   reset_all();
   /* Clean up temporary directories. */
   char rm_cmd[600];
   snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", base);
   (void)system(rm_cmd);
 
-  printf("stillfail_host_android_test: all 23 cases passed\n");
+  printf("stillfail_host_android_test: all 29 cases passed\n");
   return 0;
 }

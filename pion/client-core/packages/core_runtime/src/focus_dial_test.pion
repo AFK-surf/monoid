@@ -6,6 +6,7 @@
 // chat opened meanwhile is answered first. A dial outside a message (a wake's) drains as ever.
 
 import "effect"
+import "protocol"
 import "shell"
 import "sql"
 import "sqlite_shell"
@@ -404,4 +405,123 @@ test "focus dial: push_only promoted by client.focus visible=true defers backgro
     fdl_must(ran_after.contains("pair-mesh identity") && ran_after.contains("station-events:" + IT_WS1 + "/" + IT_ST1) && ran_after.contains("personal-read-taken") && ran_after.contains("asks:fetch"), "cold promoted work ran on wake: " + ran_after.join(","))
   }, push_only=true)
   s2.dispose()
+}
+
+test "focus dial: android background adbShare stays hidden across promote_from_push_only and delivers updates" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s1", IT_WS1)
+  let seeded : Map[String, Bytes] = Map::new()
+  seeded.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\"}}").to_bytes())
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    // (a) push_only start before any client.focus defaults to hidden.
+    fdl_must(dev.core.push_only, "starts push_only")
+    fdl_must(!dev.core.attend_shown() && !dev.core.attend_shown_now(), "push_only defaults hidden before focus")
+    fdl_must(protocol::topic_sends_unseen("adbShare"), "adbShare sends while unseen")
+
+    // (b) Android background launch sends hidden client.focus before adbShare subscribes (which promotes push_only).
+    run.send("{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+    fdl_must(dev.core.push_only && !dev.core.attend_shown() && !dev.core.attend_shown_now(), "hidden focus keeps push_only hidden")
+    run.send("{\"id\":30,\"subscribe\":{\"topic\":\"adbShare\"}}")
+    fdl_must(!dev.core.push_only, "adbShare subscribe promotes push_only")
+    fdl_must(!dev.core.attend_shown() && !dev.core.attend_shown_now(), "stays hidden after promote_from_push_only")
+    let _ = run.value(30)
+    let _ = dev.sh.rt.run_ready()
+    run.collect()
+
+    // adbShare updates must still push live while hidden.
+    let st = IT_WS1 + "/" + IT_ST1
+    dev.core.station_memory_told(st, "adb-grant", base_codec::json_obj([
+      ("id", base_codec::json_str("g-bg-hidden")),
+      ("session", base_codec::json_str("s-bg-hidden")),
+      ("chat", base_codec::json_str(st + "/chat-bg-hidden")),
+      ("reason", base_codec::json_str("background adb check")),
+      ("status", base_codec::json_str("pending")),
+      ("at", base_codec::json_int(1)),
+    ]))
+    run.send("{\"id\":31,\"call\":\"adb.ports\",\"params\":{\"connect\":41234,\"pair\":41235,\"device\":\"Pixel\",\"android\":\"16\",\"package\":\"app\"}}")
+    let _ = dev.sh.rt.run_ready()
+    run.collect()
+    let mut saw_hidden_adb_update = false
+    for f in run.frames {
+      let raw = base_codec::json_stringify(f.value)
+      if raw.contains("\"id\":30,") && raw.contains("g-bg-hidden") {
+        saw_hidden_adb_update = true
+      }
+    }
+    fdl_must(saw_hidden_adb_update, "adbShare update delivered while hidden")
+
+    // Ensure autodial pause while hidden is exercised and cleared when MainActivity attaches.
+    dev.autodial_paused_hidden = true
+    let _ = reconcile_station_autodial(dev)
+    fdl_must(dev.autodial_paused_hidden, "autodial stays paused while hidden")
+
+    // (c) MainActivity arrives and sends visible/focused focus.
+    run.send("{\"id\":21,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}")
+    fdl_must(dev.core.attend_shown() && dev.core.attend_shown_now(), "visible focus flips shown on")
+    fdl_must(!dev.autodial_paused_hidden, "visible focus clears autodial_paused_hidden")
+  }, storage=seeded, push_only=true)
+  s.dispose()
+}
+
+test "focus dial: workspaces update deferred while hidden flushes on host visible focus" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s, "s1", IT_WS1)
+  let seeded : Map[String, Bytes] = Map::new()
+  seeded.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\"}}").to_bytes())
+  let _ = cold_run(s, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    run.send("{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+    fdl_must(!dev.core.attend_shown() && !dev.core.attend_shown_now(), "starts hidden")
+
+    run.send("{\"id\":40,\"subscribe\":{\"topic\":\"workspaces\"}}")
+    let _ = dev.sh.rt.run_ready()
+    run.collect()
+    let initial = base_codec::json_stringify(run.value(40))
+    fdl_must(initial.contains(IT_WS1), "workspaces initial value delivered: " + initial)
+    let before_count = run.frames.length()
+
+    // Backend writes a new workspace while hidden (same auth_gen/vault_gen -> deferred by topics.pion).
+    let me = match sync::parse_cloud_me_strict(rh_json(me_json("s1", [IT_WS1, IT_WS2]))) { Ok(v) => v; Err(e) => panic(e) }
+    fdl_must(dev.core.commit_cloud_me(me, req_seq=dev.core.membership.next_cloud_seq()) is Ok(true), "new workspace committed")
+    refresh_later(dev, "workspaces")
+    let _ = drain_and_emit(dev)
+    let _ = dev.sh.rt.run_ready()
+    run.collect()
+    let mut saw_hidden_ws = false
+    for i in before_count..<run.frames.length() {
+      let raw = base_codec::json_stringify(run.frames[i].value)
+      if raw.contains("\"id\":40,") && raw.contains(IT_WS2) {
+        saw_hidden_ws = true
+      }
+    }
+    fdl_must(!saw_hidden_ws, "workspaces update deferred while hidden")
+    fdl_must(dev.core.router.active_subs_named("workspaces").length() == 1, "workspaces held by core router")
+
+    // Native payload sent by stillfail_host_android.c on foreground wake/adoption before client.syncAuth.
+    run.send("{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":false}}")
+    run.send("{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}")
+    let _ = dev.sh.rt.run_ready()
+    run.collect()
+    fdl_must(dev.core.attend_shown() && dev.core.attend_shown_now(), "host focus flips shown on")
+    let mut saw_flushed_ws = false
+    for i in before_count..<run.frames.length() {
+      let raw = base_codec::json_stringify(run.frames[i].value)
+      if raw.contains("\"id\":40,") && raw.contains(IT_WS2) {
+        saw_flushed_ws = true
+      }
+    }
+    fdl_must(saw_flushed_ws, "workspaces update flushed immediately on host visible focus")
+
+    // Pressing Home before signed_in_frame sends native visible:false, focused:false and hides again.
+    run.send("{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+    let _ = dev.sh.rt.run_ready()
+    fdl_must(!dev.core.attend_shown() && !dev.core.attend_shown_now(), "native hidden focus turns shown off")
+
+    // Returning to foreground sends native visible:true, focused:false and restores shown.
+    run.send("{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":false}}")
+    let _ = dev.sh.rt.run_ready()
+    fdl_must(dev.core.attend_shown() && dev.core.attend_shown_now(), "native visible focus restores shown")
+  }, storage=seeded, push_only=true)
+  s.dispose()
 }

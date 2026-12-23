@@ -61,6 +61,19 @@ final class CoreHost {
      */
     static native boolean startAlone(String cloud, boolean beta);
 
+    /**
+     * Background core start with no activity shown (for example {@code AdbShare.install}): queues a hidden
+     * {@code client.focus} synchronously under the core lock when starting a new core. Does not override a core that
+     * is already running. True when one runs.
+     */
+    static native boolean startAloneHidden(String cloud, boolean beta);
+
+    /**
+     * Sync {@code MainActivity}'s real visibility ({@code visible=true/false}) into the native host from a background
+     * thread. Native always sends {@code focused=false} and stops once UI {@code attend()} sends its first focus call.
+     */
+    static native void setHostVisible(boolean visible);
+
     /** The push handled: the core startAlone started stopped, unless the app has taken it. */
     static native void stopAlone();
 
