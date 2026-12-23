@@ -122,7 +122,10 @@ fn ClientCore::opened_fetch_active(self : ClientCore, station : String, id : Str
       if self.opened_sub_matches(pair.1, station, id, parent, thread) { return true }
     }
   }
-  false
+  for k in self.runtime_holders.keys() {
+    if self.runtime_holders.get(k) is Some(t) && self.opened_sub_matches(t, station, id, parent, thread) { return true }
+  }
+  self.extra_held(fn(t) { self.opened_sub_matches(t, station, id, parent, thread) })
 }
 
 fn ClientCore::schedule_chat_opened_check(self : ClientCore, st : String, row : base_codec::Json) -> Unit {
@@ -194,24 +197,32 @@ fn ClientCore::recheck_active_opened(self : ClientCore, st : String) -> Unit {
   if !self.station_read_open(st) || self.station_down(st) || !self.local_outbox.online { return }
   let seen_key : Map[String, Bool] = Map::new()
   let seen_id : Map[String, Bool] = Map::new()
-  for name in ["chat", "chatSubchats"] {
-    for pair in self.router.active_subs_named(name) {
-      match self.subchats_parent(pair.1) {
-        Some((pst, th, sess)) if pst == st => {
-          let sk = match th { Some(n) => "t:" + n.to_string(); None => "s:" + sess.unwrap_or("") }
-          if seen_key.contains(sk) { continue }
-          seen_key.set(sk, true)
-          match self.chat_opened_record(st, th, sess) {
-            Some(rec) if rec.archived == 0 && !seen_id.contains(rec.id) => {
-              seen_id.set(rec.id, true)
-              self.schedule_chat_opened_check(st, parse_lineage_json(rec.json))
-            }
-            _ => ()
+  let check = fn(topic : protocol::Topic) -> Unit {
+    if topic.name != "chat" && topic.name != "chatSubchats" { return }
+    match self.subchats_parent(topic) {
+      Some((pst, th, sess)) if pst == st => {
+        let sk = match th { Some(n) => "t:" + n.to_string(); None => "s:" + sess.unwrap_or("") }
+        if seen_key.contains(sk) { return }
+        seen_key.set(sk, true)
+        match self.chat_opened_record(st, th, sess) {
+          Some(rec) if rec.archived == 0 && !seen_id.contains(rec.id) => {
+            seen_id.set(rec.id, true)
+            self.schedule_chat_opened_check(st, parse_lineage_json(rec.json))
           }
+          _ => ()
         }
-        _ => ()
       }
+      _ => ()
     }
+  }
+  for name in ["chat", "chatSubchats"] {
+    for pair in self.router.active_subs_named(name) { check(pair.1) }
+  }
+  for k in self.runtime_holders.keys() {
+    if self.runtime_holders.get(k) is Some(t) { check(t) }
+  }
+  if !self.extra_indexed && self.extra_subs_provider is Some(extra) {
+    for t in extra() { check(t) }
   }
 }
 
@@ -370,6 +381,8 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
       k.raw_base.set(read.key, (raw, xs))
       if k.raw_digests.length() >= 64 { k.raw_digests.clear() }
       k.raw_digests.set(read.key, (xs, actual))
+      let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
+      self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
       for pair in self.router.active_subs_named("chatSubchats") {
         if self.opened_sub_matches(pair.1, read.st, read.id, read.session, read.th) { self.archive_topics_moved(pair.1) }
       }
@@ -378,6 +391,8 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
       k.raw_base.remove(read.key)
       k.raw_digests.remove(read.key)
       k.raw_rows.remove(read.key)
+      let target = match read.th { Some(th) => "thread:" + th.to_string(); None => "" }
+      self.outbox.tell(CoreEvent::OverlayApplied(read.st, target, "chat_window"))
       for pair in self.router.active_subs_named("chatSubchats") {
         if self.opened_sub_matches(pair.1, read.st, read.id, read.session, read.th) { self.archive_topics_moved(pair.1) }
       }
