@@ -4221,7 +4221,21 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - if: runner.environment != 'self-hosted'
+      - id: sys-node
+        if: runner.environment != 'self-hosted'
+        shell: bash
+        run: |
+          if command -v node >/dev/null 2>&1 \
+            && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>23||(a===23&&b>=6)?0:1)'; then
+            probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
+            trap 'rm -f "$probe"' EXIT
+            printf 'type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1);\n' > "$probe"
+            if node "$probe" >/dev/null 2>&1; then
+              echo "Using preinstalled $(node -v)"
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - if: runner.environment != 'self-hosted' && steps.sys-node.outputs.ok != 'true'
         uses: ./.github/actions/node
       - id: pion-cas
         if: runner.environment != 'self-hosted'
@@ -4558,7 +4572,21 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - if: runner.environment != 'self-hosted'
+      - id: sys-node
+        if: runner.environment != 'self-hosted'
+        shell: bash
+        run: |
+          if command -v node >/dev/null 2>&1 \
+            && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>23||(a===23&&b>=6)?0:1)'; then
+            probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
+            trap 'rm -f "$probe"' EXIT
+            printf 'type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1);\n' > "$probe"
+            if node "$probe" >/dev/null 2>&1; then
+              echo "Using preinstalled $(node -v)"
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - if: runner.environment != 'self-hosted' && steps.sys-node.outputs.ok != 'true'
         uses: ./.github/actions/node
       - id: pion-cas
         if: runner.environment != 'self-hosted'
