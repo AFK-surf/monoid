@@ -216,29 +216,47 @@ fn auto_option_key(o : base_codec::Json) -> String {
 }
 
 fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
-  let mut entry = j_set_field(group[0], "accounts", base_codec::json_obj([]))
-  if group.length() == 1 { return entry }
+  let empty_accounts = base_codec::json_obj([])
+  if group.length() == 1 { return j_set_field(group[0], "accounts", empty_accounts) }
   let runs : Array[String] = []
   let ids : Array[String] = []
-  let levels : Map[String, Array[String]] = Map::new()
+  let ids_seen : Map[String, Bool] = Map::new()
+  let levels : Map[String, (Array[String], Map[String, Bool])] = Map::new()
   let sizes : Map[String, Array[Double]] = Map::new()
   let mut borrowed = true
   let mut spent = true
   for o in group {
     if present::cj_none(present::cj_at(o, "fromStation")) { borrowed = false }
     if !present::cj_is_obj(present::cj_at(o, "spent")) { spent = false }
-    for id in json_strs(o, "ids") { if !ids.contains(id) { ids.push(id) } }
-    for rt in json_strs(o, "runtimes") {
-      if !levels.contains(rt) {
-        runs.push(rt)
-        levels.set(rt, [])
-        sizes.set(rt, [])
+    for id_v in present::cj_arr(o, "ids") {
+      if id_v is base_codec::Json::Str(id) && id != "" && !ids_seen.contains(id) {
+        ids_seen.set(id, true)
+        ids.push(id)
       }
-      let es = levels.get(rt).unwrap_or([])
-      for e in json_strs(present::cj_at(o, "efforts"), rt) { if !es.contains(e) { es.push(e) } }
+    }
+    let effs_obj = present::cj_at(o, "efforts")
+    let ctxs_obj = present::cj_at(o, "contexts")
+    for rt_v in present::cj_arr(o, "runtimes") {
+      guard rt_v is base_codec::Json::Str(rt) && rt != "" else { continue }
+      let (es, es_seen) = match levels.get(rt) {
+        Some(pair) => pair
+        None => {
+          runs.push(rt)
+          let pair : (Array[String], Map[String, Bool]) = ([], Map::new())
+          levels.set(rt, pair)
+          sizes.set(rt, [])
+          pair
+        }
+      }
+      for e_v in present::cj_arr(effs_obj, rt) {
+        if e_v is base_codec::Json::Str(e) && e != "" && !es_seen.contains(e) {
+          es_seen.set(e, true)
+          es.push(e)
+        }
+      }
       let cs = sizes.get(rt).unwrap_or([])
-      for c in present::ch_numbers(present::cj_arr(present::cj_at(o, "contexts"), rt)) {
-        if !present::ch_has_num(cs, c) {
+      for c_v in present::cj_arr(ctxs_obj, rt) {
+        if c_v is base_codec::Json::Num(c, _) && !present::ch_has_num(cs, c) {
           let mut i = cs.length()
           cs.push(c)
           while i > 0 && cs[i - 1] > c {
@@ -254,21 +272,51 @@ fn auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
   let efforts : Array[(String, base_codec::Json)] = []
   let contexts : Array[(String, base_codec::Json)] = []
   for rt in rts {
-    let es = auto_ordered(levels.get(rt).unwrap_or([]), ["low", "medium", "high", "xhigh", "max"])
+    let es = match levels.get(rt) {
+      Some((xs, _)) => auto_ordered(xs, ["low", "medium", "high", "xhigh", "max"])
+      None => []
+    }
     efforts.push((rt, present::ch_str_arr(es)))
     let cs : Array[base_codec::Json] = []
     for c in sizes.get(rt).unwrap_or([]) { cs.push(base_codec::json_num(c)) }
     if cs.length() > 0 { contexts.push((rt, base_codec::json_arr(cs))) }
   }
-  if !spent { entry = present::cj_without(entry, "spent") }
-  if !borrowed {
-    for f in ["fromStation", "fromStationName", "from", "fromText"] { entry = present::cj_without(entry, f) }
-    entry = j_set_field(entry, "availability", base_codec::json_str("here"))
+  let fs = match group[0] {
+    base_codec::Json::Obj(xs) => xs
+    _ => return group[0]
   }
-  if ids.length() > 0 { entry = j_set_field(entry, "ids", present::ch_str_arr(ids)) }
-  entry = j_set_field(entry, "runtimes", present::ch_str_arr(rts))
-  entry = j_set_field(entry, "efforts", base_codec::json_obj(efforts))
-  j_set_field(entry, "contexts", base_codec::json_obj(contexts))
+  let here_val = base_codec::json_str("here")
+  let ids_val = if ids.length() > 0 { present::ch_str_arr(ids) } else { base_codec::Json::Null }
+  let rts_val = present::ch_str_arr(rts)
+  let efforts_val = base_codec::json_obj(efforts)
+  let contexts_val = base_codec::json_obj(contexts)
+  let out : Array[(String, base_codec::Json)] = []
+  let mut saw_accounts = false
+  let mut saw_avail = false
+  let mut saw_ids = false
+  let mut saw_runtimes = false
+  let mut saw_efforts = false
+  let mut saw_contexts = false
+  for f in fs {
+    match f.0 {
+      "accounts" => { out.push((f.0, empty_accounts)); saw_accounts = true }
+      "spent" if !spent => ()
+      "fromStation" | "fromStationName" | "from" | "fromText" if !borrowed => ()
+      "availability" if !borrowed => { out.push((f.0, here_val)); saw_avail = true }
+      "ids" if ids.length() > 0 => { out.push((f.0, ids_val)); saw_ids = true }
+      "runtimes" => { out.push((f.0, rts_val)); saw_runtimes = true }
+      "efforts" => { out.push((f.0, efforts_val)); saw_efforts = true }
+      "contexts" => { out.push((f.0, contexts_val)); saw_contexts = true }
+      _ => out.push(f)
+    }
+  }
+  if !saw_accounts { out.push(("accounts", empty_accounts)) }
+  if !borrowed && !saw_avail { out.push(("availability", here_val)) }
+  if ids.length() > 0 && !saw_ids { out.push(("ids", ids_val)) }
+  if !saw_runtimes { out.push(("runtimes", rts_val)) }
+  if !saw_efforts { out.push(("efforts", efforts_val)) }
+  if !saw_contexts { out.push(("contexts", contexts_val)) }
+  base_codec::json_obj(out)
 }
 
 // The model projection checks station access and includes pending profile edits.
@@ -285,29 +333,72 @@ fn ClientCore::choose_auto_model_overview(self : ClientCore, ws : String, addr :
   }
 }
 
+fn ClientCore::choose_auto_source_for(
+  self : ClientCore,
+  ws : String,
+  row : base_codec::Json,
+  addr : String,
+  joined : Bool,
+  raw : base_codec::Json,
+  minute : Int64,
+  stations : Array[present::ChooseStation],
+  first : Option[(AutoSource, Bool, String, base_codec::Json)],
+) -> (AutoSource, Bool, String, base_codec::Json) {
+  match first {
+    Some((src, src_used, src_mk, src_mraw)) if joined == present::cj_true(src.row, "joined") && (physical_equal(raw, src.raw) || json_text_same(raw, src.raw)) =>
+    return (AutoSource::{ row, addr, raw, options: src.options, ix: self.choose_ov_index_cached(addr, raw) }, src_used, src_mk, src_mraw)
+    _ => ()
+  }
+  match self.choose_cached_sourced_for(addr, ws, joined, raw, minute, stations) {
+    Some((options, used_stations, models_key)) =>
+    return (AutoSource::{ row, addr, raw, options, ix: self.choose_ov_index_cached(addr, raw) }, used_stations, models_key, raw)
+    None => ()
+  }
+  let (opts, models_key) = self.choose_models_of_keyed(addr, raw, ws, Some(joined))
+  let (options, used_stations) = self.choose_sourced_options_tracked(addr, ws, joined, opts, raw, stations, models_key=models_key)
+  (AutoSource::{ row, addr, raw, options, ix: self.choose_ov_index_cached(addr, raw) }, used_stations, models_key, raw)
+}
+
 fn ClientCore::choose_auto_source(self : ClientCore, ws : String, row : base_codec::Json, stations : Array[present::ChooseStation], first : Option[AutoSource]) -> Option[AutoSource] {
   let addr = row_text(row, "station")
   guard self.choose_auto_model_overview(ws, addr) is Some(raw) else { return None }
   let joined = present::cj_true(row, "joined")
-  let options = match first {
-    Some(src) if joined == present::cj_true(src.row, "joined") && json_text_same(raw, src.raw) => src.options
-    _ => {
-      let opts = self.choose_models_of(addr, raw, ws, Some(joined))
-      present::sourced_options(opts, raw, stations, self.lang)
-    }
+  let first_info = match first {
+    Some(src) => Some((src, true, "", src.raw))
+    None => None
   }
-  Some(AutoSource::{ row, addr, raw, options, ix: self.choose_ov_index_cached(addr, raw) })
+  Some(self.choose_auto_source_for(ws, row, addr, joined, raw, self.choose_now() / 60000L, stations, first_info).0)
 }
 
 fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : Array[base_codec::Json], choice : base_codec::Json) -> AutoOptions {
   let stations = self.choose_station_metas(ws)
+  let live : Array[ChooseAutoPoolLive] = []
+  for row in pool {
+    let addr = row_text(row, "station")
+    guard self.choose_auto_model_overview(ws, addr) is Some(raw) else { continue }
+    live.push(ChooseAutoPoolLive::{ row, addr, joined: present::cj_true(row, "joined"), raw })
+  }
+  let minute = self.choose_now() / 60000L
+  let pool_key = choose_auto_pool_cache_key(ws, live)
+  if self.choose_auto_pool_cache_get(pool_key, minute, live, stations, pool, choice) is Some(hit) {
+    return hit
+  }
   let sources : Array[AutoSource] = []
+  let raws : Array[base_codec::Json] = []
+  let models_keys : Array[String] = []
+  let models_raws : Array[base_codec::Json] = []
+  let mut pool_used_stations = false
+  let mut first : Option[(AutoSource, Bool, String, base_codec::Json)] = None
   let keys : Array[String] = []
   let by_key : Map[String, Array[(AutoSource, base_codec::Json)]] = Map::new()
-  for row in pool {
-    let first = if sources.length() > 0 { Some(sources[0]) } else { None }
-    guard self.choose_auto_source(ws, row, stations, first) is Some(src) else { continue }
+  for item in live {
+    let (src, used_stations, models_key, models_raw) = self.choose_auto_source_for(ws, item.row, item.addr, item.joined, item.raw, minute, stations, first)
+    if first.is_none() { first = Some((src, used_stations, models_key, models_raw)) }
+    if used_stations { pool_used_stations = true }
     sources.push(src)
+    raws.push(item.raw)
+    models_keys.push(models_key)
+    models_raws.push(models_raw)
     for o in src.options {
       let key = auto_option_key(o)
       match by_key.get(key) {
@@ -327,6 +418,7 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
       options.push(auto_merge(entries))
     }
   }
+  self.choose_auto_pool_cache_put(pool_key, minute, raws, models_keys, models_raws, pool_used_stations, stations, options, sources, by_key)
   AutoOptions::{ options, sources, pool, choice, by_key }
 }
 
