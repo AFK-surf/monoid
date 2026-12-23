@@ -61,20 +61,23 @@ fn compile_ascii_ci_pattern(form : String) -> AsciiCiPattern {
   AsciiCiPattern::{ needle, len: m, last_idx, first_byte, last_byte, shift }
 }
 
-/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over `haystack`.
-/// Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other bytes (including `>= 0x80`) exact.
-fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
+/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over
+/// `haystack[start..end)`. Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other bytes
+/// (including `>= 0x80`) exact.
+fn contains_ascii_ci_bmh_range(haystack : String, start : Int, end : Int, pat : AsciiCiPattern) -> Bool {
   let m = pat.len
   if m == 0 {
     return true
   }
-  let n = haystack.length()
+  let s = if start < 0 { 0 } else { start }
+  let e = if end > haystack.length() { haystack.length() } else { end }
+  let n = e - s
   if m > n {
     return false
   }
   let last_byte = pat.last_byte
   if m == 1 {
-    for i in 0..<n {
+    for i in s..<e {
       if ascii_lower_byte(haystack.code_unit_at(i)) == last_byte {
         return true
       }
@@ -85,8 +88,8 @@ fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
   let first_byte = pat.first_byte
   let needle = pat.needle
   let shift = pat.shift
-  let limit = n - m
-  let mut pos = 0
+  let limit = e - m
+  let mut pos = s
   while pos <= limit {
     let c = haystack.code_unit_at(pos + last_idx)
     if ascii_lower_byte(c) == last_byte {
@@ -108,6 +111,12 @@ fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
     pos = pos + shift[c]
   }
   false
+}
+
+/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over `haystack`.
+/// Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other bytes (including `>= 0x80`) exact.
+fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
+  contains_ascii_ci_bmh_range(haystack, 0, haystack.length(), pat)
 }
 
 fn is_all_ascii_str(s : String) -> Bool {

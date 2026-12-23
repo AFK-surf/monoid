@@ -1,0 +1,757 @@
+// Streaming zero-allocation entry counters for core runtimes (`claude`, `codex`, `cursor`/`agy`/...).
+
+/// Validates and counts `claude` entry line.
+fn fast_count_claude(fj : FastJson, stack : Array[Int]) -> Option[Int] {
+  if !fj.is_obj_start() {
+    return None
+  }
+  fj.pos = fj.pos + 1
+  let mut type_kind = 0 // 0=other/missing, 1=user, 2=assistant, 3=attachment
+  let mut is_meta = false
+  let mut msg_has = false
+  let mut msg_cnt = 0
+  let mut msg_is_str = false
+  let mut msg_str_may_cmd = false
+  let mut msg_unknown = false
+  let mut first = true
+  while true {
+    fj.skip_ws()
+    if fj.pos >= fj.end {
+      return None
+    }
+    let ch = fj.s.code_unit_at(fj.pos)
+    if ch == 0x7D {
+      fj.pos = fj.pos + 1
+      fj.skip_ws()
+      if fj.pos != fj.end {
+        return None
+      }
+      if type_kind == 3 {
+        return None
+      }
+      if type_kind == 0 || is_meta {
+        return Some(0)
+      }
+      if !msg_has {
+        return Some(0)
+      }
+      if msg_unknown {
+        return None
+      }
+      if msg_is_str && type_kind == 1 && msg_str_may_cmd {
+        return None
+      }
+      return Some(msg_cnt)
+    }
+    if !first {
+      if ch != 0x2C {
+        return None
+      }
+      fj.pos = fj.pos + 1
+    }
+    first = false
+    let (ks, ke) = fj.expect_key_colon()
+    if ks < 0 {
+      return None
+    }
+    if fj.range_eq_ascii(ks, ke, "type") {
+      if fj.is_str_start() {
+        let (vs, ve) = fj.read_plain_str()
+        if vs < 0 {
+          return None
+        }
+        type_kind = if fj.range_eq_ascii(vs, ve, "user") {
+          1
+        } else if fj.range_eq_ascii(vs, ve, "assistant") {
+          2
+        } else if fj.range_eq_ascii(vs, ve, "attachment") {
+          3
+        } else {
+          0
+        }
+      } else {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+        type_kind = 0
+      }
+    } else if fj.range_eq_ascii(ks, ke, "isMeta") {
+      let v_start = fj.pos
+      if !fj.skip_value(stack, 1) {
+        return None
+      }
+      is_meta = fj.range_eq_ascii(v_start, fj.pos, "true")
+    } else if fj.range_eq_ascii(ks, ke, "message") {
+      msg_has = false
+      msg_cnt = 0
+      msg_is_str = false
+      msg_str_may_cmd = false
+      msg_unknown = false
+      if !fj.is_obj_start() {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+      } else {
+        fj.pos = fj.pos + 1
+        let mut mfirst = true
+        while true {
+          fj.skip_ws()
+          if fj.pos >= fj.end {
+            return None
+          }
+          let mch = fj.s.code_unit_at(fj.pos)
+          if mch == 0x7D {
+            fj.pos = fj.pos + 1
+            break
+          }
+          if !mfirst {
+            if mch != 0x2C {
+              return None
+            }
+            fj.pos = fj.pos + 1
+          }
+          mfirst = false
+          let (mks, mke) = fj.expect_key_colon()
+          if mks < 0 {
+            return None
+          }
+          if fj.range_eq_ascii(mks, mke, "content") {
+            msg_has = true
+            msg_cnt = 0
+            msg_is_str = false
+            msg_str_may_cmd = false
+            msg_unknown = false
+            if fj.is_str_start() {
+              let r = fj.scan_claude_user_str()
+              if r < 0 {
+                return None
+              }
+              msg_is_str = true
+              msg_cnt = 1
+              msg_str_may_cmd = r == 1
+            } else if fj.is_arr_start() {
+              fj.pos = fj.pos + 1
+              let mut bcnt = 0
+              let mut bfirst = true
+              while true {
+                fj.skip_ws()
+                if fj.pos >= fj.end {
+                  return None
+                }
+                let ach = fj.s.code_unit_at(fj.pos)
+                if ach == 0x5D {
+                  fj.pos = fj.pos + 1
+                  break
+                }
+                if !bfirst {
+                  if ach != 0x2C {
+                    return None
+                  }
+                  fj.pos = fj.pos + 1
+                  fj.skip_ws()
+                  if fj.pos >= fj.end {
+                    return None
+                  }
+                }
+                bfirst = false
+                if !fj.is_obj_start() {
+                  if !fj.skip_value(stack, 3) {
+                    return None
+                  }
+                  continue
+                }
+                fj.pos = fj.pos + 1
+                let mut btype = 0 // 0=other, 1=text, 2=thinking, 3=tool_use, 4=tool_result
+                let mut text_ne = 0
+                let mut think_ne = 0
+                let mut b_unknown = false
+                let mut ofirst = true
+                while true {
+                  fj.skip_ws()
+                  if fj.pos >= fj.end {
+                    return None
+                  }
+                  let och = fj.s.code_unit_at(fj.pos)
+                  if och == 0x7D {
+                    fj.pos = fj.pos + 1
+                    break
+                  }
+                  if !ofirst {
+                    if och != 0x2C {
+                      return None
+                    }
+                    fj.pos = fj.pos + 1
+                  }
+                  ofirst = false
+                  let (bks, bke) = fj.expect_key_colon()
+                  if bks < 0 {
+                    return None
+                  }
+                  if fj.range_eq_ascii(bks, bke, "type") {
+                    b_unknown = false
+                    if fj.is_str_start() {
+                      let (bvs, bve) = fj.read_plain_str()
+                      if bvs < 0 {
+                        b_unknown = true
+                        if bvs == -1 {
+                          return None
+                        }
+                      } else {
+                        btype = if fj.range_eq_ascii(bvs, bve, "text") {
+                          1
+                        } else if fj.range_eq_ascii(bvs, bve, "thinking") {
+                          2
+                        } else if fj.range_eq_ascii(bvs, bve, "tool_use") {
+                          3
+                        } else if fj.range_eq_ascii(bvs, bve, "tool_result") {
+                          4
+                        } else {
+                          0
+                        }
+                      }
+                    } else {
+                      if !fj.skip_value(stack, 4) {
+                        return None
+                      }
+                      btype = 0
+                    }
+                  } else if fj.range_eq_ascii(bks, bke, "text") {
+                    if fj.is_str_start() {
+                      let r = fj.read_str_nonempty_exact()
+                      if r < 0 {
+                        return None
+                      }
+                      text_ne = r
+                    } else {
+                      if !fj.skip_value(stack, 4) {
+                        return None
+                      }
+                      text_ne = 0
+                    }
+                  } else if fj.range_eq_ascii(bks, bke, "thinking") {
+                    if fj.is_str_start() {
+                      let r = fj.read_str_nonempty_exact()
+                      if r < 0 {
+                        return None
+                      }
+                      think_ne = r
+                    } else {
+                      if !fj.skip_value(stack, 4) {
+                        return None
+                      }
+                      think_ne = 0
+                    }
+                  } else {
+                    if !fj.skip_value(stack, 4) {
+                      return None
+                    }
+                  }
+                }
+                if b_unknown {
+                  msg_unknown = true
+                } else if btype == 3 || btype == 4 {
+                  bcnt = bcnt + 1
+                } else if btype == 1 && text_ne == 1 {
+                  bcnt = bcnt + 1
+                } else if btype == 2 && think_ne == 1 {
+                  bcnt = bcnt + 1
+                }
+              }
+              msg_cnt = bcnt
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
+              msg_has = false
+            }
+          } else {
+            if !fj.skip_value(stack, 2) {
+              return None
+            }
+          }
+        }
+      }
+    } else {
+      if !fj.skip_value(stack, 1) {
+        return None
+      }
+    }
+  }
+  None
+}
+
+/// Validates and counts `codex` entry line.
+fn fast_count_codex(fj : FastJson, state : ReadState, stack : Array[Int]) -> Option[Int] {
+  if !fj.is_obj_start() {
+    return None
+  }
+  fj.pos = fj.pos + 1
+  let state_empty = state.inner.length() == 0
+  let mut is_resp = false
+  let mut has_payload = false
+  let mut p_kind = 0 // 0=other, 1=message, 2=reasoning, 3=function_call, 4=custom_tool_call, 5=function_call_output, 6=custom_tool_call_output
+  let mut p_role = 0 // 0=other, 1=user, 2=assistant
+  let mut p_name_exec = false
+  let mut p_name_unknown = false
+  let mut p_content_has = false
+  let mut p_content_arr_ne = false
+  let mut p_content_st = 0
+  let mut p_summary_st = 0
+  let mut p_type_unknown = false
+  let mut p_role_unknown = false
+  let mut first = true
+  while true {
+    fj.skip_ws()
+    if fj.pos >= fj.end {
+      return None
+    }
+    let ch = fj.s.code_unit_at(fj.pos)
+    if ch == 0x7D {
+      fj.pos = fj.pos + 1
+      fj.skip_ws()
+      if fj.pos != fj.end {
+        return None
+      }
+      if !is_resp || !has_payload || p_type_unknown {
+        return if !is_resp || !has_payload { Some(0) } else { None }
+      }
+      if p_kind == 0 {
+        return Some(0)
+      }
+      if p_kind == 3 {
+        return Some(1)
+      }
+      if p_kind == 4 {
+        if p_name_unknown || p_name_exec {
+          return None
+        }
+        return Some(1)
+      }
+      if p_kind == 5 || p_kind == 6 {
+        return if state_empty { Some(1) } else { None }
+      }
+      if p_kind == 1 {
+        if p_role_unknown {
+          return None
+        }
+        if p_role == 0 {
+          return Some(0)
+        }
+        if p_role == 1 {
+          return None
+        }
+        let st = if p_content_has { p_content_st } else { 1 } // missing content -> `to_text(Null)` = "null"
+        return if st == 1 { Some(1) } else if st == 0 { Some(0) } else { None }
+      }
+      if p_kind == 2 {
+        let st = if p_content_arr_ne { p_content_st } else { p_summary_st }
+        return if st == 1 { Some(1) } else if st == 0 { Some(0) } else { None }
+      }
+      return None
+    }
+    if !first {
+      if ch != 0x2C {
+        return None
+      }
+      fj.pos = fj.pos + 1
+    }
+    first = false
+    let (ks, ke) = fj.expect_key_colon()
+    if ks < 0 {
+      return None
+    }
+    if fj.range_eq_ascii(ks, ke, "type") {
+      if fj.is_str_start() {
+        let (vs, ve) = fj.read_plain_str()
+        if vs < 0 {
+          return None
+        }
+        is_resp = fj.range_eq_ascii(vs, ve, "response_item")
+      } else {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+        is_resp = false
+      }
+    } else if fj.range_eq_ascii(ks, ke, "payload") {
+      has_payload = false
+      p_kind = 0
+      p_role = 0
+      p_name_exec = false
+      p_name_unknown = false
+      p_content_has = false
+      p_content_arr_ne = false
+      p_content_st = 0
+      p_summary_st = 0
+      p_type_unknown = false
+      p_role_unknown = false
+      if !fj.is_obj_start() {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+      } else {
+        has_payload = true
+        fj.pos = fj.pos + 1
+        let mut pfirst = true
+        while true {
+          fj.skip_ws()
+          if fj.pos >= fj.end {
+            return None
+          }
+          let pch = fj.s.code_unit_at(fj.pos)
+          if pch == 0x7D {
+            fj.pos = fj.pos + 1
+            break
+          }
+          if !pfirst {
+            if pch != 0x2C {
+              return None
+            }
+            fj.pos = fj.pos + 1
+          }
+          pfirst = false
+          let (pks, pke) = fj.expect_key_colon()
+          if pks < 0 {
+            return None
+          }
+          if fj.range_eq_ascii(pks, pke, "type") {
+            p_type_unknown = false
+            if fj.is_str_start() {
+              let (vs, ve) = fj.read_plain_str()
+              if vs == -1 {
+                return None
+              }
+              if vs < 0 {
+                p_type_unknown = true
+              } else {
+                p_kind = if fj.range_eq_ascii(vs, ve, "message") {
+                  1
+                } else if fj.range_eq_ascii(vs, ve, "reasoning") {
+                  2
+                } else if fj.range_eq_ascii(vs, ve, "function_call") {
+                  3
+                } else if fj.range_eq_ascii(vs, ve, "custom_tool_call") {
+                  4
+                } else if fj.range_eq_ascii(vs, ve, "function_call_output") {
+                  5
+                } else if fj.range_eq_ascii(vs, ve, "custom_tool_call_output") {
+                  6
+                } else {
+                  0
+                }
+              }
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
+              p_kind = 0
+            }
+          } else if fj.range_eq_ascii(pks, pke, "role") {
+            p_role_unknown = false
+            if fj.is_str_start() {
+              let (vs, ve) = fj.read_plain_str()
+              if vs == -1 {
+                return None
+              }
+              if vs < 0 {
+                p_role_unknown = true
+              } else {
+                p_role = if fj.range_eq_ascii(vs, ve, "user") {
+                  1
+                } else if fj.range_eq_ascii(vs, ve, "assistant") {
+                  2
+                } else {
+                  0
+                }
+              }
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
+              p_role = 0
+            }
+          } else if fj.range_eq_ascii(pks, pke, "name") {
+            p_name_exec = false
+            p_name_unknown = false
+            if fj.is_str_start() {
+              let (vs, ve) = fj.read_plain_str()
+              if vs == -1 {
+                return None
+              }
+              if vs < 0 {
+                p_name_unknown = true
+              } else {
+                p_name_exec = fj.range_eq_ascii(vs, ve, "exec")
+              }
+            } else {
+              if !fj.skip_value(stack, 2) {
+                return None
+              }
+            }
+          } else if fj.range_eq_ascii(pks, pke, "content") {
+            p_content_has = true
+            let was_arr = fj.is_arr_start()
+            let saved_pos = fj.pos
+            let st = fj.classify_to_text_value(stack, 2)
+            if st < 0 {
+              return None
+            }
+            p_content_st = st
+            // Non-empty array check: `[]` has only `[`, optional whitespace, `]`.
+            if was_arr {
+              let mut q = saved_pos + 1
+              while q < fj.end && is_fast_ws(fj.s.code_unit_at(q)) {
+                q = q + 1
+              }
+              p_content_arr_ne = q < fj.end && fj.s.code_unit_at(q) != 0x5D
+            } else {
+              p_content_arr_ne = false
+            }
+          } else if fj.range_eq_ascii(pks, pke, "summary") {
+            let st = fj.classify_to_text_value(stack, 2)
+            if st < 0 {
+              return None
+            }
+            p_summary_st = st
+          } else {
+            if !fj.skip_value(stack, 2) {
+              return None
+            }
+          }
+        }
+      }
+    } else {
+      if !fj.skip_value(stack, 1) {
+        return None
+      }
+    }
+  }
+  None
+}
+
+/// Validates up to 256 bytes of a `cursor`/`agy` string `result` starting with `"Created At:"`.
+/// Returns `0` if valid (or does not start with `"Created At:"`), `-1` to fall back.
+fn FastJson::scan_cursor_result(self : FastJson, stack : Array[Int], base_depth : Int) -> Int {
+  self.skip_ws()
+  let val_start = self.pos
+  if !self.is_str_start() {
+    if !self.skip_value(stack, base_depth) {
+      return -1
+    }
+    return if range_contains_ascii(self.s, val_start, self.pos, "Created At:") { -1 } else { 0 }
+  }
+  let start = self.pos + 1
+  if !self.range_starts_ascii(start, self.end, "Created At:") {
+    if !self.skip_string_body(start) {
+      return -1
+    }
+    return if range_contains_ascii(self.s, val_start, self.pos, "Created At:") { -1 } else { 0 }
+  }
+  // Decode only up to 256 bytes (first 2 lines) without allocating the rest of `result`.
+  let s = self.s
+  let end = self.end
+  let sb = StringBuilder::new()
+  let mut i = start
+  let mut count = 0
+  let mut truncated = false
+  let mut saw_two_lines = false
+  let mut line_num = 0
+  while i < end && count < 256 {
+    let b = s.code_unit_at(i)
+    if b == 0x22 {
+      break
+    }
+    if b < 0x20 {
+      return -1
+    }
+    if b == 0x5C {
+      if i + 1 >= end {
+        return -1
+      }
+      let e = s.code_unit_at(i + 1)
+      if e == 0x6E {
+        sb.write_byte(0x0A as Byte)
+        line_num = line_num + 1
+        if line_num >= 2 {
+          saw_two_lines = true
+          i = i + 2
+          break
+        }
+        i = i + 2
+        count = count + 1
+      } else if e == 0x72 {
+        sb.write_byte(0x0D as Byte)
+        i = i + 2
+        count = count + 1
+      } else {
+        return -1
+      }
+    } else {
+      sb.write_byte(b as Byte)
+      i = i + 1
+      count = count + 1
+    }
+  }
+  if count >= 256 && i < end && s.code_unit_at(i) != 0x22 && !saw_two_lines {
+    truncated = true
+  }
+  if !self.skip_string_body(start) {
+    return -1
+  }
+  if truncated {
+    return -1
+  }
+  match agy_times(sb.to_string()) {
+    Some((t0, t1)) => {
+      if t0 != "" {
+        match date_parse(t0) {
+          Some(ms) =>
+          match date_iso(ms) {
+            Ok(_) => ()
+            Err(_) => return -1
+          }
+          None => ()
+        }
+      }
+      if t1 != "" {
+        match date_parse(t1) {
+          Some(ms) =>
+          match date_iso(ms) {
+            Ok(_) => ()
+            Err(_) => return -1
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  0
+}
+
+/// Validates and counts `cursor` / `agy` / `devin` / `hermes` / `copilot` / `kiro` / `fx` / `vibe` / `acp`.
+fn fast_count_cursor(fj : FastJson, stack : Array[Int], check_edge_us : Bool) -> Option[Int] {
+  if !fj.is_obj_start() {
+    return None
+  }
+  fj.pos = fj.pos + 1
+  let mut kind = 0 // 0=other, 1=text(user/assistant/thinking), 2=tool
+  let mut text_st = 0
+  let mut started_ok = true
+  let mut started_some = false
+  let mut result_ok = true
+  let mut name_may_mcp = false
+  let mut first = true
+  while true {
+    fj.skip_ws()
+    if fj.pos >= fj.end {
+      return None
+    }
+    let ch = fj.s.code_unit_at(fj.pos)
+    if ch == 0x7D {
+      fj.pos = fj.pos + 1
+      fj.skip_ws()
+      if fj.pos != fj.end {
+        return None
+      }
+      if kind == 0 {
+        return Some(0)
+      }
+      if kind == 1 {
+        return if text_st == 1 { Some(1) } else if text_st == 0 { Some(0) } else { None }
+      }
+      // kind == 2 (`tool`)
+      if check_edge_us && name_may_mcp {
+        return None
+      }
+      if !started_ok {
+        return None
+      }
+      if !started_some && !result_ok {
+        return None
+      }
+      return Some(2)
+    }
+    if !first {
+      if ch != 0x2C {
+        return None
+      }
+      fj.pos = fj.pos + 1
+    }
+    first = false
+    let (ks, ke) = fj.expect_key_colon()
+    if ks < 0 {
+      return None
+    }
+    if fj.range_eq_ascii(ks, ke, "time") {
+      if fj.scan_time_iso(stack, 1) < 0 {
+        return None
+      }
+    } else if fj.range_eq_ascii(ks, ke, "type") {
+      if fj.is_str_start() {
+        let (vs, ve) = fj.read_plain_str()
+        if vs < 0 {
+          return None
+        }
+        kind = if fj.range_eq_ascii(vs, ve, "user") ||
+        fj.range_eq_ascii(vs, ve, "assistant") ||
+        fj.range_eq_ascii(vs, ve, "thinking") {
+          1
+        } else if fj.range_eq_ascii(vs, ve, "tool") {
+          2
+        } else {
+          0
+        }
+      } else {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+        kind = 0
+      }
+    } else if fj.range_eq_ascii(ks, ke, "text") {
+      if fj.is_str_start() {
+        let ts = fj.classify_str_trimmed()
+        if ts < 0 {
+          return None
+        }
+        text_st = ts
+      } else {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+        text_st = 0
+      }
+    } else if fj.range_eq_ascii(ks, ke, "startedAt") {
+      let r = fj.scan_time_iso(stack, 1)
+      if r < 0 {
+        started_ok = false
+        return None
+      }
+      started_some = r == 1
+    } else if fj.range_eq_ascii(ks, ke, "result") {
+      result_ok = fj.scan_cursor_result(stack, 1) == 0
+      if !result_ok {
+        // Still skip safely by falling back when `result` may have invalid time or syntax.
+        return None
+      }
+    } else if fj.range_eq_ascii(ks, ke, "name") {
+      if fj.is_str_start() {
+        let (vs, ve) = fj.read_plain_str()
+        if vs == -1 {
+          return None
+        }
+        name_may_mcp = vs < 0 || fj.range_eq_ascii(vs, ve, "mcp") || fj.range_starts_ascii(vs, ve, "MCP Tool ")
+      } else {
+        if !fj.skip_value(stack, 1) {
+          return None
+        }
+        name_may_mcp = false
+      }
+    } else {
+      if !fj.skip_value(stack, 1) {
+        return None
+      }
+    }
+  }
+  None
+}

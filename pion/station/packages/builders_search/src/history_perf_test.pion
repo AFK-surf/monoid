@@ -177,6 +177,7 @@ fn hp_run_chunk_boundary_case(
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
     format_hit: mock_pure_format_hit,
     double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
     key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },

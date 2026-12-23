@@ -192,6 +192,7 @@ fn hs_make_fake_driver(
       clock_us[0] = clock_us[0] + 5000L
       mock_pure_parse_line(runtime, record, state, out)
     },
+    standard_parse_line: false,
     format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
       clock_us[0] = clock_us[0] + 4000L
       mock_pure_format_hit(fields, units)
@@ -351,6 +352,7 @@ test "HistStats deterministically attributes match_us without overlapping driver
     wall_ms: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
+    standard_parse_line: false,
     format_hit: mock_pure_format_hit,
     double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
     key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
@@ -560,6 +562,7 @@ fn hs_run_collect_exit_case(mode : String) -> Unit {
         mock_pure_parse_line(runtime, record, state, out)
       }
     },
+    standard_parse_line: false,
     format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
       clock_us[0] = clock_us[0] + 4000L
       mock_pure_format_hit(fields, units)
