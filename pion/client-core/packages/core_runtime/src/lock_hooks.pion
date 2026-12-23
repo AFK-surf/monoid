@@ -60,6 +60,7 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   sess.ws_detail_fetched.clear()
   sess.core.feedback_cloud_opened()
   sess.core.classic_cloud_opened()
+  sess.core.experimental_cloud_opened()
   sess.core.station_pair_opened()
   // (re-confirm any workspace whose PendingAuthConfirm fetch failed while the cloud was unreachable)
   requeue_pending_cloud_confirmations(sess)

@@ -123,6 +123,7 @@ pub fn ClientCore::accept_account_me(
   }
   if network_read && !tombstone && patch_workspace.is_none() {
     self.apply_cloud_classic_from_me(me.sub, me.raw)
+    self.apply_cloud_experimental_from_me(me.sub, me.raw)
   }
   if sid == "" { return result }
   let pend_key = me.sub + "|" + sid

@@ -1,0 +1,55 @@
+// Cold-start upgrade regression test: already-signed-in account DB seeds `legacy_seed` before device/prefs overlay.
+
+test "seed_core_prefs cold start preserves existing experimental switches across first toggle" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  // Simulate pre-upgrade account DB holding experimental switches with NO experimental_sync row yet.
+  let _ = store::put_account_doc(
+    sess.db,
+    "prefs",
+    "{\"experimental\":{\"board\":true,\"commaLook\":false}}",
+  )
+  let legacy_exp = base_codec::json_obj([
+    ("board", base_codec::json_bool(true)),
+    ("commaLook", base_codec::json_bool(false)),
+  ])
+  sess.prefs.set("experimental", legacy_exp)
+  let found_doc = base_codec::json_obj([
+    ("device", base_codec::json_obj([("experimental", legacy_exp)])),
+  ])
+  let _ = seed_core_prefs(sess.db, sess.prefs, sess.core, prefs_read=StorageRead::Found(found_doc))
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Found(found_doc))
+
+  // Cold start must have seeded legacy_seed from the existing account DB.
+  match store::get_experimental_sync_doc(sess.db) {
+    Ok(Some(doc)) => {
+      rat_must(doc.seeded, "cold start marks experimental_sync seeded")
+      rat_must(doc.legacy_seed.get("board") == Some(true), "cold start captures legacy board:true")
+      rat_must(doc.legacy_seed.get("commaLook") == Some(false), "cold start captures legacy commaLook:false")
+    }
+    _ => panic("experimental_cold_start_test: expected seeded experimental_sync doc")
+  }
+
+  // Flipping an unrelated switch (telegram) must preserve board:true and commaLook:false.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":9101,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"telegram\":true}}}")
+  rat_must(emitted("\"id\":9101,\"ok\"") == 1, "prefs.set telegram ok")
+  match store::get_experimental_sync_doc(sess.db) {
+    Ok(Some(doc)) => {
+      let eff = store::experimental_sync_effective_json(doc)
+      rat_must(base_codec::json_get(eff, "board") is Some(base_codec::Json::Bool(true)), "board stays true after flipping telegram")
+      rat_must(base_codec::json_get(eff, "commaLook") is Some(base_codec::Json::Bool(false)), "commaLook stays false after flipping telegram")
+      rat_must(base_codec::json_get(eff, "telegram") is Some(base_codec::Json::Bool(true)), "telegram turned true")
+    }
+    _ => panic("experimental_cold_start_test: expected updated experimental_sync doc")
+  }
+
+  // Subscribed prefs view must show all three values consistently.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":9102,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let view = emitted_view(9102L)
+  let view_exp = base_codec::json_get(view, "experimental").unwrap_or(base_codec::json_null())
+  rat_must(base_codec::json_get(view_exp, "board") is Some(base_codec::Json::Bool(true)), "view board:true")
+  rat_must(base_codec::json_get(view_exp, "commaLook") is Some(base_codec::Json::Bool(false)), "view commaLook:false")
+  rat_must(base_codec::json_get(view_exp, "telegram") is Some(base_codec::Json::Bool(true)), "view telegram:true")
+}

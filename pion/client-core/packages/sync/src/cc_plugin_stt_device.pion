@@ -174,13 +174,17 @@ fn ClientCore::stt_device_ports(self : ClientCore) -> Array[Int] {
 
 /// Whether 实验性功能's `plugins` is on (`prefs.experimental.plugins`): a provider's alpha API taken.
 fn ClientCore::stt_device_alpha(self : ClientCore) -> Bool {
-  match store::get_device_prefs(self.db) {
-    sql::SqlResult::Ok(p) =>
-    match base_codec::json_get(p, "experimental") {
-      Some(f) => base_codec::json_get(f, "plugins") is Some(base_codec::Json::Bool(true))
-      None => false
+  match self.effective_experimental_view() {
+    Some(exp_view) => base_codec::json_get(exp_view, "plugins") is Some(base_codec::Json::Bool(true))
+    None =>
+    match store::get_device_prefs(self.db) {
+      sql::SqlResult::Ok(p) =>
+      match base_codec::json_get(p, "experimental") {
+        Some(f) => base_codec::json_get(f, "plugins") is Some(base_codec::Json::Bool(true))
+        None => false
+      }
+      sql::SqlResult::Err(_) => false
     }
-    sql::SqlResult::Err(_) => false
   }
 }
 

@@ -254,6 +254,7 @@ pub fn project_prefs(
   own_built_at : Int64 = 0L,
   traced : Bool = false,
   stored_override : Option[base_codec::Json] = None,
+  experimental_override : Option[base_codec::Json] = None,
   classic_override : Option[store::ClassicSyncDoc] = None,
   classic_by_account : Option[base_codec::Json] = None,
   memo : Option[PrefsViewMemo] = None,
@@ -281,8 +282,13 @@ pub fn project_prefs(
     None => PrefsViewMemo::new()
   }
   let stale = is_build_stale(own_built_at, now_ms)
+  let effective_experimental_prefs = match experimental_override {
+    Some(exp) => base_codec::json_obj([("experimental", exp)])
+    None => stored
+  }
   let whole_key = [
     stored,
+    prefs_key_opt(experimental_override),
     prefs_key_opt(effective_classic),
     prefs_key_opt(classic_by_account),
     base_codec::json_str(default_workspace),
@@ -297,12 +303,13 @@ pub fn project_prefs(
     base_codec::json_bool(traced),
     base_codec::json_int(font_storage_gen),
   ]
-  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_classic, classic_by_account, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
+  sql::SqlResult::Ok(m.whole.of(whole_key, fn() { project_prefs_of(m, stored, effective_experimental_prefs, effective_classic, classic_by_account, default_workspace, device_app, device_locale, device_phone, font_origin_of, font_path, test_channel, product_name, product, stale, traced, font_storage_gen) }))
 }
 
 fn project_prefs_of(
   m : PrefsViewMemo,
   stored : base_codec::Json,
+  effective_experimental_prefs : base_codec::Json,
   effective_classic : Option[base_codec::Json],
   classic_by_account : Option[base_codec::Json],
   default_workspace : String,
@@ -387,7 +394,7 @@ fn project_prefs_of(
   }
   let fonts = store::font_chosen(fonts_kept)
   // Match sfbase's ui_cjk_shown without changing the stored choice.
-  let win_polish_cjk = if j_str(fonts, "uiCjk") == "" && store::feature_enabled("winTextPolish", stored, test_channel) {
+  let win_polish_cjk = if j_str(fonts, "uiCjk") == "" && store::feature_enabled("winTextPolish", effective_experimental_prefs, test_channel) {
     ["noto-sans-sc"]
   } else {
     []
@@ -408,7 +415,7 @@ fn project_prefs_of(
   let rail_kept = prefs_m.get("rail")
   let rails_kept = prefs_m.get("rails")
   // (all three read only what is kept of `experimental`, `experimental_of`)
-  let features_key = [prefs_key_opt(base_codec::json_get(stored, "experimental")), base_codec::json_bool(test_channel)]
+  let features_key = [prefs_key_opt(base_codec::json_get(effective_experimental_prefs, "experimental")), base_codec::json_bool(test_channel)]
 
   let fields : Array[(String, base_codec::Json)] = [
     ("onlyMine", base_codec::json_bool(false)),
@@ -461,9 +468,9 @@ fn project_prefs_of(
       build_rail_view(lang_val, rail=rail_kept, rails=rails_kept)
     })),
     // (the device's features as the registry says them of what is kept and the channel: `features.ts`)
-    ("experimental", m.experimental.of(features_key, fn() { store::experimental_json(stored) })),
-    ("features", m.features.of(features_key, fn() { store::features_of(stored, test_channel) })),
-    ("experimentalItems", m.items.of(features_key, fn() { store::experimental_items_of(stored, test_channel) })),
+    ("experimental", m.experimental.of(features_key, fn() { store::experimental_json(effective_experimental_prefs) })),
+    ("features", m.features.of(features_key, fn() { store::features_of(effective_experimental_prefs, test_channel) })),
+    ("experimentalItems", m.items.of(features_key, fn() { store::experimental_items_of(effective_experimental_prefs, test_channel) })),
   ]
 
   match badge_kinds_norm {

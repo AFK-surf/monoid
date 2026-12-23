@@ -1,0 +1,236 @@
+// Unit tests for account-scoped experimental switch sync (`cc_experimental_sync.pion`).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+struct ExpReq {
+  sub : String
+  method : String
+  path : String
+  body : Option[base_codec::Json]
+  may_send : () -> Bool
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
+}
+
+fn exs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("experimental_sync_test: " + msg)
+  }
+}
+
+fn exs_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("experimental_sync_test: json_parse: " + e)
+  }
+}
+
+fn exs_exp_str(body : Option[base_codec::Json]) -> String {
+  match body {
+    Some(j) =>
+    match base_codec::json_get(j, "experimental") {
+      Some(c) => base_codec::json_stringify(c)
+      None => ""
+    }
+    None => ""
+  }
+}
+
+fn exs_make_core(sub : String, open_id : Int = 1) -> (ClientCore, Array[ExpReq]) {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt, open_id=open_id), HeldStation::new())
+  let _ = core.set_db_account_sub(sub)
+  core.set_viewer(sub + "@example.com", sub=sub)
+  let reqs : Array[ExpReq] = []
+  core.set_cloud_op_executor(fn(
+    rsub : String,
+    method : String,
+    path : String,
+    body : Option[base_codec::Json],
+    _after_write : Bool,
+    may_send : () -> Bool,
+    k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    reqs.push(ExpReq::{ sub: rsub, method: method, path: path, body: body, may_send: may_send, k: k })
+  })
+  (core, reqs)
+}
+
+fn exs_prefs_set(core : ClientCore, id : Int64, params_json : String) -> protocol::CoreEvent {
+  let req = protocol::CoreRequest::Call(id, "prefs.set", exs_parse(params_json), None)
+  match core.handle_request(req) {
+    Some(ev) => ev
+    None => panic("experimental_sync_test: prefs.set returned None")
+  }
+}
+
+fn exs_me(sub : String, raw_json : String) -> CloudMe {
+  CloudMe::{ sub: sub, email: sub + "@example.com", name: sub, workspaces: [], relays: [], raw: exs_parse(raw_json) }
+}
+
+test "experimental sync sends explicit booleans, respects defaultOn commaLook:false, null clears explicitly, and refreshes inbox" {
+  let (core, reqs) = exs_make_core("u-alice")
+  exs_must(store::seed_experimental_sync_if_absent(core.db) is Ok(_), "seed")
+  exs_must(!core.inbox_feature_enabled(), "inbox initially off")
+
+  // Turning commaLook off sends explicit false (never null).
+  let _ = exs_prefs_set(core, 1L, "{\"experimental\":{\"commaLook\":false,\"inbox\":true}}")
+  exs_must(reqs.length() == 1, "one patch sent")
+  exs_must(reqs[0].method == "PATCH" && reqs[0].path == "/v1/me/experimental", "route")
+  exs_must(exs_exp_str(reqs[0].body) == "{\"commaLook\":false,\"inbox\":true}", "body: " + exs_exp_str(reqs[0].body))
+  exs_must(core.inbox_feature_enabled(), "inbox optimistically on")
+  (reqs[0].k)(Ok(exs_parse("{\"experimental\":{\"commaLook\":false,\"inbox\":true},\"rev\":1}")))
+
+  // prefs.set with commaLook:null sends explicit default true.
+  let _ = exs_prefs_set(core, 2L, "{\"experimental\":{\"commaLook\":null}}")
+  exs_must(reqs.length() == 2, "second patch sent")
+  exs_must(exs_exp_str(reqs[1].body) == "{\"commaLook\":true}", "null -> default true: " + exs_exp_str(reqs[1].body))
+  (reqs[1].k)(Ok(exs_parse("{\"experimental\":{\"commaLook\":true,\"inbox\":true},\"rev\":2}")))
+
+  // Incoming /v1/events with unknown future key and inbox:false updates inbox and preserves unknown key.
+  core.on_cloud_event("u-alice", CloudEvent::Other("experimental", exs_parse("{\"experimental\":{\"commaLook\":true,\"futureFlag\":true,\"inbox\":false},\"rev\":3}")))
+  exs_must(!core.inbox_feature_enabled(), "inbox updated from cloud event")
+  match store::get_experimental_sync_doc(core.db) {
+    Ok(Some(d)) => exs_must(d.experimental.get("futureFlag") == Some(true) && d.rev == 3, "future key preserved")
+    _ => panic("expected doc")
+  }
+}
+
+test "legacy_seed promotes only keys absent from server snapshot and clears without resurrecting server false" {
+  let (core, reqs) = exs_make_core("u-alice")
+  let _ = store::put_account_doc(core.db, "prefs", "{\"experimental\":{\"board\":true,\"commaLook\":false,\"telegram\":true}}")
+  exs_must(store::seed_experimental_sync_if_absent(core.db) is Ok(_), "seed")
+  exs_must(reqs.length() == 0, "does not push before /v1/me")
+
+  // Cloud already has board:false and commaLook:true (explicit values) at rev 2; telegram is absent.
+  let me = exs_me("u-alice", "{\"user\":{\"sub\":\"u-alice\",\"email\":\"u-alice@example.com\"},\"sub\":\"u-alice\",\"workspaces\":[],\"user_experimental\":{\"experimental\":{\"board\":false,\"commaLook\":true},\"rev\":2}}")
+  match core.accept_account_me(me, "", req_seq=1L, now_ms=100L) {
+    Ok(_) => ()
+    Err(e) => panic("experimental_sync_test: accept_account_me: " + e)
+  }
+  exs_must(reqs.length() == 1, "only absent telegram promoted")
+  exs_must(exs_exp_str(reqs[0].body) == "{\"telegram\":true}", "promoted: " + exs_exp_str(reqs[0].body))
+  (reqs[0].k)(Ok(exs_parse("{\"experimental\":{\"board\":false,\"commaLook\":true,\"telegram\":true},\"rev\":3}")))
+  match store::get_experimental_sync_doc(core.db) {
+    Ok(Some(d)) => {
+      exs_must(d.legacy_seed.length() == 0, "legacy_seed cleared")
+      exs_must(d.experimental.get("board") == Some(false), "server false kept")
+      exs_must(d.experimental.get("commaLook") == Some(true), "server true kept")
+      exs_must(d.experimental.get("telegram") == Some(true), "telegram synced")
+    }
+    _ => panic("expected doc")
+  }
+}
+
+test "secondary slot delegates view and never pushes or leaks across accounts" {
+  let (primary, reqs1) = exs_make_core("u-a", open_id=1)
+  let (secondary, reqs2) = exs_make_core("u-b", open_id=2)
+  exs_must(store::seed_experimental_sync_if_absent(primary.db) is Ok(_), "seed primary")
+  exs_must(store::seed_experimental_sync_if_absent(secondary.db) is Ok(_), "seed secondary")
+  let is_pri = [true]
+  primary.set_slot_peers(Some(SlotPeers::{
+    cores: fn() -> Array[ClientCore] { if is_pri[0] { [primary, secondary] } else { [secondary, primary] } },
+    owner: fn(_ws : String) -> Option[ClientCore] { None },
+    answers_all: fn() -> Bool { is_pri[0] },
+  }))
+  secondary.set_slot_peers(Some(SlotPeers::{
+    cores: fn() -> Array[ClientCore] { if is_pri[0] { [primary, secondary] } else { [secondary, primary] } },
+    owner: fn(_ws : String) -> Option[ClientCore] { None },
+    answers_all: fn() -> Bool { !is_pri[0] },
+  }))
+
+  let _ = exs_prefs_set(primary, 1L, "{\"experimental\":{\"inbox\":true}}")
+  let _ = exs_prefs_set(secondary, 1L, "{\"experimental\":{\"inbox\":true}}")
+  exs_must(reqs1.length() == 1, "primary pushed")
+  exs_must(reqs2.length() == 0, "secondary did not push")
+  exs_must(secondary.inbox_feature_enabled(), "secondary reads primary while non-primary")
+
+  // Promoting secondary flips ownership to secondary and switches back to secondary's own empty doc.
+  is_pri[0] = false
+  secondary.experimental_promoted_to_primary()
+  exs_must(!secondary.inbox_feature_enabled(), "promoted secondary uses its own empty experimental_sync")
+  let _ = exs_prefs_set(secondary, 2L, "{\"experimental\":{\"board\":true}}")
+  exs_must(reqs2.length() == 1, "promoted secondary pushes")
+}
+
+test "experimental sync auto-seeds legacy prefs when cloud event arrives before seed" {
+  let (core, reqs) = exs_make_core("u-alice")
+  let legacy_prefs = base_codec::json_obj([
+    ("experimental", base_codec::json_obj([
+      ("board", base_codec::json_bool(true)),
+      ("commaLook", base_codec::json_bool(false)),
+    ])),
+  ])
+  exs_must(store::put_account_doc(core.db, "prefs", base_codec::json_stringify(legacy_prefs)) is Ok(_), "write legacy prefs")
+  // Do NOT call seed_experimental_sync_if_absent manually: absorb_cloud_experimental must seed first.
+  core.absorb_cloud_experimental(
+    "u-alice",
+    base_codec::json_obj([
+      ("rev", base_codec::json_int(1)),
+      ("experimental", base_codec::json_obj([("telegram", base_codec::json_bool(true))])),
+    ]),
+  )
+  let eff = match core.effective_experimental_json() {
+    Some(j) => j
+    None => panic("experimental_sync_test: expected effective json")
+  }
+  exs_must(base_codec::json_get(eff, "board") is Some(base_codec::Json::Bool(true)), "legacy board preserved")
+  exs_must(base_codec::json_get(eff, "commaLook") is Some(base_codec::Json::Bool(false)), "legacy commaLook:false preserved")
+  exs_must(base_codec::json_get(eff, "telegram") is Some(base_codec::Json::Bool(true)), "cloud telegram merged")
+
+  let me = exs_me("u-alice", "{\"user\":{\"sub\":\"u-alice\",\"email\":\"u-alice@example.com\"},\"sub\":\"u-alice\",\"workspaces\":[]}")
+  match core.accept_account_me(me, "", req_seq=1L, now_ms=100L) {
+    Ok(_) => ()
+    Err(e) => panic("experimental_sync_test: accept_account_me failed: " + e)
+  }
+  exs_must(reqs.length() == 1, "legacy keys promoted after /v1/me")
+  let req_body = match reqs[0].body {
+    Some(b) => b
+    None => panic("experimental_sync_test: expected PATCH body")
+  }
+  let patch = base_codec::json_get(req_body, "experimental").unwrap_or(base_codec::json_null())
+  exs_must(base_codec::json_get(patch, "board") is Some(base_codec::Json::Bool(true)), "promoted board:true")
+  exs_must(base_codec::json_get(patch, "commaLook") is Some(base_codec::Json::Bool(false)), "promoted commaLook:false")
+  exs_must(base_codec::json_get(patch, "telegram").is_none(), "cloud telegram not re-pushed")
+}
+
+test "experimental sync drives stt_device_alpha and caches effective experimental view" {
+  let (core, _reqs) = exs_make_core("u-alice")
+  let device_prefs = base_codec::json_obj([
+    ("experimental", base_codec::json_obj([("plugins", base_codec::json_bool(false))])),
+  ])
+  exs_must(store::put_account_doc(core.db, "prefs", base_codec::json_stringify(device_prefs)) is Ok(_), "write device prefs")
+  core.absorb_cloud_experimental(
+    "u-alice",
+    base_codec::json_obj([
+      ("rev", base_codec::json_int(1)),
+      ("experimental", base_codec::json_obj([
+        ("plugins", base_codec::json_bool(true)),
+        ("inbox", base_codec::json_bool(true)),
+      ])),
+    ]),
+  )
+  exs_must(core.stt_device_alpha(), "synced plugins:true enables stt_device_alpha over device false")
+  exs_must(core.inbox_feature_enabled(), "synced inbox:true enables inbox_feature_enabled")
+
+  // Second read hits cache; rev 2 invalidates cache and flips both off.
+  core.absorb_cloud_experimental(
+    "u-alice",
+    base_codec::json_obj([
+      ("rev", base_codec::json_int(2)),
+      ("experimental", base_codec::json_obj([
+        ("plugins", base_codec::json_bool(false)),
+        ("inbox", base_codec::json_bool(false)),
+      ])),
+    ]),
+  )
+  exs_must(!core.stt_device_alpha(), "synced plugins:false disables stt_device_alpha")
+  exs_must(!core.inbox_feature_enabled(), "synced inbox:false disables inbox_feature_enabled")
+
+  // Reset invalidates cache and falls back to device prefs.
+  core.experimental_sync.reset()
+  exs_must(!core.experimental_sync.cached_loaded, "reset clears cached_loaded")
+}

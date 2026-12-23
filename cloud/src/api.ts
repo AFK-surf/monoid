@@ -542,7 +542,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (extension) return extension;
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
@@ -580,17 +580,25 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
     return directory(async () => {
       const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
-      const [me, invitations, classic] = await Promise.all([
+      const [me, invitations, classic, experimental] = await Promise.all([
         readDirectory(env, (d) => d.me(sub)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
         onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
+        onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()),
         note,
       ]);
       const { classic_rev: dirClassicRev, ...meView } = me;
       if (classic.rev > (dirClassicRev ?? 0)) {
         await onceMore(() => dir.userClassicChanged(sub, classic.classic, classic.rev, false)).catch(() => undefined);
       }
-      return { ...meView, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(classic.rev > 0 ? { user_classic: classic } : {}) };
+      return {
+        ...meView,
+        invitations,
+        operator,
+        ...(onConsole ? { console: true as const } : {}),
+        ...(classic.rev > 0 ? { user_classic: classic } : {}),
+        ...(experimental.rev > 0 ? { user_experimental: experimental } : {}),
+      };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
@@ -661,6 +669,17 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
       }
       return reply({ classic: res.classic, rev: res.rev });
+    }
+  }
+  // Account-level Experimental switches, synced across devices on the Account DO alone (no Directory columns or telemetry).
+  if (path === "/v1/me/experimental") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchExperimental(input.experimental, input.ops);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      return reply({ experimental: res.experimental, rev: res.rev });
     }
   }
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or

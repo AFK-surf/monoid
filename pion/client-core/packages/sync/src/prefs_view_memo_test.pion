@@ -40,6 +40,7 @@ fn pvs_whole(core : ClientCore) -> String {
     own_built_at=core.own_built_at,
     traced=core.client_reports.enabled,
     stored_override=core.prefs_override,
+    experimental_override=core.effective_experimental_json(),
     classic_override=core.classic_sync.override_doc,
     classic_by_account=core.classic_by_account_json(),
   ) {

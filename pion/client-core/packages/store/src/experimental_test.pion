@@ -1,0 +1,120 @@
+// Tests for `experimental.pion` (`experimental_sync` validation, persistence, unknown-key preservation, and upgrade seeding).
+
+import "base_codec"
+import "sql"
+
+fn ex_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("experimental_test: " + msg)
+  }
+}
+
+fn ex_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("experimental_test: " + e)
+  }
+}
+
+fn ex_text(j : base_codec::Json) -> String {
+  base_codec::json_stringify(j)
+}
+
+fn ex_open_mem_db() -> (RowCacheMockDb, sql::Sql) {
+  let m = RowCacheMockDb::new()
+  (m, rc_open(m))
+}
+
+test "is_experimental_sync_key matches /^[A-Za-z][A-Za-z0-9_]{0,63}$/" {
+  ex_must(is_experimental_sync_key("board"), "board")
+  ex_must(is_experimental_sync_key("commaLook_2"), "commaLook_2")
+  ex_must(!is_experimental_sync_key(""), "empty")
+  ex_must(!is_experimental_sync_key("1abc"), "leading digit")
+  ex_must(!is_experimental_sync_key("__proto__"), "leading underscore")
+  ex_must(!is_experimental_sync_key("bad-key"), "hyphen")
+  let mut k64 = "a"
+  let mut i = 1
+  while i < 64 {
+    k64 = k64 + "b"
+    i += 1
+  }
+  ex_must(is_experimental_sync_key(k64), "64 chars allowed")
+  ex_must(!is_experimental_sync_key(k64 + "c"), "65 chars rejected")
+}
+
+test "experimental_sync_effective_json layers legacy_seed < experimental < pending and keeps false and unknown keys" {
+  let doc = experimental_sync_empty()
+  doc.legacy_seed.set("board", true)
+  doc.legacy_seed.set("commaLook", false)
+  doc.experimental.set("commaLook", true)
+  doc.experimental.set("futureFlag", true)
+  doc.pending.set("board", false)
+  ex_must(
+    ex_text(experimental_sync_effective_json(doc)) == "{\"board\":false,\"commaLook\":true,\"futureFlag\":true}",
+    "got: " + ex_text(experimental_sync_effective_json(doc)),
+  )
+}
+
+test "seed_experimental_sync_if_absent captures non-default legacy prefs and never overwrites existing or corrupt rows" {
+  let (_f1, db) = ex_open_mem_db()
+  // Fresh DB with no prefs: empty legacy_seed, seeded: true.
+  ex_must(seed_experimental_sync_if_absent(db) is Ok(_), "fresh seed")
+  match get_experimental_sync_doc(db) {
+    Ok(Some(d)) => {
+      ex_must(d.seeded, "seeded flag")
+      ex_must(d.legacy_seed.length() == 0, "fresh legacy_seed empty")
+    }
+    _ => panic("expected seeded doc")
+  }
+
+  // Legacy DB with board:true, commaLook:false, telegram:false (default), projects:true (graduated).
+  let (_f2, db2) = ex_open_mem_db()
+  let _ = put_account_doc(db2, PREFS_DOC_NAME, "{\"experimental\":{\"board\":true,\"commaLook\":false,\"telegram\":false,\"projects\":true}}")
+  ex_must(seed_experimental_sync_if_absent(db2) is Ok(_), "legacy seed")
+  match get_experimental_sync_doc(db2) {
+    Ok(Some(d)) => {
+      ex_must(d.seeded, "legacy seeded")
+      ex_must(
+        ex_text(experimental_map_to_json(d.legacy_seed)) == "{\"board\":true,\"commaLook\":false}",
+        "legacy_seed: " + ex_text(experimental_map_to_json(d.legacy_seed)),
+      )
+    }
+    _ => panic("expected legacy doc")
+  }
+  // Calling again does not overwrite existing row.
+  let _ = put_account_doc(db2, PREFS_DOC_NAME, "{\"experimental\":{\"inbox\":true}}")
+  ex_must(seed_experimental_sync_if_absent(db2) is Ok(_), "second seed no-op")
+  match get_experimental_sync_doc(db2) {
+    Ok(Some(d)) => ex_must(!d.legacy_seed.contains("inbox"), "did not overwrite existing experimental_sync")
+    _ => panic("expected doc")
+  }
+
+  // Corrupt experimental_sync row returns Err and is never overwritten.
+  let (_f3, db3) = ex_open_mem_db()
+  let _ = put_account_doc(db3, EXPERIMENTAL_SYNC_DOC_NAME, "{not json")
+  ex_must(get_experimental_sync_doc(db3) is Err(_), "corrupt returns Err")
+  ex_must(seed_experimental_sync_if_absent(db3) is Ok(_), "existing raw row left alone")
+  match get_account_doc(db3, EXPERIMENTAL_SYNC_DOC_NAME) {
+    sql::SqlResult::Ok(Some(raw)) => ex_must(raw == "{not json", "corrupt row untouched")
+    _ => panic("expected raw corrupt row")
+  }
+
+  // Corrupt legacy prefs row fails closed when experimental_sync is absent.
+  let (_f4, db4) = ex_open_mem_db()
+  let _ = put_account_doc(db4, PREFS_DOC_NAME, "{bad prefs")
+  ex_must(seed_experimental_sync_if_absent(db4) is Err(_), "corrupt prefs fails closed")
+  ex_must(get_experimental_sync_doc(db4) is Ok(None), "did not write experimental_sync")
+}
+
+test "experimental_sync_from_json preserves unknown keys and caps at 64 entries" {
+  let mut parts = "{"
+  let mut i = 0
+  while i < 70 {
+    if i > 0 { parts = parts + "," }
+    parts = parts + "\"k" + i.to_string() + "\":" + (if i % 2 == 0 { "true" } else { "false" })
+    i += 1
+  }
+  parts = parts + "}"
+  let m = experimental_map_from_json(Some(ex_parse(parts)))
+  ex_must(m.length() == MAX_EXPERIMENTAL_KEYS, "capped at 64, got " + m.length().to_string())
+}

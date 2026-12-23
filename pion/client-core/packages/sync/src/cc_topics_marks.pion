@@ -25,10 +25,7 @@ fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, top
 /// `needDetails` does, for the overlay to take them from.
 fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
   let sparse = summary && !dense && !self.db.is_read_only()
-  let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
-    Some(doc) => Some(views::marks_prefs_of(doc))
-    None => views::marks_prefs_cached(self.db, self.workspace_marks)
-  }
+  let prefs_opt : Option[base_codec::Json] = self.effective_marks_prefs()
   match views::project_workspace_marks(
     self.db,
     self.viewer_marks.me,

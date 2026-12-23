@@ -938,6 +938,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   wire_workspaces_merge(next)
   wire_shared_resolvers(next)
   wire_slot_peers(next)
+  next.core.experimental_promoted_to_primary()
   next.core.changelog_start()
   keep_pair_mesh(next)
 }

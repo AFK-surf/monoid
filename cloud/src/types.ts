@@ -7,6 +7,10 @@ export type ClassicSwitchId = (typeof CLASSIC_SWITCH_IDS)[number];
 export type ClassicPrefs = Partial<Record<ClassicSwitchId, true>>;
 export interface ClassicState { classic: ClassicPrefs; rev: number }
 
+/** Per-account synced switches for 设置 › 实验性功能 (dynamic id validation in `cloud/src/experimental.ts`). */
+export type ExperimentalPrefs = Record<string, boolean>;
+export interface ExperimentalState { experimental: ExperimentalPrefs; rev: number }
+
 export interface UserView { sub: string; email: string; name: string; picture: string }
 /** The signed-in account, as `/v1/me` has it: `beta` only when the admin let it into the test channel; `own_picture` only
  * when `picture` is one it put up for itself (PUT /v1/me/picture), not its sign-in's; `console` only when asked on the
@@ -121,6 +125,8 @@ export type AccountEvent =
   | { type: "personal_lock"; head: LockHead | null }
   /** The account's Classic mode switches changed (GET/PATCH /v1/me/classic). */
   | { type: "classic"; classic: ClassicPrefs; rev: number }
+  /** The account's Experimental switches changed (GET/PATCH /v1/me/experimental). */
+  | { type: "experimental"; experimental: ExperimentalPrefs; rev: number }
   | { type: "release" }
   | { type: "relays" }
   /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read
