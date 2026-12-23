@@ -260,8 +260,8 @@ fn mark_station_notice(text : String) -> String {
   if text.ends_with(STATION_NOTICE_MARK) { text } else { text + STATION_NOTICE_MARK }
 }
 
-// Writes the station's words `text` to `thread` for `session` and notes them to be said in its platform thread:
-// their number and `ts`.
+// Writes the station's words `text` to `thread` for `session` and, when `mirror` is true, notes them to be said in its
+// platform thread: their number and `ts`.
 fn station_says_in_tx(
   t : sql_db::Db,
   session : String,
@@ -270,13 +270,16 @@ fn station_says_in_tx(
   at : Int64,
   notice : Option[station_store::EntryNotice] = None,
   deliver_to : Array[String] = [],
+  mirror~ : Bool = true,
 ) -> Result[(Int64, String), sql_db::SqlError] {
   let msg = station_store::NewMessage::{
     thread, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(text),
     attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at,
   }
   let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice)?
-  note_station_said_in_tx(t, thread, n, session)?
+  if mirror {
+    note_station_said_in_tx(t, thread, n, session)?
+  }
   Ok((n, station_store::format_message_ts(at, n)))
 }
 
