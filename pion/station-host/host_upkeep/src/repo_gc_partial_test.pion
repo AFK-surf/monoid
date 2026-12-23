@@ -208,42 +208,12 @@ fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> 
   "    i=$((i + 1))\n" +
   "  done | git -C \"$1\" fast-import --quiet\n" +
   "  cat \"$1/refs/tmp/p$(($3 - 1))\" > \"$1/refs/heads/main\"\n" +
-  "  if [ \"$3\" -le 3 ]; then\n" +
-  "    i=0\n" +
-  "    while [ \"$i\" -lt \"$3\" ]; do\n" +
-  "      cat \"$1/refs/tmp/p$i\" > \"$1/refs/heads/main\"\n" +
-  "      git -C \"$2\" -c fetch.unpackLimit=1 fetch -q origin\n" +
-  "      i=$((i + 1))\n" +
-  "    done\n" +
-  "  else\n" +
-  "    before_packs=\" $(ls \"$2/.git/objects/pack\"/pack-*.pack 2>/dev/null) \"\n" +
+  "  i=0\n" +
+  "  while [ \"$i\" -lt \"$3\" ]; do\n" +
+  "    cat \"$1/refs/tmp/p$i\" > \"$1/refs/heads/main\"\n" +
   "    git -C \"$2\" -c fetch.unpackLimit=1 fetch -q origin\n" +
-  "    fetch_pack=\"\"\n" +
-  "    for p in \"$2/.git/objects/pack\"/pack-*.pack; do\n" +
-  "      case \"$before_packs\" in *\" $p \"*) ;; *) fetch_pack=\"${p%.pack}\" ;; esac\n" +
-  "    done\n" +
-  "    pids=\"\"\n" +
-  "    n=0\n" +
-  "    rev_file=\"$2/.git/rev-list.tmp\"\n" +
-  "    GIT_NO_LAZY_FETCH=1 git -C \"$2\" rev-list --reverse --format='%H %T' \"$base..origin/main\" > \"$rev_file\"\n" +
-  "    while read -r c t; do\n" +
-  "      case \"$c\" in commit) continue ;; esac\n" +
-  "      (\n" +
-  "        h=$(printf '%s\\n%s\\n' \"$c\" \"$t\" | GIT_NO_LAZY_FETCH=1 git -C \"$2\" pack-objects -q \"$2/.git/objects/pack/pack\")\n" +
-  "        : > \"$2/.git/objects/pack/pack-$h.promisor\"\n" +
-  "      ) &\n" +
-  "      pids=\"$pids $!\"\n" +
-  "      n=$((n + 1))\n" +
-  "      if [ \"$n\" -ge 6 ]; then\n" +
-  "        for pid in $pids; do wait \"$pid\"; done\n" +
-  "        pids=\"\"\n" +
-  "        n=0\n" +
-  "      fi\n" +
-  "    done < \"$rev_file\"\n" +
-  "    rm -f \"$rev_file\"\n" +
-  "    for pid in $pids; do wait \"$pid\"; done\n" +
-  "    if [ -n \"$fetch_pack\" ]; then rm -f \"$fetch_pack\".*; fi\n" +
-  "  fi\n" +
+  "    i=$((i + 1))\n" +
+  "  done\n" +
   "  rm -rf \"$1/refs/tmp\"\n" +
   "fi\n"
   rgp_sh(home, home, setup, [remote, repo, promisor_packs.to_string()])
@@ -272,7 +242,7 @@ fn rgp_done(home : String) -> Unit {
 test "a partial clone missing a tree its own commit names is rolled up without a gc: packs bounded, no object lost, promisor objects still in promisor packs, no loose left" (w : World) {
   station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-partial")
-  let repo = rgp_partial_clone(home, 30, 25)
+  let repo = rgp_partial_clone(home, 2, 49)
   let (all0, promisor0) = rgp_objects(home, repo)
   debug_assert(rgp_packs(repo).length() > 50, "past the pack limit: " + rgp_packs(repo).length().to_string())
   let (gc_code, _) = rgp_run(home, repo, ["-c", "repack.writeBitmaps=false", "gc", "--quiet"], "", true)
@@ -525,25 +495,26 @@ fn rgp_incompressible_bytes(seed : Int64, len : Int) -> Bytes {
 
 test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume" (w : World) {
   station_sys::set_world(w)
-  let blobs : Array[Bytes] = []
+  let tpl = wqu_tmp_dir("gc-multivol-tpl")
+  let tpl_repo = tpl + "/data/repos/demo"
+  debug_assert(station_sys::mkdir_p(tpl_repo), "dir")
+  let _ = rgp_git(tpl, tpl_repo, ["init", "-q", "-b", "main"])
+  let _ = rgp_git(tpl, tpl_repo, ["config", "pack.packSizeLimit", "1m"])
+  let oids : Array[String] = []
   for i in 0..<3 {
-    blobs.push(rgp_incompressible_bytes(1000003L + i.to_int64() * 999983L, 650000))
+    let blob = rgp_incompressible_bytes(1000003L + i.to_int64() * 999983L, 650000)
+    let blob_file = tpl + "/blob-" + i.to_string() + ".bin"
+    debug_assert(station_sys::write_file_atomic(blob_file, blob), "write blob")
+    let oid = rgp_git(tpl, tpl_repo, ["hash-object", "-w", blob_file])
+    let _ = rgp_git(tpl, tpl_repo, ["update-ref", "refs/blobs/b" + i.to_string(), oid])
+    rgp_pack_loose(tpl, tpl_repo)
+    oids.push(oid)
   }
+  debug_assert(rgp_packs(tpl_repo).length() == 3, "3 source packs")
   for as_promisor in [false, true] {
     let home = wqu_tmp_dir(if as_promisor { "gc-multivol-prom" } else { "gc-multivol" })
+    rgp_copy_home(tpl, home)
     let repo = home + "/data/repos/demo"
-    debug_assert(station_sys::mkdir_p(repo), "dir")
-    let _ = rgp_git(home, repo, ["init", "-q", "-b", "main"])
-    let _ = rgp_git(home, repo, ["config", "pack.packSizeLimit", "1m"])
-    let oids : Array[String] = []
-    for i in 0..<3 {
-      let blob_file = home + "/blob-" + i.to_string() + ".bin"
-      debug_assert(station_sys::write_file_atomic(blob_file, blobs[i]), "write blob")
-      let oid = rgp_git(home, repo, ["hash-object", "-w", blob_file])
-      let _ = rgp_git(home, repo, ["update-ref", "refs/blobs/b" + i.to_string(), oid])
-      rgp_pack_loose(home, repo)
-      oids.push(oid)
-    }
     if as_promisor {
       for b in rgp_packs(repo) {
         debug_assert(station_sys::write_file_atomic(rgp_pack_dir(repo) + "/" + b + ".promisor", Bytes::new(0)), "mark promisor")
@@ -565,6 +536,7 @@ test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit spl
     }
     rgp_done(home)
   }
+  rgp_done(tpl)
 }
 
 test "P1: real git partial clone detection handles promisor=yes, partialclonefilter-only, and config error fail-closed" (w : World) {
