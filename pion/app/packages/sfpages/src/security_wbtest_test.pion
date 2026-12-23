@@ -1297,7 +1297,7 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find(sf::t("web-pages.security.off")) is Some(_)) { panic("assertion failed at security_wbtest.mbt:1376: " + at) }
     if !(drawn_whole(t, "此设备尚未获批")) { panic("assertion failed at security_wbtest.mbt:1377: " + at) }
-    if !(lock_said_from(t, "请把两台设备放在一起")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
+    if !(lock_said_from(t, "在另一台受信任设备上批准本机")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1379: " + at) }
     // (what nothing undoes is never the page's first sight: there once an approval was asked for)
     if !(t.find("我的其它设备都不在了") is Option::None) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
