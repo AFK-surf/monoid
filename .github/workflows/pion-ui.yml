@@ -823,11 +823,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-tests pion/ui/ --keep-tests pion/app/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -861,7 +862,7 @@ jobs:
 
       # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
-      # - runs win_warm, static gates, repo access, py_plan (4-process --shard under nice -n 3), and a 1-slot FIFO nice -n 3 lane for the other 5 script tests (py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready -> py_java after py_plan done)
+      # - runs win_warm, static gates, repo access, py_plan (4-process --shard under nice -n 10), and a 1-slot FIFO nice -n 10 lane for the other 5 script tests (py_java -> py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready)
       # - on warm toolchain hit, marks PIONC_READY=1 and launches fmt and fetch_deps immediately; on cold miss, gates all $PIONC work on build
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
@@ -902,7 +903,7 @@ jobs:
           PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_PLAN=""; PID_PY=""
           AUX_CUR=""; PY_CUR=""
           PIONC_READY=0
-          PY_PLAN_DONE=0; PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
+          PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
           PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0; PY_SHARDED_DONE=0
           UI_OK=0; APP_OK=0
           UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
@@ -1002,17 +1003,26 @@ jobs:
             fi
           }
 
-          # Run py_plan (4 fresh --shard processes) in its own nice -n 3 lane alongside the other 5 nice -n 3 script lanes
-          # in a single FIFO slot. Use nice -n 3 (matching ui_other4, ~51% CFS weight vs nice 0) instead of nice -n 10 (~10.7%):
-          # PR #15269/#15271 showed nice -n 10 starving whichever subprocess suite sat at T=0 by 10-15x (py_java 23-35s, then
-          # py_git_mq 25-27s / py_git_co 8-9s). Keep py_java last and gated on PY_PLAN_DONE=1 so aapt2/javac never start at T=0.
+          # Run py_plan (4 fresh --shard processes) in its own nice -n 10 lane alongside the other 5 nice -n 10 script lanes
+          # in a single FIFO slot with py_java first (LPT). PR #15275 tested nice -n 3 (~51% CFS weight) and regressed the
+          # critical path on 4 vCPUs (13_core_app 26-33s -> 45-49s, sf+motion 23-33s -> 43-47s, MQ check_app 6-7s -> 19s);
+          # PR #15269's nice -n 10 LPT order finished Phase 2 faster (step total 36-43s).
           maybe_start_py() {
             [ -z "$PID_PY" ] || return 0
-            if [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
+            if [ "$PY_JAVA_DONE" -eq 0 ]; then
+              PY_CUR="py_java"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
               PY_CUR="py_git_mq"
               (
                 t="$(date +%s)"
-                nice -n 3 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
+                nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
                 echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
               ) &
               PID_PY=$!
@@ -1021,7 +1031,7 @@ jobs:
               PY_CUR="py_git_co"
               (
                 t="$(date +%s)"
-                nice -n 3 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
+                nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
                 echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
               ) &
               PID_PY=$!
@@ -1030,7 +1040,7 @@ jobs:
               PY_CUR="py_git_sh"
               (
                 t="$(date +%s)"
-                nice -n 3 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
+                nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
                 echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
               ) &
               PID_PY=$!
@@ -1039,17 +1049,8 @@ jobs:
               PY_CUR="py_sharded"
               (
                 t="$(date +%s)"
-                nice -n 3 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
                 echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PY_PLAN_DONE" -eq 1 ] && [ "$PY_JAVA_DONE" -eq 0 ]; then
-              PY_CUR="py_java"
-              (
-                t="$(date +%s)"
-                nice -n 3 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
               ) &
               PID_PY=$!
               PENDING=$((PENDING + 1))
@@ -1234,16 +1235,15 @@ jobs:
           PID_ACCESS=$!
           PENDING=$((PENDING + 1))
 
-          # Run py_plan (4 fresh --shard processes) and the 5-lane script FIFO in two nice -n 3 slots at T=0 so they yield
-          # lightly to pionc without CFS starvation at nice -n 10, finishing before leaving idle tail after Phase 2. Each writes its own log and all exit codes are asserted below.
+          # Run py_plan (4 fresh --shard processes) and the 5-lane script FIFO in two nice -n 10 slots at T=0 so they yield
+          # to pionc and the Phase 2 native suites without regressing critical-path wall time. Each writes its own log and all exit codes are asserted below.
           if [ "${PY_PLAN:-true}" = "false" ]; then
             echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
             echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
-            PY_PLAN_DONE=1
           else
             (
               t="$(date +%s)"
-              nice -n 3 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
+              nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
               echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
             ) &
             PID_PY_PLAN=$!
@@ -1571,9 +1571,7 @@ jobs:
                 ;;
               "$PID_PY_PLAN")
                 PID_PY_PLAN=""
-                PY_PLAN_DONE=1
                 RC_PY_PLAN=$rc
-                maybe_start_py
                 ;;
               "$PID_PY")
                 PID_PY=""
@@ -1767,11 +1765,12 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfapp/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -1957,11 +1956,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfpages/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2216,11 +2216,11 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2591,11 +2591,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfapp_pages_test/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2811,11 +2812,15 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests \
+            --keep-tests pion/app/packages/stillfail/ \
+            --keep-tests pion/app/packages/sfstorybook/ \
+            --keep-tests pion/app/packages/sfapp/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -3371,11 +3376,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfapp/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -3619,11 +3625,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfapp_pages_test/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -3862,11 +3869,14 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests \
+            --keep-tests pion/app/packages/sfapp_realsize/ \
+            --keep-tests pion/app/packages/sfreplay_flows/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -4109,13 +4119,14 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/fullstack/packages/sffullstack/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/station/packages HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/fullstack \
             HEAD:pion/station-main/packages/station_store HEAD:pion/station-main/packages/station_ops \
             HEAD:pion/station-main/packages/station_common HEAD:pion/station-main/packages/station_sys)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -4348,11 +4359,12 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --keep-tests pion/app/packages/sfreplay_flows/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -4546,6 +4558,7 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/stillfail_host/**/*_test.pion
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -4582,11 +4595,13 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
           # (the CAS key rolls with the Pion sources compiled here: one on the lockfiles alone stays hit on main, never saved again)
-          trees="$(git rev-parse \
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests \
+            --keep-tests pion/app/packages/stillfail_host/ \
+            --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/plugin_registry/packages/plugin_registry \
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
-          src_hash="$(printf '%s\n' "$trees" | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -5086,9 +5101,9 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-          src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            | sha256sum | cut -c1-16)"
+          src_hash="$(python pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --exclude-dir pion/app/web/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
           python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
@@ -5606,9 +5621,9 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
-          src_hash="$(git rev-parse \
-            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            | sha256sum | cut -c1-16)"
+          src_hash="$(python pion/app/scripts/ci_src_hash.py \
+            --keep-app-target-tests --exclude-dir pion/app/web/ \
+            HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules)" || exit 1
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
           python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"

@@ -1567,6 +1567,278 @@ class WorkflowTableTest(unittest.TestCase):
         for step in (budget[0], ui_motion[0]):
             self.assertNotIn("matrix.shard == '2/2'", step)
 
+    def test_ci_src_hash_app_target_tests_match_pion_toml(self) -> None:
+        from pathlib import Path
+        import ci_src_hash as sh
+
+        root = Path(REPO_ROOT)
+        found: set[str] = set()
+        for toml_path in sorted((root / "pion/app/packages").glob("*/pion.toml")):
+            text = toml_path.read_text(encoding="utf-8")
+            pkg_rel = toml_path.parent.relative_to(root).as_posix()
+            for match in re.finditer(r'^\s*"([^"]*_test\.pion)"\s*=', text, re.MULTILINE):
+                found.add(f"{pkg_rel}/{match.group(1)}")
+        self.assertEqual(sh.APP_TARGET_TESTS, found)
+
+    def test_ci_src_hash_matches_sparse_checkouts_and_cold_cas(self) -> None:
+        import shlex
+        import ci_src_hash as sh
+
+        expected_jobs = {
+            "pion-ui-check": (
+                "python3",
+                ["--keep-tests", "pion/ui/", "--keep-tests", "pion/app/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-ui-cold-cas": (
+                "python3",
+                ["--keep-app-target-tests", "--keep-tests", "pion/app/packages/sfapp/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-ui-motion": (
+                "python3",
+                ["--keep-app-target-tests", "--keep-tests", "pion/app/packages/sfapp/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-sfpages": (
+                "python3",
+                ["--keep-app-target-tests", "--keep-tests", "pion/app/packages/sfpages/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-web-build": (
+                "python3",
+                ["--keep-app-target-tests", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-pages-test": (
+                "python3",
+                ["--keep-app-target-tests", "--keep-tests", "pion/app/packages/sfapp_pages_test/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-pages-motion": (
+                "python3",
+                ["--keep-app-target-tests", "--keep-tests", "pion/app/packages/sfapp_pages_test/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-sfapp-smoke": (
+                "python3",
+                ["--keep-app-target-tests",
+                 "--keep-tests", "pion/app/packages/stillfail/",
+                 "--keep-tests", "pion/app/packages/sfstorybook/",
+                 "--keep-tests", "pion/app/packages/sfapp/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-realsize": (
+                "python3",
+                ["--keep-app-target-tests",
+                 "--keep-tests", "pion/app/packages/sfapp_realsize/",
+                 "--keep-tests", "pion/app/packages/sfreplay_flows/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-fullstack": (
+                "python3",
+                ["--keep-app-target-tests",
+                 "--keep-tests", "pion/fullstack/packages/sffullstack/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-replay-flows": (
+                "python3",
+                ["--keep-app-target-tests",
+                 "--keep-tests", "pion/app/packages/sfreplay_flows/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-host-build": (
+                "python3",
+                ["--keep-app-target-tests",
+                 "--keep-tests", "pion/app/packages/stillfail_host/",
+                 "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
+            ),
+            "pion-app-host-windows": (
+                "python",
+                ["--keep-app-target-tests", "--exclude-dir", "pion/app/web/"],
+            ),
+            "pion-app-host-windows-arm64": (
+                "python",
+                ["--keep-app-target-tests", "--exclude-dir", "pion/app/web/"],
+            ),
+        }
+
+        def extract_cmd(job: str) -> tuple[str, list[str], list[str]]:
+            block = self.blocks[job]
+            m = re.search(
+                r'src_hash="\$\((python3?) pion/app/scripts/ci_src_hash\.py\s+(.*?)\)"',
+                block,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(m, f"{job}: missing ci_src_hash.py invocation")
+            raw = re.sub(r"\\\s*\n", " ", m.group(2))
+            tokens = shlex.split(raw)
+            flags = [t for t in tokens if not t.startswith("HEAD:")]
+            specs = [t for t in tokens if t.startswith("HEAD:")]
+            return m.group(1), flags, specs
+
+        seen_invocations: dict[str, tuple[list[str], list[str]]] = {}
+        for job, (py_bin, exp_flags) in expected_jobs.items():
+            got_py, got_flags, got_specs = extract_cmd(job)
+            self.assertEqual(got_py, py_bin, job)
+            self.assertEqual(got_flags, exp_flags, job)
+            self.assertTrue(got_specs, job)
+            seen_invocations[job] = (got_flags, got_specs)
+
+            # Verify every job's sparse-checkout test-package re-inclusions match its ci_src_hash flags.
+            block = self.blocks[job]
+            sparse_m = re.search(r"sparse-checkout:(?: &[\w-]+)? \|\n((?:            [^\n]*\n)+)", block)
+            self.assertIsNotNone(sparse_m, f"{job}: missing sparse-checkout block")
+            sparse_lines = [line.strip() for line in sparse_m.group(1).splitlines() if line.strip() and not line.strip().startswith("#")]
+            excludes_tests = "!/pion/**/*_test.pion" in sparse_lines or "!*_test.pion" in sparse_lines
+            if job != "pion-ui-check":
+                self.assertIn("--keep-app-target-tests", got_flags, job)
+                if excludes_tests:
+                    for target in sh.APP_TARGET_TESTS:
+                        covered_by_dir = any(
+                            line.endswith("/**/*_test.pion") and target.startswith(line[1:-len("**/*_test.pion")])
+                            for line in sparse_lines
+                            if line.startswith("/")
+                        )
+                        self.assertTrue(f"/{target}" in sparse_lines or covered_by_dir, f"{job}: sparse missing {target}")
+            if excludes_tests:
+                sparse_test_dirs = {
+                    line[1:-len("**/*_test.pion")]
+                    for line in sparse_lines
+                    if line.startswith("/") and line.endswith("/**/*_test.pion")
+                }
+                flag_test_dirs = {
+                    got_flags[i + 1]
+                    for i, tok in enumerate(got_flags)
+                    if tok == "--keep-tests"
+                }
+                self.assertEqual(flag_test_dirs, sparse_test_dirs, job)
+
+        # Ensure cold-cas writes the exact same src_hash key as ui-motion, and both Windows jobs agree.
+        self.assertEqual(seen_invocations["pion-ui-cold-cas"], seen_invocations["pion-app-ui-motion"])
+        self.assertEqual(seen_invocations["pion-app-host-windows"], seen_invocations["pion-app-host-windows-arm64"])
+        # No stale direct `git rev-parse HEAD:pion/...` src_hash blocks remain.
+        for job, block in self.blocks.items():
+            if "steps.pin.outputs.src_hash" in block:
+                self.assertIn(job, expected_jobs, f"unexpected src_hash consumer job {job}")
+                self.assertIn("ci_src_hash.py", block, job)
+
+    def test_ci_src_hash_filtering_behavior(self) -> None:
+        import ci_src_hash as sh
+
+        base_files = [
+            ("100644", "a" * 40, "pion/app/packages/core/src/main.pion"),
+            ("100644", "b" * 40, "pion/app/packages/core/src/no_engine_native_test.pion"),
+            ("100644", "c" * 40, "pion/app/packages/sfpages/src/page_test.pion"),
+            ("100644", "d" * 40, "pion/app/packages/sfapp/src/app_test.pion"),
+            ("100644", "e" * 40, "pion/app/e2e/traces/agent-reply.trace"),
+            ("100644", "f" * 40, "pion/app/screens/text-mac.textrec"),
+            ("100644", "1" * 40, "pion/app/android/Main.java"),
+            ("100644", "2" * 40, "pion/app/ios/App.swift"),
+            ("100644", "3" * 40, "pion/app/scripts/helper.sh"),
+            ("100644", "4" * 40, "pion/app/web/app.js"),
+            ("100644", "5" * 40, "pion/app/windows/launcher_stub.c"),
+            ("100644", "6" * 40, "pion/client-core/test/parity.test.mjs"),
+            ("100644", "7" * 40, "pion/app/AGENTS.md"),
+            ("100644", "8" * 40, "pion/rules/proofs/Eval.lean"),
+            ("100644", "9" * 40, "pion/rules/js/rules.wasm"),
+        ]
+
+        def render(entries: list[tuple[str, str, str]]) -> bytes:
+            return b"".join(f"{mode} blob {sha}\t{path}\0".encode("utf-8") for mode, sha, path in entries)
+
+        def digest(entries: list[tuple[str, str, str]], **kw: object) -> str:
+            return sh.hash_ls_tree_entries(
+                render(entries),
+                roots=("pion/app", "pion/client-core", "pion/rules"),
+                keep_app_target_tests=True,
+                keep_tests=("pion/app/packages/sfpages/",),
+                exclude_dirs=("pion/app/web/", "pion/app/windows/"),
+                **kw,
+            )
+
+        def digest_with_excludes(entries: list[tuple[str, str, str]], excludes: tuple[str, ...]) -> str:
+            return sh.hash_ls_tree_entries(
+                render(entries),
+                roots=("pion/app", "pion/client-core", "pion/rules"),
+                keep_app_target_tests=True,
+                keep_tests=("pion/app/packages/sfpages/",),
+                exclude_dirs=excludes,
+            )
+
+        h0 = digest(base_files)
+        self.assertEqual(len(h0), 16)
+        # Mutating excluded files leaves src_hash identical.
+        ignored_paths = {
+            "pion/app/packages/sfapp/src/app_test.pion",
+            "pion/app/e2e/traces/agent-reply.trace",
+            "pion/app/screens/text-mac.textrec",
+            "pion/app/android/Main.java",
+            "pion/app/ios/App.swift",
+            "pion/app/scripts/helper.sh",
+            "pion/app/web/app.js",
+            "pion/app/windows/launcher_stub.c",
+            "pion/client-core/test/parity.test.mjs",
+            "pion/app/AGENTS.md",
+            "pion/rules/proofs/Eval.lean",
+            "pion/rules/js/rules.wasm",
+        }
+        mutated_ignored = [(m, ("0" * 40 if p in ignored_paths else s), p) for m, s, p in base_files]
+        self.assertEqual(digest(mutated_ignored), h0)
+
+        # Mutating included files, target tests, mode, or path changes src_hash.
+        for path in (
+            "pion/app/packages/core/src/main.pion",
+            "pion/app/packages/core/src/no_engine_native_test.pion",
+            "pion/app/packages/sfpages/src/page_test.pion",
+        ):
+            changed = [(m, ("0" * 40 if p == path else s), p) for m, s, p in base_files]
+            self.assertNotEqual(digest(changed), h0, path)
+
+        chmod_changed = [("100755" if p == "pion/app/packages/core/src/main.pion" else m, s, p) for m, s, p in base_files]
+        self.assertNotEqual(digest(chmod_changed), h0)
+        renamed = [(m, s, "pion/app/packages/core/src/main2.pion" if p == "pion/app/packages/core/src/main.pion" else p) for m, s, p in base_files]
+        self.assertNotEqual(digest(renamed), h0)
+
+        # Web and Windows builds still hash their respective platform dirs.
+        web_h0 = digest_with_excludes(base_files, ("pion/app/windows/",))
+        web_h1 = digest_with_excludes([(m, ("0" * 40 if p == "pion/app/web/app.js" else s), p) for m, s, p in base_files], ("pion/app/windows/",))
+        self.assertNotEqual(web_h0, web_h1)
+        win_h0 = digest_with_excludes(base_files, ("pion/app/web/",))
+        win_h1 = digest_with_excludes([(m, ("0" * 40 if p == "pion/app/windows/launcher_stub.c" else s), p) for m, s, p in base_files], ("pion/app/web/",))
+        self.assertNotEqual(win_h0, win_h1)
+
+        # Fail closed when a root is missing.
+        with self.assertRaises(ValueError):
+            sh.hash_ls_tree_entries(render(base_files), roots=("pion/app", "pion/does-not-exist"))
+
+    def test_pion_ui_check_lpt_nice_10_scheduling(self) -> None:
+        block = self.blocks["pion-ui-check"]
+        self.assertNotIn("PY_PLAN_DONE", block)
+        self.assertNotIn("nice -n 3 python3", block)
+        maybe_m = re.search(r"maybe_start_py\(\) \{.*?\n          \}", block, re.DOTALL)
+        self.assertIsNotNone(maybe_m)
+        maybe_body = maybe_m.group(0)
+        order = [
+            maybe_body.index('PY_CUR="py_java"'),
+            maybe_body.index('PY_CUR="py_git_mq"'),
+            maybe_body.index('PY_CUR="py_git_co"'),
+            maybe_body.index('PY_CUR="py_git_sh"'),
+            maybe_body.index('PY_CUR="py_sharded"'),
+        ]
+        self.assertEqual(order, sorted(order))
+        for script in (
+            "test_check_android_java.py",
+            "test_ci_mq_artifact.py",
+            "test_prune_pion_git_cache.py",
+            "test_check_shell_syntax.py",
+            "test_ci_run_sharded_tests.py",
+            "test_ci_plan_pion_ui.py",
+        ):
+            self.assertRegex(block, rf"nice -n 10 (?:sh -ec ')?python3[^\n]*{re.escape(script)}")
+        # PR 7 summary and PR 8 host-build ghostty-vt overlap stay intact.
+        self.assertIn("grep -E '^\\[(test|cas)\\] (pkg=|load=|run=|bins |testres=)'", block)
+        self.assertIn('PID_GVT=$!', self.blocks["pion-app-host-build"])
+
     def test_only_scheduled_motion_cache_warmers_get_five_minutes(self) -> None:
         for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
             block = self.blocks[job]
@@ -1778,7 +2050,11 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
             ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
             "pion-app-replay-flows": (False, ["pion/app/packages/sfreplay_flows/src/tapes_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
-            "pion-app-host-build": (True, [], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-host-build": (True, [
+                "pion/app/packages/stillfail_host/src/host_parity_test.pion",
+                "pion/app/packages/stillfail_host/src/person_browser_test.pion",
+                "pion/app/packages/stillfail_host/src/readonly_test.pion",
+            ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
             "pion-app-fullstack": (True, ["pion/fullstack/packages/sffullstack/src/stack_test.pion"], [
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
                 "pion/station/packages/sessions_actors/src/actors_test.pion",
