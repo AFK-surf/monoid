@@ -788,6 +788,12 @@ jobs:
             /shared/*
             !/shared/*/*
             /shared/shapes/**
+            !/pion/app/e2e/**
+            /pion/app/e2e/traces/agent-reply.trace
+            /pion/app/e2e/traces/wide-send.trace
+            !/pion/client-core/test/**
+            /pion/client-core/test/shell-contract-parity.test.mjs
+            !/pion/app/ios/**
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -850,8 +856,8 @@ jobs:
 
       # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
-      # - runs win_warm, static gates, repo access, py_plan, py_android_java, and py_git (split 3 ways) immediately at T=0
-      # - on warm toolchain hit, launches py_sharded, fmt, and fetch_deps immediately; on cold miss, gates all $PIONC work on build
+      # - runs win_warm, static gates, repo access, and 1-slot FIFO nice -n 10 script tests (py_plan -q -> py_java -> py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready)
+      # - on warm toolchain hit, marks PIONC_READY=1 and launches fmt and fetch_deps immediately; on cold miss, gates all $PIONC work on build
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
         id: git-prune
@@ -888,10 +894,11 @@ jobs:
           PID_STATIC_B=""; PID_STATIC_C=""; PID_ACCESS=""
           PID_BUILD=""; PID_FMT=""; PID_FETCH_DEPS=""; PID_CORE_CALLS=""
           PID_CHK_UI=""; PID_CHK_APP=""
-          PID_SF=""; PID_APP=""; PID_AUX=""
-          PID_PY_SHARDED=""; PID_PY_PLAN=""; PID_PY_JAVA=""
-          PID_PY_GIT_CO=""; PID_PY_GIT_SH=""; PID_PY_GIT_MQ=""
-          AUX_CUR=""
+          PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY=""
+          AUX_CUR=""; PY_CUR=""
+          PIONC_READY=0
+          PY_PLAN_DONE=0; PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
+          PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0; PY_SHARDED_DONE=0
           UI_OK=0; APP_OK=0
           UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
           CHK_LEFT=2
@@ -912,9 +919,7 @@ jobs:
                      "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
                      "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
-                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" \
-                     "$PID_PY_GIT_CO" "$PID_PY_GIT_SH" "$PID_PY_GIT_MQ"; do
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY"; do
               if [ -n "$p" ] && [ "$p" -gt 0 ]; then
                 kill "$p" 2>/dev/null || true
               fi
@@ -923,9 +928,7 @@ jobs:
                      "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" \
                      "$PID_STATIC_B" "$PID_STATIC_C" "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" \
-                     "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" \
-                     "$PID_PY_GIT_CO" "$PID_PY_GIT_SH" "$PID_PY_GIT_MQ"; do
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY"; do
               if [ -n "$p" ] && [ "$p" -gt 0 ]; then
                 wait "$p" 2>/dev/null || true
               fi
@@ -994,6 +997,67 @@ jobs:
             fi
           }
 
+          # Run the 6 nice -n 10 script test lanes through a single FIFO slot so they do not pile onto 4 vCPUs at T=0;
+          # py_plan passes -q to run unittest.main() in one process instead of forking 4 shards.
+          maybe_start_py() {
+            [ -z "$PID_PY" ] || return 0
+            if [ "$PY_PLAN_DONE" -eq 0 ]; then
+              PY_CUR="py_plan"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py -q > "$RUNNER_TEMP/py_plan.log" 2>&1
+                echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_JAVA_DONE" -eq 0 ]; then
+              PY_CUR="py_java"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
+              PY_CUR="py_git_mq"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
+                echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_GIT_CO_DONE" -eq 0 ]; then
+              PY_CUR="py_git_co"
+              (
+                t="$(date +%s)"
+                nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
+                echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_GIT_SH_DONE" -eq 0 ]; then
+              PY_CUR="py_git_sh"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
+                echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PIONC_READY" -eq 1 ] && [ "$PY_SHARDED_DONE" -eq 0 ]; then
+              PY_CUR="py_sharded"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            fi
+          }
+
           on_pionc_ready() {
             if [ ! -x "$PREFIX/bin/pionc" ]; then
               echo "::error::Pinned pionc missing at $PREFIX/bin/pionc"
@@ -1014,15 +1078,10 @@ jobs:
             if [ "${PY_SHARDED:-true}" = "false" ]; then
               echo "py_sharded: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_sharded.log"
               echo "py_sharded: skipped" > "$RUNNER_TEMP/t_py_sharded.txt"
-            else
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
-                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
-              ) &
-              PID_PY_SHARDED=$!
-              PENDING=$((PENDING + 1))
+              PY_SHARDED_DONE=1
             fi
+            PIONC_READY=1
+            maybe_start_py
             "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
             PID_FMT=$!
             PENDING=$((PENDING + 1))
@@ -1177,72 +1236,39 @@ jobs:
           PID_ACCESS=$!
           PENDING=$((PENDING + 1))
 
-          # Start script tests at nice -n 10 at T=0 so they overlap static/fetch/checks/Phase 2 instead of forming a late tail;
-          # split the old serial py_git chain into 3 parallel workers. Each writes its own log and all exit codes are asserted below.
+          # Queue script tests on one nice -n 10 FIFO slot at T=0 so they overlap static/fetch/checks/Phase 2 without
+          # flooding 4 vCPUs. Each writes its own log and all exit codes are asserted below.
           if [ "${PY_PLAN:-true}" = "false" ]; then
             echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
             echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
-              echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
-            ) &
-            PID_PY_PLAN=$!
-            PENDING=$((PENDING + 1))
+            PY_PLAN_DONE=1
           fi
 
           if [ "${PY_JAVA:-true}" = "false" ]; then
             echo "py_java: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_java.log"
             echo "py_java: skipped" > "$RUNNER_TEMP/t_py_java.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-              echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
-            ) &
-            PID_PY_JAVA=$!
-            PENDING=$((PENDING + 1))
-          fi
-
-          if [ "${PY_GIT_CO:-true}" = "false" ]; then
-            echo "py_git_co: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_co.log"
-            echo "py_git_co: skipped" > "$RUNNER_TEMP/t_py_git_co.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
-              echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
-            ) &
-            PID_PY_GIT_CO=$!
-            PENDING=$((PENDING + 1))
-          fi
-
-          if [ "${PY_GIT_SH:-true}" = "false" ]; then
-            echo "py_git_sh: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_sh.log"
-            echo "py_git_sh: skipped" > "$RUNNER_TEMP/t_py_git_sh.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
-              echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
-            ) &
-            PID_PY_GIT_SH=$!
-            PENDING=$((PENDING + 1))
+            PY_JAVA_DONE=1
           fi
 
           if [ "${PY_GIT_MQ:-true}" = "false" ]; then
             echo "py_git_mq: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_mq.log"
             echo "py_git_mq: skipped" > "$RUNNER_TEMP/t_py_git_mq.txt"
-          else
-            (
-              t="$(date +%s)"
-              nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
-              echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
-            ) &
-            PID_PY_GIT_MQ=$!
-            PENDING=$((PENDING + 1))
+            PY_GIT_MQ_DONE=1
           fi
+
+          if [ "${PY_GIT_CO:-true}" = "false" ]; then
+            echo "py_git_co: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_co.log"
+            echo "py_git_co: skipped" > "$RUNNER_TEMP/t_py_git_co.txt"
+            PY_GIT_CO_DONE=1
+          fi
+
+          if [ "${PY_GIT_SH:-true}" = "false" ]; then
+            echo "py_git_sh: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_git_sh.log"
+            echo "py_git_sh: skipped" > "$RUNNER_TEMP/t_py_git_sh.txt"
+            PY_GIT_SH_DONE=1
+          fi
+
+          maybe_start_py
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
           if [ -x "$PREFIX/bin/pionc" ] && [ -d "$PREFIX/share/pion/std/proc" ]; then
@@ -1537,29 +1563,18 @@ jobs:
                 AUX_CUR=""
                 maybe_start_aux
                 ;;
-              "$PID_PY_SHARDED")
-                PID_PY_SHARDED=""
-                RC_PY_SHARDED=$rc
-                ;;
-              "$PID_PY_PLAN")
-                PID_PY_PLAN=""
-                RC_PY_PLAN=$rc
-                ;;
-              "$PID_PY_JAVA")
-                PID_PY_JAVA=""
-                RC_PY_JAVA=$rc
-                ;;
-              "$PID_PY_GIT_CO")
-                PID_PY_GIT_CO=""
-                RC_PY_GIT_CO=$rc
-                ;;
-              "$PID_PY_GIT_SH")
-                PID_PY_GIT_SH=""
-                RC_PY_GIT_SH=$rc
-                ;;
-              "$PID_PY_GIT_MQ")
-                PID_PY_GIT_MQ=""
-                RC_PY_GIT_MQ=$rc
+              "$PID_PY")
+                PID_PY=""
+                case "$PY_CUR" in
+                  py_plan) PY_PLAN_DONE=1; RC_PY_PLAN=$rc ;;
+                  py_java) PY_JAVA_DONE=1; RC_PY_JAVA=$rc ;;
+                  py_git_mq) PY_GIT_MQ_DONE=1; RC_PY_GIT_MQ=$rc ;;
+                  py_git_co) PY_GIT_CO_DONE=1; RC_PY_GIT_CO=$rc ;;
+                  py_git_sh) PY_GIT_SH_DONE=1; RC_PY_GIT_SH=$rc ;;
+                  py_sharded) PY_SHARDED_DONE=1; RC_PY_SHARDED=$rc ;;
+                esac
+                PY_CUR=""
+                maybe_start_py
                 ;;
             esac
           done
@@ -5800,7 +5815,7 @@ jobs:
 
       # Sparse checkout includes:
       # - pion/station/packages/sqlite_ffi (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
-      # - pion/app/packages (check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
+      # - pion/app/packages (the 10 shipped packages' pion.toml and non-test sources read by check-structure.mjs rules 6 & 18)
       # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
         with: &pion-ui-pion-client-core-test-checkout
@@ -5815,7 +5830,36 @@ jobs:
             /pion/base/**
             /pion/rules/**
             /pion/plugin_sdk/packages/plugin_proto/**
-            /pion/app/packages/**
+            /pion/app/packages/core/pion.toml
+            /pion/app/packages/core/src/**/*.pion
+            !/pion/app/packages/core/src/**/*_test.pion
+            /pion/app/packages/gallery/pion.toml
+            /pion/app/packages/gallery/src/**/*.pion
+            !/pion/app/packages/gallery/src/**/*_test.pion
+            /pion/app/packages/settings/pion.toml
+            /pion/app/packages/settings/src/**/*.pion
+            !/pion/app/packages/settings/src/**/*_test.pion
+            /pion/app/packages/sfapp/pion.toml
+            /pion/app/packages/sfapp/src/**/*.pion
+            !/pion/app/packages/sfapp/src/**/*_test.pion
+            /pion/app/packages/sfbase/pion.toml
+            /pion/app/packages/sfbase/src/**/*.pion
+            !/pion/app/packages/sfbase/src/**/*_test.pion
+            /pion/app/packages/sfcore/pion.toml
+            /pion/app/packages/sfcore/src/**/*.pion
+            !/pion/app/packages/sfcore/src/**/*_test.pion
+            /pion/app/packages/sfdesk/pion.toml
+            /pion/app/packages/sfdesk/src/**/*.pion
+            !/pion/app/packages/sfdesk/src/**/*_test.pion
+            /pion/app/packages/sfnoel/pion.toml
+            /pion/app/packages/sfnoel/src/**/*.pion
+            !/pion/app/packages/sfnoel/src/**/*_test.pion
+            /pion/app/packages/sfpages/pion.toml
+            /pion/app/packages/sfpages/src/**/*.pion
+            !/pion/app/packages/sfpages/src/**/*_test.pion
+            /pion/app/packages/stillfail/pion.toml
+            /pion/app/packages/stillfail/src/**/*.pion
+            !/pion/app/packages/stillfail/src/**/*_test.pion
             /pion/app/scripts/**
             /shared/**
             /pion/ui/packages/sf_assets_data/**
