@@ -97,6 +97,12 @@ fn ocs_profiles_patch(items : Array[base_codec::Json]) -> String {
   base_codec::json_stringify(base_codec::json_obj([("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(items))]))]))
 }
 
+fn ocs_slot_profile(i : Int, used : Int, state : String) -> base_codec::Json {
+  let p = ocs_profile(i, used, state)
+  let c = present::cj_with(present::cj_at(p, "check"), "detail", base_codec::json_str("slot-" + used.to_string()))
+  present::cj_with(p, "check", c)
+}
+
 test "overview cold split: Scenario A cold start + overview-patch updates only 2/40 slots with 0 station writes" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -144,8 +150,8 @@ test "overview cold split: Scenario B cold start + whole SSE overview (B1 zero d
 
   // B2: 2/40 profiles + 1 reading changed -> 0 station writes, 2 slot updates, reading held in rd.held.
   let cold2 = ocs_reopen(rt, sh, name, cold1)
-  ps[5] = ocs_profile(5, 77, "ok")
-  ps[19] = ocs_profile(19, 66, "ok")
+  ps[5] = ocs_slot_profile(5, 77, "ok")
+  ps[19] = ocs_slot_profile(19, 66, "ok")
   let b2_fields = ocs_fields(ps, "station-b", 4, 140)
   let at2 = sh.ran.length()
   owf_whole(cold2, b2_fields)
@@ -253,7 +259,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
     Some(l) => ocs_must(!l.split_proven, "adv(1): made=1 is not split_proven")
     None => panic("adv(1): missing row")
   }
-  ps1[0] = ocs_profile(0, 77, "ok")
+  ps1[0] = ocs_slot_profile(0, 77, "ok")
   let at1 = sh.ran.length()
   owf_event(c1, "overview-patch", ocs_profiles_patch([ps1[0]]))
   ocs_must(ocs_station_writes(sh, at1) == 1, "adv(1): inline row writes station and upgrades to split")
@@ -269,7 +275,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
     Some(l) => ocs_must(!l.split_proven, "adv(2): tampered pid fails split proof")
     None => panic("adv(2): missing row")
   }
-  ps2[0] = ocs_profile(0, 55, "ok")
+  ps2[0] = ocs_slot_profile(0, 55, "ok")
   let at2 = sh.ran.length()
   owf_event(c2_cold, "overview-patch", ocs_profiles_patch([ps2[0]]))
   ocs_must(ocs_station_writes(sh, at2) == 1, "adv(2): fail-closed full write on pid tamper")
@@ -290,7 +296,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
     Some(l) => ocs_must(!l.split_proven, "adv(3): non-contiguous ord fails split proof")
     None => panic("adv(3): missing row")
   }
-  ps3[0] = ocs_profile(0, 42, "ok")
+  ps3[0] = ocs_slot_profile(0, 42, "ok")
   let at3 = sh.ran.length()
   owf_event(c3_cold, "overview-patch", ocs_profiles_patch([ps3[0]]))
   ocs_must(ocs_station_writes(sh, at3) == 1 && ocs_profile_deletes(sh, at3) == 1, "adv(3): fail-closed cleans stray slot")
@@ -303,7 +309,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let orig_slot0 = oph_slot(c4, 0)
   mt_run(c4.db, "UPDATE station_profile SET json = ' ' || ? WHERE address='ws/a' AND ord=0", params=[base_codec::json_str(orig_slot0)])
   let c4_cold = ocs_reopen(rt, sh, "ocs-adv-4", c4)
-  ps4[1] = ocs_profile(1, 33, "ok")
+  ps4[1] = ocs_slot_profile(1, 33, "ok")
   let at4 = sh.ran.length()
   owf_event(c4_cold, "overview-patch", ocs_profiles_patch([ps4[1]]))
   ocs_must(ocs_station_writes(sh, at4) == 1 && ocs_profile_puts(sh, at4) == 3, "adv(4a): non-canonical slot JSON fails closed")
@@ -327,7 +333,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
     }
     None => panic("adv(4b): missing row")
   }
-  ps4b[1] = ocs_profile(1, 41, "ok")
+  ps4b[1] = ocs_slot_profile(1, 41, "ok")
   let at4b = sh.ran.length()
   owf_event(c4b_cold, "overview-patch", ocs_profiles_patch([ps4b[1]]))
   ocs_must(ocs_station_writes(sh, at4b) == 1 && ocs_profile_puts(sh, at4b) == 3, "adv(4b): whitespace station.json fails closed to full write")
@@ -351,7 +357,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   ocs_must(ots_seed_split_kept(esc_name_raw, pjson4c, parsed_fs4c).is_none(), "adv(4c): ots_seed_split_kept rejects \\u006eame")
   mt_run(c4c.db, "UPDATE station SET json = ?, made = -2 WHERE address='ws/a' AND kind='overview'", params=[base_codec::json_str(esc_name_raw)])
   let c4c_cold = ocs_reopen(rt, sh, "ocs-adv-4c", c4c)
-  ps4c[2] = ocs_profile(2, 47, "ok")
+  ps4c[2] = ocs_slot_profile(2, 47, "ok")
   let at4c = sh.ran.length()
   owf_event(c4c_cold, "overview-patch", ocs_profiles_patch([ps4c[2]]))
   ocs_must(ocs_station_writes(sh, at4c) == 1 && ocs_profile_puts(sh, at4c) == 3, "adv(4c): escaped key station.json fails closed to full write")
@@ -370,14 +376,14 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let ps5 = ocs_profiles(4)
   owf_whole(c5, ocs_fields(ps5, "rb-raw", 1, 10))
   let c5_cold = ocs_reopen(rt, sh, "ocs-adv-5", c5)
-  ps5[1] = ocs_profile(1, 52, "ok")
+  ps5[1] = ocs_slot_profile(1, 52, "ok")
   let at5_seed = sh.ran.length()
   owf_event(c5_cold, "overview-patch", ocs_profiles_patch([ps5[1]]))
   ocs_must(ocs_station_writes(sh, at5_seed) == 0 && ocs_profile_updates(sh, at5_seed) == 1, "adv(5): cold seed succeeded")
   ocs_must(c5_cold.events.rd.profiles_split_proven && c5_cold.events.rd.kept_json.is_some(), "adv(5): cold proof active")
   let gen_before = store::station_overview_row_gen_sync(c5_cold.db, OR_ST)
   mt_run(c5_cold.db, "CREATE TEMP TRIGGER ocs_boom BEFORE UPDATE OF json ON station_profile BEGIN SELECT RAISE(ABORT, 'boom'); END")
-  ps5[0] = ocs_profile(0, 61, "ok")
+  ps5[0] = ocs_slot_profile(0, 61, "ok")
   let rb_res = c5_cold.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: ocs_profiles_patch([ps5[0]]) }])
   ocs_must(rb_res is sql::SqlResult::Err(_), "adv(5): trigger failure rolled back")
   ocs_must(!c5_cold.events.rd.profiles_split_proven && c5_cold.events.rd.kept_json.is_none(), "adv(5): rollback cleared proofs")
@@ -527,7 +533,7 @@ test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 chan
     let ps_base = ocs_profiles(40)
     let patch_items : Array[base_codec::Json] = []
     for k in 0..<changed {
-      patch_items.push(ocs_profile(k * 7, 80 + k, "ok"))
+      patch_items.push(ocs_slot_profile(k * 7, 80 + k, "ok"))
     }
     // Realistic coalesced SSE patch after cold start: 2/40 or 4/40 profiles + 1 machine reading.
     let patch_data = base_codec::json_stringify(base_codec::json_obj([

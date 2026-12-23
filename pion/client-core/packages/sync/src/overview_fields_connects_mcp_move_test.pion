@@ -125,7 +125,7 @@ test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
   owf_whole(b, fields)
   let sessions = w162_connects(0, 4)
   let patch = base_codec::json_obj([("set", base_codec::json_obj([("connects", sessions)])),
-    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([ocs_profile(1, 80, "ok")]))]))])
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([ocs_slot_profile(1, 80, "ok")]))]))])
   let at = sh.ran.length()
   owf_event(b, "overview-patch", base_codec::json_stringify(patch))
   ocs_must(ocs_profile_updates(sh, at) == 1 && pcs_int(b, "SELECT count(*) FROM station_overview_field WHERE field='connects'") == 0, "profile with held connects")

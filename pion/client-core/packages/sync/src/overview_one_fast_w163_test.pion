@@ -40,7 +40,7 @@ test "overview one: readings defer slots until one profile changes" {
   ocs_must(sh.ran.length() == next && !cold.events.overview_unread, "held and unchanged ask nothing")
   let held = cold.events.rd.held.of(cold.db.id, OR_ST)
   ocs_must(oph_text(base_codec::json_obj_get(held, "machine")) == "{\"cpu\":3,\"memory\":9}", "latest reading")
-  ps[7] = ocs_profile(7, 90, "ok")
+  ps[7] = ocs_slot_profile(7, 90, "ok")
   owf_event(cold, "overview-patch", ocs_profiles_patch([ps[7]]))
   one_reads(sh, next, 0, 0, 1)
   ocs_must(cold.events.rd.kept_base.is_none() && cold.events.rd.kept.is_some() && cold.events.rd.profiles_split_proven, "promoted")

@@ -128,15 +128,15 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   sap_reference(core, refdb)
   sap_parts_match(core.db, refdb, "made whole")
   // (one profile's quota: the accounts' rows written again, none of `station_part`, the alerts read kept)
-  let _ = sap_step(core, refdb, sh, "first quota", "overview-patch", sab_profiles_patch(sab_profile(5, 90, "ok")))
-  let quota = sap_step(core, refdb, sh, "a quota", "overview-patch", sab_profiles_patch(sab_profile(9, 91, "ok")))
+  let _ = sap_step(core, refdb, sh, "first quota", "overview-patch", sab_profiles_patch(oph_profile(5, 90, "ok")))
+  let quota = sap_step(core, refdb, sh, "a quota", "overview-patch", sab_profiles_patch(oph_profile(9, 91, "ok")))
   sab_must(quota.part_updates == 0, "a quota asked station_part " + quota.part_updates.to_string() + " times")
   sab_must(quota.profiles_updates == 1, "a quota wrote the profiles' part once")
   sab_must(quota.alerts_kept, "a quota kept the alerts read")
   // (counts with it: the hot parts written, connects and alerts left as they project)
   let counts = base_codec::json_stringify(base_codec::json_obj([
     ("set", base_codec::json_obj([("counts", base_codec::json_obj([("running", base_codec::json_int(4))]))])),
-    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([sab_profile(11, 92, "ok")]))])),
+    ("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr([oph_profile(11, 92, "ok")]))])),
   ]))
   let both = sap_step(core, refdb, sh, "counts and a quota", "overview-patch", counts)
   sab_must(both.part_updates == 1 && both.alerts_kept, "counts wrote station_part once, its alerts kept")
@@ -144,7 +144,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   let alerts_before = sap_alerts(core)
   let login = sap_step(core, refdb, sh, "a login asked", "overview-patch", sab_profiles_patch(sab_profile(12, 93, "login")))
   sab_must(login.part_updates == 1 && !login.alerts_kept && sap_alerts(core) != alerts_before && sap_alerts(core).contains("p-12"), "a login asked wrote the alerts")
-  let quota_login = sap_step(core, refdb, sh, "another's quota while one asked", "overview-patch", sab_profiles_patch(sab_profile(13, 94, "ok")))
+  let quota_login = sap_step(core, refdb, sh, "another's quota while one asked", "overview-patch", sab_profiles_patch(oph_profile(13, 94, "ok")))
   sab_must(quota_login.part_updates == 0 && quota_login.alerts_kept, "another's quota while one asked kept the alerts")
   // (its own check moving moves what its alert says, `at`)
   let checked_again = sap_step(core, refdb, sh, "asked, checked again", "overview-patch", sab_profiles_patch(sab_profile(12, 94, "login")))
@@ -170,7 +170,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   twice.push(base_codec::json_obj([("name", base_codec::json_str("no id"))]))
   twice.push(base_codec::json_int(7))
   let _ = sap_step(core, refdb, sh, "an id said twice", "overview-patch", sap_set("profiles", base_codec::json_arr(twice)))
-  let _ = sap_step(core, refdb, sh, "a quota of one said twice", "overview-patch", sab_profiles_patch(sab_profile(3, 96, "ok")))
+  let _ = sap_step(core, refdb, sh, "a quota of one said twice", "overview-patch", sab_profiles_patch(oph_profile(3, 96, "ok")))
   // (none and some again: whether it says any profile moves its connects)
   let none = sap_step(core, refdb, sh, "none", "overview-patch", sap_set("profiles", base_codec::json_arr([])))
   sab_must(none.part_updates == 1 && sap_connects(core).contains("\"profiled\":false"), "none wrote its connects")
@@ -183,7 +183,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   let _ = sap_step(core, refdb, sh, "profiles null", "overview-patch", sap_set("profiles", base_codec::json_null()))
   let _ = sap_step(core, refdb, sh, "profiles an object", "overview-patch", sap_set("profiles", base_codec::json_obj([("p-1", sab_profile(1, 1, "ok"))])))
   let _ = sap_step(core, refdb, sh, "a list again", "overview-patch", sap_set("profiles", base_codec::json_arr(cur)))
-  let _ = sap_step(core, refdb, sh, "a quota after", "overview-patch", sab_profiles_patch(sab_profile(7, 97, "ok")))
+  let _ = sap_step(core, refdb, sh, "a quota after", "overview-patch", sab_profiles_patch(oph_profile(7, 97, "ok")))
   // (an overview told whole, one profile moved)
   let kept_fs = match or_kept(core) {
     base_codec::Json::Obj(fs) => fs
@@ -194,7 +194,7 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
     match f.1 {
       base_codec::Json::Arr(ps) if f.0 == "profiles" => {
         let next = ps.copy()
-        next[2] = sab_profile(2, 98, "ok")
+        next[2] = oph_profile(2, 98, "ok")
         told.push(("profiles", base_codec::json_arr(next)))
       }
       _ => told.push(f)
@@ -204,11 +204,11 @@ test "sse apply profiles: what is kept of 80 profiles is the older writer's, byt
   sab_must(whole.part_updates == 0, "told whole, one quota moved, asked station_part " + whole.part_updates.to_string() + " times")
   // (a rollback, the older writer's write, the parts written outside, the baselines let go of: each made alike)
   owf_roll_back(core)
-  let _ = sap_step(core, refdb, sh, "after a rollback", "overview-patch", sab_profiles_patch(sab_profile(8, 99, "ok")))
+  let _ = sap_step(core, refdb, sh, "after a rollback", "overview-patch", sab_profiles_patch(oph_profile(8, 99, "ok")))
   outside_name(core)
-  let _ = sap_step(core, refdb, sh, "after the older writer's", "overview-patch", sab_profiles_patch(sab_profile(8, 100, "ok")))
+  let _ = sap_step(core, refdb, sh, "after the older writer's", "overview-patch", sab_profiles_patch(oph_profile(8, 100, "ok")))
   mt_run(core.db, "UPDATE profile_row SET rows = rows WHERE address = 'ws/a'")
-  let _ = sap_step(core, refdb, sh, "after the rows written outside", "overview-patch", sab_profiles_patch(sab_profile(8, 101, "ok")))
+  let _ = sap_step(core, refdb, sh, "after the rows written outside", "overview-patch", sab_profiles_patch(oph_profile(8, 101, "ok")))
   core.events.clear_overview_baselines(clear_disk=false)
   let _ = sap_step(core, refdb, sh, "after the baselines let go of", "overview-patch", sab_profiles_patch(sab_profile(8, 102, "login")))
   let _ = sap_step(core, refdb, sh, "a quota after that", "overview-patch", sab_profiles_patch(sab_profile(8, 103, "login")))

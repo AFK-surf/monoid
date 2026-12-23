@@ -70,7 +70,7 @@ fn reuse_write(kind : String, warm : Bool) -> String {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = reuse_station(rt, sh, "whole")
-  ps[0] = sab_profile(0, 42, "ok")
+  ps[0] = oph_profile(0, 42, "ok")
   owf_event(core, "overview-patch", sab_profiles_patch(ps[0]))
   core.outbox.clear()
   if !warm {
@@ -78,7 +78,7 @@ fn reuse_write(kind : String, warm : Bool) -> String {
     core.events.rd.kept_json = None
   }
   let start = sh.ran.length()
-  ps[3] = sab_profile(3, 81, "ok")
+  ps[3] = oph_profile(3, 81, "ok")
   let raw = base_codec::json_stringify(base_codec::json_obj(sab_fields(ps)))
   match kind {
     "read" => match owi_parse(raw) {

@@ -492,6 +492,7 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
 /// is; others, the list made again, each account's item that came out the same kept as it was (`pr_same_items`).
 struct ProfileRowsKept {
   mut db_gen : (Int64, Int64, Int64, Int64)
+  mut profiles_rev : Int64
   lang : String
   origin : String
   scope_ok : Bool
@@ -755,6 +756,7 @@ fn ClientCore::profile_rows_cached(
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
   let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
   let db_gen = self.profile_rows_db_gen()
+  let profiles_rev = self.overview_readings.profiles_rev_of(self.db.id)
   // (the authGen it is read under: the workspace's own, the aggregate's where it is of every workspace)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
   // (as made last, of the same language, origin and authorization: the one its items are kept of)
@@ -763,14 +765,14 @@ fn ClientCore::profile_rows_cached(
     _ => None
   }
   match was {
-    Some(kept) if kept.db_gen == db_gen && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => return Ok(kept)
+    Some(kept) if kept.db_gen == db_gen && kept.profiles_rev == profiles_rev && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => return Ok(kept)
     _ => ()
   }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
   let shared = match other.get(ws) {
-    Some(o) if edits_empty && o.db_gen == db_gen && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
+    Some(o) if edits_empty && o.db_gen == db_gen && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
     _ => None
   }
   let parts = match shared {
@@ -784,6 +786,7 @@ fn ClientCore::profile_rows_cached(
   match was {
     Some(kept) if pr_same_parts(kept.parts, parts) && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
       kept.db_gen = db_gen
+      kept.profiles_rev = profiles_rev
       return Ok(kept)
     }
     _ => ()
@@ -802,6 +805,7 @@ fn ClientCore::profile_rows_cached(
   }
   let entry = ProfileRowsKept::{
     db_gen: self.profile_rows_db_gen(),
+    profiles_rev,
     lang: self.lang,
     origin: self.cloud_origin,
     scope_ok,
@@ -1086,12 +1090,12 @@ fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Resul
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
     decorate=Some(self.profile_decorator()),
-    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
+    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_edits_shown(st, p) }),
     keep_rows=self.profile_models.edits.length() == 0 && !self.profile_puts_shown(),
     memo=Some(self.profile_parts), yield_now=self.profiles_yield_now, yielded=Some(y),
   ) {
     sql::SqlResult::Ok(_) if y[0] => { self.profiles_yielded = true; Err("profiles_yielded") }
-    sql::SqlResult::Ok(ps) => Ok(ps)
+    sql::SqlResult::Ok(ps) => Ok(self.overlay_profile_station_parts(ps))
     sql::SqlResult::Err(e) => Err(e.to_string())
   }
 }

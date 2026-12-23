@@ -160,22 +160,22 @@ test "real SQLite: a profile changed, added or removed asks again that profile a
     steps.expect(label + ": B's p1 kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p1")), 0)
     steps.expect(label + ": B's p2 kept", cg_asks(sh, db, RPG_B, "profiles", profile=Some("p2")), 0)
   }
-  cg_profiles_patch(a, cg_profile("p2", 50))
+  cg_profiles_patch(a, cg_profile("p2", 50, name="Lin-50"))
   check("p2's quota", "p2", "\"usedPercent\":50")
   rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 10)]))])
   check("p2 removed", "p2", "")
   rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 10), cg_profile("p2", 60)]))])
   check("p2 added", "p2", "\"usedPercent\":60")
-  cg_profiles_patch(a, cg_profile("p1", 70))
+  cg_profiles_patch(a, cg_profile("p1", 70, name="Lin-70"))
   check("p1's quota", "p1", "\"usedPercent\":70")
   rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p2", 60)]))])
   check("p1 removed", "p1", "")
   rpg_patch(a, [("profiles", base_codec::json_arr([cg_profile("p1", 80), cg_profile("p2", 60)]))])
   check("p1 added", "p1", "\"usedPercent\":80")
   // An overview told whole (its fields before taken as kept): the same.
-  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 80), cg_profile("p2", 65)])))
+  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 80), cg_profile("p2", 65, name="Lin-65")])))
   check("p2 told whole", "p2", "\"usedPercent\":65")
-  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 85), cg_profile("p2", 65)])))
+  rpg_tell(a, "overview", base_codec::json_stringify(cg_doc("a", [cg_profile("p1", 85, name="Lin-85"), cg_profile("p2", 65, name="Lin-65")])))
   check("p1 told whole", "p1", "\"usedPercent\":85")
   steps.done("profiles")
   sh.dispose()
@@ -341,7 +341,7 @@ test "real SQLite: a chat's agent's own profile is parsed once across chats open
   let _ = core.profile_models.edits.remove(pm_key(RPG_A, "p1"))
   steps.check(physical_equal(open(), first), "the kept profile once nothing is shown over it")
   // Its text moved: parsed again.
-  cg_profiles_patch(a, cg_profile("p1", 90))
+  cg_profiles_patch(a, cg_profile("p1", 90, name="Lin-90"))
   let moved = open()
   steps.check(base_codec::json_stringify(moved).contains("\"usedPercent\":90"), "the profile moved read anew")
   steps.expect("parsed again as its text moved", core.chat_profile_parses.to_int(), 2)
@@ -407,15 +407,15 @@ test "real SQLite: a profile a raw statement wrote is read again after another p
   }
   // A's other profile written: its part written again, so its p1 is read again, as its overview keeps it (its slot,
   // where the raw statement wrote it).
-  cg_profiles_patch(a, cg_profile("p2", 50))
+  cg_profiles_patch(a, cg_profile("p2", 50, name="Lin-50"))
   let (n, text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
   steps.check(n == 1 && text.contains("\"name\":\"raw\""), "A's p1 asked again and read as its overview keeps it: " + n.to_string() + " " + text)
   // Known made again: the next write of p2 keeps it.
-  cg_profiles_patch(a, cg_profile("p2", 51))
+  cg_profiles_patch(a, cg_profile("p2", 51, name="Lin-51"))
   let (kept, kept_text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
   steps.check(kept == 0 && kept_text.contains("\"name\":\"raw\""), "A's p1 kept once its part is known made again: " + kept.to_string())
   // B was not made known by A's write: its own write of p2 asks its p1 again.
-  cg_profiles_patch(b, cg_profile("p2", 52))
+  cg_profiles_patch(b, cg_profile("p2", 52, name="Lin-52"))
   let (nb, text_b) = cg_read(sh, db, RPG_B, "profiles", profile=Some("p1"))
   steps.check(nb == 1 && text_b.contains("\"name\":\"raw\""), "B's p1 asked again and read as its overview keeps it: " + nb.to_string() + " " + text_b)
   steps.done("raw then patch")

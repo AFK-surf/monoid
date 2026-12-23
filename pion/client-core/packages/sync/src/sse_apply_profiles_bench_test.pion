@@ -198,7 +198,7 @@ fn sab_rounds(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[base
   let start = sh.ran.length()
   for r in 0..<rounds {
     let at = (r * 7 + 3) % 80
-    ps[at] = sab_profile(at, 300 + r, "ok")
+    ps[at] = oph_profile(at, 300 + r, "ok")
     let data = sab_profiles_patch(ps[at])
     let patch_at = sh.ran.length()
     let t0 = clock_monotonic_us()

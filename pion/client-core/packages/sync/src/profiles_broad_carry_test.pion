@@ -1,13 +1,29 @@
 // Broad station notices and the lifetime of the two accounts lists on real SQLite.
 import "base_codec"
 import "effect"
+import "present"
 import "protocol"
 import "sqlite_shell"
 import "wire"
 
-fn pbc_write(core : ClientCore, i : Int, per : Int, used : Int) -> Unit {
+fn pbc_write(core : ClientCore, i : Int, per : Int, used : Int, detail : String = "") -> Unit {
   let ev = match core.station_events(pow_address(i)) { Some(e) => e; None => panic("missing station") }
-  let data = pow_overview(i, per, 1, k=1, used~)
+  let raw = pow_overview(i, per, 1, k=1, used~)
+  let data = if detail.length() == 0 {
+    raw
+  } else {
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let ps = present::cj_arr(j, "profiles").copy()
+        if ps.length() > 1 {
+          let c = present::cj_with(present::cj_at(ps[1], "check"), "detail", base_codec::json_str(detail))
+          ps[1] = present::cj_with(ps[1], "check", c)
+        }
+        base_codec::json_stringify(present::cj_with(j, "profiles", base_codec::json_arr(ps)))
+      }
+      _ => raw
+    }
+  }
   let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: None, name: "overview", data }]))
 }
 
@@ -60,7 +76,7 @@ test "profiles_broad_carry rechecks both lists and carries unchanged stations" {
     let old = [pbc_kept(c, false), pbc_kept(c, true)]
     let start = sh.ran.length()
     let p = c.profile_parts.parsed()
-    if link { c.note_station_link(pow_address(2), ConnectionState::Disconnected("offline")) } else { pbc_write(c, 2, 4, 99) }
+    if link { c.note_station_link(pow_address(2), ConnectionState::Disconnected("offline")) } else { pbc_write(c, 2, 4, 99, detail="slot-99") }
     pbc_notice(c, link)
     for i in 0..<2 {
       let stale = pbc_kept(c, i == 1)
@@ -178,7 +194,7 @@ fn pbc_round(c : ClientCore, sh : sqlite_shell::SqliteShell, link : Bool, cold :
   if link {
     c.note_station_link(pow_address(2), if round % 2 == 0 { ConnectionState::Disconnected("offline") } else { ConnectionState::Connected })
   } else {
-    pbc_write(c, 2, 20, 60 + round)
+    pbc_write(c, 2, 20, 60 + round, detail="slot-" + round.to_string())
   }
   pbc_notice(c, link)
   if cold { c.clear_profile_rows_memos() }
