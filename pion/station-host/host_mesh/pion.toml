@@ -40,17 +40,17 @@ prop = { workspace = true }
 sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 
 [link.linux]
-c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
+c_sources = ["native/mesh_sock.c"]
 libs = ["pthread", "sqlite3"]
 
 [link.macos]
-c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
+c_sources = ["native/mesh_sock.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread", "sqlite3"]
 
-# (no system SQLite on Windows: station_sqlite_ext.c's sqlite3_* are host_native's libstillfail_shell.a's)
+# (no system SQLite on Windows: sqlite_ffi's sqlite3_* are host_native's libstillfail_shell.a's)
 [link.windows]
-c_sources = ["native/mesh_sock.c", "../../station-main/packages/station_sys/native/station_sqlite_ext.c"]
+c_sources = ["native/mesh_sock.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "iphlpapi", "shell32"]
 
 [link.test.linux]

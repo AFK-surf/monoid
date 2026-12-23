@@ -76,7 +76,6 @@ fn run_internal_replica_restore(w : World, argv : Array[String]) -> Int {
     }
   }
   let existed_before = db_stat is Some(_)
-  let _ = station_sys::register_sqlite_js_lower()
   match station_store::ensure_restore_target_schema(db, wait_ms=2000, now_ms=now_ms) {
     Ok(()) => ()
     Err(se) => {
