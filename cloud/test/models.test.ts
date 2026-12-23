@@ -103,6 +103,35 @@ test("a name a maker sells only another lab's model by, or under a path, is not 
   assert.deepEqual(Object.keys(catalog(canonical, providers)).sort(), ["glm-5.3", "ministral-3", "ministral-latest"]);
 });
 
+test("Kimi Code coding-plan aliases inherit Moonshot public list prices instead of zero subscription cost", () => {
+  const canonical = {
+    "moonshotai/kimi-k3.1-pro": { name: "Kimi K3.1 Pro", reasoning: true },
+    "moonshotai/kimi-k2.8-preview": { name: "Kimi K2.8 Preview", reasoning: true },
+    "moonshotai/kimi-k3.2-flash": { name: "Kimi K3.2 Flash", reasoning: true },
+  };
+  const zero = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const providers = {
+    moonshotai: {
+      name: "Moonshot AI",
+      models: {
+        "kimi-k3.1-pro": { cost: { input: 2, output: 10, cache_read: 0.2, cache_write: 2 } },
+      },
+    },
+    "kimi-code-plan-global": {
+      name: "Kimi For Coding (kimi.ai)",
+      models: {
+        "k3.1-pro": { canonical_model_id: "moonshotai/kimi-k3.1-pro", cost: zero },
+        "kimi-for-coding": { canonical_model_id: "moonshotai/kimi-k2.8-preview", cost: zero },
+        "k3.2-flash": { canonical_model_id: "moonshotai/kimi-k3.2-flash", cost: zero },
+      },
+    },
+  };
+  const got = catalog(canonical, providers);
+  assert.deepEqual(got["k3.1-pro"]?.cost, { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2 });
+  assert.deepEqual(got["kimi-for-coding"]?.cost, { input: 1, output: 4, cacheRead: 0.25 });
+  assert.deepEqual(got["k3.2-flash"]?.cost, { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 });
+});
+
 test("the catalog is made once, and a station that has it is told so", async () => {
   const asked: string[] = [];
   const h = await harness({
