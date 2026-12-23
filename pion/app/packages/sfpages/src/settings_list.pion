@@ -171,7 +171,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }, words=settings_words_classic))
   if settings::skydive_desktop_here() {
     let sk = settings::skydive_state()
-    device.push(settings_row(.Skydive, "skydive", "pointer", sf::t("web-pages.skydive.title"), value=if sk.auth_status == "signed_in" {
+    device.push(settings_row(.Skydive, "skydive", "pointer", sf::t("web-pages.skydive.title"), value=if settings::skydive_has_ready_account(sk) {
       sf::t("web-pages.skydive.account.rowValueOn")
     } else {
       sf::t("web-pages.skydive.account.rowValueOff")

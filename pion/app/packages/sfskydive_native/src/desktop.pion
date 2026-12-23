@@ -291,8 +291,10 @@ let skydive_waiting_profile_auth_msg : String = "Waiting for workspace Codex sub
 let skydive_delete_secret_err_fallback : String = "Failed to remove stored credentials"
 
 fn refuse_unleased_profile_start(cur : settings::SkydiveUiState) -> Bool {
-  if cur.auth_logout_failed {
-    let msg = if cur.auth_error != "" {
+  if cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed) {
+    let msg = if cur.standalone_error != "" {
+      cur.standalone_error
+    } else if cur.auth_error != "" {
       cur.auth_error
     } else {
       skydive_delete_secret_err_fallback
@@ -302,7 +304,7 @@ fn refuse_unleased_profile_start(cur : settings::SkydiveUiState) -> Bool {
     })
     return true
   }
-  if standalone_session_can_start(cur.auth_source, has_matching_profile_lease(cur), cur.auth_logout_failed) {
+  if standalone_session_can_start(cur.auth_source, has_matching_profile_lease(cur), cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed)) {
     return false
   }
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
@@ -615,28 +617,54 @@ fn send_if_running(line : String) -> Unit {
   }
 }
 
+let skydive_capsule_open_err_msg : String = "Failed to open QCC capsule window"
+
 fn open_capsule_now() -> Unit {
-  maybe_refresh_profile_lease(false)
   let cur = settings::skydive_state_untracked()
   if cur.capsule_open {
     return
   }
-  let h = hostapi::host()
+  if !settings::skydive_has_ready_account(cur) {
+    return
+  }
   let work = hostapi::screen_work_area_at_cursor()
-  let wid = (h.window_open_id)(settings::skydive_capsule_window_spec(ui::platform(), work=work))
+  let wid = ui::window_open_here(settings::skydive_capsule_window_spec(ui::platform(), work=work))
   if wid > 0 {
+    hostapi::window_move_to_cursor_screen(wid)
+    let moved_work = hostapi::screen_work_area(wid)
+    if moved_work.2 > 0.0 && moved_work.3 > 0.0 {
+      let (x, y, w, h) = settings::skydive_quick_cua_frame(
+        moved_work,
+        settings::skydive_quick_cua_height(0.0, 0.0),
+      )
+      hostapi::window_set_frame(wid, x, y, w, h)
+    }
     settings::skydive_set_capsule_window_id(wid)
-    settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, capsule_open: true } })
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{
+        ..s,
+        capsule_open: true,
+        last_error: if s.last_error == skydive_capsule_open_err_msg { "" } else { s.last_error },
+      }
+    })
     with_tracker(fn(tr) { tr.reset(open=true) })
+    maybe_refresh_profile_lease(false)
+  } else {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{
+        ..s,
+        capsule_open: false,
+        last_error: skydive_capsule_open_err_msg,
+      }
+    })
   }
 }
 
 fn close_capsule_now() -> Unit {
   let wid = settings::skydive_capsule_window_id()
   if wid > 0 {
-    let h = hostapi::host()
-    (h.window_close_id)(wid)
     settings::skydive_set_capsule_window_id(0)
+    ui::window_close_here(wid)
   }
   settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, capsule_open: false } })
   with_tracker(fn(tr) { tr.reset(open=false) })
@@ -737,10 +765,15 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
         }
         settings::SkydiveUiState::{
           ..s,
+          auth_source: if status == "signed_in" { "standalone" } else { s.auth_source },
           auth_status: status,
           auth_email: email,
           auth_error: err,
           auth_logout_failed: if clear_logout_failed { false } else { s.auth_logout_failed },
+          standalone_status: status,
+          standalone_email: email,
+          standalone_error: err,
+          standalone_logout_failed: if clear_logout_failed { false } else { s.standalone_logout_failed },
         }
       })
     }
@@ -892,7 +925,19 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
         }
       })
       settings::skydive_update_state(fn(s) {
-        settings::SkydiveUiState::{ ..s, available: false, running: false, last_error: "SkydiveHost binary not bundled" }
+        let pending_login = pending_login_is_active(s.standalone_status)
+        let is_standalone = s.auth_source == "standalone"
+        let msg = "SkydiveHost binary not bundled"
+        settings::SkydiveUiState::{
+          ..s,
+          available: false,
+          running: false,
+          standalone_status: if pending_login { "error" } else { s.standalone_status },
+          standalone_error: if pending_login { msg } else { s.standalone_error },
+          auth_status: if pending_login && is_standalone { "error" } else { s.auth_status },
+          auth_error: if pending_login && is_standalone { msg } else { s.auth_error },
+          last_error: msg,
+        }
       })
     }
     "exited" => {
@@ -905,6 +950,9 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
       })
       settings::skydive_update_state(fn(s) {
         let was_active = settings::skydive_capsule_is_running(s)
+        let pending_login = pending_login_is_active(s.standalone_status)
+        let is_standalone = s.auth_source == "standalone"
+        let exit_msg = "SkydiveHost exited unexpectedly"
         settings::SkydiveUiState::{
           ..s,
           running: false,
@@ -913,7 +961,11 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
           confirm_action: "",
           confirm_remaining_ms: 0,
           confirm_total_ms: 0,
-          last_error: if was_active && s.last_error == "" { "SkydiveHost exited unexpectedly" } else { s.last_error },
+          standalone_status: if pending_login { "error" } else { s.standalone_status },
+          standalone_error: if pending_login { exit_msg } else { s.standalone_error },
+          auth_status: if pending_login && is_standalone { "error" } else { s.auth_status },
+          auth_error: if pending_login && is_standalone { exit_msg } else { s.auth_error },
+          last_error: if (was_active || pending_login) && s.last_error == "" { exit_msg } else { s.last_error },
         }
       })
     }
@@ -951,6 +1003,15 @@ pub fn install(w : World) -> Unit {
   })
   ui::on_message("skydive.ev", handle_ev_post)
   ui::on_message("invar.hotkey", handle_hotkey_post)
+  ui::when_window_closed(fn(wid) {
+    if settings::skydive_is_capsule_window_id(wid) {
+      settings::skydive_set_capsule_window_id(0)
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, capsule_open: false }
+      })
+      with_tracker(fn(tr) { tr.reset(open=false) })
+    }
+  })
   settings::skydive_set_actions(settings::SkydiveUiActions::{
     auth_login: fn() {
       settings::skydive_lease_clear_in_flight()
@@ -969,16 +1030,49 @@ pub fn install(w : World) -> Unit {
           auth_status: "signing_in",
           auth_error: "",
           auth_logout_failed: false,
+          standalone_status: "signing_in",
+          standalone_error: "",
+          standalone_logout_failed: false,
         }
       })
-      let _ = ensure_helper(
+      match ensure_helper(
         skip_initial_secret_restore=true,
         extra_initial=[json_obj([("type", codec::Json::String("auth_login"))])],
-      )
+      ) {
+        Some(_) => ()
+        None => {
+          settings::skydive_update_state(fn(s) {
+            let is_standalone = s.auth_source == "standalone"
+            let msg = "Failed to start SkydiveHost"
+            settings::SkydiveUiState::{
+              ..s,
+              running: false,
+              standalone_status: "error",
+              standalone_error: msg,
+              auth_status: if is_standalone { "error" } else { s.auth_status },
+              auth_error: if is_standalone { msg } else { s.auth_error },
+            }
+          })
+        }
+      }
     },
     auth_cancel: fn() {
       send_if_running(json_obj([("type", codec::Json::String("auth_cancel_login"))]))
-      settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, auth_status: "signed_out" } })
+      settings::skydive_lease_clear_in_flight()
+      let cur = settings::skydive_state_untracked()
+      let _ = retire_helper_for_auth_boundary(cur.capsule_open)
+      settings::skydive_update_state(fn(s) {
+        let was_standalone = s.auth_source == "standalone"
+        settings::SkydiveUiState::{
+          ..s,
+          running: false,
+          auth_source: if was_standalone { "" } else { s.auth_source },
+          auth_status: if was_standalone { "signed_out" } else { s.auth_status },
+          auth_error: if was_standalone { "" } else { s.auth_error },
+          standalone_status: "signed_out",
+          standalone_error: "",
+        }
+      })
     },
     auth_import_json: fn(raw : String) {
       let b = raw.to_bytes()
@@ -993,7 +1087,16 @@ pub fn install(w : World) -> Unit {
       let _ = b.length()
       let path = read_owned_str(p, n, false)
       if path == "" {
-        settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Failed to stage auth JSON" } })
+        settings::skydive_update_state(fn(s) {
+          let is_standalone = s.auth_source == "standalone"
+          settings::SkydiveUiState::{
+            ..s,
+            auth_status: if is_standalone { "error" } else { s.auth_status },
+            auth_error: if is_standalone { "Failed to stage auth JSON" } else { s.auth_error },
+            standalone_status: "error",
+            standalone_error: "Failed to stage auth JSON",
+          }
+        })
         return
       }
       settings::skydive_lease_clear_in_flight()
@@ -1012,6 +1115,9 @@ pub fn install(w : World) -> Unit {
           auth_status: "signing_in",
           auth_error: "",
           auth_logout_failed: false,
+          standalone_status: "signing_in",
+          standalone_error: "",
+          standalone_logout_failed: false,
         }
       })
       match ensure_helper(
@@ -1023,10 +1129,13 @@ pub fn install(w : World) -> Unit {
         None => {
           remove_temp_auth_files([path].to_imm())
           settings::skydive_update_state(fn(s) {
+            let err_msg = if s.last_error != "" { s.last_error } else { "Failed to start SkydiveHost" }
             settings::SkydiveUiState::{
               ..s,
               auth_status: "error",
-              auth_error: if s.last_error != "" { s.last_error } else { "Failed to start SkydiveHost" },
+              auth_error: err_msg,
+              standalone_status: "error",
+              standalone_error: err_msg,
             }
           })
         }
@@ -1089,13 +1198,13 @@ pub fn install(w : World) -> Unit {
       })
     },
     auth_logout: fn() {
-      settings::skydive_lease_clear_in_flight()
       let cur = settings::skydive_state_untracked()
-      let is_profile = cur.auth_source == "profile"
-      let delete_res = if is_profile {
-        sd_secret_guard.leave_profile_mode()
-        retire_helper_for_auth_boundary(cur.capsule_open)
+      let delete_res = if cur.auth_source == "profile" {
+        // Profile workers use `profile_noop_secret_port()`. Serialize the standalone Keychain
+        // delete through `sd_secret_gate` without disturbing the selected Profile or helper.
+        sd_secret_gate.delete_under_lock(native_secret_port(), skydive_client::SKYDIVE_SECRET_KEY)
       } else {
+        settings::skydive_lease_clear_in_flight()
         sd_secret_guard.enter_standalone_mode()
         retire_helper_for_auth_boundary(cur.capsule_open, delete_standalone_key=true)
       }
@@ -1104,7 +1213,7 @@ pub fn install(w : World) -> Unit {
         Err(e) => if e != "" { e } else { skydive_delete_secret_err_fallback }
       }
       settings::skydive_update_state(fn(s) {
-        settings::skydive_apply_logout_result(s, is_profile, delete_err)
+        settings::skydive_apply_logout_result(s, false, delete_err)
       })
     },
     set_hotkey_enabled: fn(next : Bool) {
@@ -1165,7 +1274,8 @@ pub fn install(w : World) -> Unit {
     },
     set_mic: fn(on : Bool) -> Bool {
       let cur = settings::skydive_state_untracked()
-      if !standalone_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), cur.auth_logout_failed, on) {
+      let logout_blocked = cur.auth_source != "profile" && (cur.auth_logout_failed || cur.standalone_logout_failed)
+      if !standalone_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), logout_blocked, on) {
         let _ = refuse_unleased_profile_start(cur)
         return false
       }

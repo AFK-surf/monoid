@@ -832,7 +832,11 @@ pub fn skydive_capsule_window_tree(wid : Int) -> (view::View) -> Unit {
       root,
       on_close=fn() {
         (settings::skydive_actions().close_capsule)()
-        if wid > 0 {
+        if wid > 0 && settings::skydive_capsule_window_id() == wid {
+          settings::skydive_set_capsule_window_id(0)
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{ ..s, capsule_open: false }
+          })
           ui::window_close_here(wid)
         }
       },

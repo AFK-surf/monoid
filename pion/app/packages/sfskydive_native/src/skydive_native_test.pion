@@ -907,6 +907,8 @@ test "standalone logout failure keeps retryable error state and blocks restart u
     auth_email: "lin@example.com",
     auth_error: "",
     auth_logout_failed: false,
+    standalone_status: "signed_in",
+    standalone_email: "lin@example.com",
     phase: "working",
     online: true,
     mic_on: true,
@@ -929,6 +931,9 @@ test "standalone logout failure keeps retryable error state and blocks restart u
   let err_state = settings::skydive_apply_logout_result(signed_in_state, false, err_1)
   if err_state.auth_status != "error" || !err_state.auth_logout_failed || err_state.auth_source != "standalone" {
     panic("failed standalone logout must stay in standalone error state with auth_logout_failed=true")
+  }
+  if !err_state.standalone_logout_failed || err_state.standalone_status != "error" || err_state.standalone_email != "lin@example.com" || err_state.standalone_error != "secure secret delete failed" {
+    panic("failed standalone logout must update standalone_* fields with retryable error")
   }
   if err_state.auth_email != "lin@example.com" || err_state.auth_error != "secure secret delete failed" {
     panic("failed standalone logout must preserve email and expose delete error")
@@ -955,6 +960,9 @@ test "standalone logout failure keeps retryable error state and blocks restart u
   if out_state.auth_status != "signed_out" || out_state.auth_logout_failed || out_state.auth_source != "" || out_state.auth_email != "" || out_state.auth_error != "" {
     panic("successful logout retry must clear auth state to signed_out")
   }
+  if out_state.standalone_status != "signed_out" || out_state.standalone_logout_failed || out_state.standalone_email != "" || out_state.standalone_error != "" {
+    panic("successful logout retry must clear standalone_* state to signed_out")
+  }
 
   // Subsequent helper 4 cannot restore old account A.
   gate.set_active(4)
@@ -962,5 +970,83 @@ test "standalone logout failure keeps retryable error state and blocks restart u
   match (wrapped_4.get)(skey) {
     Ok(None) => ()
     _ => panic("helper 4 must not restore account A after retry logout succeeded")
+  }
+}
+
+test "delete_under_lock serializes standalone delete without altering active_helper_id" {
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  let stored = Mutex::new(Some("{\"email\":\"kai@example.com\",\"token\":\"tok-local\"}"))
+  let deletes = AtomicInt::new(0)
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      Ok(stored.with_lock(fn(v) { v }))
+    },
+    set: fn(_key : String, _value : String) -> Result[Unit, String] {
+      stored.with_lock(fn(_v) { () })
+      Ok(())
+    },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      let _ = deletes.fetch_add(1)
+      Ok(())
+    },
+  }
+  let gate = SkydiveInstanceSecretGate::new()
+  gate.set_active(7)
+  match gate.delete_under_lock(port, skey) {
+    Ok(()) => ()
+    Err(e) => panic("delete_under_lock should succeed: " + e)
+  }
+  if deletes.load() != 1 {
+    panic("delete_under_lock must invoke inner delete exactly once")
+  }
+  let active_still_7 = gate.state.with_lock(fn(b) { b.active_helper_id == 7 })
+  if !active_still_7 {
+    panic("delete_under_lock must not alter active_helper_id")
+  }
+}
+
+test "auth_cancel retires helper so queued signed_in event is dropped" {
+  let gate = SkydiveInstanceSecretGate::new()
+  gate.set_active(41)
+  // Retiring to helper 42 on auth_cancel must reject queued events from helper 41
+  // without deleting the standalone secret port entry.
+  gate.retire(42)
+  if helper_event_matches_active(41, 42) {
+    panic("queued signed_in from retired helper 41 must not match active helper 42")
+  }
+  if !helper_event_matches_active(42, 42) {
+    panic("active helper 42 must still match")
+  }
+  let stored = Mutex::new(Some("{\"email\":\"kai@example.com\",\"token\":\"tok-local\"}"))
+  let deletes = AtomicInt::new(0)
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      Ok(stored.with_lock(fn(v) { v }))
+    },
+    set: fn(_key : String, _value : String) -> Result[Unit, String] { Ok(()) },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      let _ = deletes.fetch_add(1)
+      Ok(())
+    },
+  }
+  let retired_port = gate.wrap_for_helper(41, port)
+  match (retired_port.set)(skydive_client::SKYDIVE_SECRET_KEY, "{\"email\":\"stale@example.com\"}") {
+    Ok(()) => ()
+    Err(e) => panic("retired helper write should be no-op: " + e)
+  }
+  if deletes.load() != 0 {
+    panic("auth_cancel retire must not delete standalone Keychain secret")
+  }
+}
+
+test "pending_login_is_active identifies signing_in and pending states only" {
+  if !pending_login_is_active("signing_in") {
+    panic("signing_in must be treated as pending login")
+  }
+  if !pending_login_is_active("pending") {
+    panic("pending must be treated as pending login")
+  }
+  if pending_login_is_active("signed_in") || pending_login_is_active("signed_out") || pending_login_is_active("error") {
+    panic("terminal auth states must not be treated as pending login")
   }
 }

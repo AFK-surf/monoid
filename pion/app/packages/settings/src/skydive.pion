@@ -67,6 +67,10 @@ pub struct SkydiveUiState {
   pub auth_profile_id : String
   pub auth_profile_label : String
   pub auth_expires_at_ms : Int64
+  pub standalone_status : String
+  pub standalone_email : String
+  pub standalone_error : String
+  pub standalone_logout_failed : Bool
   pub hotkey_enabled : Bool
   pub hotkey_registered : Bool
   pub hotkey_accel : String
@@ -118,6 +122,10 @@ pub fn skydive_default_state() -> SkydiveUiState {
     auth_profile_id: "",
     auth_profile_label: "",
     auth_expires_at_ms: 0L,
+    standalone_status: "signed_out",
+    standalone_email: "",
+    standalone_error: "",
+    standalone_logout_failed: false,
     hotkey_enabled: false,
     hotkey_registered: false,
     hotkey_accel: "",
@@ -224,6 +232,12 @@ let skydive_now_ms_kept : signals::Ref[Option[() -> Int64]] = signals::ref_new(O
 // monoid-process-global: deadline (epoch ms, or -1L when clock unset) while a `profile.codexToken` RPC is in flight.
 let skydive_lease_in_flight_until_ms : signals::Ref[Int64] = signals::ref_new(0L)
 
+// monoid-process-global: monotonic sequence number invalidating stale/ABA `profile.codexToken` RPC callbacks.
+let skydive_lease_seq_kept : signals::Ref[Int64] = signals::ref_new(0L)
+
+// monoid-process-global: sequence number of the currently in-flight `profile.codexToken` RPC (0L when none).
+let skydive_lease_in_flight_seq_kept : signals::Ref[Int64] = signals::ref_new(0L)
+
 // monoid-process-global: window id of the floating Skydive capsule panel (0 when none open).
 let skydive_capsule_wid_kept : signals::Ref[Int] = signals::ref_new(0)
 
@@ -264,9 +278,33 @@ pub fn skydive_lease_try_begin(now_ms : Int64, timeout_ms~ : Int64 = skydive_lea
 }
 
 ///|
-/// Clear the `profile.codexToken` in-flight guard (called on completion, failure, unbind, or reset).
+/// Clear the `profile.codexToken` in-flight guard and bump the monotonic sequence so any late callback is ignored.
 pub fn skydive_lease_clear_in_flight() -> Unit {
+  skydive_lease_seq_kept.v += 1L
   skydive_lease_in_flight_until_ms.v = 0L
+  skydive_lease_in_flight_seq_kept.v = 0L
+}
+
+///|
+/// Mint a new monotonic sequence number for an outgoing `profile.codexToken` RPC.
+pub fn skydive_lease_start_request() -> Int64 {
+  skydive_lease_seq_kept.v += 1L
+  let seq = skydive_lease_seq_kept.v
+  skydive_lease_in_flight_seq_kept.v = seq
+  seq
+}
+
+///|
+/// Finish a `profile.codexToken` callback only if `seq` is still the current request sequence.
+/// Returns `false` without mutating state when a newer request or boundary invalidated it.
+pub fn skydive_lease_finish_if_current(seq : Int64) -> Bool {
+  if seq > 0L && seq == skydive_lease_seq_kept.v {
+    skydive_lease_in_flight_until_ms.v = 0L
+    skydive_lease_in_flight_seq_kept.v = 0L
+    true
+  } else {
+    false
+  }
 }
 
 ///|
@@ -331,87 +369,133 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
 }
 
 ///|
+/// Whether `s` currently has a selected account ready for QCC to launch on demand.
+pub fn skydive_has_ready_account(s : SkydiveUiState) -> Bool {
+  if s.auth_source == "profile" {
+    s.auth_profile_station != "" && s.auth_profile_id != ""
+  } else if s.auth_source == "standalone" {
+    s.standalone_status == "signed_in" && !s.standalone_logout_failed
+  } else {
+    false
+  }
+}
+
+///|
 /// Apply the result of a logout request without reporting `signed_out` when
-/// deleting standalone Keychain credentials failed.
+/// deleting standalone Keychain credentials failed. When logging out the local
+/// standalone account while a Profile is selected, preserves the Profile selection.
 pub fn skydive_apply_logout_result(
   s : SkydiveUiState,
   is_profile : Bool,
   delete_err : String,
 ) -> SkydiveUiState {
-  let base = skydive_reset_session_fields(s)
-  if !is_profile && delete_err != "" {
+  if is_profile {
+    let base = skydive_reset_session_fields(s)
+    return SkydiveUiState::{
+      ..base,
+      running: false,
+      auth_source: "",
+      auth_profile_station: "",
+      auth_profile_id: "",
+      auth_profile_label: "",
+      auth_expires_at_ms: 0L,
+      auth_status: "signed_out",
+      auth_email: "",
+      auth_error: "",
+      auth_logout_failed: false,
+    }
+  }
+  let standalone_selected = s.auth_source != "profile"
+  let base = if standalone_selected { skydive_reset_session_fields(s) } else { s }
+  if delete_err != "" {
     SkydiveUiState::{
       ..base,
+      running: if standalone_selected { false } else { base.running },
+      auth_source: if standalone_selected { "standalone" } else { base.auth_source },
+      auth_profile_station: if standalone_selected { "" } else { base.auth_profile_station },
+      auth_profile_id: if standalone_selected { "" } else { base.auth_profile_id },
+      auth_profile_label: if standalone_selected { "" } else { base.auth_profile_label },
+      auth_expires_at_ms: if standalone_selected { 0L } else { base.auth_expires_at_ms },
+      auth_status: if standalone_selected { "error" } else { base.auth_status },
+      auth_error: if standalone_selected { delete_err } else { base.auth_error },
+      auth_logout_failed: if standalone_selected { true } else { base.auth_logout_failed },
+      standalone_status: "error",
+      standalone_error: delete_err,
+      standalone_logout_failed: true,
+    }
+  } else {
+    SkydiveUiState::{
+      ..base,
+      running: if standalone_selected { false } else { base.running },
+      auth_source: if standalone_selected { "" } else { base.auth_source },
+      auth_profile_station: if standalone_selected { "" } else { base.auth_profile_station },
+      auth_profile_id: if standalone_selected { "" } else { base.auth_profile_id },
+      auth_profile_label: if standalone_selected { "" } else { base.auth_profile_label },
+      auth_expires_at_ms: if standalone_selected { 0L } else { base.auth_expires_at_ms },
+      auth_status: if standalone_selected { "signed_out" } else { base.auth_status },
+      auth_email: if standalone_selected { "" } else { base.auth_email },
+      auth_error: if standalone_selected { "" } else { base.auth_error },
+      auth_logout_failed: if standalone_selected { false } else { base.auth_logout_failed },
+      standalone_status: "signed_out",
+      standalone_email: "",
+      standalone_error: "",
+      standalone_logout_failed: false,
+    }
+  }
+}
+
+///|
+/// Select a workspace Codex subscription profile locally without requesting a lease,
+/// spawning SkydiveHost, opening QCC, or deleting local Keychain credentials.
+pub fn skydive_select_profile(station : String, id : String, label : String) -> Unit {
+  let cur = skydive_state_untracked()
+  if cur.auth_source == "profile" && cur.auth_profile_station == station && cur.auth_profile_id == id {
+    return
+  }
+  skydive_lease_clear_in_flight()
+  (skydive_actions().auth_clear_lease)()
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..skydive_reset_session_fields(s),
+      running: false,
+      auth_source: "profile",
+      auth_profile_station: station,
+      auth_profile_id: id,
+      auth_profile_label: label,
+      auth_status: "signed_out",
+      auth_email: "",
+      auth_error: "",
+      auth_logout_failed: false,
+      auth_expires_at_ms: 0L,
+      last_error: "",
+    }
+  })
+}
+
+///|
+/// Select the local standalone ChatGPT account without requesting a lease,
+/// spawning SkydiveHost, opening QCC, or deleting local Keychain credentials.
+pub fn skydive_select_standalone() -> Unit {
+  let cur = skydive_state_untracked()
+  if cur.auth_source == "standalone" {
+    return
+  }
+  skydive_lease_clear_in_flight()
+  (skydive_actions().auth_clear_lease)()
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..skydive_reset_session_fields(s),
       running: false,
       auth_source: "standalone",
       auth_profile_station: "",
       auth_profile_id: "",
       auth_profile_label: "",
+      auth_status: s.standalone_status,
+      auth_email: s.standalone_email,
+      auth_error: s.standalone_error,
+      auth_logout_failed: s.standalone_logout_failed,
       auth_expires_at_ms: 0L,
-      auth_status: "error",
-      auth_email: base.auth_email,
-      auth_error: delete_err,
-      auth_logout_failed: true,
-    }
-  } else {
-    SkydiveUiState::{
-      ..base,
-      running: false,
-      auth_source: "",
-      auth_profile_station: "",
-      auth_profile_id: "",
-      auth_profile_label: "",
-      auth_expires_at_ms: 0L,
-      auth_status: "signed_out",
-      auth_email: "",
-      auth_error: "",
-      auth_logout_failed: false,
-    }
-  }
-}
-
-///|
-/// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
-pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
-  (skydive_actions().auth_clear_lease)()
-  skydive_update_state(fn(s) {
-    SkydiveUiState::{
-      ..skydive_reset_session_fields(s),
-      auth_source: "profile",
-      auth_profile_station: station,
-      auth_profile_id: id,
-      auth_profile_label: label,
-      auth_status: "signing_in",
-      auth_email: "",
-      auth_error: "",
-      auth_logout_failed: false,
-      auth_expires_at_ms: 0L,
-    }
-  })
-  skydive_lease_clear_in_flight()
-  if skydive_profile_lease_requester_kept.v is Some(_) {
-    let _ = skydive_lease_try_begin(skydive_now_ms())
-  }
-  skydive_request_profile_lease(station, id, label, false)
-}
-
-///|
-/// Clear the active Profile subscription binding without deleting any standalone Keychain login.
-pub fn skydive_profile_unbind() -> Unit {
-  skydive_lease_clear_in_flight()
-  (skydive_actions().auth_logout)()
-  skydive_update_state(fn(s) {
-    SkydiveUiState::{
-      ..skydive_reset_session_fields(s),
-      auth_source: "",
-      auth_profile_station: "",
-      auth_profile_id: "",
-      auth_profile_label: "",
-      auth_expires_at_ms: 0L,
-      auth_status: "signed_out",
-      auth_email: "",
-      auth_error: "",
-      auth_logout_failed: false,
+      last_error: "",
     }
   })
 }
@@ -697,6 +781,8 @@ pub fn skydive_reset() -> Unit {
   skydive_profile_lease_requester_kept.v = Option::None
   skydive_now_ms_kept.v = Option::None
   skydive_lease_in_flight_until_ms.v = 0L
+  skydive_lease_seq_kept.v = 0L
+  skydive_lease_in_flight_seq_kept.v = 0L
   skydive_capsule_wid_kept.v = 0
 }
 

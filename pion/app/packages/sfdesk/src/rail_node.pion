@@ -315,7 +315,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         },
         fn() {
           let s = settings::skydive_state_untracked()
-          if s.auth_status == "signed_in" {
+          if settings::skydive_has_ready_account(s) {
             (settings::skydive_actions().toggle_capsule)()
           } else {
             open_settings_at(settings::Route::Skydive)
