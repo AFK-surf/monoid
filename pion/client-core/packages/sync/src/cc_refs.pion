@@ -462,14 +462,12 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
     next.set(id, (next_count, now))
     if next.length() > FRECENCY_KEPT { next.remove(oldest) }
   }
-  let before_write = self.db.write_generation()
   let in_sp = self.db.in_savepoint()
   let saved = store::ws_chat_ref_touch_soon(
     self.db, ws, station, key, opened_changed, next_count, now,
     history_commit_timer(self.rt), deadline_ms=Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64()),
   )
   if saved is sql::SqlResult::Ok(_) {
-    self.advance_group_write(before_write)
     if frecency_changed {
       let cache = self.station_searches
       cache.frecency_db = Some(self.db)

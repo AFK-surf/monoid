@@ -38,7 +38,10 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   if base_codec::json_eq(kept, before) && base_codec::json_eq(legacy, paths) { return }
   let next = if base_codec::json_eq(kept, before) { prefs } else { j_set_field(prefs, "openChat", kept) }
   let next = if base_codec::json_eq(legacy, paths) { next } else { j_set_field(next, "lastChat", legacy) }
-  let before_write = self.db.write_generation()
+  let before_group : Option[Array[Int64]] = match self.chats_windows.last_group {
+    Some(g) if g.guard_.is_current(self.db) => Some(g.guard_.gens.copy())
+    _ => None
+  }
   let order = self.db.table_generation("workspace_pref")
   let docs = self.db.table_generation("account_doc")
   let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
@@ -48,8 +51,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
   }
   if plain && self.prefs_override.is_none() && order == self.db.table_generation("workspace_pref") &&
   docs + 1L == self.db.table_generation("account_doc") {
-    self.advance_group_write(before_write)
-    if self.chats_windows.last_group is Some(g) {
+    if self.advance_group_account_doc(before_group, docs + 1L) && self.chats_windows.last_group is Some(g) {
       let (_, place) = chats_collapsed_of(next, g.ws)
       g.place = place
     }

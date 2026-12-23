@@ -52,25 +52,104 @@ fn ws_chat_ref_parse_frecency(raw : String, limit : Int) -> Map[String, (Int, In
   }
   out
 }
+let WS_CHAT_REF_CACHE_PREFIX : String = "ws_chat_ref:"
+let WS_CHAT_REF_CACHE_MAX : Int = 128
+
+fn ws_chat_ref_cache_key(ws : String) -> String {
+  WS_CHAT_REF_CACHE_PREFIX + ws
+}
+
+fn ws_chat_ref_row_key(st : String, ch : String) -> String {
+  st.length().to_string() + ":" + st + ":" + ch
+}
+
+fn ws_chat_ref_encode_entry(st : String, ch : String, ord : Int64, fc : Int, ft : Int64) -> (String, Option[Int64], String) {
+  (st, Some(ord), fc.to_string() + ":" + ft.to_string() + ":" + ch)
+}
+
+fn ws_chat_ref_decode_entry(entry : (String, Option[Int64], String)) -> (String, String, Int64, Int, Int64) {
+  let ord = entry.1.unwrap_or(0L)
+  let (fc_s, rest) = ws_chat_ref_split(entry.2, ":")
+  let (ft_s, ch) = ws_chat_ref_split(rest, ":")
+  let fc = base_codec::parse_int64_str(fc_s).unwrap_or(0L).to_int()
+  let ft = base_codec::parse_int64_str(ft_s).unwrap_or(0L)
+  (entry.0, ch, ord, fc, ft)
+}
+
+fn ws_chat_ref_has_cache(db : sql::Sql, ws : String) -> Bool {
+  let g = DbGuard::new([WS_CHAT_REF_TABLE])
+  if g.settle(db) is DbSettle::Unusable { return false }
+  match db.list_caches.get(ws_chat_ref_cache_key(ws)) {
+    Some((cg, _)) => cg == g.gens[0]
+    None => false
+  }
+}
+
+fn ws_chat_ref_store_cache(db : sql::Sql, ws : String, g : DbGuard, arr : Array[(String, Option[Int64], String)]) -> Unit {
+  if !g.is_current(db) { return }
+  let key = ws_chat_ref_cache_key(ws)
+  if db.list_caches.length() >= WS_CHAT_REF_CACHE_MAX && db.list_caches.get(key).is_none() {
+    for k in db.list_caches.keys() {
+      if k.starts_with(WS_CHAT_REF_CACHE_PREFIX) { db.list_caches.remove(k) }
+    }
+  }
+  db.list_caches.set(key, (g.gens[0], arr))
+}
+
+fn ws_chat_ref_drop_cache_on_write(db : sql::Sql, key : String, sp_armed : Array[Bool]) -> Unit {
+  db.list_caches.remove(key)
+  if !sp_armed[0] && db.in_savepoint() {
+    sp_armed[0] = true
+    db.on_savepoint_rollback(fn() -> Unit { db.list_caches.remove(key) })
+  }
+}
+
+fn ws_chat_ref_cached_list(db : sql::Sql, ws : String) -> sql::SqlResult[Array[(String, Option[Int64], String)]] {
+  let g = DbGuard::new([WS_CHAT_REF_TABLE])
+  let usable = !(g.settle(db) is DbSettle::Unusable)
+  let key = ws_chat_ref_cache_key(ws)
+  if usable {
+    match db.list_caches.get(key) {
+      Some((cg, arr)) if cg == g.gens[0] => return sql::SqlResult::Ok(arr)
+      _ => ()
+    }
+  }
+  let made = match ws_chat_ref_made(db) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  if !made { return sql::SqlResult::Ok([]) }
+  let arr : Array[(String, Option[Int64], String)] = []
+  if db.query_each(WS_CHAT_REF_WS_SQL, [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
+    arr.push(ws_chat_ref_encode_entry(r.col_text(0), r.col_text(1), r.col_int64(2), r.col_int(3), r.col_int64(4))); true
+  }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if usable { ws_chat_ref_store_cache(db, ws, g, arr) }
+  sql::SqlResult::Ok(arr)
+}
+
 fn ws_chat_ref_load_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, (String, String, Int64, Int, Int64)]] {
   let out : Map[String, (String, String, Int64, Int, Int64)] = Map::new()
-  let made = match ws_chat_ref_made(db) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
-  if !made { return sql::SqlResult::Ok(out) }
-  if db.query_each(WS_CHAT_REF_WS_SQL, [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> Bool {
-    let (st, ch) = (r.col_text(0), r.col_text(1))
-    out.set(st + "\u{1}" + ch, (st, ch, r.col_int64(2), r.col_int(3), r.col_int64(4))); true
-  }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let entries = match ws_chat_ref_cached_list(db, ws) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  for entry in entries {
+    let (st, ch, ord, fc, ft) = ws_chat_ref_decode_entry(entry)
+    out.set(ws_chat_ref_row_key(st, ch), (st, ch, ord, fc, ft))
+  }
   sql::SqlResult::Ok(out)
 }
 fn ws_chat_ref_victim(rows : Map[String, (String, String, Int64, Int, Int64)], opened : Bool, skip : String = "") -> String {
   let mut vk = ""
   let mut vo = 0L
   let mut vt = 0L
+  let mut vst = ""
+  let mut vch = ""
   for k in rows.keys() {
     if k == skip { continue }
-    if let Some((_, _, o, fc, ft)) = rows.get(k) {
+    if let Some((st, ch, o, fc, ft)) = rows.get(k) {
       if opened && o > 0L && (vk == "" || o < vo) { vk = k; vo = o }
-      if !opened && fc > 0 && (vk == "" || ws_chat_ref_freq_older(k, ft, vk, vt)) { vk = k; vt = ft }
+      if !opened && fc > 0 {
+        let cur_pk = st + "\u{1}" + ch
+        let prev_pk = vst + "\u{1}" + vch
+        if vk == "" || ws_chat_ref_freq_older(cur_pk, ft, prev_pk, vt) || (ft == vt && cur_pk == prev_pk && (st < vst || (st == vst && ch < vch))) {
+          vk = k; vt = ft; vst = st; vch = ch
+        }
+      }
     }
   }
   vk
@@ -95,17 +174,46 @@ pub fn ws_chat_ref_opened(db : sql::Sql, ws : String, limit : Int = WS_CHAT_REF_
   sql::SqlResult::Ok(out)
 }
 pub fn ws_chat_ref_opened_top(db : sql::Sql, ws : String) -> sql::SqlResult[Option[(String, String)]] {
-  match ws_chat_ref_opened(db, ws, limit=1) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some(rows[0]) }) }
+  if ws == "" { return sql::SqlResult::Ok(None) }
+  let legacy = match get_workspace_pref(db, ws, "opened") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  if let Some(raw) = legacy {
+    let old = ws_chat_ref_parse_opened(raw)
+    return sql::SqlResult::Ok(if old.is_empty() { None } else { Some(old[old.length() - 1]) })
+  }
+  let entries = match ws_chat_ref_cached_list(db, ws) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  let mut best_idx = -1; let mut bo = 0L
+  for i in 0..<entries.length() {
+    let o = entries[i].1.unwrap_or(0L)
+    if o > bo { best_idx = i; bo = o }
+  }
+  if best_idx < 0 { return sql::SqlResult::Ok(None) }
+  let best = entries[best_idx]
+  let (_, rest) = ws_chat_ref_split(best.2, ":")
+  let (_, ch) = ws_chat_ref_split(rest, ":")
+  sql::SqlResult::Ok(Some((best.0, ch)))
 }
 pub fn ws_chat_ref_frecency(db : sql::Sql, ws : String, limit : Int = WS_CHAT_REF_FRECENCY_KEEP) -> sql::SqlResult[Map[String, (Int, Int64)]] {
   let out : Map[String, (Int, Int64)] = Map::new()
   if ws == "" || limit <= 0 { return sql::SqlResult::Ok(out) }
   let legacy = match get_workspace_pref(db, ws, "frecency") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
   if let Some(raw) = legacy { return sql::SqlResult::Ok(ws_chat_ref_parse_frecency(raw, limit)) }
-  let rows = match ws_chat_ref_load_ws(db, ws) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
-  for k in rows.keys() { if let Some((st, ch, _, n, t)) = rows.get(k) && !(st != "" && ch != "" && n > 0 && n <= WS_CHAT_REF_FRECENCY_MAX && t >= 0L && t <= 9007199254740991L) { rows.remove(k) } }
-  while rows.length() > limit { let vk = ws_chat_ref_victim(rows, false); if vk == "" { break }; rows.remove(vk) }
-  for k in rows.keys() { if let Some((_, _, _, n, t)) = rows.get(k) { out.set(k, (n, t)) } }
+  let entries = match ws_chat_ref_cached_list(db, ws) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  let merged : Map[String, (String, String, Int64, Int, Int64)] = Map::new()
+  for entry in entries {
+    let (st, ch, o, n, t) = ws_chat_ref_decode_entry(entry)
+    let pk = st + "\u{1}" + ch
+    match merged.get(pk) {
+      None => merged.set(pk, (st, ch, o, n, t))
+      Some((pst, pch, _, _, _)) => {
+        if st > pst || (st == pst && ch > pch) {
+          merged.set(pk, (st, ch, o, n, t))
+        }
+      }
+    }
+  }
+  for k in merged.keys() { if let Some((st, ch, _, n, t)) = merged.get(k) && !(st != "" && ch != "" && n > 0 && n <= WS_CHAT_REF_FRECENCY_MAX && t >= 0L && t <= 9007199254740991L) { merged.remove(k) } }
+  while merged.length() > limit { let vk = ws_chat_ref_victim(merged, false); if vk == "" { break }; merged.remove(vk) }
+  for k in merged.keys() { if let Some((_, _, _, n, t)) = merged.get(k) { out.set(k, (n, t)) } }
   sql::SqlResult::Ok(out)
 }
 fn ws_chat_ref_migrate_in_burst(b : sql::Burst, ws : String, old_o : Option[String], old_f : Option[String]) -> sql::SqlResult[Unit] {
@@ -133,19 +241,46 @@ pub fn ws_chat_ref_apply_in_burst(
   b : sql::Burst, ws : String, station : String, chat : String, mark_opened : Bool, freq_count : Int, freq_at : Int64,
 ) -> sql::SqlResult[Unit] {
   if ws == "" || station == "" || chat == "" || (!mark_opened && freq_count <= 0) { return sql::SqlResult::Ok(()) }
-  let made = match ws_chat_ref_made(b.db) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
-  if !made && b.exec(WS_CHAT_REF_DDL) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let key = ws_chat_ref_cache_key(ws)
+  let sp_armed = [false]
+  let cached = ws_chat_ref_has_cache(b.db, ws)
+  let made = if cached {
+    true
+  } else {
+    match ws_chat_ref_made(b.db) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  }
+  if !made {
+    ws_chat_ref_drop_cache_on_write(b.db, key, sp_armed)
+    if b.exec(WS_CHAT_REF_DDL) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
   let old_o = match get_workspace_pref(b.db, ws, "opened") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
   let old_f = match get_workspace_pref(b.db, ws, "frecency") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
-  if (old_o.is_some() || old_f.is_some()) && ws_chat_ref_migrate_in_burst(b, ws, old_o, old_f) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if old_o.is_some() || old_f.is_some() {
+    ws_chat_ref_drop_cache_on_write(b.db, key, sp_armed)
+    if ws_chat_ref_migrate_in_burst(b, ws, old_o, old_f) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  let g_load = DbGuard::new([WS_CHAT_REF_TABLE])
+  let mut can_publish = !(g_load.settle(b.db) is DbSettle::Unusable)
+  let before = g_load.gens.copy()
   let rows = match ws_chat_ref_load_ws(b.db, ws) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+  if can_publish && !g_load.is_current(b.db) { can_publish = false }
   let mut max_ord = 0L; let mut n_o = 0; let mut n_f = 0
   for k in rows.keys() { if let Some((_, _, o, fc, _)) = rows.get(k) { if o > max_ord { max_ord = o }; if o > 0L { n_o += 1 }; if fc > 0 { n_f += 1 } } }
   let ord = if mark_opened { max_ord + 1L } else { 0L }
+  let mut expected_writes = 0L
+  ws_chat_ref_drop_cache_on_write(b.db, key, sp_armed)
   if b.run_typed(WS_CHAT_REF_UPSERT_SQL, [sql::SqlParam::Text(ws), sql::SqlParam::Text(station), sql::SqlParam::Text(chat), sql::SqlParam::Int64(ord), sql::SqlParam::Int(freq_count), sql::SqlParam::Int64(freq_at)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-  let ek = station + "\u{1}" + chat
-  let (_, _, p_ord, p_fc, p_ft) = rows.get(ek).unwrap_or((station, chat, 0L, 0, 0L))
-  let (next_o, next_fc, next_ft) = (if mark_opened { ord } else { p_ord }, if freq_count > 0 { freq_count } else { p_fc }, if freq_count > 0 { freq_at } else { p_ft })
+  expected_writes += 1L
+  let ek = ws_chat_ref_row_key(station, chat)
+  let (existed, p_ord, p_fc, p_ft) = match rows.get(ek) {
+    Some((_, _, o, fc, ft)) => (true, o, fc, ft)
+    None => (false, 0L, 0, 0L)
+  }
+  let (next_o, next_fc, next_ft) = if existed {
+    (if ord > 0L { ord } else { p_ord }, if freq_count > 0 { freq_count } else { p_fc }, if freq_count > 0 { freq_at } else { p_ft })
+  } else {
+    (ord, freq_count, freq_at)
+  }
   if p_ord == 0L && next_o > 0L { n_o += 1 }; if p_fc == 0 && next_fc > 0 { n_f += 1 }
   rows.set(ek, (station, chat, next_o, next_fc, next_ft))
   let dirty : Map[String, Bool] = Map::new()
@@ -156,6 +291,23 @@ pub fn ws_chat_ref_apply_in_burst(
       let r = if o == 0L && fc == 0 { b.run_typed(WS_CHAT_REF_DELETE_ROW_SQL, [sql::SqlParam::Text(ws), sql::SqlParam::Text(st), sql::SqlParam::Text(ch)]) }
       else { b.run_typed(WS_CHAT_REF_SET_ROW_SQL, [sql::SqlParam::Text(ws), sql::SqlParam::Text(st), sql::SqlParam::Text(ch), sql::SqlParam::Int64(o), sql::SqlParam::Int(fc), sql::SqlParam::Int64(ft)]) }
       if r is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      expected_writes += 1L
+      if o == 0L && fc == 0 { rows.remove(vk) }
+    }
+  }
+  if can_publish {
+    let after = [before[0] + expected_writes]
+    if g_load.advance(b.db, before, after) {
+      if b.db.in_savepoint() {
+        b.db.on_savepoint_rollback(fn() -> Unit { b.db.list_caches.remove(key) })
+      }
+      let arr : Array[(String, Option[Int64], String)] = []
+      for k in rows.keys() {
+        if let Some((st, ch, o, fc, ft)) = rows.get(k) {
+          arr.push(ws_chat_ref_encode_entry(st, ch, o, fc, ft))
+        }
+      }
+      ws_chat_ref_store_cache(b.db, ws, g_load, arr)
     }
   }
   sql::SqlResult::Ok(())
