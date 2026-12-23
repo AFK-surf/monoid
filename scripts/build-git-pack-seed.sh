@@ -56,14 +56,14 @@ git -C "$work" config core.sparseCheckout true
   cat .git/info/sparse-checkout
   cat <<'SPARSE'
 /.github/workflows/pion-station-main.yml
-/bin/
-/client/i18n/
+/bin/**
+/client/i18n/**
 /client/whitespace.ts
 /cloud/pnpm-lock.yaml
-/cloud/src/
+/cloud/src/**
 /pion/app/scripts/check-hygiene.sh
 /pion/client-core/packages/sync/src/vault_safe_reason.pion
-/station/
+/station/**
 SPARSE
 } > "$work/.git/info/sparse-checkout"
 GIT_CONFIG_COUNT=1 \

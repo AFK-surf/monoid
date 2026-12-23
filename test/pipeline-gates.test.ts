@@ -4236,6 +4236,87 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   assert.match(saveStep.if ?? "", /steps\.pack-seed-build\.outputs\.ok == 'true'/);
   assert.equal(saveStep.with?.enableCrossOsArchive, true);
   assert.equal(saveStep.with?.key, "${{ steps.pack-seed-key.outputs.key }}");
+
+  const psmJobs = docs[".github/workflows/pion-station-main.yml"]!.jobs!;
+  for (const name of [
+    "station-host",
+    "station-host-sessions",
+    "station-host-portable",
+    "station-host-linux-bin",
+    "station-host-e2e",
+    "station-host-token",
+    "station-host-upkeep",
+    "station-host-engines",
+    "station-host-rows-parity",
+    "launcher-guards-and-harness",
+  ]) {
+    const steps = psmJobs[name]!.steps!;
+    const idx = steps.findIndex((s) => s.id === "checkout");
+    assert.ok(idx > 0, `pion-station-main/${name}`);
+    const restore = steps[idx - 1]!;
+    const seeded = steps[idx]!;
+    const cleanup = steps[idx + 1]!;
+    const retry = steps[idx + 2]!;
+    assert.equal(restore.id, "pack-seed", `pion-station-main/${name}`);
+    assert.equal(restore.uses, "actions/cache/restore@v6", `pion-station-main/${name}`);
+    assert.equal(restore.with?.path, ".git-pack-seed", `pion-station-main/${name}`);
+    assert.equal(restore.with?.enableCrossOsArchive, true, `pion-station-main/${name}`);
+    assert.equal(restore.with?.["restore-keys"], "pion-git-pack-seed-v1-", `pion-station-main/${name}`);
+    assert.equal(restore["continue-on-error"], true, `pion-station-main/${name}`);
+    assert.equal(restore["timeout-minutes"], 1, `pion-station-main/${name}`);
+    assert.equal(restore.if, undefined, `pion-station-main/${name}`);
+    assert.equal(seeded.env?.SEED_DIR, ".git-pack-seed", `pion-station-main/${name}`);
+    assert.equal(
+      seeded.env?.INPUT_REF,
+      "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}",
+      `pion-station-main/${name}: INPUT_REF must never be empty`,
+    );
+    assert.equal(cleanup.run?.trim(), "rm -rf .git .git-pack-seed", `pion-station-main/${name}`);
+    assert.equal(retry.uses, "actions/checkout@v7", `pion-station-main/${name}`);
+    assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, `pion-station-main/${name}`);
+  }
+  for (const name of ["pion-main-unit", "wait-shell", "c-sys-shims-macos", "c-sys-shims-windows"]) {
+    const checkout = psmJobs[name]!.steps!.find((s) => s.id === "checkout")!;
+    assert.equal(checkout.uses, "actions/checkout@v7", `pion-station-main/${name} stays unseeded`);
+  }
+
+  // Regression: trailing /** overrides /* + !/*/* in non-cone sparse-checkout (plain /station/ and /bin/ do not).
+  const sparseMatch = buildScript.match(/cat <<'SPARSE'\n([\s\S]*?)\nSPARSE/);
+  assert.ok(sparseMatch, "build-git-pack-seed.sh SPARSE heredoc present");
+  const td = mkdtempSync(join(tmpdir(), "pack-seed-rules-"));
+  try {
+    execFileSync("git", ["-C", td, "init", "-q"]);
+    const expectedIn = [
+      "station/src/a.ts",
+      "station/test/b.test.ts",
+      "bin/stillfail",
+      "cloud/src/c.ts",
+      "cloud/src/nested/d.ts",
+      "client/i18n/en.ts",
+      "client/i18n/catalog/en/common.json",
+    ];
+    const expectedOut = ["other/skip.txt"];
+    for (const rel of [...expectedIn, ...expectedOut]) {
+      mkdirSync(dirname(join(td, rel)), { recursive: true });
+      writeFileSync(join(td, rel), "x");
+    }
+    execFileSync("git", ["-C", td, "add", "."]);
+    execFileSync("git", ["-C", td, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    execFileSync("git", ["-C", td, "config", "core.sparseCheckout", "true"]);
+    writeFileSync(
+      join(td, ".git/info/sparse-checkout"),
+      `${readerCheckout.env?.INPUT_SPARSE_CHECKOUT ?? ""}\n${sparseMatch[1]}\n`,
+    );
+    execFileSync("git", ["-C", td, "read-tree", "-mu", "HEAD"]);
+    for (const rel of expectedIn) {
+      assert.equal(existsSync(join(td, rel)), true, `pack-seed rules must include ${rel}`);
+    }
+    for (const rel of expectedOut) {
+      assert.equal(existsSync(join(td, rel)), false, `pack-seed rules must exclude ${rel}`);
+    }
+  } finally {
+    rmSync(td, { recursive: true, force: true });
+  }
 });
 
 test("pipeline station-host-sessions uses linux-linker before pion-cas and inline PION_NO_PROVENANCE=1 on tests", () => {

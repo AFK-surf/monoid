@@ -238,12 +238,23 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # Keep the two Node test files in the host suite and the helpers they import.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &station-host-paths |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: &pack-seed-with
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-git-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-git-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &station-host-paths |
             /*
             !/*/*
             /.github/**
@@ -288,12 +299,77 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: &checkout-seeded-run |
+          set -euo pipefail
+          t0="$(date +%s)"
+          cleanup_fail() {
+            rc=$?
+            if [ -e "$SEED_DIR" ]; then
+              chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+              rm -rf "$SEED_DIR"
+            fi
+            if [ "$rc" -ne 0 ] && [ -e .git ]; then
+              chmod -R u+w .git 2>/dev/null || true
+              rm -rf .git
+            fi
+            exit "$rc"
+          }
+          trap cleanup_fail EXIT
+
+          case "$INPUT_REF" in
+            ""|-*) echo "checkout-seeded: invalid ref; falling back"; exit 1 ;;
+          esac
+          [ -d "$SEED_DIR" ] || { echo "checkout-seeded: no seed dir; falling back"; exit 1; }
+
+          shopt -s nullglob
+          seed_packs=("$SEED_DIR"/*.pack)
+          shopt -u nullglob
+          [ "${#seed_packs[@]}" -gt 0 ] || { echo "checkout-seeded: empty seed; falling back"; exit 1; }
+
+          rm -rf .git
+          git init -q
+          git config gc.auto 0
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+
+          copied=0
+          for p in "${seed_packs[@]}"; do
+            idx="${p%.pack}.idx"
+            [ -f "$p" ] && [ -f "$idx" ] || continue
+            base="$(basename "$p")"
+            cp "$p" ".git/objects/pack/$base"
+            cp "$idx" ".git/objects/pack/${base%.pack}.idx"
+            : > ".git/objects/pack/${base%.pack}.promisor"
+            copied=$((copied + 1))
+          done
+          chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+          rm -rf "$SEED_DIR"
+          [ "$copied" -gt 0 ] || { echo "checkout-seeded: no complete pack+idx pairs; falling back"; exit 1; }
+
+          auth_b64="$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n\r')"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin "$INPUT_REF"
+          git config core.sparseCheckout true
+          printf '%s\n' "$INPUT_SPARSE_CHECKOUT" > .git/info/sparse-checkout
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git checkout --force --detach FETCH_HEAD
+
+          if printf '%s' "$INPUT_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            got_head="$(git rev-parse HEAD)"
+            [ "$got_head" = "$INPUT_REF" ] || { echo "checkout-seeded: HEAD $got_head != $INPUT_REF"; exit 1; }
+          fi
+          [ -z "$(git status --porcelain)" ] || { echo "checkout-seeded: dirty worktree after checkout"; exit 1; }
+          [ -n "$(git ls-files | head -n 1)" ] || { echo "checkout-seeded: empty index after checkout"; exit 1; }
+          echo "checkout-seeded: ok ($copied seed pack(s), $(( $(date +%s) - t0 ))s)"
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
@@ -930,13 +1006,19 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # The contracts use the fake agents, the archive helper and golden files in station/test.
-          # Cone mode also fetches every Node test beside the front-wire fixture.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &host-sessions-paths |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &host-sessions-paths |
             /*
             !/*/*
             .github/actions
@@ -985,12 +1067,13 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools/codecgen
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
@@ -1644,19 +1727,31 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: &station-host-portable-checkout
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: false
-          sparse-checkout: ${{ matrix.target == 'linux-arm64' && env.HOST_BUILD_PATHS || env.HOST_E2E_PATHS }}
-        id: checkout
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &station-host-portable-paths ${{ matrix.target == 'linux-arm64' && env.HOST_BUILD_PATHS || env.HOST_E2E_PATHS }}
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *station-host-portable-checkout
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-host-portable-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
@@ -2044,19 +2139,31 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: *station-host-build-paths
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: &station-host-linux-bin-checkout
+        with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout-cone-mode: false
           sparse-checkout: *station-host-build-paths
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with: *station-host-linux-bin-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -2334,19 +2441,31 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: &station-host-e2e-checkout
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: false
-          sparse-checkout: ${{ startsWith(matrix.shard, 'blackbox-') && env.HOST_BLACKBOX_PATHS || env.HOST_FAULTS_MOVES_PATHS }}
-        id: checkout
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &station-host-e2e-paths ${{ startsWith(matrix.shard, 'blackbox-') && env.HOST_BLACKBOX_PATHS || env.HOST_FAULTS_MOVES_PATHS }}
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *station-host-e2e-checkout
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *station-host-e2e-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
@@ -2679,12 +2798,19 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # The host comes from station-host-linux-bin. Only the client core is built here.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &host-token-paths |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &host-token-paths |
             /*
             !/*/
             /client/*
@@ -2736,12 +2862,13 @@ jobs:
             /pion/plugin_registry/
             /pion/plugin_sdk/
             !/pion/client-core/**/*_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
@@ -2751,28 +2878,27 @@ jobs:
         timeout-minutes: 1
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
-      - name: Start acquiring token natives in background
+      - name: Start prefetching token natives in background
         id: start-natives
         env:
           GH_TOKEN: ${{ github.token }}
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
           git update-index -q --refresh > /dev/null 2>&1 || true
-          rm -f "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" "$RUNNER_TEMP/acq-other.status" "$RUNNER_TEMP/acq-other.status.tmp" "$RUNNER_TEMP/acq-other.pid"
-          # Unset GITHUB_ENV in the detached worker; PION_TOKEN stays in this worker alone for local launcher builds.
-          nohup setsid env -u GITHUB_ENV bash -c '
+          rm -f "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/prefetch-other.status" "$RUNNER_TEMP/prefetch-other.status.tmp" "$RUNNER_TEMP/prefetch-other.pid"
+          # Prefetch published archives without building; launcher can compile locally on a miss,
+          # so fallback acquisition and builds stay in the main step after cache restores finish.
+          nohup setsid env -u GITHUB_ENV -u PION_TOKEN bash -c '
             set -uo pipefail
             rc=0
             {
-              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$1/natives-other" runner mesh launcher shell > "$1/acq-other.log" 2>&1 &&
               mkdir -p "$1/natives-other" &&
-              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts ensure shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$1/natives-other.log" 2>&1
-            } || rc=$?
-            printf "%s\n" "$rc" > "$1/acq-other.status.tmp"
-            mv "$1/acq-other.status.tmp" "$1/acq-other.status"
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts fetch-many shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64
+            } > "$1/prefetch-other.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/prefetch-other.status.tmp"
+            mv "$1/prefetch-other.status.tmp" "$1/prefetch-other.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
-          echo "$!" > "$RUNNER_TEMP/acq-other.pid"
+          echo "$!" > "$RUNNER_TEMP/prefetch-other.pid"
       - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -2864,13 +2990,14 @@ jobs:
       - name: Sign a Claude subscription in by a token on two shared hosts
         id: token
         env:
+          GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          # Only ensure-pionc.sh (after core-compile completes so cold toolchain fetches never race) receives
-          # PION_TOKEN; nothing else here (the suites, the binaries they start) sees PION_TOKEN.
-          pion_token=${PION_TOKEN:-}
-          unset PION_TOKEN
+          # Only the prebuild-miss fallback subshell and ensure-pionc.sh (after core-compile completes so cold
+          # toolchain fetches never race) receive tokens; nothing else here (the suites, the binaries) sees them.
+          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
+          unset GH_TOKEN PION_TOKEN
           stop_bg() {
             local prefix=$1 pid
             if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
@@ -2905,7 +3032,25 @@ jobs:
           p_relay="" p_rows="" p_workspaces="" p_core="" p_fb241="" unit_tmp=""
           core_objs="$RUNNER_TEMP/core-e2e-objs"
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
-          trap 'stop_bg acq-other; stop_bg pnpm-bg; stop_bg pnpm-cloud-bg; stop_bg core-compile; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_relay:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
+          wait_prefetch() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            return "$rc"
+          }
+          trap 'stop_bg prefetch-other; stop_bg pnpm-bg; stop_bg pnpm-cloud-bg; stop_bg core-compile; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_relay:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
           export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -2918,7 +3063,23 @@ jobs:
           reader_bin="$RUNNER_TEMP/stillfail-pion"
           ln -sf "$host_bin" "$reader_bin"
           at "host ready"
-          wait_bg acq-other "acquire-pipeline-natives" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" || exit $?
+          (
+            set -euo pipefail
+            pf_rc=0
+            wait_prefetch prefetch-other "prefetch-pipeline-natives" "$((JOB_END - 25))" || pf_rc=$?
+            if [ "$pf_rc" -eq 124 ]; then
+              cat "$RUNNER_TEMP/prefetch-other.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ "$pf_rc" -eq 0 ] && STILLFAIL_NATIVE=offline node scripts/native.ts fetch-many shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > /dev/null 2>&1; then
+              exit 0
+            fi
+            export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher shell > "$RUNNER_TEMP/acq-other.log" 2>&1
+            mkdir -p "$RUNNER_TEMP/natives-other"
+            STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
+              node scripts/native.ts ensure shell:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
+          ) || { cat "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null || true; exit 1; }
           at "natives ready"
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 & p_relay=$!
           wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
@@ -3020,7 +3181,7 @@ jobs:
       - name: Stop background token natives, pnpm, and core compile if skipped
         if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success' || steps.start-stdio-compile.outcome == 'success') && steps.token.outcome != 'success'
         run: |
-          for prefix in acq-other pnpm-bg pnpm-cloud-bg core-compile; do
+          for prefix in prefetch-other pnpm-bg pnpm-cloud-bg core-compile; do
             if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
               spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
               [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
@@ -3049,12 +3210,19 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # Keep the archive tool, fake agents and replica fixture without the Node test suite.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &pion-station-main-station-host-upkeep-paths |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &station-host-upkeep-paths |
             /*
             !/*/*
             /.github/**
@@ -3077,17 +3245,18 @@ jobs:
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout-cone-mode: false
-          sparse-checkout: *pion-station-main-station-host-upkeep-paths
+          sparse-checkout: *station-host-upkeep-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Ensure libsqlite3-dev (minimal Linux runners)
@@ -3635,13 +3804,19 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: &station-host-engines-checkout
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # Rows parity checks CREATE TABLE in builders_legacy and builders_search as well as station/src.
-          # Both jobs can build the launcher and runner when their archives are missing.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &host-engine-paths |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &host-engine-paths |
             /.gitignore
             /.gitattributes
             /.node-version
@@ -3680,14 +3855,18 @@ jobs:
             /pion/station/packages/builders_legacy/
             /pion/station/packages/builders_search/
             /pion/station/packages/host_shim/native/
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *station-host-engines-checkout
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *host-engine-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
@@ -3814,19 +3993,31 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: *host-engine-paths
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: &station-host-rows-parity-checkout
+        with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout-cone-mode: false
           sparse-checkout: *host-engine-paths
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
-        shell: bash
-        run: rm -rf .git
-      - uses: actions/checkout@v7
-        with: *station-host-rows-parity-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
@@ -4591,11 +4782,19 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v7
-        with: &launcher-guards-and-harness-checkout
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *pack-seed-with
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &launcher-guards-and-harness-paths |
             /.gitignore
             /.gitattributes
             /.node-version
@@ -4633,14 +4832,18 @@ jobs:
             /pion/base/
             /pion/rules/
             /pion/sched/
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *launcher-guards-and-harness-checkout
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *launcher-guards-and-harness-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
