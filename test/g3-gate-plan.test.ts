@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { planBatch, planMatrix } from "./plan-matrix.ts";
@@ -1291,9 +1291,53 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
   assert.deepEqual(extractExtList(warmerSessionsBlock), extractExtList(macSessionsJob), "host_sessions ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
   assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
+  assert.match(warmerSessionsBlock, /--package host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out"/, "macos-pion-cache.yml host_sessions warm must use --jobs 8 to cap CoW emit workers");
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
   assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
   assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+
+  // Every c_sources entry and transitive local #include "..." header in pion/station-host/**/pion.toml must be covered
+  // by macos-pion-cache.yml on.push.paths so reach.json env_fp changes always trigger a main re-warm.
+  const pathsMatch = /^    paths:\n((?:      - .+\n)+)/m.exec(warmer);
+  assert.ok(pathsMatch, "macos-pion-cache.yml push.paths present");
+  const pushPaths = pathsMatch[1]!.split("\n").map((l) => l.trim().replace(/^-\s*/, "").replace(/^['"]|['"]$/g, "")).filter(Boolean);
+  const pathCovers = (rel: string) => pushPaths.some((p) => {
+    if (p.endsWith("/**")) {
+      const prefix = p.slice(0, -3);
+      return rel === prefix || rel.startsWith(`${prefix}/`);
+    }
+    return rel === p;
+  });
+  const walkTomls = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+    const full = join(dir, ent.name);
+    if (ent.isDirectory()) return walkTomls(full);
+    return ent.name === "pion.toml" ? [full] : [];
+  });
+  const missingCachePaths: string[] = [];
+  for (const tomlPath of walkTomls(join(root, "pion/station-host"))) {
+    const txt = readFileSync(tomlPath, "utf8");
+    const pkgDir = dirname(tomlPath);
+    for (const arrMatch of txt.matchAll(/^\s*c_sources\s*=\s*\[([\s\S]*?)\]/gm)) {
+      for (const sMatch of arrMatch[1]!.matchAll(/"([^"]+)"/g)) {
+        const entry = resolve(pkgDir, sMatch[1]!);
+        const stack = [entry];
+        const seen = new Set<string>();
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (seen.has(cur) || !existsSync(cur)) continue;
+          seen.add(cur);
+          const rel = relative(root, cur).replaceAll("\\", "/");
+          if (!pathCovers(rel) && !missingCachePaths.includes(rel)) missingCachePaths.push(rel);
+          const ctxt = readFileSync(cur, "utf8");
+          for (const inc of ctxt.matchAll(/^\s*#\s*include\s+"([^"]+)"/gm)) {
+            const cand = resolve(dirname(cur), inc[1]!);
+            if (cand.startsWith(`${root}/`) && existsSync(cand)) stack.push(cand);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(missingCachePaths.sort(), [], "macos-pion-cache.yml on.push.paths must cover all station-host c_sources and local headers");
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");

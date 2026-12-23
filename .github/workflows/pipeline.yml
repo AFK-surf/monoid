@@ -3968,6 +3968,60 @@ jobs:
         timeout-minutes: 1
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
+      - name: Prefetch Linux host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFETCH_LINUX_TOOLS: ${{ (needs.natives-build-linux.result != 'success' || needs.plan.outputs.branch_manifests == '') && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          pid_file="$RUNNER_TEMP/prefetch-linux-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-linux-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-linux-tools.rc.tmp"
+          env_file="$RUNNER_TEMP/prefetch-linux-tools.env"
+          tmp_env="$RUNNER_TEMP/prefetch-linux-tools.env.tmp"
+          log_file="$RUNNER_TEMP/prefetch-linux-tools.log"
+          shell_log="$RUNNER_TEMP/natives-shell.log"
+          tools_log="$RUNNER_TEMP/natives-tools.log"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          rm -f "$pid_file" "$rc_file" "$tmp_rc" "$env_file" "$tmp_env" "$log_file" "$shell_log" "$tools_log"
+          rm -rf "$prefetch_inbox"
+          if [ "$PREFETCH_LINUX_TOOLS" != "1" ]; then
+            exit 0
+          fi
+          mkdir -p "$prefetch_inbox"
+          perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
+            env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            STILLFAIL_NATIVE_INBOX="$prefetch_inbox" \
+            bash -c '
+              set -uo pipefail
+              rc_file="$1" tmp_rc="$2" env_file="$3" tmp_env="$4" shell_log="$5" tools_log="$6"
+              rc=1
+              trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
+              trap '\''exit 143'\'' TERM
+              node scripts/native.ts ensure shell-station:linux-x64 > "$shell_log" 2>&1 & p_shell=$!
+              node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 > "$tools_log" 2>&1 & p_tools=$!
+              step_rc=0
+              wait "$p_shell" || step_rc=1
+              wait "$p_tools" || step_rc=1
+              if [ "$step_rc" -eq 0 ]; then
+                shell_dir="$(node scripts/native.ts path shell-station linux-x64)" || step_rc=1
+                runner_dir="$(node scripts/native.ts path runner linux-x64)" || step_rc=1
+                cli_file="$(node scripts/native.ts file cli linux-x64)" || step_rc=1
+                if [ "$step_rc" -eq 0 ] && [ -n "$shell_dir" ] && [ -n "$runner_dir" ] && [ -n "$cli_file" ]; then
+                  {
+                    printf "LIBRARY_PATH=%s\n" "$shell_dir"
+                    printf "STILLFAIL_RUNNER=%s/stillfail-runner\n" "$runner_dir"
+                    printf "STILLFAIL_CLI=%s\n" "$cli_file"
+                  } > "$tmp_env" && mv -f "$tmp_env" "$env_file" || step_rc=1
+                else
+                  step_rc=1
+                fi
+              fi
+              rc="$step_rc"
+              exit "$rc"
+            ' _ "$rc_file" "$tmp_rc" "$env_file" "$tmp_env" "$shell_log" "$tools_log" \
+            </dev/null >"$log_file" 2>&1 &
+          echo "$!" > "$pid_file"
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-sessions, seed: station-host }
@@ -3993,22 +4047,6 @@ jobs:
             pion-station-host-toolchain-${{ runner.os }}-
       - uses: ./.github/actions/natives
         with: { targets: linux-x64, exclude-parts: 'pion-reader,station-pion', manifests: "${{ needs.natives-build-linux.result == 'success' && needs.plan.outputs.branch_manifests || '' }}" }
-      - name: Install native Linux station shell and runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 & p_shell=$!
-          node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives-tools.log" 2>&1 & p_tools=$!
-          rc=0
-          wait "$p_shell" || { cat "$RUNNER_TEMP/natives-shell.log"; rc=1; }
-          wait "$p_tools" || { cat "$RUNNER_TEMP/natives-tools.log"; rc=1; }
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
-          RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
-          echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
-          echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
-          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Resolve host compiler and reach key
         id: reach-key
         env:
@@ -4037,6 +4075,73 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.reach-key.outputs.prefix }}-
+      - name: Install native Linux station shell and runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pid_file="$RUNNER_TEMP/prefetch-linux-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-linux-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-linux-tools.rc.tmp"
+          env_file="$RUNNER_TEMP/prefetch-linux-tools.env"
+          tmp_env="$RUNNER_TEMP/prefetch-linux-tools.env.tmp"
+          log_file="$RUNNER_TEMP/prefetch-linux-tools.log"
+          shell_log="$RUNNER_TEMP/natives-shell.log"
+          tools_log="$RUNNER_TEMP/natives-tools.log"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          stop_pgid() {
+            local p="$1" pgid tick
+            [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 0
+            pgid="$(ps -o pgid= -p "$p" 2>/dev/null | tr -d '[:space:]')" || return 0
+            [ "$pgid" = "$p" ] || return 0
+            kill -TERM -- "-$p" 2>/dev/null || true
+            for ((tick = 0; tick < 25; tick++)); do
+              if ! ps -o stat= -g "$p" 2>/dev/null | grep -vq '^Z'; then return 0; fi
+              sleep 0.1
+            done
+            kill -KILL -- "-$p" 2>/dev/null || true
+          }
+          if [ -s "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            tick=0
+            while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
+              if [ "$tick" -ge 600 ]; then
+                echo "station-host-sessions: timed out waiting for prefetched Linux host tools" >&2
+                stop_pgid "$pid"
+                cat "$shell_log" "$tools_log" "$log_file" 2>/dev/null || true
+                exit 1
+              fi
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            if [ ! -f "$rc_file" ]; then
+              echo "station-host-sessions: prefetched Linux host tools exited without status" >&2
+              cat "$shell_log" "$tools_log" "$log_file" 2>/dev/null || true
+              exit 1
+            fi
+            p_rc="$(cat "$rc_file")"
+            if [ "$p_rc" -ne 0 ]; then
+              echo "station-host-sessions: prefetched Linux host tools failed (rc=$p_rc)" >&2
+              cat "$shell_log" "$tools_log" "$log_file" 2>/dev/null || true
+              exit "$p_rc"
+            fi
+            [ -s "$env_file" ] || { echo "station-host-sessions: missing prefetched Linux host tool paths" >&2; cat "$shell_log" "$tools_log" "$log_file" 2>/dev/null || true; exit 1; }
+            cat "$env_file" >> "$GITHUB_ENV"
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$env_file" "$tmp_env" "$log_file"
+            rm -rf "$prefetch_inbox"
+          else
+            node scripts/native.ts ensure shell-station:linux-x64 > "$shell_log" 2>&1 & p_shell=$!
+            node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 > "$tools_log" 2>&1 & p_tools=$!
+            rc=0
+            wait "$p_shell" || { cat "$shell_log"; rc=1; }
+            wait "$p_tools" || { cat "$tools_log"; rc=1; }
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+            SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
+            RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
+            echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+            echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+            echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
+          fi
       - name: Run Linux host_sessions unit tests
         id: test
         env:
@@ -4102,10 +4207,60 @@ jobs:
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"}
+          hs_out="$RUNNER_TEMP/host-sessions-test.out"
+          rm -f "$hs_out"
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out"
           # Static source-scanning tests in host_sessions read .pion files via read_dir/read_file_strict; always run them
-          # on affected PR / merge_group runs so cross-package and self-package invariant violations are never skipped.
+          # on affected PR / merge_group runs that skipped any test, so cross-package and self-package invariant
+          # violations are never skipped. When affected-v1 already ran every candidate (skipped == 0), skip the
+          # duplicate pass.
+          run_guards=0
           if [ "$use_aff" -eq 1 ]; then
+            if python3 - "$hs_out" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          try:
+              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          except OSError:
+              sys.exit(1)
+          for line in reversed(lines):
+              if not line.startswith('{"ok":'):
+                  continue
+              try:
+                  d = json.loads(line)
+              except ValueError:
+                  sys.exit(1)
+              sel = d.get("selection")
+              pkgs = sel.get("packages") if isinstance(sel, dict) else None
+              if d.get("ok") is not True or not isinstance(sel, dict) or sel.get("mode") != "affected":
+                  sys.exit(1)
+              if not isinstance(pkgs, list) or not pkgs:
+                  sys.exit(1)
+              if not any(isinstance(p, dict) and p.get("package") == "host_sessions" for p in pkgs):
+                  sys.exit(1)
+              cand_sum = 0
+              for p in pkgs:
+                  if not isinstance(p, dict):
+                      sys.exit(1)
+                  c = p.get("candidates")
+                  s = p.get("selected")
+                  k = p.get("skipped")
+                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
+                      sys.exit(1)
+                  cand_sum += c
+              if d.get("total") != cand_sum:
+                  sys.exit(1)
+              print(f"[host-sessions-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
+              sys.exit(0)
+          sys.exit(1)
+          PY
+            then
+              run_guards=0
+            else
+              run_guards=1
+            fi
+          fi
+          if [ "$run_guards" -eq 1 ]; then
             env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
               --filter "no host source writes a session's account or runtime" \
               --filter "every check of a profile goes through submit_check_any" \
@@ -4146,6 +4301,29 @@ jobs:
           assert found, "missing JSON summary line"
           PY
           fi
+      - name: Stop prefetched Linux host tools
+        if: always()
+        run: |
+          pid_file="$RUNNER_TEMP/prefetch-linux-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-linux-tools.rc"
+          if [ -s "$pid_file" ] && [ ! -f "$rc_file" ]; then
+            pid="$(cat "$pid_file")"
+            if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+              pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || pgid=""
+              if [ "$pgid" = "$pid" ]; then
+                kill -TERM -- "-$pid" 2>/dev/null || true
+                for ((tick = 0; tick < 25; tick++)); do
+                  if ! ps -o stat= -g "$pid" 2>/dev/null | grep -vq '^Z'; then break; fi
+                  sleep 0.1
+                done
+                if ps -o stat= -g "$pid" 2>/dev/null | grep -vq '^Z'; then
+                  kill -KILL -- "-$pid" 2>/dev/null || true
+                fi
+              fi
+            fi
+          fi
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-linux-tools.rc.tmp" "$RUNNER_TEMP/prefetch-linux-tools.env" "$RUNNER_TEMP/prefetch-linux-tools.env.tmp" "$RUNNER_TEMP/prefetch-linux-tools.log"
+          rm -rf "$RUNNER_TEMP/natives-prefetch"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -4239,6 +4417,50 @@ jobs:
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
+      - name: Prefetch macOS host tools
+        if: runner.environment != 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag"
+          rm -rf "$prefetch_inbox"
+          mkdir -p "$prefetch_inbox"
+          if [ "$PREFETCH_SHELL" = "1" ]; then
+            : > "$shell_flag"
+          fi
+          perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
+            env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            STILLFAIL_NATIVE_INBOX="$prefetch_inbox" \
+            bash -c '
+              set -uo pipefail
+              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_shell="$4"
+              rc=1
+              trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
+              trap '\''exit 143'\'' TERM
+              p_shell=
+              if [ "$prefetch_shell" = "1" ]; then
+                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+              fi
+              ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+              ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+              step_rc=0
+              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_runner" || step_rc=1
+              wait "$p_zstd" || step_rc=1
+              rc="$step_rc"
+              exit "$rc"
+            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" \
+            </dev/null >"$log_file" 2>&1 &
+          echo "$!" > "$pid_file"
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -4262,25 +4484,6 @@ jobs:
           targets: darwin-arm64
           pattern: natives-mac-shell-station-${{ github.sha }}
           manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
-      - name: Install native Apple station shell and host tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
-          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
-          ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
-          rc=0
-          wait "$p_shell" || rc=1
-          wait "$p_runner" || rc=1
-          wait "$p_zstd" || rc=1
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          SHELL_DIR="$(cat "$shell_dir_file")"
-          # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
-          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
-          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Resolve host compiler and reach key
         id: reach-key
         env:
@@ -4315,6 +4518,69 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.reach-key.outputs.prefix }}-
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          if [ -s "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            p_shell=
+            if [ ! -f "$shell_flag" ]; then
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            fi
+            tick=0
+            while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
+              if [ "$tick" -ge 600 ]; then
+                echo "station-host-macos: timed out waiting for prefetched host tools" >&2
+                source scripts/station-host-macos-cleanup.sh
+                stop_tree "$pid" || true
+                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
+                cat "$log_file" 2>/dev/null || true
+                exit 1
+              fi
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            if [ ! -f "$rc_file" ]; then
+              echo "station-host-macos: prefetched host tools exited without status" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit 1
+            fi
+            p_rc="$(cat "$rc_file")"
+            if [ "$p_rc" -ne 0 ]; then
+              echo "station-host-macos: prefetched host tools failed (rc=$p_rc)" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit "$p_rc"
+            fi
+            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
+            [ -s "$shell_dir_file" ] || { echo "station-host-macos: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$shell_flag" "$log_file"
+            rm -rf "$prefetch_inbox"
+          else
+            node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+            ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+            rc=0
+            wait "$p_shell" || rc=1
+            wait "$p_runner" || rc=1
+            wait "$p_zstd" || rc=1
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          fi
+          SHELL_DIR="$(cat "$shell_dir_file")"
+          # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
+          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Run macOS non-sessions host unit tests
         id: test
         env:
@@ -4486,6 +4752,18 @@ jobs:
           assert found, "missing JSON summary line (host_plugins)"
           PY
           fi
+      - name: Stop prefetched macOS host tools
+        if: always() && runner.environment != 'self-hosted'
+        run: |
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          if [ -s "$pid_file" ] && [ ! -f "$rc_file" ] && [ -f scripts/station-host-macos-cleanup.sh ]; then
+            pid="$(cat "$pid_file")"
+            source scripts/station-host-macos-cleanup.sh
+            stop_tree "$pid" || true
+          fi
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
+          rm -rf "$RUNNER_TEMP/natives-prefetch"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -4577,6 +4855,56 @@ jobs:
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
+      - name: Prefetch macOS host tools
+        if: runner.environment != 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
+          cli_rc_file="$RUNNER_TEMP/prefetch-tools.cli_rc"
+          cli_rc_tmp="$RUNNER_TEMP/prefetch-tools.cli_rc.tmp"
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          rm -f "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag"
+          rm -rf "$prefetch_inbox"
+          mkdir -p "$prefetch_inbox"
+          if [ "$PREFETCH_SHELL" = "1" ]; then
+            : > "$shell_flag"
+          fi
+          perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
+            env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            STILLFAIL_NATIVE_INBOX="$prefetch_inbox" \
+            bash -c '
+              set -uo pipefail
+              shell_dir_file="$1" cli_dir_file="$2" cli_rc_file="$3" cli_rc_tmp="$4" rc_file="$5" tmp_rc="$6" prefetch_shell="$7"
+              rc=1
+              trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
+              trap '\''exit 143'\'' TERM
+              p_shell=
+              if [ "$prefetch_shell" = "1" ]; then
+                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+              fi
+              ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+              node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
+              step_rc=0
+              cli_rc=0
+              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_runner" || step_rc=1
+              wait "$p_cli" || cli_rc=$?
+              printf "%s\n" "$cli_rc" > "$cli_rc_tmp" && mv -f "$cli_rc_tmp" "$cli_rc_file" || true
+              rc="$step_rc"
+              exit "$rc"
+            ' _ "$shell_dir_file" "$cli_dir_file" "$cli_rc_file" "$cli_rc_tmp" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" \
+            </dev/null >"$log_file" 2>&1 &
+          echo "$!" > "$pid_file"
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -4601,33 +4929,6 @@ jobs:
           exclude-parts: pion-reader
           pattern: natives-mac-shell-station-${{ github.sha }}
           manifests: ${{ needs.natives-mac-shell-station.result == 'success' && 'natives-mac-shell-station' || '' }}
-      - name: Install native Apple station shell and host tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -euo pipefail
-          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
-          cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
-          rm -f "$cli_dir_file"
-          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
-          node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
-          rc=0
-          cli_rc=0
-          wait "$p_shell" || rc=1
-          wait "$p_runner" || rc=1
-          wait "$p_cli" || cli_rc=$?
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          SHELL_DIR="$(cat "$shell_dir_file")"
-          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
-          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
-          if [ "$cli_rc" -eq 0 ] && [ -s "$cli_dir_file" ] && [ -x "$(cat "$cli_dir_file")/stillfail-cli" ]; then
-            echo "STILLFAIL_CLI=$(cat "$cli_dir_file")/stillfail-cli" >> "$GITHUB_ENV"
-          else
-            echo "cli:darwin-arm64 is not prebuilt; will ensure it in the test step after pionc setup"
-          fi
       - name: Resolve host compiler and reach key
         id: reach-key
         env:
@@ -4662,6 +4963,83 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.reach-key.outputs.prefix }}-
+      - name: Install native Apple station shell and host tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          cli_dir_file="$RUNNER_TEMP/cli-darwin-arm64-dir"
+          cli_rc_file="$RUNNER_TEMP/prefetch-tools.cli_rc"
+          cli_rc_tmp="$RUNNER_TEMP/prefetch-tools.cli_rc.tmp"
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          prefetch_inbox="$RUNNER_TEMP/natives-prefetch"
+          cli_rc=1
+          if [ -s "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            p_shell=
+            if [ ! -f "$shell_flag" ]; then
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            fi
+            tick=0
+            while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
+              if [ "$tick" -ge 600 ]; then
+                echo "station-host-macos-sessions: timed out waiting for prefetched host tools" >&2
+                source scripts/station-host-macos-cleanup.sh
+                stop_tree "$pid" || true
+                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
+                cat "$log_file" 2>/dev/null || true
+                exit 1
+              fi
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            if [ ! -f "$rc_file" ]; then
+              echo "station-host-macos-sessions: prefetched host tools exited without status" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit 1
+            fi
+            p_rc="$(cat "$rc_file")"
+            if [ "$p_rc" -ne 0 ]; then
+              echo "station-host-macos-sessions: prefetched host tools failed (rc=$p_rc)" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit "$p_rc"
+            fi
+            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
+            if [ -s "$cli_rc_file" ]; then
+              cli_rc="$(cat "$cli_rc_file")"
+            fi
+            [ -s "$shell_dir_file" ] || { echo "station-host-macos-sessions: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$cli_rc_file" "$cli_rc_tmp" "$shell_flag" "$log_file"
+            rm -rf "$prefetch_inbox"
+          else
+            rm -f "$cli_dir_file"
+            node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+            node scripts/native.ts fetch cli darwin-arm64 > "$cli_dir_file" & p_cli=$!
+            rc=0
+            cli_rc=0
+            wait "$p_shell" || rc=1
+            wait "$p_runner" || rc=1
+            wait "$p_cli" || cli_rc=$?
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          fi
+          SHELL_DIR="$(cat "$shell_dir_file")"
+          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
+          echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
+          if [ "$cli_rc" -eq 0 ] && [ -s "$cli_dir_file" ] && [ -x "$(cat "$cli_dir_file")/stillfail-cli" ]; then
+            echo "STILLFAIL_CLI=$(cat "$cli_dir_file")/stillfail-cli" >> "$GITHUB_ENV"
+          else
+            echo "cli:darwin-arm64 is not prebuilt; will ensure it in the test step after pionc setup"
+          fi
       - name: Run macOS host_sessions unit tests
         id: test
         env:
@@ -4861,6 +5239,18 @@ jobs:
           assert found, "missing JSON summary line"
           PY
           fi
+      - name: Stop prefetched macOS host tools
+        if: always() && runner.environment != 'self-hosted'
+        run: |
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          if [ -s "$pid_file" ] && [ ! -f "$rc_file" ] && [ -f scripts/station-host-macos-cleanup.sh ]; then
+            pid="$(cat "$pid_file")"
+            source scripts/station-host-macos-cleanup.sh
+            stop_tree "$pid" || true
+          fi
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.cli_rc" "$RUNNER_TEMP/prefetch-tools.cli_rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
+          rm -rf "$RUNNER_TEMP/natives-prefetch"
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
